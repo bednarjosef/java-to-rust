@@ -323,7 +323,7 @@ impl Gen<'_> {
     }
 
     fn exact_str(&mut self, v: &Val) -> String {
-        if v.mode == Mode::Place && self.f.dynamic(v.ty) {
+        if matches!(v.mode, Mode::Place | Mode::Own) && self.f.dynamic(v.ty) {
             format!("{}.as_str()", tight(&v.code, v.prec, ATOM))
         } else {
             self.text_ref(v)
@@ -2771,7 +2771,8 @@ impl Gen<'_> {
                         )
                         .is_some()
                 {
-                    let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
+                    let a = self.val(&args[0], false);
+                    let (a, b) = (self.solid(a, false), self.val(&args[1], false));
                     let owner =
                         self.p.implementation(&self.family(&c).members[0], "compareTo/1").expect("checked");
                     let key = (owner, "compareTo/1".to_string());

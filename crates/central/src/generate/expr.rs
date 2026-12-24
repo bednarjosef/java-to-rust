@@ -135,7 +135,14 @@ impl Gen<'_> {
                     let step = self.update(target, *op, by, at);
                     let i = self.index(target);
                     let code = format!("{{ {step}; {}[{i}] }}", tight(&a.code, a.prec, ATOM));
-                    return Val { code, prec: BLOCK, mode: Mode::Own, ty: elem, null: self.f.null(elem), boxed: false };
+                    return Val {
+                        code,
+                        prec: BLOCK,
+                        mode: Mode::Own,
+                        ty: elem,
+                        null: self.f.null(elem),
+                        boxed: false,
+                    };
                 }
                 let at = self.index(index);
                 let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
