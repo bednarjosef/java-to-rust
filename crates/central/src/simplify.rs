@@ -4,16 +4,22 @@
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::unions::VALUE;
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
+    let caught = caught(p, "Cast");
+    let told = crate::generate::told(p);
+    let told =
+        p.failures.get("Cast").is_some_and(|c| told.iter().any(|t| p.extends(c, t) || p.extends(t, c)));
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
         rewrite_stmts(&mut body, &mut |e| expr(p, k.1 == "equals/1", e));
         chains(&mut body);
         stmts(&mut body);
-        Casts { p, known: Vec::new(), there: None, checks: Vec::new() }.stmts(&mut body);
+        Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, told, says: None, named: 0 }
+            .stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     let mut next = p.exprs;
@@ -117,6 +123,14 @@ struct Casts<'a> {
     /// The local that is not missing here, by the test of the expression around.
     there: Option<String>,
     checks: Vec<Stmt>,
+    /// Whether something catches the failure of a cast.
+    caught: bool,
+    /// Whether the program looks at that failure.
+    told: bool,
+    /// The class that the source casts to, where the cast here only takes a value out for that.
+    says: Option<String>,
+    /// How many values have a name of their own by now, for a test before their statement.
+    named: usize,
 }
 
 impl Casts<'_> {
@@ -129,7 +143,7 @@ impl Casts<'_> {
             match &mut s.kind {
                 StmtKind::If { c, t, e } => {
                     self.expr(c, true);
-                    let (yes, no) = (proves(c, true), proves(c, false));
+                    let (yes, no) = (proves(self.p, c, true), proves(self.p, c, false));
                     self.under(yes.clone(), |s| s.stmts(t));
                     self.under(no.clone(), |s| s.stmts(e));
                     if t.last().is_some_and(ends) {
@@ -144,7 +158,7 @@ impl Casts<'_> {
                     let mut yes = Vec::new();
                     if let Some(c) = cond {
                         self.expr(c, false);
-                        yes = proves(c, true);
+                        yes = proves(self.p, c, true);
                     }
                     self.under(yes, |s| s.stmts(body));
                     self.stmts(update);
@@ -187,23 +201,35 @@ impl Casts<'_> {
 
     fn forget(&mut self, body: &[Stmt]) {
         for k in &mut self.known {
-            if crate::specialize::assigns(body, &k.0) {
+            if crate::specialize::assigns(body, k.0.split('.').next().unwrap_or(&k.0)) {
                 k.1.clear();
             }
         }
     }
 
-    /// `first`: nothing with an effect runs before the expression in its statement.
+    /// Gives the value of `e` a name before the statement it is in, among the tests there.
+    fn name(&mut self, e: &mut Expr, at: usize) -> String {
+        self.named += 1;
+        let name = format!("{}#cast{}", "value", self.named);
+        let (id, ty, line) = (e.id, e.ty.clone(), e.line);
+        let kind = ExprKind::Local(name.clone());
+        let init = std::mem::replace(e, Expr { id, ty: ty.clone(), line, kind });
+        let kind = StmtKind::Let { name: name.clone(), ty, init: Some(Expr { id: 0, ..init }) };
+        self.checks.insert(at, Stmt { line, kind });
+        name
+    }
+
+    /// `first`: what the statement does before the expression can be done before the statement.
     fn expr(&mut self, e: &mut Expr, first: bool) {
         match &mut e.kind {
             ExprKind::Logic { and, l, r } => {
                 self.expr(l, first);
-                let yes = proves(l, *and);
+                let yes = proves(self.p, l, *and);
                 return self.under(yes, |s| s.expr(r, false));
             }
             ExprKind::Cond { c, t, e } => {
                 self.expr(c, first);
-                let (yes, no) = (proves(c, true), proves(c, false));
+                let (yes, no) = (proves(self.p, c, true), proves(self.p, c, false));
                 self.under(yes, |s| s.expr(t, false));
                 let there = match (&c.kind, &t.kind) {
                     (ExprKind::Binary { op: BinOp::Eq, l, r }, ExprKind::Null) if first => {
@@ -221,14 +247,40 @@ impl Casts<'_> {
             }
             _ => {}
         }
+        let through = matches!(&e.kind, ExprKind::Field { name, .. } if name == VALUE);
+        let says = if through { None } else { self.says.take() };
+        if let (ExprKind::Cast(inner), Type::Class(to, _)) = (&e.kind, &e.ty)
+            && matches!(&inner.kind, ExprKind::Field { name, .. } if name == VALUE)
+        {
+            self.says = Some(says.clone().unwrap_or(to.clone()));
+        }
         let mut parts = Vec::new();
         let mut bodies = Vec::new();
         children_mut(e, &mut |e| parts.push(std::ptr::from_mut(e)), &mut |b| {
             bodies.push(std::ptr::from_mut(b))
         });
-        for x in parts {
+        let place = matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. });
+        let mut first = first;
+        for (i, x) in parts.iter().enumerate() {
+            let before = self.checks.len();
             // SAFETY: the parts of `e` are apart from one another, and nothing else looks at them.
-            self.expr(unsafe { &mut *x }, first);
+            self.expr(unsafe { &mut **x }, first);
+            if place && i == 0 {
+                first &= crate::infer::pure(unsafe { &**x });
+            }
+            // What tests in a part of `e` come after stays before them.
+            let tests = self.checks.len();
+            if self.caught && tests > before {
+                let mut at = before;
+                for (j, y) in parts[..i].iter().enumerate() {
+                    // SAFETY: as above.
+                    let y = unsafe { &mut **y };
+                    if !(place && j == 0) && acts(y) {
+                        self.name(y, at);
+                        at += 1;
+                    }
+                }
+            }
         }
         for b in bodies {
             // SAFETY: as above.
@@ -238,18 +290,27 @@ impl Casts<'_> {
         let (Type::Class(from, _), Type::Class(to, _)) = (&inner.ty, &e.ty) else { return };
         let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, from)).collect();
         let sure = made.iter().all(|c| self.p.extends(c, to));
-        let local = if let ExprKind::Local(n) = &inner.kind { Some(n.clone()) } else { None };
+        let named = |c: &String| self.p.classes[c].source.as_ref().is_none_or(|s| !s.is_empty());
+        let nameless = self.told && made.iter().any(|c| !self.p.extends(c, to) && !named(c));
+        let local = path(self.p, inner);
         let proved =
             local.as_ref().is_some_and(|n| self.known.iter().any(|(k, c)| k == n && self.p.extends(c, to)));
         if !sure && !proved {
             // What takes the value out of a member of a union fails there if it is another.
-            if self.p.classes.get(to).is_some_and(|c| c.source.is_some()) && !caught(self.p, "Cast") {
+            if self.p.classes.get(to).is_some_and(|c| c.source.is_some()) && !self.caught {
                 return;
             }
-            let first = first || local.is_some() && local == self.there;
-            let (Some(n), true, Some(class)) = (&local, first, self.p.failures.get("Cast")) else { return };
-            self.checks.extend(self.check(n, &inner.ty, to, class, e.line));
-            self.known.push((n.clone(), to_class(&e.ty)));
+            let there =
+                self.there.clone().filter(|t| local.as_ref().is_some_and(|n| n.split('.').next() == Some(t)));
+            let (true, Some(class)) = (first || there.is_some(), self.p.failures.get("Cast")) else { return };
+            if local.is_none() && !self.caught || nameless {
+                return;
+            }
+            let to = to.clone();
+            let n = local.unwrap_or_else(|| self.name(inner, self.checks.len()));
+            let there = there.filter(|t| *t != n);
+            self.checks.extend(self.check(inner, there, &to, says.as_ref().unwrap_or(&to), class, e.line));
+            self.known.push((n, to));
         }
         let ty = e.ty.clone();
         let mut inner =
@@ -258,30 +319,58 @@ impl Casts<'_> {
         *e = inner;
     }
 
-    /// The test that Java makes when the object in the local `n` is taken for a `to`.
-    fn check(&self, n: &str, from: &Type, to: &str, class: &str, line: u32) -> Vec<Stmt> {
-        let Type::Class(above, _) = from else { return Vec::new() };
+    /// The test that Java makes when the object `of` is taken for a `to`, which the program calls
+    /// `says`. `there`: the local that `of` is a part of, if that can be missing.
+    fn check(
+        &self,
+        of: &Expr,
+        there: Option<String>,
+        to: &str,
+        says: &str,
+        class: &str,
+        line: u32,
+    ) -> Vec<Stmt> {
+        let Type::Class(above, _) = &of.ty else { return Vec::new() };
         let make = |ty: Type, kind| Expr { id: 0, ty, line, kind };
-        let it = || make(from.clone(), ExprKind::Local(n.to_string()));
+        let it = || {
+            let mut it = of.clone();
+            crate::ir::rewrite(&mut it, &mut |e| e.id = 0);
+            it
+        };
         let is = |class: &str| {
             let class = Type::Class(class.to_string(), Vec::new());
             make(Type::Bool, ExprKind::Is { e: Box::new(it()), class })
         };
         let logic = |and, l, r| make(Type::Bool, ExprKind::Logic { and, l: Box::new(l), r: Box::new(r) });
         let source = |c: &str| self.p.classes[c].source.clone().unwrap_or_else(|| c.to_string());
-        let library = |c: &str| source(c).starts_with("java.");
+        let library = |c: &str| source(c).starts_with("java.") || source(c).starts_with('[');
         let wrong: Vec<&String> =
             self.p.created.iter().filter(|c| self.p.extends(c, above) && !self.p.extends(c, to)).collect();
-        let target = binary(&source(to));
+        let target = binary(&source(says));
         let text = |t: String| make(Type::Str, ExprKind::Str(t));
+        // A value of any kind that is one of the program's objects has the name of that.
+        let object = |c: &str| {
+            let k = &self.p.classes[c];
+            let ty = k.source.as_ref().and(k.fields.first()).map(|f| f.ty.clone());
+            ty.filter(|t| matches!(t, Type::Class(..)))
+        };
+        let (objects, wrong): (Vec<&String>, Vec<&String>) =
+            wrong.into_iter().partition(|c| object(c).is_some());
         let (own, others): (Vec<&String>, Vec<&String>) = wrong.into_iter().partition(|c| !library(c));
-        let mixed = !own.is_empty() && !others.is_empty();
+        let mut sides: Vec<(Vec<&String>, bool)> = objects.into_iter().map(|c| (vec![c], false)).collect();
+        sides.extend([(own, false), (others, true)].into_iter().filter(|s| !s.0.is_empty()));
+        let mixed = sides.len() > 1;
         let mut out = Vec::new();
-        for (side, from_library) in [(own, false), (others, true)] {
-            if side.is_empty() {
-                continue;
-            }
-            let of = make(Type::Any, ExprKind::Op("class_of".into(), vec![it()]));
+        for (side, from_library) in sides {
+            let held = match object(side[0]) {
+                Some(ty) => {
+                    let member = Type::Class(side[0].clone(), Vec::new());
+                    let obj = Box::new(make(member, ExprKind::Cast(Box::new(it()))));
+                    make(ty, ExprKind::Field { obj, class: side[0].clone(), name: VALUE.into() })
+                }
+                None => it(),
+            };
+            let of = make(Type::Any, ExprKind::Op("class_of".into(), vec![held]));
             let name = make(Type::Str, ExprKind::Op("class.full_name".into(), vec![of]));
             let module = |library| {
                 if library {
@@ -290,10 +379,10 @@ impl Casts<'_> {
                     "unnamed module of loader 'app'"
                 }
             };
-            let where_ = if from_library == library(to) {
+            let where_ = if from_library == library(says) {
                 format!(" and {target} are in {})", module(from_library))
             } else {
-                format!(" is in {}; {target} is in {})", module(from_library), module(library(to)))
+                format!(" is in {}; {target} is in {})", module(from_library), module(library(says)))
             };
             let message = ExprKind::Concat(vec![
                 text("class ".into()),
@@ -315,11 +404,26 @@ impl Casts<'_> {
                 let not = make(Type::Bool, ExprKind::Unary { op: UnOp::Not, e: Box::new(is(to)) });
                 logic(true, make(Type::Bool, kind), not)
             };
+            let c = match &there {
+                Some(n) => {
+                    let ty = Type::Class(above.clone(), Vec::new());
+                    let (l, r) = (make(ty, ExprKind::Local(n.clone())), make(Type::Null, ExprKind::Null));
+                    let kind = ExprKind::Binary { op: BinOp::Ne, l: Box::new(l), r: Box::new(r) };
+                    logic(true, make(Type::Bool, kind), c)
+                }
+                None => c,
+            };
             let throw = Stmt { line, kind: StmtKind::Throw(error) };
             out.push(Stmt { line, kind: StmtKind::If { c, t: vec![throw], e: Vec::new() } });
         }
         out
     }
+}
+
+/// Whether the value of the expression can be another later on, or something sees when it is made.
+fn acts(e: &Expr) -> bool {
+    !matches!(e.kind, ExprKind::Local(_)) && !crate::infer::pure(e)
+        || matches!(e.kind, ExprKind::Field { .. })
 }
 
 /// Whether something in the program catches the failure that Core calls `name`.
@@ -340,10 +444,6 @@ pub fn caught(p: &Closed, name: &str) -> bool {
     found
 }
 
-fn to_class(t: &Type) -> String {
-    if let Type::Class(c, _) = t { c.clone() } else { String::new() }
-}
-
 /// The JVM's name of a class: `$` between a class and one inside of it.
 pub fn binary(name: &str) -> String {
     let name = name.split('<').next().unwrap_or(name);
@@ -359,16 +459,29 @@ pub fn binary(name: &str) -> String {
     out
 }
 
-/// The classes of locals that `c` being `is` proves.
-fn proves(c: &Expr, is: bool) -> Vec<(String, String)> {
+/// The classes that `c` being `is` proves, of locals and of the values that they hold.
+fn proves(p: &Closed, c: &Expr, is: bool) -> Vec<(String, String)> {
     match &c.kind {
         ExprKind::Is { e, class: Type::Class(c, _) } if is => {
             let e = if let ExprKind::Assign { value, .. } = &e.kind { value } else { e };
-            if let ExprKind::Local(n) = &e.kind { vec![(n.clone(), c.clone())] } else { Vec::new() }
+            path(p, e).map(|n| (n, c.clone())).into_iter().collect()
         }
-        ExprKind::Logic { and, l, r } if *and == is => [proves(l, is), proves(r, is)].concat(),
-        ExprKind::Unary { op: UnOp::Not, e } => proves(e, !is),
+        ExprKind::Logic { and, l, r } if *and == is => [proves(p, l, is), proves(p, r, is)].concat(),
+        ExprKind::Unary { op: UnOp::Not, e } => proves(p, e, !is),
         _ => Vec::new(),
+    }
+}
+
+/// The local that `e` is, or whose value of some kind it is, which only a new value of the local
+/// changes.
+fn path(p: &Closed, e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Local(n) => Some(n.clone()),
+        ExprKind::Cast(e) if !e.ty.is_prim() => path(p, e),
+        ExprKind::Field { obj, class, name } if name == VALUE && p.classes[class].source.is_some() => {
+            path(p, obj).map(|n| format!("{n}.{VALUE}"))
+        }
+        _ => None,
     }
 }
 

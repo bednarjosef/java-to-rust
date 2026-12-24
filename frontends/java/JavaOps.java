@@ -34,6 +34,11 @@ final class JavaOps {
             "I32", "java.lang.Integer", "I64", "java.lang.Long", "F32", "java.lang.Float", "F64", "java.lang.Double",
             "Str", "java.lang.String"));
 
+    static {
+        Map.of("Bool", "Z", "Char", "C", "I8", "B", "I16", "S", "I32", "I", "I64", "J", "F32", "F", "F64", "D", "Str", "Ljava.lang.String;")
+                .forEach((of, name) -> NAMES.put("Array(" + of + ")", "[" + name));
+    }
+
     private static final Map<String, String> TYPES = new HashMap<>();
     private static final Map<String, String> OPS = new HashMap<>();
 

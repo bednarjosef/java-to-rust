@@ -10,6 +10,7 @@ mod streams;
 mod text;
 
 pub use body::frozen;
+pub use exceptions::told;
 pub use expr::mentions;
 
 use crate::failures::Failures;

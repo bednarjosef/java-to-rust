@@ -203,6 +203,9 @@ impl Gen<'_> {
                 let (level, sign) = if *and { (45, "&&") } else { (40, "||") };
                 let a = self.prim(l);
                 let b = self.prim(r);
+                if *and && a.0 == "true" {
+                    return self.own_val(b.0, b.1, ty);
+                }
                 self.own_val(
                     format!("{} {sign} {}", tight(&a.0, a.1, level), tight(&b.0, b.1, level + 1)),
                     level,

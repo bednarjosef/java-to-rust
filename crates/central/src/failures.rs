@@ -279,19 +279,15 @@ pub fn observes(p: &Closed, class: &str, around: &Set) -> bool {
 /// Whether anyone could tell that the code ran if the program ended right after it.
 pub fn shows(last: &[Stmt]) -> bool {
     let shows = std::cell::Cell::new(false);
-    walk(
-        last,
-        &mut |e| shows.set(shows.get() || acts(e)),
-        &mut |s| {
-            shows.set(
-                shows.get()
-                    || matches!(
-                        s.kind,
-                        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
-                    ),
-            )
-        },
-    );
+    walk(last, &mut |e| shows.set(shows.get() || acts(e)), &mut |s| {
+        shows.set(
+            shows.get()
+                || matches!(
+                    s.kind,
+                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+                ),
+        )
+    });
     shows.get()
 }
 

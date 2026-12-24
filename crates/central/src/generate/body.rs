@@ -276,7 +276,11 @@ impl Gen<'_> {
             let v = self.prim(t);
             out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
         }
-        (out.join(" && "), known)
+        // A value that is never missing is always there.
+        if out.len() > 1 {
+            out.retain(|c| c != "true");
+        }
+        (if out.is_empty() { "true".to_string() } else { out.join(" && ") }, known)
     }
 
     /// `let Shape::Circle { radius } = shape`, where all that follows reads the circle's fields.
