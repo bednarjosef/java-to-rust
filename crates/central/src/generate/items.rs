@@ -1187,14 +1187,19 @@ impl Gen<'_> {
         let mut after = String::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
-            if !self.statics_used.contains(&key) {
+            if !self.statics_used.contains(&key) && s.ty != Type::Void {
                 continue;
             }
             let ty = self.f.statics[&key];
-            let name = self.static_name(&s.class, &s.name);
             let method = (s.class.clone(), format!("static {}", s.name));
             self.start(&method);
             self.group = method.clone();
+            if s.ty == Type::Void {
+                let run = StmtKind::Expr(s.init.clone().expect("code has a value"));
+                after.push_str(&self.stmts(&[Stmt { line: 0, kind: run }], &Tail::None));
+                continue;
+            }
+            let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 let name = shout(&name);
