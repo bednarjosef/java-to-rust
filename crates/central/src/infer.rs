@@ -468,7 +468,8 @@ impl Infer<'_> {
             && !matches!((x, y), (Shape::Class(_), Shape::Class(_)))
         {
             let message = format!("one variable holds both {} and {}", describe(x), describe(y));
-            let at = format!("line {}: {message} (in {} {})", self.line, self.method.0, self.method.1);
+            let place = self.p.place(&self.method.0, self.line);
+            let at = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
             self.f.errors.push(at);
         }
         self.f.nodes[b as usize].parent = a;

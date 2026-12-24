@@ -531,12 +531,9 @@ impl Gen<'_> {
             self.built.clear();
             self.this = if pooled { This::BuiltIndex } else { This::Built };
             self.names_used.insert("this".into());
-            let mut left = false;
-            walk(plan.rest, &mut |_| {}, &mut |s| left |= matches!(s.kind, StmtKind::Return(_)));
-            if left {
-                self.error("a return from inside a constructor");
-            }
+            self.ret = Ret::Made;
             let rest = self.block(plan.rest, &Tail::None);
+            self.ret = Ret::Nothing;
             let word = if self.this_changed && !pooled { "mut " } else { "" };
             code.push_str(&format!("let {word}this = {value};\n{rest}"));
             value = "this".into();

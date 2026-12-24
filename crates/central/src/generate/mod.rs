@@ -427,7 +427,11 @@ impl<'a> Gen<'a> {
     }
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
-        let place = if self.line > 0 { format!("line {}: ", self.line) } else { String::new() };
+        let place = if self.line > 0 {
+            format!("{}: ", self.p.place(&self.method.0, self.line))
+        } else {
+            String::new()
+        };
         self.errors.insert(format!("{place}{}", what.into()));
         "unreachable!()".to_string()
     }
