@@ -772,6 +772,9 @@ impl Gen<'_> {
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
+                if v.boxed && !v.null {
+                    return self.wrap_null(format!("(**{base}).clone()"), ATOM, false, null);
+                }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",
                     (true, _, true) => ".map(<[_]>::to_vec)",
