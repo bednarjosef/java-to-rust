@@ -1370,6 +1370,10 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        if self.buffered {
+            self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
+            start.push_str("let _flush = Flush;\n");
+        }
         if self.panics || self.guards {
             self.helpers.insert("exit_on_panic");
             start.push_str("exit_on_panic();\n");
@@ -1434,8 +1438,11 @@ impl Gen<'_> {
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
-        let names: Vec<&str> =
-            crate::support::names(&self.helpers).into_iter().filter(|n| used(code, n)).collect();
+        let names: Vec<&str> = crate::support::names(&self.helpers)
+            .into_iter()
+            .filter(|n| used(code, n))
+            .map(|n| n.trim_end_matches('!'))
+            .collect();
         if !names.is_empty() {
             out = format!("mod support;\n\n{out}use support::{};\n", list(&names));
         }

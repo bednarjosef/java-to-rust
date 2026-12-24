@@ -15,6 +15,7 @@ mod infer;
 pub mod ir;
 mod oracle;
 mod plan;
+mod printing;
 mod simplify;
 mod specialize;
 mod support;

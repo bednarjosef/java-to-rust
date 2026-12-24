@@ -204,6 +204,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The program can print many lines: they are written many at a time.
+    buffered: bool,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -371,6 +373,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            buffered: crate::printing::much(p),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),

@@ -1333,7 +1333,7 @@ impl Gen<'_> {
             }
             "sys.exit" => {
                 let n = self.prim(&args[0]).0;
-                format!("std::process::exit({n})")
+                format!("{}({n})", self.exit())
             }
             "input.close" | "list.reserve" | "list.trim" => String::new(),
             _ => {
@@ -1342,6 +1342,10 @@ impl Gen<'_> {
                 v.code
             }
         }
+    }
+
+    fn exit(&self) -> &'static str {
+        if self.buffered { "exit_with" } else { "std::process::exit" }
     }
 
     /// A place in a pool whose index is worked out with the world: the index goes first, in a local.
@@ -3601,7 +3605,7 @@ impl Gen<'_> {
             "time.sleep" => {
                 out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
             }
-            "sys.exit" => out!("std::process::exit({})", self.prim(&args[0]).0),
+            "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.newline" => out!("\"\\n\""),
             "rand.new" | "rand.seeded" => {
                 self.helpers.insert("Random");

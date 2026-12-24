@@ -37,6 +37,7 @@ const PARTS: &[Part] = &[
     part("attempt", &["attempt"], &[], file!("attempt")),
     part("Error", &[], &[], ""),
     part("Pool", &["Pool", "Id"], &[], file!("pool")),
+    part("pool_release", &[], &["Pool"], file!("pool_release")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("OrderedMap", &["LinkedMap", "ChainedMap"], &["HashCode", "Fast"], file!("ordered_map")),
     part("OrderedSet", &["LinkedSet", "ChainedSet"], &["OrderedMap"], file!("ordered_set")),
@@ -101,6 +102,12 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("output", &["Flush"], &[], file!("output")),
+    part("print", &["print!"], &["output"], file!("print")),
+    part("println", &["println!"], &["output"], file!("println")),
+    part("eprint", &["eprint!"], &["output"], file!("eprint")),
+    part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
 ];
 
 /// The parts that `helpers` name, and those that they need.
@@ -133,6 +140,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     let named = |p: &Part| {
         p.names.iter().any(|n| crate::generate::mentions(main, n))
             || p.key == "HashCode" && main.contains(".hash_code()")
+            || p.key == "pool_release"
     };
     let used: BTreeSet<&'static str> = PARTS
         .iter()
@@ -151,10 +159,21 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let code = parts.join("\n");
+    // Some lines are only for a program that keeps what it prints for a while.
+    let buffered = keys.contains("output");
+    let mut code = String::new();
+    for line in parts.join("\n").lines() {
+        match line.strip_suffix(" // buffered") {
+            Some(line) if buffered => code.push_str(line),
+            Some(_) => continue,
+            None => code.push_str(line),
+        }
+        code.push('\n');
+    }
     let mut uses = String::new();
     for (word, path) in [
         ("Borrow", "std::borrow::Borrow"),
+        ("RefCell", "std::cell::RefCell"),
         ("Ordering", "std::cmp::Ordering"),
         ("HashMap", "std::collections::HashMap"),
         ("HashSet", "std::collections::HashSet"),

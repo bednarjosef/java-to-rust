@@ -87,8 +87,9 @@ impl Gen<'_> {
         for ty in made.iter().filter(|t| !kept.contains(*t)) {
             let pool = self.pool(ty);
             self.world(2);
+            self.helpers.insert("pool_release");
             if self.only_here(body, ty) {
-                after.push_str(&format!("world.{pool}.clear();\n"));
+                after.push_str(&format!("world.{pool}.truncate(0);\n"));
             } else {
                 let count = self.free_name(&format!("{pool}_before"));
                 before.push_str(&format!("let {count} = world.{pool}.len();\n"));
