@@ -1404,6 +1404,9 @@ impl Gen<'_> {
     /// The type has the hash code that the program's own language gives it.
     pub fn need_code(&mut self, t: Ty) {
         self.helpers.insert("HashCode");
+        if matches!(self.f.shape(t), Shape::Set | Shape::Map) {
+            self.helpers.insert("hash_sets");
+        }
         if let Shape::Class(c) = self.f.shape(t).clone() {
             let i = self.family_index(&c);
             if self.derives.entry(i).or_default().insert("HashCode") {
@@ -1710,10 +1713,9 @@ impl Gen<'_> {
             | "stream.to_array"
             | "stream.to_frozen_list"
             | "array.to_list"
-            | "array.clone"
-            | "heap.copy" => {
+            | "array.clone" => {
                 let elem = self.f.arg(ty, 0);
-                if *self.f.shape(ty) == Shape::Deque || name == "heap.copy" {
+                if *self.f.shape(ty) == Shape::Deque {
                     let from = self.stream_of(&args[0]);
                     let code = self.owned_items(from, elem);
                     return self.made(format!("{code}.collect()"), ty);
@@ -1767,19 +1769,29 @@ impl Gen<'_> {
             "heap.new" | "heap.new_by" => {
                 self.helpers.insert("Heap");
                 let elem = self.f.arg(ty, 0);
-                let by = Expr { id: 0, ty: Type::Null, line: e.line, kind: ExprKind::Null };
-                let by = args.last().unwrap_or(&by);
-                let natural = matches!(by.kind, ExprKind::Null);
-                if natural
-                    && matches!(
-                        self.f.shape(elem),
-                        Shape::Prim(Type::I32 | Type::I64 | Type::Char) | Shape::Str
-                    )
-                {
-                    return self.made("Heap::new(|a, b| a < b)".into(), ty);
-                }
-                let code = self.heap_order(by, elem);
+                let code = self.heap_order(args.last(), elem);
                 self.made(format!("Heap::new({code})"), ty)
+            }
+            "heap.copy" => {
+                self.helpers.insert("Heap");
+                let elem = self.f.arg(ty, 0);
+                let source = self.f.of(&args[0]);
+                if self.f.node(source).made.contains(&Made::Heap) {
+                    let v = self.container(&args[0], false);
+                    let code = tight(&v.code, v.prec, ATOM);
+                    return self.made(if v.mode == Mode::Own { code } else { format!("{code}.clone()") }, ty);
+                }
+                if self.f.node(source).by {
+                    self.error("a queue in the order of a sorted set with an order of its own");
+                }
+                let from = self.stream_of(&args[0]);
+                let items = self.owned_items(from, elem);
+                let items = match items.strip_suffix(".into_iter()") {
+                    Some(items) => items.to_string(),
+                    None => format!("{items}.collect::<Vec<_>>()"),
+                };
+                let order = self.heap_order(None, elem);
+                self.made(format!("Heap::of({items}, {order})"), ty)
             }
             "list.view" | "non_null" | "same_value" | "str.same" | "stream.iter_next" => {
                 let v = self.val(&args[0], write);
@@ -2676,8 +2688,15 @@ impl Gen<'_> {
         format!("sort_by({code})")
     }
 
-    /// The test that says which of two elements a heap gives first.
-    fn heap_order(&mut self, by: &Expr, elem: Ty) -> String {
+    /// The test that says which of two elements a heap gives first, by a comparator or their own order.
+    fn heap_order(&mut self, by: Option<&Expr>, elem: Ty) -> String {
+        let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
+        let by = by.unwrap_or(&null);
+        if matches!(by.kind, ExprKind::Null)
+            && matches!(self.f.shape(elem), Shape::Prim(Type::I32 | Type::I64 | Type::Char) | Shape::Str)
+        {
+            return "|a, b| a < b".to_string();
+        }
         let code = self.comparator(by, elem);
         let (params, body) = code.split_once("| ").expect("a closure has parameters");
         let body = if body.starts_with('{') || body.starts_with("if ") {
@@ -3559,6 +3578,9 @@ impl Gen<'_> {
                 out!("Random::new({})", v.0)
             }
             _ if name.starts_with("rand.") => {
+                if name == "rand.gaussian" {
+                    self.helpers.insert("gaussian");
+                }
                 let v = self.val(&args[0], true);
                 let v = self.solid(v, true);
                 let list: Vec<String> = args[1..].iter().map(|a| self.prim(a).0).collect();

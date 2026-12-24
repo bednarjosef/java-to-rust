@@ -23,7 +23,7 @@ hash_codes! {
     i32: |x| *x;
     i64: |x| (*x ^ (*x as u64 >> 32) as i64) as i32;
     char: |x| *x as i32;
-    f32: |x| x.to_bits() as i32;
+    f32: |x| if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() as i32 };
     f64: |x| (if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() as i64 }).hash_code();
     str: |x| x.encode_utf16().fold(0, |h: i32, c| h.wrapping_mul(31).wrapping_add(c as i32));
     String: |x| x.as_str().hash_code();

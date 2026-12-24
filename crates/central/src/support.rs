@@ -41,13 +41,16 @@ const PARTS: &[Part] = &[
     part("OrderedMap", &["LinkedMap", "ChainedMap"], &["HashCode", "Fast"], file!("ordered_map")),
     part("OrderedSet", &["LinkedSet", "ChainedSet"], &["OrderedMap"], file!("ordered_set")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
+    part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
+    part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
     part("Input", &["Input"], &[], file!("input")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
     part("show_ordered_map", &[], &["Show", "OrderedMap"], file!("show_ordered_map")),
     part("show_ordered_set", &[], &["Show", "OrderedSet"], file!("show_ordered_set")),
+    part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
     part("decimal", &["decimal"], &["layout"], file!("decimal")),
@@ -132,6 +135,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     let named = |p: &Part| {
         p.names.iter().any(|n| crate::generate::mentions(main, n))
             || p.key == "HashCode" && main.contains(".hash_code()")
+            || p.key == "gaussian" && main.contains(".gaussian()")
     };
     let used: BTreeSet<&'static str> = PARTS
         .iter()
@@ -140,7 +144,12 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         .map(|p| p.key)
         .collect();
     let mut keys = closed(&used);
-    for (shown, of) in [("show_ordered_map", "OrderedMap"), ("show_ordered_set", "OrderedSet")] {
+    if keys.contains("HashCode") && helpers.contains("hash_sets") {
+        keys.insert("hash_sets");
+    }
+    for (shown, of) in
+        [("show_ordered_map", "OrderedMap"), ("show_ordered_set", "OrderedSet"), ("show_heap", "Heap")]
+    {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
