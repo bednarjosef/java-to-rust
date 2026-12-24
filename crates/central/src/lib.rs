@@ -3,6 +3,7 @@
 //!
 //! 1. [`specialize`] closes the program over what can run and makes its generics concrete.
 //! 2. [`infer`] finds what each value can be.
+//!    [`unions`] gives the places that hold values of unlike kinds a family of their own.
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
@@ -19,6 +20,7 @@ mod specialize;
 mod support;
 mod tidy;
 mod trim;
+mod unions;
 
 use std::path::Path;
 
@@ -72,8 +74,16 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         c.place = i as u32;
     }
     specialize::open(&mut program);
-    let closed = specialize::close(&program)?;
-    let facts = infer::infer(&closed);
+    let mut closed = specialize::close(&program)?;
+    let mut facts = infer::infer(&closed);
+    match unions::make(&closed, &facts) {
+        Ok(None) => {}
+        Ok(Some(with)) => {
+            facts = infer::infer(&with);
+            closed = with;
+        }
+        Err(errors) => facts.errors = errors,
+    }
     if !facts.errors.is_empty() {
         let mut errors = facts.errors.clone();
         errors.sort();
