@@ -1502,8 +1502,18 @@ impl Gen<'_> {
     fn lent(&mut self, code: String, elem: Ty, write: bool) -> Val {
         let copy = self.is_copy(elem);
         if self.f.null(elem) {
-            let how = if copy { ".copied().flatten()" } else { ".and_then(|it| it.as_ref())" };
-            let mode = if copy { Mode::Own } else { Mode::Ref };
+            let how = match (copy, self.in_box(elem, true) || self.is_text(elem), write) {
+                (true, _, _) => ".copied().flatten()",
+                (_, true, false) => ".and_then(|it| it.as_deref())",
+                (_, false, false) => ".and_then(|it| it.as_ref())",
+                (_, true, true) => ".and_then(|it| it.as_deref_mut())",
+                (_, false, true) => ".and_then(|it| it.as_mut())",
+            };
+            let mode = match (copy, write) {
+                (true, _) => Mode::Own,
+                (_, true) => Mode::Mut,
+                _ => Mode::Ref,
+            };
             return Val {
                 code: format!("{code}{how}"),
                 prec: ATOM,

@@ -406,14 +406,11 @@ impl Gen<'_> {
                     self.line = e.line;
                     let owner = self.p.declaring(&class, name).expect("a field of the class").to_string();
                     let (t, null) = self.repr_of_field(&owner, name);
-                    let boxed = self.plan.boxed.contains(&(owner.clone(), name.to_string()));
+                    let boxed = self.field_boxed(&owner, name);
                     self.top = true;
-                    let mut value = self.own_as(e, null, self.f.dynamic(t)).0;
+                    let mut value = self.own_in(e, null, boxed, self.f.dynamic(t)).0;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
-                    if boxed {
-                        value = box_it(value, null);
-                    }
                     let rust = self.field_name(&owner, name);
                     let later = &plan.parts[i + 1..];
                     let read = later.iter().any(|p| match p {
@@ -441,7 +438,7 @@ impl Gen<'_> {
                                 || value.contains("Default::default()")
                             {
                                 let t = self.ty_with(t, null);
-                                format!(": {}", if boxed { "_".into() } else { t })
+                                format!(": {}", if boxed && !null { "_".into() } else { t })
                             } else {
                                 String::new()
                             };
@@ -670,7 +667,7 @@ impl Gen<'_> {
                 // Its fields come from the pattern.
                 for (c, f) in &fields {
                     let (t, null) = self.repr_of_field(c, f);
-                    let boxed = self.plan.boxed.contains(&(c.clone(), f.clone()));
+                    let boxed = self.field_boxed(c, f);
                     let rust = self.free_name(&snake(f));
                     let copy = self.is_copy(t);
                     // A loan of what is in a box: `*x` is the box.
@@ -815,7 +812,7 @@ impl Gen<'_> {
         let key = (class.to_string(), format!("~{name}"));
         self.start(&key);
         let copy = self.is_copy(t);
-        let boxed = self.plan.boxed.contains(&(class.to_string(), name.to_string()));
+        let boxed = self.field_boxed(class, name);
         let lent = if copy { self.ty_with(t, null) } else { self.param_ty(t, false) };
         let there = |g: &mut Self| {
             // The pattern lends the field.
@@ -896,7 +893,7 @@ impl Gen<'_> {
         let rust = snake(name);
         let key = (class.to_string(), format!("~{name}~mut"));
         self.start(&key);
-        let boxed = self.plan.boxed.contains(&(class.to_string(), name.to_string()));
+        let boxed = self.field_boxed(class, name);
         let lent = self.param_ty_as(t, null, true);
         let v = Val {
             code: rust.clone(),
@@ -1171,7 +1168,7 @@ impl Gen<'_> {
         for f in self.p.classes[class].fields.clone() {
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
-            if self.plan.boxed.contains(&(class.to_string(), f.name.clone())) {
+            if self.field_boxed(class, &f.name) {
                 ty = format!("Box<{ty}>");
             }
             let ty = if null { format!("Option<{ty}>") } else { ty };

@@ -40,12 +40,18 @@ pub struct Known {
 pub enum Then<'a> {
     Expr(&'a Expr),
     Body(&'a [Stmt]),
+    /// The body of a loop and the steps after it.
+    Loop(&'a [Stmt], &'a [Stmt]),
 }
 
 fn walk_then<'a>(then: &Then<'a>, f: &mut dyn FnMut(&'a Expr)) {
     match then {
         Then::Expr(e) => walk_expr(e, f, &mut |_| {}),
         Then::Body(b) => walk(b, f, &mut |_| {}),
+        Then::Loop(b, steps) => {
+            walk(b, f, &mut |_| {});
+            walk(steps, f, &mut |_| {});
+        }
     }
 }
 
@@ -114,7 +120,17 @@ impl Gen<'_> {
                 .and_then(emptied)
                 .filter(|n| matches!(&body[i].kind, StmtKind::Expr(e) if crate::infer::mentions_once(e, n)));
             self.cleared = cleared.map(str::to_string);
+            let known: Vec<(String, String)> =
+                self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
             let (code, mut used) = self.stmt(&body[i], rest, if last { tail } else { &Tail::None });
+            // What the statement assigned, in one of its branches too, can be missing again.
+            for (n, rust) in known {
+                if self.narrow.get(&n).is_some_and(|l| l.rust == rust)
+                    && crate::specialize::assigns(std::slice::from_ref(&body[i]), &n)
+                {
+                    self.narrow.remove(&n);
+                }
+            }
             if cleared.is_some() && self.cleared.take().is_none() {
                 used += 1;
             }
@@ -260,6 +276,9 @@ impl Gen<'_> {
                 }
                 let assigned = match then {
                     Then::Body(b) => crate::specialize::assigns(b, n),
+                    Then::Loop(b, steps) => {
+                        crate::specialize::assigns(b, n) || crate::specialize::assigns(steps, n)
+                    }
                     Then::Expr(_) => false,
                 };
                 let l = self.locals[n].clone();
@@ -359,6 +378,7 @@ impl Gen<'_> {
             i += 1;
         }
         l.rust = name.clone();
+        l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name
     }
@@ -910,7 +930,7 @@ impl Gen<'_> {
                 return code;
             }
             let outer = std::mem::take(&mut self.pre);
-            let test = self.condition(cond, Then::Body(body));
+            let test = self.condition(cond, Then::Loop(body, update));
             self.pre = outer;
             let (name, code) = self.looped(label, body, update);
             self.leave(test.1);
@@ -2019,9 +2039,7 @@ impl Gen<'_> {
                 for (name, sub) in fields.iter().zip(subs) {
                     let (t, null) = self.repr_of_field(c, name);
                     let f = self.field_name(c, name);
-                    if self.plan.boxed.contains(&(c.clone(), name.clone()))
-                        && !matches!(sub, Pat::Default | Pat::Type { .. })
-                    {
+                    if self.field_boxed(c, name) && !matches!(sub, Pat::Default | Pat::Type { .. }) {
                         return self.error("a pattern inside of a pattern on a recursive type");
                     }
                     match sub {
@@ -2030,12 +2048,10 @@ impl Gen<'_> {
                             let Some(n) = bind else { continue };
                             let mode = if self.is_copy(t) { Mode::Own } else { Mode::Ref };
                             let mode = if mode == Mode::Own { Mode::Own } else { Mode::Ref };
-                            let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
                             let rust = self.declare(
                                 n,
                                 Local { null, declared: true, boxed: false, ..Local::new("", mode, t) },
                             );
-                            let _ = boxed;
                             if !bound(n, m) {
                                 parts.push(format!("{f}: _"));
                                 continue;
@@ -2117,7 +2133,7 @@ impl Gen<'_> {
                 continue;
             }
             let (t, null) = self.repr_of_field(class, &f.name);
-            let boxed = self.plan.boxed.contains(&(class.to_string(), f.name.clone()));
+            let boxed = self.field_boxed(class, &f.name);
             let base = snake(&f.name);
             let rust = self.free_name(&base);
             let copy = self.is_copy(t);

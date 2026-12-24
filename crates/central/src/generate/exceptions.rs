@@ -199,10 +199,8 @@ impl Gen<'_> {
                     let ExprKind::Field { class, name, .. } = &target.kind else { unreachable!("checked") };
                     let (t, null) = self.repr_of_field(class, name);
                     let dynamic = self.f.dynamic(t);
-                    let mut code = self.own_as(value, null, dynamic).0;
-                    if self.plan.boxed.contains(&(class.clone(), name.clone())) {
-                        code = box_it(code, null);
-                    }
+                    let boxed = self.field_boxed(class, name);
+                    let code = self.own_in(value, null, boxed, dynamic).0;
                     fields.retain(|(n, _)| n != name);
                     fields.push((name.clone(), code));
                 }
@@ -346,7 +344,7 @@ impl Gen<'_> {
                 for (class, name) in &fields {
                     let (t, null) = self.repr_of_field(class, name);
                     let mut ty = self.ty_with(t, false);
-                    if self.plan.boxed.contains(&(class.clone(), name.clone())) {
+                    if self.field_boxed(class, name) {
                         ty = format!("Box<{ty}>");
                     }
                     list.push(format!(

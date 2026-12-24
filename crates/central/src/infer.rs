@@ -591,7 +591,9 @@ impl Infer<'_> {
                     inside = narrows(c, true);
                 }
                 self.scope(body, &inside);
-                self.stmts(update);
+                // The steps run where the test held and the body has not changed what it showed.
+                inside.retain(|n| !crate::specialize::assigns(body, n));
+                self.scope(update, &inside);
                 cond.is_none() && !breaks(body)
             }
             StmtKind::Each { name, ty, over, body, .. } => {

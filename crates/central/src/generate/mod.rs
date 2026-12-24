@@ -544,6 +544,9 @@ impl<'a> Gen<'a> {
 
     pub fn ty_with(&mut self, t: Ty, null: bool) -> String {
         let inner = self.ty_there(t);
+        if self.in_box(t, null) {
+            return format!("Option<Box<{inner}>>");
+        }
         if null { format!("Option<{inner}>") } else { inner }
     }
 

@@ -107,6 +107,8 @@ pub struct Plan {
     pub written_fields: HashSet<(String, String)>,
     /// Fields whose value holds, by value, an object of the class itself.
     pub boxed: HashSet<(String, String)>,
+    /// The families whose objects some object of their own holds by value.
+    pub recursive: HashSet<usize>,
     /// Fields of a flat family that some of its classes do not have and that have no empty value.
     pub optional: HashSet<(String, String)>,
     /// The fields that each method, and what it calls, assigns.
@@ -192,6 +194,7 @@ impl Plan {
             family_of: HashMap::new(),
             written_fields: HashSet::new(),
             boxed: HashSet::new(),
+            recursive: HashSet::new(),
             optional: HashSet::new(),
             assigns: HashMap::new(),
             resizes: HashMap::new(),
@@ -414,11 +417,12 @@ impl Plan {
             }
             false
         };
-        self.boxed = direct
-            .iter()
-            .filter(|(_, _, i, j)| reaches(*j, *i))
-            .map(|(c, n, _, _)| (c.clone(), n.clone()))
-            .collect();
+        for (c, n, i, j) in &direct {
+            if reaches(*j, *i) {
+                self.boxed.insert((c.clone(), n.clone()));
+                self.recursive.insert(*j);
+            }
+        }
     }
 
     /// What each method assigns and resizes, itself and through what it calls.
