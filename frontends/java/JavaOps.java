@@ -18,6 +18,7 @@ final class JavaOps {
             Map.entry("ArrayIndex", "java.lang.ArrayIndexOutOfBoundsException"),
             Map.entry("TextIndex", "java.lang.StringIndexOutOfBoundsException"),
             Map.entry("Null", "java.lang.NullPointerException"),
+            Map.entry("Size", "java.lang.NegativeArraySizeException"),
             Map.entry("Arithmetic", "java.lang.ArithmeticException"),
             Map.entry("Cast", "java.lang.ClassCastException"),
             Map.entry("Number", "java.lang.NumberFormatException"),
