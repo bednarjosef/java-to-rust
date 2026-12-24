@@ -473,6 +473,9 @@ impl Gen<'_> {
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
         }
+        if let Some(code) = self.table(core, e, ty) {
+            return (code, 0);
+        }
         // `T x = m.get(k); if (x == null) { return ..; }`
         let mut otherwise = None;
         if null
@@ -1484,7 +1487,7 @@ impl Gen<'_> {
     }
 
     /// Whether the program catches a failure of the machine anywhere: an index, a division.
-    fn catches_machine(&self) -> bool {
+    pub fn catches_machine(&self) -> bool {
         self.failures.observed.values().any(|around| {
             ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
                 self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))

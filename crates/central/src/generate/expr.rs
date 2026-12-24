@@ -1634,6 +1634,8 @@ impl Gen<'_> {
                 }
                 format!("{place}.{name}")
             }
+            // A local of the same name hides the function.
+            None if self.locals.values().any(|l| l.rust == name) => format!("self::{name}"),
             None => name,
         };
         let mut list: Vec<String> = codes.into_iter().map(|(_, c)| c).collect();

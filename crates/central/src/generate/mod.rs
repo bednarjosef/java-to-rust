@@ -8,6 +8,7 @@ mod items;
 mod ops;
 mod scopes;
 mod streams;
+mod tables;
 mod text;
 
 pub use expr::mentions;
