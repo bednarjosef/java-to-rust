@@ -49,7 +49,8 @@ const PARTS: &[Part] = &[
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
     part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
-    part("Input", &["Input"], &[], file!("input")),
+    part("Input", &["Input"], &["is_space"], file!("input")),
+    part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
     part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
@@ -109,6 +110,7 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
 /// The parts that `helpers` name, and those that they need.
@@ -193,7 +195,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("IndexMut", "std::ops::IndexMut"),
         ("Rc", "std::rc::Rc"),
     ] {
-        if crate::generate::mentions(&code, word) {
+        if crate::generate::mentions(&code.replace("::Display", ""), word) {
             uses.push_str(&format!("use {path};\n"));
         }
     }

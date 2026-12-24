@@ -69,6 +69,7 @@ public class SupportCases {
         heaps();
         texts();
         characters();
+        inputs();
         searches();
         hashes();
         maps();
@@ -171,6 +172,7 @@ public class SupportCases {
                 line("floor_mod_i64", c, d, Math.floorMod(c, d));
             }
             line("highest_one", a, Integer.highestOneBit(a));
+            line("highest_one_i64", c, Long.highestOneBit(c));
         }
     }
 
@@ -313,6 +315,7 @@ public class SupportCases {
         return s.toString();
     }
 
+    /** Where Java throws, a case says that the helper fails: it panics, whatever it says. */
     static void texts() {
         for (int i = 0; i < cases * 3; i++) {
             String alphabet = ALPHABETS[random.nextInt(ALPHABETS.length)];
@@ -326,6 +329,10 @@ public class SupportCases {
                 if (from <= to && whole(s, from) && whole(s, to)) {
                     line("substring", text(s), from, to, text(s.substring(from, to)));
                 }
+                int past = s.length() + 1 + random.nextInt(3);
+                line("substring", text(s), from, past, "fails");
+                line("substring", text(s), past, past, "fails");
+                line("char_at", text(s), past, "fails");
                 if (from < s.length() && whole(s, from) && whole(s, from + 1)) {
                     line("char_at", text(s), from, (int) s.charAt(from));
                 }
@@ -356,7 +363,49 @@ public class SupportCases {
         return at == 0 || at >= s.length() || !Character.isLowSurrogate(s.charAt(at));
     }
 
-    /** Runs of characters for which a test holds, for those that are not halves of others. */
+    static void inputs() {
+        String[] words = {"5", "-17", "+3", "007", "99999999999", "1,234", "1,234,567", "12,34", "0,123", "1,234.5", "1.5", ".5", "2.",
+                "1e3", "-2.5E-3", "NaN", "nan", "inf", "Infinity", "-Infinity", "abc", "\u00e9t\u00e9", "3x", "1_000", "0x10", "--4", "1.2,345", "e5"};
+        String[] spaces = {" ", " ", "  ", "\n", "\n", "\n\n", "\r\n", "\t", "\u00a0", " \n", "\u001c", "\u2028", "\r"};
+        for (int i = 0; i < cases / 4; i++) {
+            StringBuilder given = new StringBuilder();
+            int kinds = random.nextInt(3) == 0 ? words.length : 9;
+            int gaps = random.nextInt(3) == 0 ? spaces.length : 6;
+            for (int n = random.nextInt(14); n > 0; n--) {
+                given.append(random.nextInt(8) == 0 ? "" : words[random.nextInt(kinds)]).append(spaces[random.nextInt(gaps)]);
+            }
+            if (random.nextInt(3) == 0) {
+                given.append("end");
+            }
+            Scanner in = new Scanner(given.toString());
+            StringJoiner calls = new StringJoiner(" ");
+            StringJoiner results = new StringJoiner(" ");
+            for (int n = 0; n < 24; n++) {
+                String call = List.of("line", "word", "int", "long", "double", "line?", "word?", "int?", "double?").get(random.nextInt(9));
+                calls.add(call);
+                String result;
+                try {
+                    result = switch (call) {
+                        case "line" -> "-" + text(in.nextLine());
+                        case "word" -> text(in.next());
+                        case "int" -> "" + in.nextInt();
+                        case "long" -> "" + in.nextLong();
+                        case "double" -> bits(in.nextDouble());
+                        case "line?" -> "" + in.hasNextLine();
+                        case "word?" -> "" + in.hasNext();
+                        case "int?" -> "" + in.hasNextInt();
+                        default -> "" + in.hasNextDouble();
+                    };
+                } catch (NoSuchElementException e) {
+                    result = "none";
+                }
+                results.add(result);
+            }
+            line("input", text(given.toString()), calls, results);
+        }
+    }
+
+    /** All characters that a {@code char} holds alone. */
     static void characters() {
         for (int c = 0; c < 0x10000; c++) {
             if (!Character.isSurrogate((char) c)) {
@@ -364,6 +413,9 @@ public class SupportCases {
                 char lower = Character.toLowerCase((char) c);
                 if (upper != c || lower != c) {
                     line("change_case", c, (int) upper, (int) lower);
+                }
+                if (Character.isWhitespace((char) c) || Character.isSpaceChar((char) c) || c < 256) {
+                    line("is_space", c, Character.isWhitespace((char) c));
                 }
             }
         }

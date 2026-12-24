@@ -24,7 +24,7 @@ mod support {
         "average" "average_f64" "binary_search" "chained_map" "chained_set" "change_case" "char_at" "clone_within" "commas"
         "compare_text" "compensated" "copy_range" "decimal" "decimal_f32" "digits" "distinct" "ends"
         "fast" "first_max_by" "fixed" "fixed_grouped" "floor_div" "floor_mod" "fmax" "fmin" "gaussian" "grouped"
-        "hash_code" "hash_sets" "heap" "highest_one" "index_of_from" "input" "join" "layout" "length" "linked_map" "linked_set" "long_chain" "offset"
+        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "layout" "length" "linked_map" "linked_set" "long_chain" "offset"
         "or_null" "position" "random" "replace_runs" "round" "round_f32"
         "rounded" "scientific" "show" "show_heap" "show_chained_map" "show_chained_set" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
         "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring" "sum_f64"
@@ -119,6 +119,7 @@ fn given(line: &[&str]) -> (usize, String) {
         "floor_div_i64" => (2, floor_div(number::<i64>(a(1)), number(a(2))).to_string()),
         "floor_mod_i64" => (2, floor_mod(number::<i64>(a(1)), number(a(2))).to_string()),
         "highest_one" => (1, highest_one(number(a(1))).to_string()),
+        "highest_one_i64" => (1, highest_one_i64(number(a(1))).to_string()),
         "random" => (2, random_calls(number(a(1)), a(2))),
         "heap" => (1, heap_calls(a(1))),
         "length" => (1, length(&text_of(a(1))).to_string()),
@@ -183,6 +184,8 @@ fn given(line: &[&str]) -> (usize, String) {
             (1, tab(&[items.hash_code().to_string(), set.hash_code().to_string()]))
         }
         "hash_entry" => (2, (text_of(a(1)), number::<i64>(a(2))).hash_code().to_string()),
+        "is_space" => (1, is_space(char::from_u32(number(a(1))).expect("a character")).to_string()),
+        "input" => (2, input_calls(&text_of(a(1)), a(2))),
         "chained" | "linked" => {
             let calls = Calls { linked: a(0) == "linked", size: number(a(2)), calls: a(3) };
             let of = match a(1) {
@@ -200,6 +203,43 @@ fn given(line: &[&str]) -> (usize, String) {
 fn pair(s: &str) -> (i32, i32) {
     let (rank, id) = s.split_once(':').expect("two numbers");
     (number(rank), number(id))
+}
+
+/// The helper reads standard input, so each case has a process of its own: this test again, where
+/// `reads_standard_input` makes the calls.
+fn input_calls(input: &str, calls: &str) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", "reads_standard_input", "--nocapture"])
+        .env("INPUT_CALLS", calls)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("this test runs");
+    child.stdin.take().expect("a pipe").write_all(input.as_bytes()).expect("a reader");
+    let output = String::from_utf8(child.wait_with_output().expect("an end").stdout).expect("UTF-8");
+    output
+        .lines()
+        .find_map(|l| l.split_once("results: "))
+        .map_or(output.clone(), |(_, results)| results.to_string())
+}
+
+#[test]
+fn reads_standard_input() {
+    let Ok(calls) = std::env::var("INPUT_CALLS") else { return };
+    let mut input = Input::new();
+    let results = calls.split_whitespace().map(|call| match call {
+        "line" => input.next_line().map_or("none".into(), |s| format!("-{}", hex(&s))),
+        "word" => input.next_word().map_or("none".into(), |s| hex(&s)),
+        "int" => input.next_i32().map_or("none".into(), |n| n.to_string()),
+        "long" => input.next_i64().map_or("none".into(), |n| n.to_string()),
+        "double" => input.next_f64().map_or("none".into(), bits),
+        "line?" => input.has_line().to_string(),
+        "word?" => input.has_word().to_string(),
+        "int?" => input.has_i32().to_string(),
+        _ => input.has_f64().to_string(),
+    });
+    println!("results: {}", join(results, " "));
 }
 
 fn random_calls(seed: i64, calls: &str) -> String {
@@ -395,7 +435,7 @@ fn helpers_give_what_java_gives() {
     for line in cases.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
         let (n, got) =
-            std::panic::catch_unwind(|| given(&parts)).unwrap_or((parts.len() - 2, "a panic".into()));
+            std::panic::catch_unwind(|| given(&parts)).unwrap_or((parts.len() - 2, "fails".into()));
         let expected = parts[n + 1..].join("\t");
         lines += 1;
         if got != expected {

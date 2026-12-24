@@ -1,4 +1,5 @@
-/// The text from one unit to another.
+/// The text from one unit to another, or to its end where `to` is `usize::MAX`.
 pub fn substring(text: &str, from: usize, to: usize) -> &str {
-    &text[offset(text, from)..offset(text, to)]
+    let end = if to == usize::MAX { text.len() } else { offset(text, to) };
+    &text[offset(text, from)..end]
 }

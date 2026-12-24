@@ -3054,7 +3054,15 @@ impl Gen<'_> {
                 if name == "str.trim" && self.f.wide(self.f.of(&args[0])) {
                     return Val { mode: Mode::Ref, ..out!("{s}.trim_matches(|c| c <= ' ')") };
                 }
+                if name == "str.strip" && self.f.wide(self.f.of(&args[0])) {
+                    self.helpers.insert("is_space");
+                    return Val { mode: Mode::Ref, ..out!("{s}.trim_matches(is_space)") };
+                }
                 Val { mode: Mode::Ref, ..out!("{s}.trim()") }
+            }
+            "str.is_blank" if self.f.wide(self.f.of(&args[0])) => {
+                self.helpers.insert("is_space");
+                out!("{}.chars().all(is_space)", text!(0))
             }
             "str.is_blank" => out!("{}.trim().is_empty()", text!(0)),
             "str.repeat" => {
@@ -3271,6 +3279,10 @@ impl Gen<'_> {
             "char.is_digit" => out!("{}.is_ascii_digit()", number!(0)),
             "char.is_letter" => out!("{}.is_alphabetic()", number!(0)),
             "char.is_letter_or_digit" => out!("{}.is_alphanumeric()", number!(0)),
+            "char.is_space" if self.f.wide(self.f.of(&args[0])) => {
+                self.helpers.insert("is_space");
+                out!("is_space({})", self.prim(&args[0]).0)
+            }
             "char.is_space" => out!("{}.is_whitespace()", number!(0)),
             "char.is_upper" => out!("{}.is_uppercase()", number!(0)),
             "char.is_lower" => out!("{}.is_lowercase()", number!(0)),
@@ -3462,8 +3474,9 @@ impl Gen<'_> {
                 out!("{}.{}({} as u32)", number!(0), &name[4..], tight(&n.0, n.1, AS))
             }
             "int.highest_one" => {
-                self.helpers.insert("highest_one");
-                out!("highest_one({})", self.prim(&args[0]).0)
+                let helper = if e.ty == Type::I64 { "highest_one_i64" } else { "highest_one" };
+                self.helpers.insert(helper);
+                out!("{helper}({})", self.prim(&args[0]).0)
             }
             "int.hex" | "int.binary" => {
                 let spec = if name == "int.hex" { "x" } else { "b" };
