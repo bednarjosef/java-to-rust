@@ -5,6 +5,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod moves;
 mod ops;
 mod streams;
 mod text;
@@ -214,6 +215,9 @@ pub struct Gen<'a> {
     function: Option<u32>,
     /// Whether the elements of the stream at hand are pairs of loans.
     pair: bool,
+    /// Places that are given their next value before anything looks at them again: what the
+    /// statement at hand reads of them, it can move out.
+    emptied: Vec<Expr>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -377,6 +381,7 @@ impl<'a> Gen<'a> {
             function: None,
             pair: false,
             cursors: HashMap::new(),
+            emptied: Vec::new(),
         };
         g.name_families();
         g

@@ -67,6 +67,8 @@ pub enum Repair {
     Reload(MethodKey),
     Pool(String),
     PoolNode(u32),
+    /// Lend the value of a local to the name that a test gives it, instead of moving it there.
+    Lend(MethodKey, String),
     /// Start the local with an empty value: not every way to its first use gives it one.
     Start(MethodKey, String),
 }
@@ -81,6 +83,8 @@ pub struct Decisions {
     /// Locals that lend something to change it.
     pub exclusive_locals: HashSet<(MethodKey, String)>,
     pub mutable_returns: HashSet<MethodKey>,
+    /// Names that a test gives the value of a local (`if let Some(x) = x`) and that take it.
+    pub moved_names: HashSet<(MethodKey, String)>,
     /// Whether a method uses the program's world: 1 to read it, 2 to change it.
     pub world: HashMap<MethodKey, u8>,
     /// The same for the functions kept in values of one kind.
@@ -115,6 +119,12 @@ pub struct Plan {
     pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
     /// The containers that each method, and what it calls, changes.
     pub resizes: HashMap<MethodKey, HashSet<u32>>,
+    /// The fields that each method, and what it calls, reads.
+    pub reads: HashMap<MethodKey, HashSet<(String, String)>>,
+    /// The containers whose elements it looks at.
+    pub looks: HashMap<MethodKey, HashSet<u32>>,
+    /// The methods that run code which their calls do not name: a function value, an object's text.
+    pub opaque: HashSet<MethodKey>,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -198,6 +208,9 @@ impl Plan {
             optional: HashSet::new(),
             assigns: HashMap::new(),
             resizes: HashMap::new(),
+            reads: HashMap::new(),
+            looks: HashMap::new(),
+            opaque: HashSet::new(),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {
@@ -433,6 +446,10 @@ impl Plan {
             let mut assigned = HashSet::new();
             let mut resized = HashSet::new();
             let mut called = HashSet::new();
+            let mut read = HashSet::new();
+            let mut looked = HashSet::new();
+            let mut targets = HashSet::new();
+            let mut eachs = Vec::new();
             let skip: HashSet<ExprId> = if m.kind == MethodKind::Ctor {
                 let plan = crate::construct::plan(body);
                 let rest = plan.rest.as_ptr();
@@ -453,7 +470,21 @@ impl Plan {
             walk(
                 body,
                 &mut |e| match &e.kind {
+                    ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                        if !targets.contains(&e.id) {
+                            read.insert((class.clone(), name.clone()));
+                        }
+                    }
+                    ExprKind::Index { array, .. } => {
+                        looked.extend(f.exprs[array.id as usize].map(|t| f.root(t.node)));
+                    }
+                    ExprKind::Concat(args) if opaque(p, f, "concat", args) => {
+                        self.opaque.insert(k.clone());
+                    }
                     ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        if matches!(e.kind, ExprKind::Assign { .. }) {
+                            targets.insert(target.id);
+                        }
                         if let ExprKind::Field { class, name, .. } = &target.kind {
                             assigned.insert((class.clone(), name.clone()));
                             if !skip.contains(&e.id) {
@@ -464,9 +495,17 @@ impl Plan {
                             assigned.insert((class.clone(), name.clone()));
                         }
                     }
-                    ExprKind::Op(name, args) if resizes(name) => {
-                        if let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize]) {
+                    ExprKind::Op(name, args) => {
+                        if resizes(name)
+                            && let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize])
+                        {
                             resized.insert(f.root(t.node));
+                        }
+                        looked.extend(
+                            args.iter().filter_map(|a| f.exprs[a.id as usize]).map(|t| f.root(t.node)),
+                        );
+                        if opaque(p, f, name, args) {
+                            self.opaque.insert(k.clone());
                         }
                     }
                     ExprKind::Call { class, method, direct, .. } => {
@@ -485,8 +524,15 @@ impl Plan {
                     }
                     _ => {}
                 },
-                &mut |_| {},
+                &mut |s| {
+                    if let StmtKind::Each { over, .. } = &s.kind {
+                        eachs.push(over.id);
+                    }
+                },
             );
+            looked.extend(eachs.into_iter().filter_map(|id| f.exprs[id as usize]).map(|t| f.root(t.node)));
+            self.reads.insert(k.clone(), read);
+            self.looks.insert(k.clone(), looked);
             self.assigns.insert(k.clone(), assigned);
             self.resizes.insert(k.clone(), resized);
             calls.insert(k.clone(), called);
@@ -496,15 +542,24 @@ impl Plan {
             for (k, called) in &calls {
                 let mut a = self.assigns[k].clone();
                 let mut r = self.resizes[k].clone();
-                let before = (a.len(), r.len());
+                let mut reads = self.reads[k].clone();
+                let mut looks = self.looks[k].clone();
+                let before = (a.len(), r.len(), reads.len(), looks.len());
+                let mut opaque = false;
                 for c in called {
                     a.extend(self.assigns.get(c).into_iter().flatten().cloned());
                     r.extend(self.resizes.get(c).into_iter().flatten().copied());
+                    reads.extend(self.reads.get(c).into_iter().flatten().cloned());
+                    looks.extend(self.looks.get(c).into_iter().flatten().copied());
+                    opaque |= self.opaque.contains(c);
                 }
-                if (a.len(), r.len()) != before {
+                changed |= opaque && self.opaque.insert(k.clone());
+                if (a.len(), r.len(), reads.len(), looks.len()) != before {
                     changed = true;
                     self.assigns.insert(k.clone(), a);
                     self.resizes.insert(k.clone(), r);
+                    self.reads.insert(k.clone(), reads);
+                    self.looks.insert(k.clone(), looks);
                 }
             }
             if !changed {
@@ -529,6 +584,27 @@ fn apart(p: &Closed, f: &Facts, classes: &[String], members: &[String]) -> bool 
 /// Whether the class is the body of an enum's constant.
 pub fn enum_body(p: &Closed, class: &str) -> bool {
     p.classes.values().any(|c| c.constants.iter().any(|k| k.class.as_deref() == Some(class)))
+}
+
+/// Whether an operation can run code of the program that no call names: a function it is given, or
+/// an object's `toString`, `equals`, `hashCode` or `compareTo`.
+pub fn opaque(p: &Closed, f: &Facts, op: &str, args: &[Expr]) -> bool {
+    fn runs(p: &Closed, f: &Facts, t: Ty, depth: u32) -> bool {
+        match f.shape(t) {
+            Shape::Fn | Shape::Unknown => true,
+            Shape::Class(c) => p.classes[c].kind != ClassKind::Enum,
+            _ => depth > 4 || f.node(t).args.iter().any(|a| runs(p, f, *a, depth + 1)),
+        }
+    }
+    let plain = op.starts_with("list.get")
+        || op.starts_with("list.set")
+        || op.starts_with("list.new")
+        || op.starts_with("list.push")
+        || op.starts_with("list.remove_")
+        || op.starts_with("deque.p")
+        || op.starts_with("opt.")
+        || matches!(op, "len" | "array.len" | "is_empty" | "is_null" | "non_null_test" | "same_value");
+    !plain && args.iter().any(|a| f.exprs[a.id as usize].is_none_or(|t| runs(p, f, t, 0)))
 }
 
 /// Whether an operation can change how many elements its first operand has.

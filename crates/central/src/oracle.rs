@@ -48,8 +48,16 @@ pub fn settle(
             return Ok(output(format(&without_marks(&main)), support));
         }
         let mut moved = false;
-        for e in &errors {
-            if let Some(r) = remedy(&written, e, &repairs) {
+        let mut found: Vec<(&Complaint, Option<Repair>)> =
+            errors.iter().map(|e| (e, remedy(&written, e, &repairs))).collect();
+        // One cause can bring several complaints. Objects go to a pool only for those that are
+        // left once what is cheaper has been tried.
+        let light = |r: &Option<Repair>| r.as_ref().is_some_and(|r| cost(r) < POOL);
+        if found.iter().any(|(_, r)| light(r)) {
+            found.retain(|(_, r)| r.is_none() || light(r));
+        }
+        for (e, r) in found {
+            if let Some(r) = r {
                 if options.explain {
                     eprintln!("  {} -> {r:?}", e.message.lines().next().unwrap_or(""));
                 }
@@ -212,10 +220,14 @@ fn collect(d: &Value, out: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// What the forms that share objects through a pool cost, at the least.
+const POOL: u32 = 7;
+
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) => 0,
+        Repair::Lend(..) => 1,
         Repair::Clone(_) => 1,
         Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,

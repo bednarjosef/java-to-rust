@@ -176,6 +176,7 @@ impl Gen<'_> {
         self.yields.clear();
         self.chars.clear();
         self.cursors.clear();
+        self.emptied.clear();
         self.pre.clear();
         self.top = false;
         self.pair = false;
@@ -493,8 +494,9 @@ impl Gen<'_> {
         if family.form == Form::Flat {
             parts.push(format!("kind: {ty_name}Kind::{}", self.variant(&class)));
         }
-        parts
-            .extend(first.into_iter().chain(last).map(|(n, v)| if n == v { n } else { format!("{n}: {v}") }));
+        parts.extend(
+            first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
+        );
         if missing {
             self.blanks.insert(self.family_index(&class));
             parts.push(format!("..{ty_name}::blank({ty_name}Kind::{})", self.variant(&class)));
@@ -1376,6 +1378,11 @@ impl Gen<'_> {
         }
         out
     }
+}
+
+/// The code without the mark in front of it.
+pub fn bare(code: &str) -> &str {
+    code.strip_prefix("/*~").and_then(|c| c.split_once("~*/")).map_or(code, |(_, c)| c)
 }
 
 /// Whether the code names a helper: a macro is followed by `!`, and a trait by its methods.

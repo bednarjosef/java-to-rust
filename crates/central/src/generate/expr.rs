@@ -596,6 +596,9 @@ impl Gen<'_> {
 
     /// A loan of the value: `&x`, `x.as_deref()`; copied where it can be.
     pub fn adapt_ref(&mut self, v: &Val, null: bool) -> String {
+        if null && v.code == "None" {
+            return "None".into();
+        }
         if self.is_copy(v.ty) {
             return self.adapt_own_copy(v, null);
         }
@@ -723,10 +726,44 @@ impl Gen<'_> {
                 self.movable(Some(&args[0]), v)
             }
             Some(ExprKind::This) => self.this == This::Built,
-            Some(ExprKind::Field { obj, name, .. }) => {
-                matches!(obj.kind, ExprKind::This) && self.built.contains_key(name) && v.mode == Mode::Place
-            }
+            Some(ExprKind::Field { obj, name, class }) => match &obj.kind {
+                ExprKind::This => self.built.contains_key(name) && v.mode == Mode::Place,
+                // A part of a local's own value.
+                ExprKind::Local(n) => {
+                    v.mode == Mode::Place
+                        && !self.is_exception(class)
+                        && !self.pooled(class)
+                        && matches!(self.family(class).form, Form::Struct | Form::Flat)
+                        && self
+                            .narrow
+                            .get(n)
+                            .or(self.locals.get(n))
+                            .is_some_and(|l| l.mode == Mode::Own && !l.null && !self.is_copy(l.ty))
+                }
+                _ => false,
+            },
             _ => false,
+        }
+    }
+
+    /// Whether `e` is, or is a field of, what a test lent of a local that owns it: then the test
+    /// gives the value itself from now on.
+    fn lent_from(&mut self, e: Option<&Expr>) -> bool {
+        let n = match e.map(|e| &e.kind) {
+            Some(ExprKind::Local(n)) => n,
+            Some(ExprKind::Field { obj, class, .. })
+                if !self.is_exception(class)
+                    && !self.pooled(class)
+                    && matches!(self.family(class).form, Form::Struct | Form::Flat) =>
+            {
+                let ExprKind::Local(n) = &obj.kind else { return false };
+                n
+            }
+            _ => return false,
+        };
+        self.narrow.get(n).is_some_and(|l| l.mode != Mode::Own) && {
+            let n = n.clone();
+            self.bind_by_move(&n)
         }
     }
 
@@ -759,6 +796,12 @@ impl Gen<'_> {
             }
             return self.wrap_null(v.code.clone(), v.prec, (v.null, false), (null, false));
         }
+        if v.mode != Mode::Own
+            && let Some(e) = e
+            && let Some(v) = self.moved_out(e)
+        {
+            return self.wrap_null(v.code, v.prec, (v.null, v.boxed), (null, boxed));
+        }
         let base = tight(&v.code, v.prec, ATOM);
         let inner = self.inner(v.ty);
         let opt = self.is_opt(&v);
@@ -774,6 +817,7 @@ impl Gen<'_> {
                     (format!("{mark}{}", v.code), v.prec)
                 }
             }
+            _ if self.lent_from(e) => (v.code.clone(), v.prec),
             _ if !self.is_value(v.ty) => {
                 // A second reference to something that changes: it has to live where both can reach it.
                 match e.map(|e| &e.kind) {
@@ -793,6 +837,14 @@ impl Gen<'_> {
                             && !self.d.has(&Repair::Take(self.method.clone(), n.clone())) =>
                     {
                         self.d.repair(Repair::Take(self.method.clone(), n.clone()));
+                    }
+                    // A local that lends it: the local takes it from where it was, if that is possible.
+                    Some(ExprKind::Local(n))
+                        if self.locals.get(n).is_some_and(|l| {
+                            l.param.is_none() && !l.item && l.declared && l.mode != Mode::Own
+                        }) && !self.d.has(&Repair::Own(self.method.clone(), n.clone())) =>
+                    {
+                        self.d.repair(Repair::Own(self.method.clone(), n.clone()));
                     }
                     _ => {
                         if let Some(r) = self.sharing(v.ty) {
@@ -1674,7 +1726,11 @@ impl Gen<'_> {
             for (field, i) in &fields {
                 let f = self.field_name(class, field);
                 let value = &codes[*i].1;
-                parts.push(if f == *value { f } else { format!("{f}: {value}") });
+                parts.push(if super::items::bare(value) == f {
+                    value.clone()
+                } else {
+                    format!("{f}: {value}")
+                });
             }
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
@@ -1923,7 +1979,14 @@ impl Gen<'_> {
             }
             _ => (self.f.null(to), self.in_box(to, self.f.null(to))),
         };
+        let empties = self.refills(target, value);
+        if empties {
+            self.emptied.push(target.clone());
+        }
         let code = self.own_in(value, null, boxed, self.f.dynamic(to)).0;
+        if empties {
+            self.emptied.pop();
+        }
         let place = self.val(target, true);
         if let ExprKind::Index { array, index } = &target.kind {
             return self.store(array, index, code, value);
@@ -1976,7 +2039,14 @@ impl Gen<'_> {
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.to_string()));
         }
         if l.mode == Mode::Own {
+            self.emptied.push(Expr {
+                id: 0,
+                ty: value.ty.clone(),
+                line: 0,
+                kind: ExprKind::Local(n.to_string()),
+            });
             let code = self.own_as(value, l.null, self.f.dynamic(l.ty)).0;
+            self.emptied.pop();
             return format!("{} = {code}", l.rust);
         }
         let write = l.mode == Mode::Mut;
