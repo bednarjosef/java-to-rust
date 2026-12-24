@@ -30,6 +30,13 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "opt.get" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last" | "list.first"
         | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key" | "map.last_key"
         | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
+        "list.at" | "list.put" | "list.take_at" | "list.take_last" | "list.heap_pop" | "str.at" => "Index",
+        "map.at" | "map.take" | "set.take_out" => "Key",
+        "list.place_of" | "list.take_out" | "int.read" | "float.read" | "or_empty" | "float.in_domain" => {
+            "Argument"
+        }
+        "int.floor_div" | "int.floor_mod" | "int.quotient" | "float.quotient" | "float.floor_div"
+        | "float.floor_mod" => "Division",
         "math.add_exact" | "math.mul_exact" | "math.sub_exact" => "Arithmetic",
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         _ => return None,
@@ -292,8 +299,9 @@ impl Visit<'_> {
             }
             ExprKind::Op(name, _) => {
                 let failure = if (self.frozen)(e) { Some("Unsupported") } else { raised_by(name) };
+                // A program can say of one operation what it raises.
                 if let Some(f) = failure
-                    && let Some(class) = self.p.failures.get(f).cloned()
+                    && let Some(class) = self.p.failures.get(name).or_else(|| self.p.failures.get(f)).cloned()
                 {
                     self.raise(&class);
                 }

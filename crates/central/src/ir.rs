@@ -38,6 +38,18 @@ pub struct Manner {
     pub texts: Texts,
     pub positions: Positions,
     pub hashed: Hashed,
+    #[serde(default)]
+    pub fractions: Fractions,
+}
+
+/// How numbers with a fraction compare where they are sorted, or parts of what is compared.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fractions {
+    /// By their bits: `-0.0` is below `0.0`, and what is not a number is above all others.
+    #[default]
+    Total,
+    /// As `<` and `==` compare them.
+    Compared,
 }
 
 /// How a value is written as text.

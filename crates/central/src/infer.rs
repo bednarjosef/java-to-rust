@@ -7,6 +7,8 @@
 //! shared by it (a container's elements, its kind). One pass over the program collects both; the
 //! edges are then followed from their sources.
 
+mod signed;
+
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1917,6 +1919,9 @@ impl Infer<'_> {
                 out(self)
             }
             _ => {
+                if let Some(r) = self.signed(e, name, args, &t) {
+                    return r;
+                }
                 let r = out(self);
                 self.mark(r.dynamic);
                 for a in self.node(r).args.clone() {
@@ -1995,6 +2000,19 @@ impl Infer<'_> {
                 } else {
                     self.made(result, Made::Hash);
                 }
+            }
+            "into.linked_counts" => {
+                let to = self.arg(result, 0);
+                self.flow(a, to);
+                self.made(result, Made::Linked);
+            }
+            "into.linked_map" => {
+                for i in 0..2 {
+                    let made = self.call(t[i], &[a]);
+                    let to = self.arg(result, i);
+                    self.flow(made, to);
+                }
+                self.made(result, Made::Linked);
             }
             "into.mapping" => {
                 let made = self.call(t[0], &[a]);
@@ -2124,6 +2142,7 @@ pub fn pure(e: &Expr) -> bool {
                     | "str.len"
                     | "entry.key"
                     | "entry.value"
+                    | "tuple.get"
                     | "str.is_empty"
                     | "math.abs"
                     | "math.min"

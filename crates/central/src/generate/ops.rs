@@ -17,6 +17,15 @@ pub struct Items {
     pub pair: bool,
     /// The elements are texts lent as `&str`, not as what holds them.
     pub strs: bool,
+    /// How the parts of the elements come, for tuples that are made on the way.
+    pub parts: Vec<Part>,
+}
+
+impl Items {
+    /// Elements that are values of their own.
+    pub fn own(code: String, elem: Ty) -> Items {
+        Items { code, elem, mode: Mode::Own, temp: false, pair: false, strs: false, parts: Vec::new() }
+    }
 }
 
 /// The last operation in a chain of texts pushed to one builder.
@@ -48,6 +57,9 @@ impl Gen<'_> {
         if self.is_text(t) {
             let v = self.val(e, false);
             let v = self.solid(v, false);
+            if self.f.wide(t) && self.p.manner.positions == Positions::Characters {
+                return format!("{}.chars().count()", tight(&v.code, v.prec, ATOM));
+            }
             if self.f.wide(t) {
                 self.helpers.insert("length");
                 return format!("length({})", self.text_ref(&v));
@@ -94,7 +106,7 @@ impl Gen<'_> {
     }
 
     /// What a text is searched for: a character or another text.
-    fn needle(&mut self, e: &Expr) -> String {
+    pub fn needle(&mut self, e: &Expr) -> String {
         match (&e.kind, &e.ty) {
             (ExprKind::Str(s), _) if s.chars().count() == 1 => {
                 format!("'{}'", super::text::escape_char(s.chars().next().expect("one")))
@@ -331,6 +343,11 @@ impl Gen<'_> {
     }
 
     /// The order of two values, as an `Ordering`.
+    /// Whether numbers with a fraction are in the order of `<` and nothing else.
+    pub fn compared(&self) -> bool {
+        self.p.manner.fractions == Fractions::Compared
+    }
+
     pub fn compare_vals(&mut self, a: Val, b: Val) -> (String, u8) {
         let (mut a, b) = (self.solid(a, false), self.solid(b, false));
         // A method reaches through a loan by itself.
@@ -342,6 +359,15 @@ impl Gen<'_> {
             None => format!("&{}", tight(&b.code, b.prec, UNARY)),
         };
         match self.f.shape(a.ty).clone() {
+            // Where the order of numbers is that of `<`, one that is not a number has none.
+            Shape::Prim(Type::F64) if self.compared() => (
+                format!(
+                    "{}.partial_cmp({}).expect(\"numbers that have an order\")",
+                    tight(&a.code, a.prec, ATOM),
+                    lend(&b)
+                ),
+                ATOM,
+            ),
             Shape::Prim(Type::F32 | Type::F64) => {
                 (format!("{}.total_cmp({})", tight(&a.code, a.prec, ATOM), lend(&b)), ATOM)
             }
@@ -384,6 +410,14 @@ impl Gen<'_> {
                 let name = self.method_name(&key);
                 let b = self.adapt_ref(&b, false);
                 (format!("{}.{name}({b}, world).cmp(&0)", tight(&a.code, a.prec, ATOM)), ATOM)
+            }
+            Shape::Entry | Shape::List if self.partly_ordered(a.ty).is_some() => {
+                let lent = self.adapt_ref(&b, false);
+                let a_code = tight(&a.code, a.prec, ATOM);
+                if self.partly_ordered(a.ty) == Some(true) {
+                    return (format!("{a_code}.cmp({lent})"), ATOM);
+                }
+                (format!("{a_code}.partial_cmp({lent}).expect(\"numbers that have an order\")"), ATOM)
             }
             s => (self.error(format!("the order of two {s:?}")), ATOM),
         }
@@ -815,6 +849,16 @@ impl Gen<'_> {
                 .map_or_else(|| format!("{}#given", ["x", "y", "z"][i.min(2)]), |p| p.name.clone());
             let used = body.is_none_or(|b| super::body::uses(b, &core));
             if *self.f.shape(*t) == Shape::Entry
+                && !null
+                && let Some(b) = body
+                && let Some(want) = super::parts::wanted(b, &core)
+            {
+                let parts = if i == 0 { std::mem::take(&mut self.parts) } else { Vec::new() };
+                let part = Part { ty: *t, mode: elems[i].1, parts };
+                patterns.push(self.tuple_apart(&core, &part, &want, lent));
+                continue;
+            }
+            if *self.f.shape(*t) == Shape::Entry
                 && let Some(b) = body
                 && let Some(sides) = super::body::entry_uses(b, &core)
             {
@@ -984,6 +1028,7 @@ impl Gen<'_> {
                             temp: true,
                             pair: false,
                             strs: false,
+                            parts: Vec::new(),
                         };
                     }
                     let write = write && values && !copy;
@@ -1001,6 +1046,7 @@ impl Gen<'_> {
                         temp: false,
                         pair: false,
                         strs: false,
+                        parts: Vec::new(),
                     };
                 }
                 "str.chars" => {
@@ -1014,6 +1060,7 @@ impl Gen<'_> {
                         temp: false,
                         pair: false,
                         strs: false,
+                        parts: Vec::new(),
                     };
                 }
                 "str.split" => {
@@ -1025,17 +1072,27 @@ impl Gen<'_> {
                         temp: true,
                         pair: false,
                         strs: true,
+                        parts: Vec::new(),
                     };
                 }
                 "enum.values" => {
                     let elem = self.f.arg(ty, 0);
                     let name = self.enum_all(elem);
-                    return Items { code: name, elem, mode: Mode::Own, temp: true, pair: false, strs: false };
+                    return Items {
+                        code: name,
+                        elem,
+                        mode: Mode::Own,
+                        temp: true,
+                        pair: false,
+                        strs: false,
+                        parts: Vec::new(),
+                    };
                 }
                 "list.sub" | "list.reversed" | "map.head" | "map.tail" | "set.head" | "set.tail"
                 | "map.entries" => {
                     return self.source(e);
                 }
+                "stream.collect" => {}
                 _ if name.starts_with("stream") => {
                     return self.stream(e);
                 }
@@ -1052,6 +1109,7 @@ impl Gen<'_> {
                 temp: true,
                 pair: false,
                 strs: false,
+                parts: Vec::new(),
             };
         }
         let v = self.container(e, write);
@@ -1059,17 +1117,31 @@ impl Gen<'_> {
         let base = tight(&v.code, v.prec, ATOM);
         let write = write && !self.is_copy(elem);
         match v.mode {
-            Mode::Own => Items { code: v.code, elem, mode: Mode::Own, temp: true, pair: false, strs: false },
-            Mode::Ref if !write => {
-                Items { code: v.code, elem, mode: Mode::Ref, temp: false, pair: false, strs: false }
-            }
+            Mode::Own => Items {
+                code: v.code,
+                elem,
+                mode: Mode::Own,
+                temp: true,
+                pair: false,
+                strs: false,
+                parts: Vec::new(),
+            },
+            Mode::Ref if !write => Items {
+                code: v.code,
+                elem,
+                mode: Mode::Ref,
+                temp: false,
+                pair: false,
+                strs: false,
+                parts: Vec::new(),
+            },
             Mode::Mut | Mode::Ref => {
                 let (code, mode) = if write {
                     (format!("{base}.iter_mut()"), Mode::Mut)
                 } else {
                     (format!("{base}.iter()"), Mode::Ref)
                 };
-                Items { code, elem, mode, temp: false, pair: false, strs: false }
+                Items { code, elem, mode, temp: false, pair: false, strs: false, parts: Vec::new() }
             }
             Mode::Place => {
                 let (mark, mode) = if write { ("&mut ", Mode::Mut) } else { ("&", Mode::Ref) };
@@ -1080,6 +1152,7 @@ impl Gen<'_> {
                     temp: false,
                     pair: false,
                     strs: false,
+                    parts: Vec::new(),
                 }
             }
         }
@@ -1117,7 +1190,7 @@ impl Gen<'_> {
     // ---- failing operations
 
     /// Whether something that catches it could see a failure raised here.
-    fn seen(&self, kind: &str) -> Option<String> {
+    pub fn seen(&self, kind: &str) -> Option<String> {
         let class = self.p.failures.get(kind)?.clone();
         let mut lexical = BTreeSet::new();
         for a in &self.around {
@@ -1470,7 +1543,7 @@ impl Gen<'_> {
     }
 
     /// `|it| it == x`, for elements that are lent to it.
-    fn equals_element(&mut self, x: &Expr, elem: Ty) -> String {
+    pub fn equals_element(&mut self, x: &Expr, elem: Ty) -> String {
         self.need_eq(elem);
         let v = self.val(x, false);
         let null = self.f.null(elem);
@@ -1490,7 +1563,7 @@ impl Gen<'_> {
     }
 
     /// The loan of a key that a map or set is asked about.
-    fn look(&mut self, k: &Expr, key: Ty) -> String {
+    pub fn look(&mut self, k: &Expr, key: Ty) -> String {
         let v = self.val(k, false);
         let v = self.solid(v, false);
         if *self.f.shape(key) == Shape::Str {
@@ -1572,11 +1645,14 @@ impl Gen<'_> {
             let code = self.op_effect(e, name, args);
             return self.own_val(format!("{{ {code}; }}"), BLOCK, ty);
         }
+        if let Some(v) = self.signed(e, name, args, write, top) {
+            return v;
+        }
         match name {
             // ---- any container
             "len" | "array.len" | "str.len" => {
                 let code = self.length(name, &args[0]);
-                self.own_val(format!("{code} as i32"), AS, ty)
+                self.own_val(format!("{code} as {}", super::prim(&e.ty)), AS, ty)
             }
             "is_empty" | "str.is_empty" => self.empty(&args[0], false, ty),
             "clear" => {
@@ -1971,7 +2047,11 @@ impl Gen<'_> {
                 let elem = self.f.arg(v.ty, 0);
                 let test = self.equals_element(&args[1], elem);
                 let position = if name == "list.index_of" { "position" } else { "rposition" };
-                out!("{}.iter().{position}({test}).map_or(-1, |i| i as i32)", tight(&v.code, v.prec, ATOM))
+                out!(
+                    "{}.iter().{position}({test}).map_or(-1, |i| i as {})",
+                    tight(&v.code, v.prec, ATOM),
+                    super::prim(&e.ty)
+                )
             }
             "list.binary_search" | "list.binary_search_by" => {
                 self.helpers.insert("binary_search");
@@ -2001,7 +2081,11 @@ impl Gen<'_> {
                 let x = if self.is_text(x.ty) { self.text_ref(&x) } else { self.adapt_ref(&x, false) };
                 let star = if from.mode == Mode::Own && !self.is_text(from.elem) { "*" } else { "**" };
                 let x = x.strip_prefix('&').map_or(x.clone(), str::to_string);
-                self.own_val(format!("{}.filter(|it| {star}it == {x}).count() as i32", from.code), AS, ty)
+                self.own_val(
+                    format!("{}.filter(|it| {star}it == {x}).count() as {}", from.code, super::prim(&e.ty)),
+                    AS,
+                    ty,
+                )
             }
             "list.sort" | "array.sort_by" | "list.sort_natural" | "array.sort" | "array.sort_range" => {
                 let v = self.container(&args[0], true);
@@ -2653,9 +2737,14 @@ impl Gen<'_> {
         if natural && !self.f.null(elem) {
             match self.f.shape(elem) {
                 Shape::Prim(Type::F32) => return "sort_unstable_by(f32::total_cmp)".into(),
-                Shape::Prim(Type::F64) => return "sort_unstable_by(f64::total_cmp)".into(),
+                Shape::Prim(Type::F64) if !self.compared() => {
+                    return "sort_unstable_by(f64::total_cmp)".into();
+                }
                 Shape::Prim(_) => return "sort_unstable()".into(),
                 Shape::Str => return "sort()".into(),
+                Shape::Entry | Shape::List if self.partly_ordered(elem) == Some(true) => {
+                    return "sort()".into();
+                }
                 _ => {}
             }
         }
@@ -2750,13 +2839,16 @@ impl Gen<'_> {
                 {
                     // The distance between the two, as Java has it.
                     let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
+                    let to = super::prim(&e.ty);
                     return self.own_val(
-                        format!("{} as i32 - {} as i32", tight(&a.0, a.1, AS), tight(&b.0, b.1, AS)),
+                        format!("{} as {to} - {} as {to}", tight(&a.0, a.1, AS), tight(&b.0, b.1, AS)),
                         75,
                         ty,
                     );
                 }
-                if *self.f.shape(self.f.of(&args[0])) == Shape::Str {
+                if *self.f.shape(self.f.of(&args[0])) == Shape::Str
+                    && self.p.manner.positions == Positions::Units
+                {
                     self.helpers.insert("compare_text");
                     let (a, b) = (self.text_of(&args[0]), self.text_of(&args[1]));
                     return out!("compare_text({a}, {b})");
@@ -2789,7 +2881,7 @@ impl Gen<'_> {
                 }
                 let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
                 let v = self.compare_vals(a, b);
-                self.own_val(format!("{} as i32", tight(&v.0, v.1, AS)), AS, ty)
+                self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&e.ty)), AS, ty)
             }
             "is_null" | "non_null_test" => {
                 let v = self.val(&args[0], false);
@@ -2872,6 +2964,10 @@ impl Gen<'_> {
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
                 let x = self.needle(&args[1]);
+                if self.f.wide(self.f.of(&args[0])) && self.p.manner.positions == Positions::Characters {
+                    let s = text!(0);
+                    return out!("{s}.{find}({x}).map_or(-1, |i| {s}[..i].chars().count() as i64)");
+                }
                 if self.f.wide(self.f.of(&args[0])) {
                     self.helpers.insert("position");
                     let s = self.text_of(&args[0]);
@@ -2886,7 +2982,7 @@ impl Gen<'_> {
                         )
                     });
                 }
-                out!("{}.{find}({x}).map_or(-1, |i| i as i32)", text!(0))
+                out!("{}.{find}({x}).map_or(-1, |i| i as {})", text!(0), super::prim(&e.ty))
             }
             "str.index_of_from" => {
                 self.helpers.insert("index_of_from");
@@ -3276,6 +3372,12 @@ impl Gen<'_> {
             }
             "math.min" | "math.max" => {
                 let which = &name[5..];
+                if self.compared() && (float || !matches!(self.f.shape(ty), Shape::Prim(_))) {
+                    // The first of two that are equal.
+                    self.helpers.insert(if which == "min" { "least" } else { "greatest" });
+                    let (a, b) = (self.own(&args[0], ty), self.own(&args[1], ty));
+                    return out!("{}({a}, {b})", if which == "min" { "least" } else { "greatest" });
+                }
                 if float {
                     self.helpers.insert(if which == "min" { "fmin" } else { "fmax" });
                     if e.ty == Type::F32 {
@@ -3840,7 +3942,7 @@ pub fn is_name(code: &str) -> bool {
         && code != "self"
 }
 
-fn root(code: &str) -> &str {
+pub fn root(code: &str) -> &str {
     let code = code.trim_start_matches(['&', '*', '(']);
     let end = code.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(code.len());
     &code[..end]

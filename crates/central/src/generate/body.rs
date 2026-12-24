@@ -388,7 +388,7 @@ impl Gen<'_> {
     // ---- locals
 
     /// Whether the method assigns the local anywhere.
-    fn assigned(&self, n: &str) -> bool {
+    pub fn assigned(&self, n: &str) -> bool {
         self.assignments.contains_key(n)
     }
 
@@ -410,7 +410,7 @@ impl Gen<'_> {
         name
     }
 
-    fn mut_word(&self, core: &str) -> &'static str {
+    pub fn mut_word(&self, core: &str) -> &'static str {
         if self.d.mutable_locals.contains(&(self.method.clone(), core.to_string())) { "mut " } else { "" }
     }
 
@@ -893,7 +893,7 @@ impl Gen<'_> {
     // ---- loops
 
     /// Writes a loop's body with its label where a jump needs it.
-    fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
+    pub fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
@@ -1043,7 +1043,16 @@ impl Gen<'_> {
             &mut |e| match &e.kind {
                 ExprKind::Index { index, .. } => positions += usize::from(mentions_local(index, name)),
                 ExprKind::Op(op, args)
-                    if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
+                    if matches!(
+                        op.as_str(),
+                        "list.get"
+                            | "list.set"
+                            | "str.char_at"
+                            | "list.remove_at"
+                            | "list.at"
+                            | "list.put"
+                            | "str.at"
+                    ) =>
                 {
                     positions += usize::from(mentions_local(&args[1], name));
                 }
@@ -1323,6 +1332,11 @@ impl Gen<'_> {
             && op == "map.entries"
             && let Some(code) = self.each_entry(label, name, &args[0], over, body)
         {
+            self.locals = locals;
+            self.leave(known);
+            return code;
+        }
+        if let Some(code) = self.each_tuple(label, name, over, body) {
             self.locals = locals;
             self.leave(known);
             return code;
@@ -2262,6 +2276,24 @@ fn plus_one(code: &str) -> String {
     code.strip_suffix(" - 1").map_or_else(|| format!("{code} + 1"), str::to_string)
 }
 
+/// Whether `name` is there only to say which element of something is meant.
+pub fn only_positions(body: &[Stmt], name: &str) -> bool {
+    let (mut positions, mut all) = (0, 0);
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Op(op, args) if matches!(op.as_str(), "list.at" | "list.put" | "str.at") => {
+                positions += usize::from(is_it(&args[1]));
+            }
+            ExprKind::Local(n) if n == name => all += 1,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    positions == all && all > 0
+}
+
 /// `for (int i = v.size() - 1; i >= 0; i--)`, whose `i` only reads positions.
 fn size_down(g: &Gen, start: &Expr, bound: &Expr, body: &[Stmt], name: &str) -> bool {
     let from_length = match &start.kind {
@@ -2278,7 +2310,16 @@ fn size_down(g: &Gen, start: &Expr, bound: &Expr, body: &[Stmt], name: &str) -> 
         &mut |e| match &e.kind {
             ExprKind::Index { index, .. } => indexed += usize::from(mentions_local(index, name)),
             ExprKind::Op(op, args)
-                if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
+                if matches!(
+                    op.as_str(),
+                    "list.get"
+                        | "list.set"
+                        | "str.char_at"
+                        | "list.remove_at"
+                        | "list.at"
+                        | "list.put"
+                        | "str.at"
+                ) =>
             {
                 indexed += usize::from(mentions_local(&args[1], name));
             }

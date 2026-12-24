@@ -6,6 +6,8 @@ mod exceptions;
 mod expr;
 mod items;
 mod ops;
+pub mod parts;
+mod signed;
 mod streams;
 mod text;
 
@@ -16,6 +18,7 @@ use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
+use parts::Part;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How a piece of Rust gives its value.
@@ -57,6 +60,8 @@ pub struct Local {
     pub boxed: bool,
     /// The key and the value, for an entry of a map that a loop took apart.
     pub entry: Option<(Box<Local>, Box<Local>)>,
+    /// The parts of the tuple, for one that a pattern took apart.
+    pub parts: Vec<(usize, Local)>,
     /// The fields of the object, for one that a pattern took apart.
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
@@ -82,6 +87,7 @@ impl Local {
             null: false,
             boxed: false,
             entry: None,
+            parts: Vec::new(),
             fields: None,
             param: None,
             owned: false,
@@ -214,6 +220,8 @@ pub struct Gen<'a> {
     function: Option<u32>,
     /// Whether the elements of the stream at hand are pairs of loans.
     pair: bool,
+    /// How the parts of those elements come, if they are tuples that are made on the way.
+    parts: Vec<Part>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -376,6 +384,7 @@ impl<'a> Gen<'a> {
             assignments: HashMap::new(),
             function: None,
             pair: false,
+            parts: Vec::new(),
             cursors: HashMap::new(),
         };
         g.name_families();
@@ -601,6 +610,9 @@ impl<'a> Gen<'a> {
                 );
             }
             return "Linked";
+        }
+        if self.p.manner.hashed == Hashed::Open {
+            self.error("the order of what a hash table holds, which the language leaves open; sort it");
         }
         "Chained"
     }

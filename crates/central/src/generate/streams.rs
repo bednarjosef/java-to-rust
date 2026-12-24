@@ -26,7 +26,8 @@ impl Gen<'_> {
     pub fn stream_of(&mut self, e: &Expr) -> Items {
         match &e.kind {
             ExprKind::Op(name, _)
-                if name.starts_with("stream") || name == "array.stream" || name.starts_with("str.") =>
+                if (name.starts_with("stream") || name == "array.stream" || name.starts_with("str."))
+                    && !matches!(name.as_str(), "stream.collect" | "stream.to_array") =>
             {
                 self.stream(e)
             }
@@ -44,6 +45,7 @@ impl Gen<'_> {
             temp: false,
             pair: false,
             strs: false,
+            parts: Vec::new(),
         };
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
@@ -52,6 +54,7 @@ impl Gen<'_> {
                     let elem = self.f.arg(ty, 0);
                     return Items {
                         strs: true,
+                        parts: Vec::new(),
                         ..of(format!("{}.into_iter()", self.split(args)), elem, Mode::Ref)
                     };
                 }
@@ -66,6 +69,8 @@ impl Gen<'_> {
                     }
                     return self.copied(of(format!("{base}.{view}()"), elem, Mode::Ref));
                 }
+                "str.words" | "str.split_all" | "str.all_lines" => return self.stream(e),
+                "map.entries" if super::parts::gives_tuples(&e.ty) => return self.stream(e),
                 "map.entries" => {
                     let m = self.container(&args[0], false);
                     let base = tight(&m.code, m.prec, ATOM);
@@ -105,6 +110,7 @@ impl Gen<'_> {
                     let all = self.enum_all(elem);
                     return of(format!("{all}.into_iter()"), elem, Mode::Own);
                 }
+                "stream.collect" => {}
                 _ if name.starts_with("stream") || name == "array.stream" => return self.stream(e),
                 _ => {}
             }
@@ -135,6 +141,9 @@ impl Gen<'_> {
     pub fn owned_items(&mut self, s: Items, elem: Ty) -> String {
         let null = self.f.null(elem) && !self.f.null(s.elem);
         let text = self.is_text(s.elem);
+        if !s.parts.is_empty() {
+            return self.owned_parts(&s);
+        }
         let mut code = s.code;
         if s.pair {
             let (kt, vt) = (self.f.arg(s.elem, 0), self.f.arg(s.elem, 1));
@@ -162,9 +171,29 @@ impl Gen<'_> {
     /// The function `f` over the elements of `s`.
     fn over(&mut self, f: &Expr, s: &Items, lent: bool, kind: Inline) -> (String, Val) {
         let outer = std::mem::replace(&mut self.pair, s.pair);
+        let parts = std::mem::replace(&mut self.parts, s.parts.clone());
         let out = self.inline(f, &[(s.elem, s.mode)], lent, kind);
+        self.parts = parts;
         self.pair = outer;
         out
+    }
+
+    /// The elements as `f` can take them: tuples that are made on the way only if it takes them apart.
+    fn settled(&mut self, s: Items, f: &Expr) -> Items {
+        if s.parts.is_empty()
+            || matches!(&f.kind, ExprKind::Lambda { params, body, .. } if super::parts::wanted(body, &params[0].name).is_some())
+        {
+            return s;
+        }
+        self.whole(s)
+    }
+
+    /// Tuples that are made on the way as values of their own.
+    fn whole(&mut self, s: Items) -> Items {
+        if s.parts.is_empty() {
+            return s;
+        }
+        Items::own(self.owned_parts(&s), s.elem)
     }
 
     pub fn stream(&mut self, e: &Expr) -> Items {
@@ -175,6 +204,7 @@ impl Gen<'_> {
             temp: false,
             pair: false,
             strs: false,
+            parts: Vec::new(),
         };
         let ty = self.f.of(e);
         let ExprKind::Op(name, args) = &e.kind else {
@@ -182,6 +212,9 @@ impl Gen<'_> {
             return of(code, ty, Mode::Own);
         };
         let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
+        if let Some(s) = self.tuple_stream(e) {
+            return s;
+        }
         match name.as_str() {
             "stream" | "array.stream" => self.source(&args[0]),
             "stream.same" | "same_value" => self.stream(&args[0]),
@@ -189,6 +222,51 @@ impl Gen<'_> {
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
                 let dots = if name.ends_with("closed") { "..=" } else { ".." };
                 of(format!("({}{dots}{})", tight(&a.0, a.1, 36), tight(&b.0, b.1, 36)), elem, Mode::Own)
+            }
+            "stream.range_by" => {
+                let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
+                let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
+                let code = match args[2].kind {
+                    ExprKind::Int(1) => format!("({a}..{b})"),
+                    ExprKind::Int(n) if n > 0 => format!("({a}..{b}).step_by({n})"),
+                    ExprKind::Int(n) => {
+                        let least = match args[1].kind {
+                            ExprKind::Int(n) => (n + 1).to_string(),
+                            _ => format!("{b} + 1"),
+                        };
+                        let by =
+                            if n == -1 { String::new() } else { format!(".step_by({})", n.unsigned_abs()) };
+                        format!("({least}..={a}).rev(){by}")
+                    }
+                    _ if self.natural(&args[2]) => {
+                        self.panics = true;
+                        format!("({a}..{b}).step_by({})", self.index(&args[2]))
+                    }
+                    _ => {
+                        self.helpers.insert("stepping");
+                        let by = self.prim(&args[2]).0;
+                        format!("stepping({a}, {b}, {by})")
+                    }
+                };
+                of(code, elem, Mode::Own)
+            }
+            "stream.reversed" => {
+                let s = self.stream(&args[0]);
+                Items { code: format!("{}.rev()", s.code), ..s }
+            }
+            "str.words" | "str.split_all" | "str.all_lines" => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                let base = tight(&v.code, v.prec, ATOM);
+                let code = match name.as_str() {
+                    "str.words" => format!("{base}.split_whitespace()"),
+                    "str.split_all" => format!("{base}.split({})", self.needle(&args[1])),
+                    _ => {
+                        self.helpers.insert("all_lines");
+                        format!("all_lines({})", self.text_ref(&v))
+                    }
+                };
+                Items { strs: true, ..of(code, elem, Mode::Ref) }
             }
             "stream.empty" => {
                 let t = self.ty(elem);
@@ -216,6 +294,7 @@ impl Gen<'_> {
                 let v = self.solid(v, false);
                 Items {
                     strs: true,
+                    parts: Vec::new(),
                     ..of(format!("{}.lines()", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
                 }
             }
@@ -249,6 +328,7 @@ impl Gen<'_> {
             }
             "stream.filter" | "stream.take_while" | "stream.drop_while" => {
                 let s = self.stream(&args[0]);
+                let s = self.settled(s, &args[1]);
                 let (p, test) = self.over(&args[1], &s, true, Inline::Own);
                 let how = match name.as_str() {
                     "stream.filter" => "filter",
@@ -259,6 +339,7 @@ impl Gen<'_> {
             }
             "stream.peek" => {
                 let s = self.stream(&args[0]);
+                let s = self.settled(s, &args[1]);
                 let (p, body) = self.over(&args[1], &s, true, Inline::Effect);
                 Items { code: format!("{}.inspect(|{p}| {})", s.code, body.code), ..s }
             }
@@ -267,6 +348,7 @@ impl Gen<'_> {
                 if matches!(&args[1].kind, ExprKind::Op(n, _) if n == "fn.identity") {
                     return s;
                 }
+                let s = self.settled(s, &args[1]);
                 let (p, made) = self.over(&args[1], &s, false, Inline::Value);
                 // `.map(|x| x)`
                 if made.code == p {
@@ -281,10 +363,12 @@ impl Gen<'_> {
                     temp: false,
                     pair: false,
                     strs,
+                    parts: Vec::new(),
                 }
             }
             "stream.flat_map" => {
                 let s = self.stream(&args[0]);
+                let s = self.settled(s, &args[1]);
                 let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
                 Items {
                     code: format!("{}.flat_map(|{p}| {})", s.code, made.code),
@@ -293,10 +377,12 @@ impl Gen<'_> {
                     temp: false,
                     pair: false,
                     strs: false,
+                    parts: Vec::new(),
                 }
             }
             "stream.sorted" | "stream.sorted_by" => {
                 let s = self.stream(&args[0]);
+                let s = self.whole(s);
                 let natural = name == "stream.sorted"
                     || matches!(&args[1].kind, ExprKind::Op(n, _) if n == "cmp.natural");
                 if natural
@@ -315,6 +401,7 @@ impl Gen<'_> {
             }
             "stream.distinct" => {
                 let s = self.stream(&args[0]);
+                let s = self.whole(s);
                 self.helpers.insert("distinct");
                 self.need(s.elem, "PartialEq", 0);
                 self.need(s.elem, "Hash", 0);
@@ -366,6 +453,11 @@ impl Gen<'_> {
             by.is_none() || matches!(by.map(|b| &b.kind), Some(ExprKind::Op(n, _)) if n == "cmp.natural");
         if plain {
             match self.f.shape(elem) {
+                Shape::Prim(Type::F64) if self.compared() => {
+                    let helper = if max { "greatest" } else { "least" };
+                    self.helpers.insert(helper);
+                    return of(format!("{}.reduce({helper})", s.code));
+                }
                 Shape::Prim(Type::F32 | Type::F64) => {
                     let helper = if max { "fmax" } else { "fmin" };
                     self.helpers.insert(helper);
@@ -436,6 +528,7 @@ impl Gen<'_> {
         match name {
             "stream.any" | "stream.all" | "stream.none" => {
                 let s = self.stream(&args[0]);
+                let s = self.settled(s, &args[1]);
                 let (p, test) = self.over(&args[1], &s, false, Inline::Own);
                 let how = if name == "stream.all" { "all" } else { "any" };
                 let code = format!("{}.{how}(|{p}| {})", s.code, test.code);
@@ -478,6 +571,7 @@ impl Gen<'_> {
             }
             "stream.fold" => {
                 let s = self.stream(&args[0]);
+                let s = self.whole(s);
                 let acc = ty;
                 let first = self.own(&args[1], acc);
                 if let Some(op) = simple_fold(&args[2], &args[1]) {
@@ -504,6 +598,7 @@ impl Gen<'_> {
             }
             "stream.first" => {
                 let s = self.stream(&args[0]);
+                let s = self.whole(s);
                 if s.pair {
                     let elem = s.elem;
                     let code = self.owned_items(s, elem);
@@ -513,6 +608,7 @@ impl Gen<'_> {
             }
             "stream.min" | "stream.max" | "stream.min_by" | "stream.max_by" => {
                 let s = self.stream(&args[0]);
+                let s = self.whole(s);
                 let pair = s.pair;
                 let v = self.extreme(s, &name[7..], args.get(1));
                 if pair {
@@ -589,6 +685,7 @@ impl Gen<'_> {
                     temp: false,
                     pair: false,
                     strs,
+                    parts: Vec::new(),
                 };
                 self.collected(s, &args[1], to)
             }
@@ -662,6 +759,31 @@ impl Gen<'_> {
                     s.code
                 )
             }
+            "into.linked_counts" => {
+                self.need_key(to);
+                let kt = self.f.arg(to, 0);
+                let kind = self.container_ty(to);
+                let new = kind.split('<').next().unwrap_or("").to_string();
+                let (counts, item) = (self.free_name("counts"), self.free_name("item"));
+                let code = self.owned_items(s, kt);
+                format!(
+                    "{{\nlet mut {counts}: {kind} = {new}::default();\nfor {item} in {code} {{\n*{counts}.entry({item}).or_insert(0) += 1;\n}}\n{counts}\n}}"
+                )
+            }
+            "into.linked_map" => {
+                self.need_key(to);
+                let s = match (&args[0].kind, &args[1].kind) {
+                    (ExprKind::Lambda { .. }, ExprKind::Lambda { .. }) => {
+                        let s = self.settled(s, &args[0]);
+                        self.settled(s, &args[1])
+                    }
+                    _ => self.whole(s),
+                };
+                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1]);
+                let whole = self.container_ty(to);
+                let kind = whole.split('<').next().unwrap_or("").to_string();
+                format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code)
+            }
             "into.groups" | "into.halves" => {
                 let (kt, vt) = (self.f.arg(to, 0), self.f.arg(to, 1));
                 self.need_key(to);
@@ -682,6 +804,7 @@ impl Gen<'_> {
                     temp: false,
                     pair: s.pair,
                     strs: s.strs,
+                    parts: s.parts.clone(),
                 };
                 let halves = name == "into.halves";
                 if let Some(sink) = self.sink(&elem, &item, inner, vt) {
@@ -722,6 +845,7 @@ impl Gen<'_> {
                     temp: false,
                     pair: s.pair,
                     strs: s.strs,
+                    parts: s.parts.clone(),
                 };
                 let whole = self.collected(parts, inner.expect("lists have a sink"), vt);
                 let start = if halves {

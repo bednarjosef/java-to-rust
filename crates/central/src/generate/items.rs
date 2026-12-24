@@ -180,6 +180,7 @@ impl Gen<'_> {
         self.pre.clear();
         self.top = false;
         self.pair = false;
+        self.parts.clear();
         self.function = None;
         self.this_changed = false;
         self.this = This::None;
@@ -1184,6 +1185,21 @@ impl Gen<'_> {
         for ((_, _), text) in self.impls.iter().filter(|((j, _), _)| *j == i) {
             out.push_str(text);
             out.push('\n');
+        }
+        if derived.contains("Literal") {
+            let class = family.members[0].clone();
+            let body = match family.members.iter().find_map(|m| self.p.implementation(m, "literal/0")) {
+                Some(owner) => {
+                    let key = (owner, "literal/0".to_string());
+                    self.want(Wanted::Method(key.clone()));
+                    format!("f.write_str(&self.{}())", self.method_name(&key))
+                }
+                None if self.p.implementation(&class, "toString/0").is_some() => {
+                    "fmt::Display::fmt(self, f)".into()
+                }
+                None => "f.write_str(self.name())".into(),
+            };
+            out.push_str(&format!("impl Literal for {name} {{\nfn write(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{body}\n}}\n}}\n\n"));
         }
         if derived.contains("Show") {
             self.helpers.insert("Show");

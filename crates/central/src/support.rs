@@ -48,6 +48,9 @@ const PARTS: &[Part] = &[
     part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
     part("show_ordered_map", &[], &["Show", "OrderedMap"], file!("show_ordered_map")),
     part("show_ordered_set", &[], &["Show", "OrderedSet"], file!("show_ordered_set")),
+    part("Literal", &["literal", "Literal"], &[], file!("literal")),
+    part("literal_ordered_map", &[], &["Literal", "OrderedMap"], file!("literal_ordered_map")),
+    part("or_none", &["or_none"], &[], file!("or_none")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
     part("decimal", &["decimal"], &["layout"], file!("decimal")),
@@ -100,6 +103,42 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("at", &["at"], &[], file!("at")),
+    part("pick", &["pick"], &["at"], file!("pick")),
+    part("span", &["span"], &[], file!("span")),
+    part("letter", &["letter"], &[], file!("letter")),
+    part("letters", &["letters"], &["span"], file!("letters")),
+    part("zero_filled", &["zero_filled"], &[], file!("zero_filled")),
+    part("centered", &["centered"], &[], file!("centered")),
+    part("title_case", &["title_case"], &[], file!("title_case")),
+    part("capitalized", &["capitalized"], &[], file!("capitalized")),
+    part("all_lines", &["all_lines"], &[], file!("all_lines")),
+    part("character", &["char_of"], &[], file!("character")),
+    part("div_floor", &["div_floor"], &[], file!("div_floor")),
+    part("mod_floor", &["mod_floor"], &[], file!("mod_floor")),
+    part("quotient", &["quotient"], &[], file!("quotient")),
+    part("nonzero", &["nonzero"], &[], file!("nonzero")),
+    part("power", &["int_power"], &[], file!("power")),
+    part("power_mod", &["power_mod"], &[], file!("power_mod")),
+    part("shift_left", &["shift_left"], &[], file!("shift_left")),
+    part("gcd", &["common_divisor"], &[], file!("gcd")),
+    part("read_int", &["read_int"], &[], file!("read_int")),
+    part("read_float", &["read_float"], &[], file!("read_float")),
+    part("div_floor_f64", &["div_floor_f64"], &["nonzero"], file!("div_floor_f64")),
+    part("mod_floor_f64", &["mod_floor_f64"], &["nonzero"], file!("mod_floor_f64")),
+    part("power_f64", &["power_f64"], &[], file!("power_f64")),
+    part("whole", &["to_whole"], &[], file!("whole")),
+    part("rounded_to", &["rounded_to"], &[], file!("rounded_to")),
+    part("not_negative", &["not_negative"], &[], file!("not_negative")),
+    part("positive", &["above_zero"], &[], file!("positive")),
+    part("sum_exactly", &["sum_exactly"], &[], file!("sum_exactly")),
+    part("exponent", &["exponent"], &[], file!("exponent")),
+    part("fixed_with_commas", &["fixed_with_commas"], &["commas"], file!("fixed_with_commas")),
+    part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
+    part("least", &["least"], &[], file!("least")),
+    part("greatest", &["greatest"], &[], file!("greatest")),
+    part("stepping", &["stepping"], &[], file!("stepping")),
+    part("in_base", &["in_base"], &[], file!("in_base")),
 ];
 
 /// The parts that `helpers` name, and those that they need.
@@ -144,6 +183,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
+    }
+    if keys.contains("Literal") && keys.contains("OrderedMap") {
+        keys.insert("literal_ordered_map");
     }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();

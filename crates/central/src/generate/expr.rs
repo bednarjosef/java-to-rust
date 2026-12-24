@@ -904,7 +904,7 @@ impl Gen<'_> {
     }
 
     /// Whether a number is worked out from lengths and positions alone, and can be so in `usize`.
-    fn sized(&self, e: &Expr) -> bool {
+    pub fn sized(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(n) => (0..1 << 31).contains(n),
             ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size),
