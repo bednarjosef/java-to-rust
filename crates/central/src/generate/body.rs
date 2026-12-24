@@ -3,6 +3,7 @@
 
 use super::expr::*;
 use super::*;
+use crate::positions::{Counted, Numbers, counted};
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -481,6 +482,13 @@ impl Gen<'_> {
             && diverges(t)
         {
             otherwise = Some(t);
+        }
+        if self.is_position(core) && (self.reads.contains(core) || self.assigned(core)) {
+            let code = self.index(e);
+            let name =
+                self.declare(core, Local { size: true, declared: true, ..Local::new("", Mode::Own, ty) });
+            let word = self.mut_word(core);
+            return (format!("let {word}{name} = {code};"), 0);
         }
         let copy = self.is_copy(ty);
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
@@ -1023,107 +1031,39 @@ impl Gen<'_> {
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
     fn counted(&mut self, body: &[Stmt]) -> Option<String> {
-        let [
-            Stmt { kind: StmtKind::Let { name, init: Some(start), .. }, .. },
-            Stmt { kind: StmtKind::Loop { label, cond: Some(cond), update, body, after: false }, .. },
-        ] = body
-        else {
-            return None;
-        };
-        let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
-        let ExprKind::Update { target, op, value, .. } = &step.kind else { return None };
-        let ExprKind::Binary { op: test, l, r } = &cond.kind else { return None };
-        let is_i = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-        let ExprKind::Int(by) = value.kind else { return None };
-        if !is_i(target)
-            || !is_i(l)
-            || by <= 0
-            || !start.ty.is_int()
-            || crate::specialize::assigns(body, name)
-            || !self.steady(r, body)
-        {
+        let c = counted(body)?;
+        if !self.steady(c.bound, c.body) {
             return None;
         }
-        let ty = self.f.locals[&(self.method.clone(), name.clone())];
-        let up = match (op, test) {
-            (BinOp::Add, BinOp::Lt | BinOp::Le) => true,
-            (BinOp::Sub, BinOp::Gt | BinOp::Ge) => false,
-            (BinOp::Add, BinOp::Ne) if by == 1 && self.natural(r) => true,
-            _ => return None,
-        };
-        // In `usize` where it counts positions: from a natural number up to a length.
-        let mut positions = 0;
-        let mut others = 0;
-        walk(
-            body,
-            &mut |e| match &e.kind {
-                ExprKind::Index { index, .. } => positions += usize::from(mentions_local(index, name)),
-                ExprKind::Op(op, args)
-                    if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
-                {
-                    positions += usize::from(mentions_local(&args[1], name));
-                }
-                ExprKind::Local(n) if n == name => others += 1,
-                _ => {}
-            },
-            &mut |_| {},
-        );
-        let is_length = |e: &Expr| matches!(&e.kind, ExprKind::Op(op, _) if matches!(op.as_str(), "len" | "array.len" | "str.len"));
-        let from_zero = matches!(start.kind, ExprKind::Int(n) if n >= 0) || self.natural(start);
-        let size = up
-            && ty_is_i32(start)
-            && from_zero
-            && (is_length(r) || self.natural(r) && positions > 0)
-            && positions * 2 >= others
-            && others > 0;
-        let code = if !up && size_down(self, start, r, body, name) {
-            let a = self.index_code(start);
-            let b = self.index_code(r);
-            let range = if *test == BinOp::Ge {
-                format!("({}..{})", tight(&b.0, b.1, 36), plus_one(&a.0))
-            } else {
-                format!("({}..{})", plus_one(&b.0), plus_one(&a.0))
-            };
-            Some((format!("{range}.rev()"), true))
-        } else if size {
-            let a = self.index_code(start);
-            let b = self.index_code(r);
-            Some((
-                format!(
-                    "{}{}{}",
-                    tight(&a.0, a.1, 36),
-                    if *test == BinOp::Le { "..=" } else { ".." },
-                    tight(&b.0, b.1, 36)
-                ),
-                true,
-            ))
+        // Past the bound, `i != b` holds for ever.
+        if c.test == BinOp::Ne && !(matches!(c.start.kind, ExprKind::Int(0)) && self.natural(c.bound)) {
+            return None;
+        }
+        let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let size = self.is_position(name);
+        let range = if size {
+            self.size_range(&c)
         } else {
-            None
-        };
-        let (range, size) = match code {
-            Some(x) => x,
-            None => {
-                let a = self.prim(start);
-                let b = self.prim(r);
-                let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
-                let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
-                    && a.chars().all(|c| c.is_ascii_digit())
-                    && b.chars().all(|c| c.is_ascii_digit())
-                {
-                    format!("{a}{}", prim(&start.ty))
-                } else {
-                    a
-                };
-                let range = match (up, test) {
-                    (true, BinOp::Le) => format!("{a}..={b}"),
-                    (true, _) => format!("{a}..{b}"),
-                    (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
-                    (false, _) => match r.kind {
-                        ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
-                        _ => format!("({b} + 1..={a}).rev()"),
-                    },
-                };
-                (range, false)
+            let a = self.prim(start);
+            let b = self.prim(r);
+            let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
+            let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+            {
+                format!("{a}{}", prim(&start.ty))
+            } else {
+                a
+            };
+            match (up, test) {
+                (true, BinOp::Le) => format!("{a}..={b}"),
+                (true, _) => format!("{a}..{b}"),
+                (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
+                (false, _) => match r.kind {
+                    ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
+                    _ => format!("({b} + 1..={a}).rev()"),
+                },
             }
         };
         let range = if by == 1 {
@@ -1135,14 +1075,17 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        let natural = size || up && from_zero;
-        if size && let Some(code) = self.each_position(label.as_deref(), name, start, r, body, by, up) {
+        if let Some(code) = self.each_position(label, name, start, r, body, by, up) {
             self.locals = locals;
             return Some(code);
         }
+        let limits = self.limits.len();
+        self.limits.extend(self.limit(&c));
+        let natural = up && self.natural(start);
         let rust =
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
-        let (mark, code) = self.looped(label.as_deref(), body, &[]);
+        let (mark, code) = self.looped(label, body, &[]);
+        self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
@@ -2314,45 +2257,6 @@ pub fn mentions_local(e: &Expr, n: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(m) if m == n), &mut |_| {});
     found
-}
-
-fn ty_is_i32(e: &Expr) -> bool {
-    e.ty == Type::I32
-}
-
-fn plus_one(code: &str) -> String {
-    if let Ok(n) = code.parse::<i64>() {
-        return (n + 1).to_string();
-    }
-    code.strip_suffix(" - 1").map_or_else(|| format!("{code} + 1"), str::to_string)
-}
-
-/// `for (int i = v.size() - 1; i >= 0; i--)`, whose `i` only reads positions.
-fn size_down(g: &Gen, start: &Expr, bound: &Expr, body: &[Stmt], name: &str) -> bool {
-    let from_length = match &start.kind {
-        ExprKind::Binary { op: BinOp::Sub, l, r } => {
-            matches!(&l.kind, ExprKind::Op(op, _) if matches!(op.as_str(), "len" | "array.len" | "str.len"))
-                && matches!(r.kind, ExprKind::Int(1))
-        }
-        _ => false,
-    };
-    let mut indexed = 0;
-    let mut all = 0;
-    walk(
-        body,
-        &mut |e| match &e.kind {
-            ExprKind::Index { index, .. } => indexed += usize::from(mentions_local(index, name)),
-            ExprKind::Op(op, args)
-                if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
-            {
-                indexed += usize::from(mentions_local(&args[1], name));
-            }
-            ExprKind::Local(n) if n == name => all += 1,
-            _ => {}
-        },
-        &mut |_| {},
-    );
-    from_length && g.natural(bound) && indexed * 2 >= all && all > 0
 }
 
 fn assigns_it(e: &Expr, n: &str) -> bool {
