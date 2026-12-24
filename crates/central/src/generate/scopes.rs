@@ -17,10 +17,7 @@ struct Reached {
 impl Gen<'_> {
     /// The pools whose objects from one round of the loop nothing after the round can reach: the
     /// lines before the loop, and those at the end of each round.
-    pub fn released(&mut self, body: &[Stmt], update: &[Stmt]) -> (String, String) {
-        if self.pools.is_empty() && !self.plan.families.iter().any(|f| f.storage == Storage::Pooled) {
-            return Default::default();
-        }
+    pub fn released(&mut self, header: &[&Expr], body: &[Stmt], update: &[Stmt]) -> (String, String) {
         let mut made: Vec<String> = Vec::new();
         let mut kinds: Vec<Ty> = Vec::new();
         let found = self.creations(body);
@@ -33,11 +30,14 @@ impl Gen<'_> {
         if made.is_empty() && kinds.is_empty() {
             return Default::default();
         }
-        // What the round shares with what comes after it.
+        // What the round shares with what comes after it. The header counts: what it makes and what
+        // it walks is there from round to round.
+        let header: Vec<Stmt> =
+            header.iter().map(|e| Stmt { line: e.line, kind: StmtKind::Expr((*e).clone()) }).collect();
         let mut out = Reached::default();
         let mut names: BTreeSet<&str> = BTreeSet::new();
         let mut this = false;
-        for part in [body, update] {
+        for part in [&header[..], body, update] {
             walk(
                 part,
                 &mut |e| match &e.kind {
@@ -49,6 +49,11 @@ impl Gen<'_> {
                 },
                 &mut |_| {},
             );
+        }
+        for s in &header {
+            if let StmtKind::Expr(e) = &s.kind {
+                self.reach_types(self.f.of(e), &mut out);
+            }
         }
         let outer: Vec<Ty> = names.iter().filter_map(|n| self.locals.get(*n)).map(|l| l.ty).collect();
         for t in outer {
@@ -115,25 +120,16 @@ impl Gen<'_> {
         out: &mut Vec<(Option<usize>, Option<Ty>)>,
         work: &mut Vec<MethodKey>,
     ) {
+        work.extend(crate::touches::calls(self.p, body));
         walk(
             body,
             &mut |e| match &e.kind {
-                ExprKind::New { ctor, .. } => {
+                ExprKind::New { .. } => {
                     if let Type::Class(c, _) = &e.ty
                         && !self.is_exception(c)
+                        && self.pooled(c)
                     {
-                        work.push((c.clone(), ctor.clone()));
-                        if self.pooled(c) {
-                            out.push((Some(self.family_index(c)), None));
-                        }
-                    }
-                }
-                ExprKind::Call { class, method, direct, .. } => {
-                    if *direct {
-                        work.push((class.clone(), method.clone()));
-                    } else {
-                        let targets = self.p.targets(class, method);
-                        work.extend(targets.into_iter().map(|(_, o)| (o, method.clone())));
+                        out.push((Some(self.family_index(c)), None));
                     }
                 }
                 ExprKind::Op(..) | ExprKind::NewArray(_) | ExprKind::Items(_) => {
@@ -158,7 +154,7 @@ impl Gen<'_> {
             Shape::Class(c) if self.plan.family_of.contains_key(c) => {
                 self.reach_family(self.family_index(c), out);
             }
-            Shape::Fn => out.unknown = true,
+            Shape::Fn | Shape::Unknown | Shape::Class(_) => out.unknown = true,
             _ => {}
         }
         for a in &n.args {

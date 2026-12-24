@@ -623,6 +623,12 @@ impl Gen<'_> {
             return args[0].clone();
         }
         let ty = self.f.of(f);
+        if let ExprKind::Op(name, functions) = &f.kind
+            && args.iter().all(|a| crate_simple(&a.code))
+            && let Some((code, prec)) = self.composed(f, name, functions, args)
+        {
+            return self.own_val(code, prec, *self.f.node(ty).args.last().expect("a function has a result"));
+        }
         let callee = match &f.kind {
             ExprKind::Lambda { .. } => format!("({})", self.closure_value(f)),
             _ => {
@@ -663,14 +669,32 @@ impl Gen<'_> {
         self.closure(e, true)
     }
 
+    /// The copies that a function takes with it of the locals it reads, and whether it reads any.
+    fn kept(&mut self, reads: BTreeSet<String>) -> (String, bool) {
+        let (mut lets, mut moved) = (String::new(), false);
+        for n in reads {
+            let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
+            moved = true;
+            if self.is_copy(l.ty) {
+                continue;
+            }
+            let v = self.local_val(&l);
+            let own = self.to_own(v, None, l.null, self.f.dynamic(l.ty)).0;
+            let name = snake(n.split('#').next().unwrap_or(&n));
+            lets.push_str(&format!("let {name} = {own};\n"));
+            self.narrow.remove(&n);
+            self.locals.insert(n.clone(), Local { mode: Mode::Own, rust: name, param: None, ..l });
+        }
+        (lets, moved)
+    }
+
     fn closure(&mut self, e: &Expr, keeps: bool) -> String {
         let ExprKind::Lambda { params, body, .. } = &e.kind else { unreachable!("asked with a function") };
         let ty = self.f.of(e);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
-        let mut lets = String::new();
-        let mut moved = false;
+        let (mut lets, mut moved) = (String::new(), false);
         if keeps {
             let mut seen = BTreeSet::new();
             let mut this = false;
@@ -685,19 +709,7 @@ impl Gen<'_> {
                 },
                 &mut |_| {},
             );
-            for n in seen {
-                let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
-                moved = true;
-                if self.is_copy(l.ty) {
-                    continue;
-                }
-                let v = self.local_val(&l);
-                let own = self.to_own(v, None, l.null, self.f.dynamic(l.ty)).0;
-                let name = snake(n.split('#').next().unwrap_or(&n));
-                lets.push_str(&format!("let {name} = {own};\n"));
-                self.narrow.remove(&n);
-                self.locals.insert(n.clone(), Local { mode: Mode::Own, rust: name, param: None, ..l });
-            }
+            (lets, moved) = self.kept(seen);
             if this {
                 moved = true;
                 match self.this {
@@ -1245,12 +1257,7 @@ impl Gen<'_> {
                 let v = self.own(&args[2], elem);
                 let l = self.container(&args[0], true);
                 let place = tight(&l.code, l.prec, ATOM);
-                let i = self.index(&args[1]);
-                if conflicts(&place, &i) {
-                    let name = self.free_name("at");
-                    return format!("{{ let {name} = {i}; {place}[{name}] = {v}; }}");
-                }
-                format!("{place}[{i}] = {v}")
+                self.store_at(&args[0], &place, &args[1], v, &args[2])
             }
             "set.add"
             | "list.push"
@@ -1339,6 +1346,13 @@ impl Gen<'_> {
 
     /// A place in a pool whose index is worked out with the world: the index goes first, in a local.
     fn indexed_first(&mut self, place: String, top: bool) -> (String, String) {
+        if let Some((first, place)) = super::expr::first_apart(&place) {
+            if top {
+                self.pre.push_str(&first);
+                return (place, String::new());
+            }
+            return (place, first);
+        }
         let Some((pool, rest)) = place.split_once('[').filter(|(p, _)| p.starts_with("world.")) else {
             return (place, String::new());
         };
@@ -1365,9 +1379,10 @@ impl Gen<'_> {
         let k = self.own(&args[1], kt);
         let v = self.own(&args[2], vt);
         let m = self.container(&args[0], true);
-        let (place, first) = self.indexed_first(tight(&m.code, m.prec, ATOM), top);
+        let (mut place, first) = self.indexed_first(tight(&m.code, m.prec, ATOM), top);
         let mut list = vec![("key".to_string(), k), ("value".to_string(), v)];
-        let lets = first + &self.ahead(top, &place, &mut list).unwrap_or_default();
+        let parts = [&args[1], &args[2]];
+        let lets = first + &self.ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
         let code = format!("{place}.{method}({}, {})", list[0].1, list[1].1);
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
     }
@@ -1395,6 +1410,7 @@ impl Gen<'_> {
         if let Shape::Class(c) = self.f.shape(t).clone() {
             let i = self.family_index(&c);
             if self.derives.entry(i).or_default().insert("HashCode") {
+                self.want(Wanted::HashCode(i));
                 for m in self.family(&c).members.clone() {
                     if self.p.classes[&m].kind == ClassKind::Record {
                         for x in self.p.classes[&m].fields.clone() {
@@ -1420,7 +1436,7 @@ impl Gen<'_> {
         let elem = self.f.arg(t, 0);
         let x = self.own(&args[1], elem);
         let l = self.container(&args[0], true);
-        let (place, first) = self.indexed_first(tight(&l.code, l.prec, ATOM), top);
+        let (mut place, first) = self.indexed_first(tight(&l.code, l.prec, ATOM), top);
         let base = snake(match &args[1].kind {
             ExprKind::New { .. } | ExprKind::Call { .. } => match &args[1].ty {
                 Type::Class(c, _) => &self.p.classes[c].short,
@@ -1429,7 +1445,8 @@ impl Gen<'_> {
             _ => "item",
         });
         let mut list = vec![(base, x)];
-        let lets = first + &self.ahead(top, &place, &mut list).unwrap_or_default();
+        let parts = [&args[1]];
+        let lets = first + &self.ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
         let x = &list[0].1;
         let node = self.f.node(t).clone();
         let front = matches!(name, "deque.push_front" | "deque.offer_front" | "list.push_first");
@@ -1720,7 +1737,10 @@ impl Gen<'_> {
                 {
                     let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if n.starts_with("map.") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
                         && matches!(self.f.shape(self.f.of(&args[0])), Shape::List | Shape::Array);
-                    if simple && self.f.null(self.f.arg(self.f.of(&args[0]), 0)) == self.f.null(elem) {
+                    let source = self.f.arg(self.f.of(&args[0]), 0);
+                    let same = self.f.null(source) == self.f.null(elem)
+                        && (!self.is_text(elem) || self.f.dynamic(source) == self.f.dynamic(elem));
+                    if simple && same {
                         if !self.is_value(elem) {
                             if let Some(r) = self.sharing(elem) {
                                 self.d.repair(r);
@@ -1845,9 +1865,10 @@ impl Gen<'_> {
                 let elem = self.f.arg(t, 0);
                 let i = self.index(&args[1]);
                 let x = self.own(&args[2], elem);
-                let (b, _) = base!(&args[0], true);
+                let (mut b, _) = base!(&args[0], true);
                 let mut list = vec![("at".to_string(), i), ("item".to_string(), x)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let parts = [&args[1], &args[2]];
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &parts).unwrap_or_default();
                 let code = format!("{b}.insert({}, {})", list[0].1, list[1].1);
                 if lets.is_empty() {
                     self.own_val(code, ATOM, ty)
@@ -1911,11 +1932,11 @@ impl Gen<'_> {
             "list.remove_at" => {
                 let i = self.index(&args[1]);
                 let v = self.container(&args[0], true);
-                let b = tight(&v.code, v.prec, ATOM);
+                let mut b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
                 let deque = *self.f.shape(v.ty) == Shape::Deque;
                 let mut list = vec![("at".to_string(), i)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let code = format!("{b}.remove({}){}", list[0].1, if deque { ".unwrap()" } else { "" });
                 let code =
                     if lets.is_empty() { (code, ATOM) } else { (format!("{{ {lets}{code} }}"), BLOCK) };
@@ -2023,9 +2044,10 @@ impl Gen<'_> {
             }
             "list.swap" => {
                 let (i, j) = (self.index(&args[1]), self.index(&args[2]));
-                let (b, _) = base!(&args[0], true);
+                let (mut b, _) = base!(&args[0], true);
                 let mut list = vec![("i".to_string(), i), ("j".to_string(), j)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let parts = [&args[1], &args[2]];
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &parts).unwrap_or_default();
                 let code = format!("{b}.swap({}, {})", list[0].1, list[1].1);
                 if lets.is_empty() {
                     self.own_val(code, ATOM, ty)
@@ -3056,6 +3078,19 @@ impl Gen<'_> {
                 let mut parts = Vec::new();
                 let root = chain(e, &mut parts);
                 if matches!(root.kind, ExprKind::Op(..)) {
+                    let mut made = root;
+                    while let ExprKind::Op(name, args) = &made.kind
+                        && name.starts_with("sb.")
+                        && !matches!(name.as_str(), "sb.new" | "sb.from")
+                    {
+                        made = &args[0];
+                    }
+                    if matches!(
+                        made.kind,
+                        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. }
+                    ) {
+                        self.error("a chain of changes to a text inside of an expression");
+                    }
                     // A builder made here: the text itself.
                     let first = self.val(root, false).code;
                     let text = self.free_name("text");
@@ -3505,6 +3540,31 @@ impl Gen<'_> {
                 };
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
             }
+            // Runs what it is given, and is true.
+            "done" => {
+                let code = self.effect(&args[0]);
+                self.own_val(format!("{{ {}; true }}", code.trim_end_matches(';')), BLOCK, ty)
+            }
+            "null.map" => {
+                let v = self.val(&args[0], false);
+                if !v.null {
+                    return self.applied(&args[1], &[v]);
+                }
+                let t = v.ty;
+                let (code, mode) = self.opt_ref(&v, t, false);
+                let there = self.f.arg(self.f.of(&args[1]), 0);
+                let (p, made) = self.inline(&args[1], &[(there, mode)], false, Inline::Value);
+                let how = if made.null { "and_then" } else { "map" };
+                let f = match made.code.strip_suffix(&format!("({p})")) {
+                    Some(f)
+                        if f.contains("::") && f.chars().all(|c| c.is_alphanumeric() || "_:".contains(c)) =>
+                    {
+                        f.to_string()
+                    }
+                    _ => format!("|{p}| {}", made.code),
+                };
+                Val { mode: made.mode, ty, null: true, ..out!("{code}.{how}({f})") }
+            }
             "opt.map" | "opt.flat_map" | "opt.filter" => {
                 let v = self.val(&args[0], false);
                 let t = self.inner(v.ty);
@@ -3521,6 +3581,11 @@ impl Gen<'_> {
             // ---- functions
             "call" => {
                 let vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                if let ExprKind::Op(made, _) = &args[0].kind
+                    && (made.starts_with("fn.") || made.starts_with("cmp."))
+                {
+                    return self.applied(&args[0], &vals);
+                }
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
                 let callee =
@@ -3683,50 +3748,76 @@ impl Gen<'_> {
             .collect();
         let shown: Vec<String> =
             names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect();
-        let body = if name.starts_with("cmp.") {
-            let v = self.order(e, vals[0].clone(), vals[1].clone());
-            format!("{} as i32", tight(&v.0, v.1, AS))
-        } else {
-            match name {
-                "fn.identity" => {
-                    self.to_own(vals[0].clone(), None, self.f.null(*ret), self.f.dynamic(*ret)).0
-                }
-                "fn.and_then" | "fn.compose" => {
-                    let (first, second) = if name == "fn.compose" { (1, 0) } else { (0, 1) };
-                    let middle = self.applied(&args[first], &vals);
-                    let last = self.applied(&args[second], &[middle]);
-                    let (null, dynamic) = (self.f.null(*ret), self.f.dynamic(*ret));
-                    self.to_own(last, None, null, dynamic).0
-                }
-                "fn.max_by" | "fn.min_by" => {
-                    let v = self.order(&args[0], vals[0].clone(), vals[1].clone());
-                    let test = if name == "fn.max_by" { "is_ge" } else { "is_le" };
-                    format!(
-                        "if {}.{test}() {{ {} }} else {{ {} }}",
-                        tight(&v.0, v.1, ATOM),
-                        names[0],
-                        names[1]
-                    )
-                }
-                "fn.both" => {
-                    let a = self.applied(&args[0], &vals).code;
-                    let b = self.applied(&args[1], &vals).code;
-                    format!("{{ {a}; {b}; }}")
-                }
-                "fn.not" => {
-                    let a = self.applied(&args[0], &vals);
-                    format!("!{}", tight(&a.code, a.prec, UNARY))
-                }
-                "fn.and" | "fn.or" => {
-                    let a = self.applied(&args[0], &vals);
-                    let b = self.applied(&args[1], &vals);
-                    let (level, sign) = if name == "fn.and" { (45, "&&") } else { (40, "||") };
-                    format!("{} {sign} {}", tight(&a.code, a.prec, level), tight(&b.code, b.prec, level + 1))
-                }
-                _ => self.error(format!("the operation {name}")),
-            }
+        let saved = (self.locals.clone(), self.narrow.clone());
+        let mut reads = BTreeSet::new();
+        for a in args {
+            walk_expr(
+                a,
+                &mut |x| {
+                    if let ExprKind::Local(n) = &x.kind {
+                        reads.insert(n.clone());
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        let (lets, moved) = self.kept(reads);
+        let body = match self.composed(e, name, args, &vals) {
+            Some((body, _)) => body,
+            None => self.error(format!("the operation {name}")),
         };
-        self.own_val(format!("Rc::new(move |{}| {body})", shown.join(", ")), ATOM, ty)
+        (self.locals, self.narrow) = saved;
+        let closure = format!("Rc::new({}|{}| {body})", if moved { "move " } else { "" }, shown.join(", "));
+        if lets.is_empty() {
+            self.own_val(closure, ATOM, ty)
+        } else {
+            self.own_val(format!("{{\n{lets}{closure}\n}}"), BLOCK, ty)
+        }
+    }
+
+    /// What a function that is put together from others gives for `vals`: an expression of its own.
+    fn composed(&mut self, e: &Expr, name: &str, args: &[Expr], vals: &[Val]) -> Option<(String, u8)> {
+        let ty = self.f.of(e);
+        let ret = *self.f.node(ty).args.last()?;
+        let (null, dynamic) = (self.f.null(ret), self.f.dynamic(ret));
+        if name.starts_with("cmp.") {
+            let v = self.order(e, vals[0].clone(), vals[1].clone());
+            return Some((format!("{} as i32", tight(&v.0, v.1, AS)), AS));
+        }
+        Some(match name {
+            "fn.identity" => self.to_own(vals[0].clone(), None, null, dynamic),
+            "fn.and_then" | "fn.compose" => {
+                let (first, second) = if name == "fn.compose" { (1, 0) } else { (0, 1) };
+                let middle = self.applied(&args[first], vals);
+                let last = self.applied(&args[second], &[middle]);
+                self.to_own(last, None, null, dynamic)
+            }
+            "fn.max_by" | "fn.min_by" => {
+                let v = self.order(&args[0], vals[0].clone(), vals[1].clone());
+                let test = if name == "fn.max_by" { "is_ge" } else { "is_le" };
+                let (a, b) = (vals[0].code.clone(), vals[1].code.clone());
+                (format!("if {}.{test}() {{ {a} }} else {{ {b} }}", tight(&v.0, v.1, ATOM)), BLOCK)
+            }
+            "fn.both" => {
+                let a = self.applied(&args[0], vals).code;
+                let b = self.applied(&args[1], vals).code;
+                (format!("{{ {a}; {b}; }}"), BLOCK)
+            }
+            "fn.not" => {
+                let a = self.applied(&args[0], vals);
+                (format!("!{}", tight(&a.code, a.prec, UNARY)), UNARY)
+            }
+            "fn.and" | "fn.or" => {
+                let a = self.applied(&args[0], vals);
+                let b = self.applied(&args[1], vals);
+                let (level, sign) = if name == "fn.and" { (45, "&&") } else { (40, "||") };
+                (
+                    format!("{} {sign} {}", tight(&a.code, a.prec, level), tight(&b.code, b.prec, level + 1)),
+                    level,
+                )
+            }
+            _ => return None,
+        })
     }
 }
 

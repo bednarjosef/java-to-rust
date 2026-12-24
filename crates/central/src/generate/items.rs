@@ -102,9 +102,10 @@ impl Gen<'_> {
                 for m in &family.members {
                     let class = &self.p.classes[m];
                     let name = super::text::literal(&if full {
-                        crate::simplify::binary(&class.name)
+                        crate::simplify::binary(class.source.as_ref().unwrap_or(&class.name))
                     } else {
-                        class.short.clone()
+                        let own = class.source.as_ref().and_then(|s| s.rsplit('.').next());
+                        own.unwrap_or(&class.short).to_string()
                     });
                     let pattern = self.pattern_of(std::slice::from_ref(m));
                     arms.push_str(&format!("{pattern} => {name},\n"));
@@ -147,8 +148,8 @@ impl Gen<'_> {
                 code =
                     if code == "0" { one } else { format!("({code}).wrapping_mul(31).wrapping_add({one})") };
             }
-            let head = if names.is_empty() { String::new() } else { format!(" {{ {} }}", names.join(", ")) };
-            arms.push((format!("{}::{}{head}", self.names[&i], self.variant(m)), code));
+            let head = format!("{}::{}", self.names[&i], self.variant(m));
+            arms.push((self.braced(m, &head, &names), code));
         }
         if let ([(_, code)], Form::Struct) = (&arms[..], family.form) {
             return code.replacen('(', "", usize::from(code.starts_with('('))).replacen(
@@ -395,6 +396,7 @@ impl Gen<'_> {
         let pooled = self.pooled(&class);
         let params = self.parameters(key);
         self.this = This::Fields;
+        self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
         let plan = construct::plan(&body);
         let mut code = String::new();
@@ -512,7 +514,7 @@ impl Gen<'_> {
         } else {
             ty_name.clone()
         };
-        let mut made = if parts.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) };
+        let mut made = self.braced(&class, &head, &parts);
         let result_ty = if pooled { format!("Id<{ty_name}>") } else { ty_name.clone() };
         if pooled {
             self.helpers.insert("Pool");
@@ -723,9 +725,10 @@ impl Gen<'_> {
                         if all > fields.len() && !left {
                             parts.push("..".into());
                         }
-                        let inside =
-                            if all == 0 { String::new() } else { format!(" {{ {} }}", parts.join(", ")) };
-                        format!("{ty_name}::{}{inside}", self.variant(c))
+                        if all == 0 {
+                            parts.clear();
+                        }
+                        self.braced(c, &format!("{ty_name}::{}", self.variant(c)), &parts)
                     })
                     .collect();
                 pattern = patterns.join(" | ");
@@ -747,7 +750,11 @@ impl Gen<'_> {
         let mut shared: Vec<(String, String)> = Vec::new();
         for (p, c) in arms {
             match shared.iter_mut().find(|(_, d)| *d == c) {
-                Some((q, _)) if !p.contains("ref ") && !p.contains(" { ") => q.push_str(&format!(" | {p}")),
+                Some((q, _))
+                    if !p.contains("ref ") && !p.contains(" { ") && !p.replace("(..)", "").contains('(') =>
+                {
+                    q.push_str(&format!(" | {p}"))
+                }
                 _ => shared.push((p, c)),
             }
         }
@@ -885,14 +892,32 @@ impl Gen<'_> {
         let members = self.members_of(class);
         let value = there(self);
         let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
-        let patterns: Vec<String> =
-            members.iter().map(|m| format!("{ty_name}::{} {{ {rust}, .. }}", self.variant(m))).collect();
-        let rest = if members.len() == family.members.len() { "" } else { "_ => unreachable!(),\n" };
+        let patterns: Vec<String> = members
+            .iter()
+            .map(|m| self.one_field(m, &format!("{ty_name}::{}", self.variant(m)), &rust))
+            .collect();
+        let what = self.p.classes[class].source.clone();
+        let rest = match what {
+            _ if members.len() == family.members.len() => String::new(),
+            Some(what) => {
+                self.panics = true;
+                let class = self.p.failures.get("Cast").cloned().unwrap_or_default();
+                format!("_ => panic!(\"{class}: not a {what}\"),\n")
+            }
+            None => "_ => unreachable!(),\n".into(),
+        };
         let text = format!(
             "fn {fn_name}(&self) -> {lent} {{\nmatch self {{\n{} => {value},\n{rest}}}\n}}\n",
             patterns.join(" | ")
         );
         self.put(Section::Type(i), &key, text);
+    }
+
+    /// The pattern that takes one field of an object.
+    fn one_field(&self, member: &str, head: &str, field: &str) -> String {
+        let alone = self.p.classes[member].source.is_some();
+        let parts = if alone { vec![field.to_string()] } else { vec![field.to_string(), "..".into()] };
+        self.braced(member, head, &parts)
     }
 
     fn write_mut_accessor(&mut self, class: &str, name: &str) {
@@ -915,8 +940,10 @@ impl Gen<'_> {
         let members = self.members_of(class);
         let ty_name = self.names[&i].clone();
         let fn_name = self.accessor_name(class, name);
-        let patterns: Vec<String> =
-            members.iter().map(|m| format!("{ty_name}::{} {{ {rust}, .. }}", self.variant(m))).collect();
+        let patterns: Vec<String> = members
+            .iter()
+            .map(|m| self.one_field(m, &format!("{ty_name}::{}", self.variant(m)), &rust))
+            .collect();
         let rest =
             if members.len() == self.plan.families[i].members.len() { "" } else { "_ => unreachable!(),\n" };
         let text = format!(
@@ -1048,6 +1075,8 @@ impl Gen<'_> {
                     if derived.contains("Hash") {
                         by_hand.push_str(&format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{hashes}}}\n}}\n\n"));
                     }
+                } else if floats && family.form == Form::Enum {
+                    by_hand.push_str(&self.enum_equality(&name, &family.members, derived.contains("Hash")));
                 } else {
                     derives.extend(["PartialEq", "Eq"]);
                     if derived.contains("Hash") {
@@ -1068,7 +1097,7 @@ impl Gen<'_> {
                         if fields.is_empty() {
                             out.push_str(&format!("{variant},\n"));
                         } else {
-                            out.push_str(&format!("{variant} {{ {} }},\n", fields.join(", ")));
+                            out.push_str(&format!("{},\n", self.braced(m, &variant, &fields)));
                         }
                     }
                     out.push_str("}\n\n");
@@ -1166,6 +1195,38 @@ impl Gen<'_> {
                 out.push_str(&format!("impl fmt::Display for {name} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nf.write_str(self.name())\n}}\n}}\n\n"));
             }
             out.push_str(&format!("shown!({name});\n\n"));
+        }
+        out
+    }
+
+    /// Equality, and hashing, of an enum with numbers whose bits are what counts.
+    fn enum_equality(&mut self, name: &str, members: &[String], hash: bool) -> String {
+        let (mut equal, mut hashes) = (String::new(), String::new());
+        for m in members {
+            let head = format!("{name}::{}", self.variant(m));
+            let (mut a, mut b, mut tests, mut hashed) = (Vec::new(), Vec::new(), Vec::new(), String::new());
+            for c in lineage(self.p, m) {
+                for f in self.p.classes[&c].fields.clone() {
+                    let t = self.f.fields[&(c.clone(), f.name.clone())];
+                    let rust = snake(&f.name);
+                    let float = matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64));
+                    let bits = if float && !self.f.null(t) { ".to_bits()" } else { "" };
+                    a.push(format!("{rust}: a{}", a.len()));
+                    b.push(format!("{rust}: b{}", b.len()));
+                    tests.push(format!("a{0}{bits} == b{0}{bits}", tests.len()));
+                    hashed.push_str(&format!("a{}{bits}.hash(state);\n", a.len() - 1));
+                }
+            }
+            let (left, right) = (self.braced(m, &head, &a), self.braced(m, &head, &b));
+            let tests = if tests.is_empty() { "true".to_string() } else { tests.join(" && ") };
+            equal.push_str(&format!("({left}, {right}) => {tests},\n"));
+            hashes.push_str(&format!("{left} => {{\n{hashed}}}\n"));
+        }
+        let mut out = format!(
+            "impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\nmatch (self, other) {{\n{equal}_ => false,\n}}\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"
+        );
+        if hash {
+            out.push_str(&format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nmatch self {{\n{hashes}}}\n}}\n}}\n\n"));
         }
         out
     }
