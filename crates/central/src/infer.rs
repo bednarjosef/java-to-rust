@@ -388,6 +388,10 @@ impl Infer<'_> {
             Type::Stream(t) => one(self, Shape::Stream, t),
             Type::Map(k, v) => two(self, Shape::Map, k, v),
             Type::Entry(k, v) => two(self, Shape::Entry, k, v),
+            Type::Tuple(parts) => {
+                let args = parts.iter().map(|t| self.fresh(t)).collect();
+                self.new(Shape::Entry, args)
+            }
             Type::Collector(k, v) => two(self, Shape::Collector, k, v),
             Type::Fn(p, r) => {
                 let mut args: Vec<Ty> = p.iter().map(|t| self.fresh(t)).collect();
