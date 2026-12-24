@@ -69,6 +69,8 @@ pub enum Repair {
     PoolNode(u32),
     /// Start the local with an empty value: not every way to its first use gives it one.
     Start(MethodKey, String),
+    /// Say the type of the local: Rust cannot tell which kind of number it is.
+    Typed(MethodKey, String),
 }
 
 #[derive(Default, Debug)]

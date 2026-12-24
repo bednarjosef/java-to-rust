@@ -89,7 +89,7 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
     let (mut root, mut links, mut plain) = (&*e, 0, true);
     while changes(root) {
         let ExprKind::Op(name, args) = &root.kind else { return };
-        plain &= name.starts_with("sb.push");
+        plain &= name == "sb.push";
         links += 1;
         root = &args[0];
     }

@@ -108,6 +108,8 @@ struct Infer<'a> {
     known: HashSet<String>,
     returns: Vec<Ty>,
     yields: Vec<Ty>,
+    /// The steps of loops that go no further than a letter.
+    letters: HashSet<ExprId>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -135,6 +137,7 @@ pub fn infer(p: &Closed) -> Facts {
         known: HashSet::new(),
         returns: Vec::new(),
         yields: Vec::new(),
+        letters: HashSet::new(),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -707,7 +710,10 @@ impl Infer<'_> {
                 true
             }
             StmtKind::Break(_) | StmtKind::Continue(_) => true,
-            StmtKind::Block(b) => self.stmts(b),
+            StmtKind::Block(b) => {
+                self.letters.extend(crate::positions::letters(b).map(|l| l.step));
+                self.stmts(b)
+            }
             StmtKind::Labeled { body, .. } => {
                 self.scope(body, &[]);
                 false
@@ -829,6 +835,9 @@ impl Infer<'_> {
             ExprKind::Update { target, value, .. } => {
                 let t = self.expr(target);
                 self.expr(value);
+                if target.ty == Type::Char && !self.letters.contains(&e.id) {
+                    self.mark(t.wide);
+                }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
                     self.node(a).written = true;

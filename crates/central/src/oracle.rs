@@ -48,12 +48,15 @@ pub fn settle(
             return Ok(output(format(&without_marks(&main)), support));
         }
         let mut moved = false;
+        let before = repairs.clone();
         for e in &errors {
-            if let Some(r) = remedy(&written, e, &repairs) {
+            // One declaration without a type can be behind several complaints.
+            if let Some(r) = remedy(&written, e, if e.vague { &before } else { &repairs }) {
                 if options.explain {
                     eprintln!("  {} -> {r:?}", e.message.lines().next().unwrap_or(""));
                 }
-                moved |= repairs.insert(r);
+                repairs.insert(r);
+                moved = true;
             } else if options.explain {
                 eprintln!("  {}\n    no remedy", e.message.lines().next().unwrap_or(""));
             }
@@ -98,6 +101,8 @@ struct Complaint {
     /// It is about who owns or lends a value, which another form of a place can settle.
     borrows: bool,
     rendered: String,
+    /// Rust cannot tell what kind of number something is.
+    vague: bool,
     /// The places in the text that it names.
     spans: Vec<(usize, usize)>,
 }
@@ -146,14 +151,16 @@ impl Checker {
             let message = d["message"].as_str().unwrap_or_default().to_string();
             if d["level"] == "error" && !message.starts_with("aborting") {
                 let mut spans = Vec::new();
-                collect(&d, &mut spans);
                 let code = d["code"]["code"].as_str().unwrap_or_default();
+                let vague = message.contains("{integer}") || message.contains("{float}");
+                collect(&d, vague, &mut spans);
                 let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382")
                     || code.starts_with("E05")
                     || code.starts_with("E07");
                 errors.push(Complaint {
                     message,
                     borrows,
+                    vague,
                     rendered: d["rendered"].as_str().unwrap_or_default().to_string(),
                     spans,
                 });
@@ -191,7 +198,8 @@ fn in_main(span: &Value) -> bool {
     span["file_name"].as_str().is_some_and(|f| f.ends_with("main.rs"))
 }
 
-fn collect(d: &Value, out: &mut Vec<(usize, usize)>) {
+/// The places that a message names; with `help`, those of its advice, too.
+fn collect(d: &Value, help: bool, out: &mut Vec<(usize, usize)>) {
     for s in d["spans"].as_array().into_iter().flatten() {
         // The place in the program, for what a macro wrote.
         let mut s = s;
@@ -206,8 +214,8 @@ fn collect(d: &Value, out: &mut Vec<(usize, usize)>) {
         }
     }
     for c in d["children"].as_array().into_iter().flatten() {
-        if c["level"] != "help" {
-            collect(c, out);
+        if help || c["level"] != "help" {
+            collect(c, help, out);
         }
     }
 }
@@ -215,7 +223,7 @@ fn collect(d: &Value, out: &mut Vec<(usize, usize)>) {
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
-        Repair::Start(..) => 0,
+        Repair::Start(..) | Repair::Typed(..) => 0,
         Repair::Clone(_) => 1,
         Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
@@ -248,6 +256,9 @@ fn remedy(written: &Written, e: &Complaint, done: &HashSet<Repair>) -> Option<Re
     let text = &written.main;
     let marks = marks(text);
     let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r));
+    if e.vague {
+        return declared(text, e, &marks, &new).cloned();
+    }
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
         for (from, to, n) in &marks {
@@ -277,6 +288,35 @@ fn remedy(written: &Written, e: &Complaint, done: &HashSet<Repair>) -> Option<Re
             marks.iter().filter(|(s, _, _)| *s >= from && *s < to).filter_map(|(_, _, n)| new(*n)).collect();
     }
     found.into_iter().min_by_key(|r| cost(r)).cloned()
+}
+
+/// The declaration behind a number whose kind Rust cannot tell: the one that rustc points at, else
+/// the list that the line of the complaint reads, else the nearest list before it.
+fn declared<'a>(
+    text: &str,
+    e: &Complaint,
+    marks: &[(usize, usize, usize)],
+    new: &dyn Fn(usize) -> Option<&'a Repair>,
+) -> Option<&'a Repair> {
+    let start = e.spans.first()?.0;
+    let (from, _) = function_around(text, start);
+    let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let mut lists = Vec::new();
+    for (_, to, n) in marks.iter().filter(|(s, _, _)| *s >= from && *s < start) {
+        let Some(r @ Repair::Typed(..)) = new(*n) else { continue };
+        let rest = &text[*to..];
+        let head = rest.trim_start_matches("let ").trim_start_matches("mut ");
+        let length = head.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(head.len());
+        let end = to + (rest.len() - head.len()) + length;
+        if e.spans.iter().any(|(s, _)| (*to..=end).contains(s)) {
+            return Some(r);
+        }
+        if head[length..].starts_with(" = vec![") {
+            lists.push((&head[..length], r));
+        }
+    }
+    let named = |name: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
+    lists.iter().rev().find(|(name, _)| named(name)).or(lists.last()).map(|(_, r)| *r)
 }
 
 fn function_around(text: &str, at: usize) -> (usize, usize) {

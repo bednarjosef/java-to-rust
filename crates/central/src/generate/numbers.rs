@@ -68,7 +68,8 @@ impl Gen<'_> {
             };
             return (code, BLOCK);
         }
-        if matches!(e.kind, ExprKind::Int(0..)) || self.leaves(e).0 > 0 && self.indexes(e) {
+        let (sizes, others) = self.leaves(e);
+        if (sizes > 0 || others == 0) && self.indexes(e) {
             return self.in_size(e);
         }
         let v = self.prim(e);
@@ -80,6 +81,8 @@ impl Gen<'_> {
         let both = |a: (u32, u32), b: (u32, u32)| (a.0 + b.0, a.1 + b.1);
         match &e.kind {
             ExprKind::Int(_) => (0, 0),
+            // A character takes a conversion either way.
+            ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
             ExprKind::Local(n) if self.is_size(n) => (1, 0),
             ExprKind::Op(name, _) if is_length(name) => (1, 0),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
@@ -115,8 +118,12 @@ impl Gen<'_> {
         if let ExprKind::Int(n) = e.kind {
             return (if n >= 100_000 { expr::grouped(n) } else { n.to_string() }, ATOM);
         }
-        if self.leaves(e).0 == 0 {
-            let v = self.prim(e);
+        let known = match &e.kind {
+            ExprKind::Cast(c) => c,
+            _ => e,
+        };
+        if matches!(self.leaves(e), (0, 1..)) || known.ty == Type::Char {
+            let v = self.prim(known);
             return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
         }
         match &e.kind {
@@ -163,6 +170,39 @@ impl Gen<'_> {
         }
         let v = self.cut_size(e)?;
         Some((format!("{} as i32", tight(&v.0, v.1, AS)), AS))
+    }
+
+    /// The most that a number from zero on can be, where its form says so.
+    pub fn most(&self, e: &Expr) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Binary { op: BinOp::Rem, r, .. } => self.most(r).map(|n| n - 1),
+            ExprKind::Binary { op: BinOp::And, l, r } => self.most(r).or_else(|| self.most(l)),
+            ExprKind::Binary { op: BinOp::Div, l, r } if matches!(r.kind, ExprKind::Int(1..)) => self.most(l),
+            ExprKind::Local(n) => {
+                let limit = self.limits.iter().find(|l| l.local == *n)?;
+                Some(self.most(&limit.most)? + limit.by)
+            }
+            _ => None,
+        }
+        .filter(|_| self.natural(e))
+    }
+
+    /// `c >= 'a'`, which orders characters as their numbers do.
+    pub fn compare_chars(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
+        let char_of = |e: &Expr| match &e.kind {
+            ExprKind::Cast(c) if c.ty == Type::Char => Some((**c).clone()),
+            ExprKind::Int(n @ 0..0xd800) => {
+                Some(Expr { ty: Type::Char, kind: ExprKind::Char(*n as u32), ..e.clone() })
+            }
+            _ => None,
+        };
+        let (l, r) = (char_of(l)?, char_of(r)?);
+        if matches!((&l.kind, &r.kind), (ExprKind::Char(_), ExprKind::Char(_))) {
+            return None;
+        }
+        let (a, b) = (self.prim(&l), self.prim(&r));
+        Some((compared(op, &a, &b), 50))
     }
 
     /// `l op r` for two numbers that are mostly positions.
@@ -218,6 +258,41 @@ impl Gen<'_> {
         })
     }
 
+    /// Notes that `e` can end the program, unless a loop keeps its index inside of the array.
+    pub fn can_fail(&mut self, e: &Expr) {
+        let more = matches!(&e.kind, ExprKind::Op(name, _) if matches!(name.as_str(),
+            "array.copy" | "array.copy_range" | "array.fill_range" | "str.repeat" | "sb.insert"
+                | "sb.delete" | "sb.delete_at" | "sb.replace" | "sb.set_char" | "list.swap"));
+        if self.panics || !more && crate::failures::panics(e).is_none() {
+            return;
+        }
+        let (array, index) = match &e.kind {
+            ExprKind::Index { array, index } => (&**array, &**index),
+            ExprKind::Op(name, args) if matches!(name.as_str(), "list.get" | "list.set" | "str.char_at") => {
+                (&args[0], &args[1])
+            }
+            _ => {
+                self.panics = true;
+                return;
+            }
+        };
+        let inside = self.sum(index).is_some_and(|s| {
+            let [ExprKind::Local(n)] = s.plus.iter().map(|p| &p.kind).collect::<Vec<_>>()[..] else {
+                return false;
+            };
+            s.minus.is_empty()
+                && s.by >= 0
+                && self.limits.iter().filter(|l| l.local == *n).any(|l| {
+                    self.sum(&l.most).is_some_and(|m| {
+                        let length = matches!(m.plus[..], [Expr { kind: ExprKind::Op(name, of), .. }]
+                            if is_length(name) && expr::same_place(&of[0], array));
+                        length && m.by + l.by + s.by < 0
+                    })
+                })
+        });
+        self.panics = !inside;
+    }
+
     /// `e + by` as the end of a range: nothing where that is less than zero.
     fn end(&mut self, e: &Expr, by: i64) -> (String, u8) {
         if self.leaves(e).0 > 0
@@ -251,14 +326,37 @@ impl Gen<'_> {
         }
     }
 
+    /// A number that a method is called on: Rust does not guess the type of a literal there.
+    pub fn operand(&mut self, e: &Expr) -> String {
+        let v = self.prim(e);
+        let mut bare = e;
+        while let ExprKind::Cast(inner) = &bare.kind {
+            bare = inner;
+        }
+        let digits = v.0.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit());
+        if digits && matches!(bare.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+            let ty = match &e.ty {
+                Type::Boxed(t) => prim(t),
+                t => prim(t),
+            };
+            return tight(&format!("{}_{ty}", v.0), v.1, ATOM);
+        }
+        tight(&v.0, v.1, ATOM)
+    }
+
     /// The numbers that a loop counts through, in `usize`.
-    pub fn size_range(&mut self, c: &Counted) -> String {
+    pub fn size_range(&mut self, c: &Counted, typed: bool) -> String {
+        let kind = if typed { "_usize" } else { "" };
         if !c.up {
             let least = self.index_code(c.bound);
             let least = if c.test == BinOp::Ge {
-                least
+                if matches!(c.bound.kind, ExprKind::Int(_)) {
+                    (format!("{}{kind}", least.0), ATOM)
+                } else {
+                    least
+                }
             } else if let ExprKind::Int(n) = c.bound.kind {
-                ((n + 1).to_string(), ATOM)
+                (format!("{}{kind}", n + 1), ATOM)
             } else {
                 (format!("{} + 1", tight(&least.0, least.1, 75)), 75)
             };
@@ -267,6 +365,7 @@ impl Gen<'_> {
         }
         let from = self.index_code(c.start);
         let from = tight(&from.0, from.1, 36);
+        let from = if from.ends_with(|c: char| c.is_ascii_digit()) { format!("{from}{kind}") } else { from };
         if c.test == BinOp::Le && self.natural(c.bound) {
             let end = self.index_code(c.bound);
             return format!("{from}..={}", tight(&end.0, end.1, 36));

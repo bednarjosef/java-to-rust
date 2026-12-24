@@ -2145,10 +2145,9 @@ impl Gen<'_> {
                 if conflicts(&b, &from) {
                     return self.own_val(
                         format!(
-                            "{{ let part = {}.to_vec(); {b}[{}..{}].{how}_from_slice(&part); }}",
+                            "{{ let part = {}.to_vec(); {b}[{}..][..part.len()].{how}_from_slice(&part); }}",
                             &from[1..],
                             tight(&to.0, to.1, 36),
-                            end(&to)
                         ),
                         BLOCK,
                         ty,
@@ -2726,10 +2725,9 @@ impl Gen<'_> {
             ($($code:tt)*) => {{ let code = format!($($code)*); self.own_val(code, ATOM, ty) }};
         }
         macro_rules! number {
-            ($i:expr) => {{
-                let v = self.prim(&args[$i]);
-                tight(&v.0, v.1, ATOM)
-            }};
+            ($i:expr) => {
+                self.operand(&args[$i])
+            };
         }
         macro_rules! text {
             ($i:expr) => {{
@@ -3293,17 +3291,11 @@ impl Gen<'_> {
                 };
                 out!("{first}.{which}({second})")
             }
-            "math.abs" if float || !matches!(args[0].kind, ExprKind::Int(_)) => out!("{}.abs()", number!(0)),
+            "math.abs" => out!("{}.abs()", number!(0)),
             "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.asin"
             | "math.acos" | "math.atan" | "math.exp" | "math.cbrt" | "math.log10" | "math.to_radians"
             | "math.to_degrees" => {
                 let x = number!(0);
-                let x = if x.ends_with(".0") && matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_))
-                {
-                    format!("{x}_f64")
-                } else {
-                    x
-                };
                 out!("{x}.{}()", &name[5..])
             }
             "math.log" => out!("{}.ln()", number!(0)),
@@ -3320,13 +3312,6 @@ impl Gen<'_> {
                     return out!("{}.powi(2)", tight(&x.0, x.1, ATOM));
                 }
                 let x = number!(0);
-                let x = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_))
-                    || matches!(&args[0].kind, ExprKind::Cast(c) if matches!(c.kind, ExprKind::Int(_)))
-                {
-                    format!("{x}_f64")
-                } else {
-                    x
-                };
                 out!("{x}.powf({})", self.prim(&args[1]).0)
             }
             "math.atan2" | "math.hypot" => out!("{}.{}({})", number!(0), &name[5..], self.prim(&args[1]).0),

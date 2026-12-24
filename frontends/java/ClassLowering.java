@@ -412,7 +412,9 @@ final class ClassLowering {
             case COMPL -> expr(type(u.type), u, Json.node("Unary", "op", "\"BitNot\"", "e", value(u.arg, u.type)));
             case POS -> value(u.arg, u.type);
             case PREINC, PREDEC, POSTINC, POSTDEC -> {
+                // One more than a character is worked out as an int.
                 Type at = u.operator.type.getParameterTypes().head;
+                at = at.hasTag(TypeTag.CHAR) ? JavaFrontend.symbols.intType : at;
                 boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
                 boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
                 yield expr(type(u.type), u, Json.node("Update", "target", value(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",

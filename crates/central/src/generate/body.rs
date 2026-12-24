@@ -3,7 +3,7 @@
 
 use super::expr::*;
 use super::*;
-use crate::positions::{Counted, Numbers, counted};
+use crate::positions::{Counted, Numbers, counted, letters};
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -481,7 +481,9 @@ impl Gen<'_> {
             let name =
                 self.declare(core, Local { size: true, declared: true, ..Local::new("", Mode::Own, ty) });
             let word = self.mut_word(core);
-            return (format!("let {word}{name} = {code};"), 0);
+            let (mark, kind) = self.number_kind(core, ty, e);
+            let kind = if kind.is_empty() { "" } else { ": usize" };
+            return (format!("{mark}let {word}{name}{kind} = {code};"), 0);
         }
         let copy = self.is_copy(ty);
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
@@ -531,12 +533,37 @@ impl Gen<'_> {
         }
         let dynamic = self.f.dynamic(ty);
         let natural = !self.assigned(core) && self.natural(e);
-        let annotate = self.annotated(e, ty, null, &v);
+        let mut annotate = self.annotated(e, ty, null, &v);
+        let mut mark = String::new();
+        if annotate.is_empty() {
+            (mark, annotate) = self.number_kind(core, ty, e);
+        }
         let code = self.to_own(v, Some(e), null, dynamic).0;
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
-        (format!("let {word}{name}{annotate} = {code};"), 0)
+        (format!("{mark}let {word}{name}{annotate} = {code};"), 0)
+    }
+
+    /// The type of a number, or of a list of them, where rustc has asked for it; else the mark by
+    /// which it can.
+    fn number_kind(&mut self, core: &str, ty: Ty, e: &Expr) -> (String, String) {
+        let mut inner = ty;
+        while matches!(self.f.shape(inner), Shape::Array | Shape::List | Shape::Opt) {
+            inner = self.f.arg(inner, 0);
+        }
+        let number = matches!(self.f.shape(inner), Shape::Prim(t) if t.is_number());
+        if !number
+            || matches!(e.kind, ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::Static { .. })
+        {
+            return Default::default();
+        }
+        let typed = Repair::Typed(self.method.clone(), core.to_string());
+        if self.d.has(&typed) {
+            (String::new(), format!(": {}", self.ty_with(ty, self.f.null(ty))))
+        } else {
+            (self.mark(typed), String::new())
+        }
     }
 
     /// A loan whose type is exactly the one that a parameter would have.
@@ -1015,6 +1042,17 @@ impl Gen<'_> {
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
     fn counted(&mut self, body: &[Stmt]) -> Option<String> {
+        if let Some(l) = letters(body) {
+            let (from, to) = (self.prim(l.first).0, self.prim(l.last).0);
+            let ty = self.f.locals[&(self.method.clone(), l.name.to_string())];
+            let locals = self.locals.clone();
+            let rust = self.declare(l.name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+            let (mark, code) = self.looped(l.label, l.body, &[]);
+            self.locals = locals;
+            let rust = if uses(l.body, l.name) { rust } else { "_".to_string() };
+            let to = if l.whole { format!("={to}") } else { to };
+            return Some(format!("{mark}for {rust} in {from}..{to} {{\n{code}}}"));
+        }
         let c = counted(body)?;
         if !self.steady(c.bound, c.body) {
             return None;
@@ -1026,17 +1064,19 @@ impl Gen<'_> {
         let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let size = self.is_position(name);
+        let kind = Repair::Typed(self.method.clone(), name.to_string());
+        let typed = self.d.has(&kind);
         let range = if size {
-            self.size_range(&c)
+            self.size_range(&c, typed)
         } else {
             let a = self.prim(start);
             let b = self.prim(r);
             let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
-            let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
+            let a = if (typed || *self.f.shape(ty) != Shape::Prim(Type::I32))
                 && a.chars().all(|c| c.is_ascii_digit())
                 && b.chars().all(|c| c.is_ascii_digit())
             {
-                format!("{a}{}", prim(&start.ty))
+                format!("{a}_{}", prim(&start.ty))
             } else {
                 a
             };
@@ -1072,7 +1112,8 @@ impl Gen<'_> {
         self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
-        Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
+        let vague = if typed { String::new() } else { self.mark(kind) };
+        Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
     }
 
     /// `for (int i = 0; i < v.length; i++)` where `i` only serves to read `v[i]`: the elements
