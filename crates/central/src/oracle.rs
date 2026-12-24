@@ -11,6 +11,7 @@ use crate::specialize::Closed;
 use crate::{Options, Output, support, trim};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -321,8 +322,15 @@ impl Checker {
 
     /// Checks the drafts, all at the same time.
     fn check(&self, drafts: &[&Draft]) -> Result<Vec<Checked>, String> {
+        // Checks of the translator run the same texts by rustc again and again.
+        let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         let mut runs = Vec::new();
         for (i, draft) in drafts.iter().enumerate() {
+            let kept = kept.as_ref().map(|d| d.join(key(draft)));
+            if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+                runs.push(Err(report));
+                continue;
+            }
             let directory = self.directory.join(i.to_string());
             let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
             std::fs::create_dir_all(&directory).map_err(fail)?;
@@ -340,19 +348,40 @@ impl Checker {
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            runs.push(run);
+            runs.push(Ok((run, kept)));
         }
         let mut out = Vec::new();
         for run in runs {
+            let (run, kept) = match run {
+                Ok(run) => run,
+                Err(report) => {
+                    out.push(read(&report));
+                    continue;
+                }
+            };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let checked = read(&String::from_utf8_lossy(&run.stderr));
             if checked.errors.is_empty() && !run.status.success() {
                 return Err(format!("rustc failed: {}", String::from_utf8_lossy(&run.stderr)));
             }
+            if let Some(kept) = kept {
+                let part = kept.with_extension(std::process::id().to_string());
+                let _ = std::fs::write(&part, &run.stderr).and_then(|()| std::fs::rename(&part, &kept));
+            }
             out.push(checked);
         }
         Ok(out)
     }
+}
+
+/// The name that what rustc says of a draft is kept under.
+fn key(draft: &Draft) -> String {
+    let hash = |seed: u8| {
+        let mut h = std::hash::DefaultHasher::new();
+        (seed, &draft.written.main, &draft.support).hash(&mut h);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", hash(0), hash(1))
 }
 
 /// Reads what rustc reports, one JSON object to a line.
