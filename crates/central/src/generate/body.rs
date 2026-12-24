@@ -238,7 +238,12 @@ impl Gen<'_> {
                 continue;
             }
             let v = self.prim(t);
-            out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            if v.0 != "true" {
+                out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            }
+        }
+        if out.is_empty() {
+            out.push("true".into());
         }
         (out.join(" && "), known)
     }
@@ -882,6 +887,14 @@ impl Gen<'_> {
         let a = self.block(t, tail);
         self.leave(test.1);
         self.pre = outer;
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            let (run, code) = if test.0 == "true" { (t, a) } else { (e, self.block(e, tail)) };
+            let after = if diverges(run) { rest.len() } else { 0 };
+            let names = run.iter().any(|s| matches!(s.kind, StmtKind::Let { .. })) && after == 0;
+            let code = if names && !rest.is_empty() { format!("{{\n{code}}}") } else { code };
+            return (code.trim_end().to_string(), after);
+        }
         if e.is_empty() {
             return (format!("if {} {{\n{a}}}", test.0), 0);
         }
@@ -1920,6 +1933,8 @@ impl Gen<'_> {
         };
         let mut code = String::new();
         let mut open = true;
+        // Nothing is matched by an arm that came before.
+        let mut missing = false;
         for a in arms {
             let default = a.pats.iter().any(|p| matches!(p, Pat::Default));
             if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
@@ -1938,8 +1953,9 @@ impl Gen<'_> {
                 self.narrow.insert(n.clone(), solid);
             }
             let mut pats = Vec::new();
+            let deeper = std::mem::take(&mut self.deeper);
             for p in &a.pats {
-                let text = self.pattern(
+                let mut text = self.pattern(
                     p,
                     v.ty,
                     &Matched {
@@ -1951,19 +1967,25 @@ impl Gen<'_> {
                     &mut covered,
                     a.guard.is_none(),
                 );
+                if text == "Some(_)" && missing {
+                    text = "_".into();
+                }
+                missing |= text == "None" && a.guard.is_none();
                 pats.push(text);
+            }
+            let mut tests = std::mem::replace(&mut self.deeper, deeper);
+            if !tests.is_empty() && pats.len() > 1 {
+                self.error("several patterns that look behind a pointer");
             }
             if pats.iter().any(|p| p == "_") {
                 pats = vec!["_".to_string()];
                 open = open && a.guard.is_some();
             }
-            let guard = match &a.guard {
-                Some(g) => {
-                    let g = self.prim(g);
-                    format!(" if {}", g.0)
-                }
-                None => String::new(),
-            };
+            if let Some(g) = &a.guard {
+                let (code, prec) = self.prim(g);
+                tests.push(if tests.is_empty() { code } else { tight(&code, prec, 45) });
+            }
+            let guard = if tests.is_empty() { String::new() } else { format!(" if {}", tests.join(" && ")) };
             if value && let Some(y) = self.yields.last_mut() {
                 y.1 = false;
             }
@@ -2034,7 +2056,13 @@ impl Gen<'_> {
                 some(v.code)
             }
             Pat::Type { class, bind } => {
-                let Type::Class(c, _) = class else { return "_".to_string() };
+                let Type::Class(c, _) = class else {
+                    if let (Some(n), Some(l)) = (bind, &m.local) {
+                        let l = if m.null { self.solid_local(n, l) } else { l.clone() };
+                        self.locals.insert(n.clone(), Local { declared: true, ..l });
+                    }
+                    return some("_".to_string());
+                };
                 let members = self.members_of(c);
                 if sure {
                     covered.extend(members.iter().cloned());
@@ -2072,28 +2100,51 @@ impl Gen<'_> {
                 for (name, sub) in fields.iter().zip(subs) {
                     let (t, null) = self.repr_of_field(c, name);
                     let f = self.field_name(c, name);
-                    if self.plan.boxed.contains(&(c.clone(), name.clone()))
-                        && !matches!(sub, Pat::Default | Pat::Type { .. })
-                    {
-                        return self.error("a pattern inside of a pattern on a recursive type");
+                    let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
+                    let behind = boxed || self.shape_of(t).is_some_and(|c| self.pooled(&c));
+                    if behind && !self.always(sub) {
+                        // The object is behind a pointer, which a pattern cannot look through.
+                        let copy = self.is_copy(t);
+                        let rust = self.free_name(&f);
+                        self.names_used.insert(rust.clone());
+                        let by = if copy { "" } else { "ref " };
+                        parts.push(if rust == f { format!("{by}{f}") } else { format!("{f}: {by}{rust}") });
+                        let l = self.field_local(&rust, t, null, boxed);
+                        let v = self.local_val(&l);
+                        let there = match (self.shape_of(t).filter(|c| self.pooled(c)), null) {
+                            (Some(c), false) => {
+                                let name = self.type_name(&c);
+                                let pool = self.pool(&name);
+                                self.world(1);
+                                format!("world.{pool}[{}]", v.code)
+                            }
+                            (Some(_), true) => {
+                                return self
+                                    .error("a pattern on an object that is shared and may be missing");
+                            }
+                            (None, false) if boxed && v.mode == Mode::Ref => format!("**{}", v.code),
+                            (None, _) => self.adapt_ref(&v, null),
+                        };
+                        let inner = Matched { local: Some(l), null, body: m.body, guard: m.guard };
+                        let at = self.deeper.len();
+                        let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
+                        self.deeper.insert(at, format!("let {text} = {there}"));
+                        continue;
                     }
                     match sub {
                         Pat::Default => {}
                         Pat::Type { bind, .. } if self.always(sub) => {
                             let Some(n) = bind else { continue };
-                            let mode = if self.is_copy(t) { Mode::Own } else { Mode::Ref };
-                            let mode = if mode == Mode::Own { Mode::Own } else { Mode::Ref };
-                            let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
-                            let rust = self.declare(
-                                n,
-                                Local { null, declared: true, boxed: false, ..Local::new("", mode, t) },
-                            );
-                            let _ = boxed;
+                            let copy = self.is_copy(t);
+                            let rust =
+                                self.declare(n, Local { declared: true, ..Local::new("", Mode::Ref, t) });
+                            let l = self.field_local(&rust, t, null, boxed);
+                            self.locals.insert(n.clone(), l);
                             if !bound(n, m) {
                                 parts.push(format!("{f}: _"));
                                 continue;
                             }
-                            let by = if mode == Mode::Own { "" } else { "ref " };
+                            let by = if copy { "" } else { "ref " };
                             parts.push(if rust == f {
                                 format!("{by}{f}")
                             } else {
@@ -2150,6 +2201,26 @@ impl Gen<'_> {
         all == fields
     }
 
+    /// The class of the objects of a type, if it has one.
+    fn shape_of(&self, t: Ty) -> Option<String> {
+        match self.f.shape(t) {
+            Shape::Class(c) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    /// The local that a pattern binds to a field: copied, or by reference.
+    pub fn field_local(&self, rust: &str, t: Ty, null: bool, boxed: bool) -> Local {
+        let l = if self.is_copy(t) {
+            Local { null, ..Local::new(rust, Mode::Own, t) }
+        } else if null {
+            Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
+        } else {
+            Local { boxed, ..Local::new(rust, Mode::Ref, t) }
+        };
+        Local { declared: true, ..l }
+    }
+
     /// The pattern that takes an object of `class` apart, and its fields as locals.
     pub fn taken_apart(
         &mut self,
@@ -2176,16 +2247,7 @@ impl Gen<'_> {
             let copy = self.is_copy(t);
             let by = if copy { "" } else { "ref " };
             parts.push(if rust == base { format!("{by}{base}") } else { format!("{base}: {by}{rust}") });
-            // A box, and an `Option`, bound by reference: a place behind it.
-            let l = if copy {
-                Local { null, ..Local::new(&rust, Mode::Own, t) }
-            } else if null {
-                Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
-            } else if boxed {
-                Local::new(&format!("(**{rust})"), Mode::Place, t)
-            } else {
-                Local { null, ..Local::new(&rust, Mode::Ref, t) }
-            };
+            let l = self.field_local(&rust, t, null, boxed);
             out.insert(f.name.clone(), l);
         }
         if parts.len() < fields.len() {
