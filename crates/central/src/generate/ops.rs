@@ -3063,6 +3063,19 @@ impl Gen<'_> {
                 let mut parts = Vec::new();
                 let root = chain(e, &mut parts);
                 if matches!(root.kind, ExprKind::Op(..)) {
+                    let mut made = root;
+                    while let ExprKind::Op(name, args) = &made.kind
+                        && name.starts_with("sb.")
+                        && !matches!(name.as_str(), "sb.new" | "sb.from")
+                    {
+                        made = &args[0];
+                    }
+                    if matches!(
+                        made.kind,
+                        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. }
+                    ) {
+                        self.error("a chain of changes to a text inside of an expression");
+                    }
                     // A builder made here: the text itself.
                     let first = self.val(root, false).code;
                     let text = self.free_name("text");

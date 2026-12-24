@@ -11,6 +11,7 @@ pub fn simplify(p: &mut Closed) {
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
         rewrite_stmts(&mut body, &mut |e| expr(p, k.1 == "equals/1", e));
+        chains(&mut body);
         stmts(&mut body);
         Casts { p, known: Vec::new(), there: None, checks: Vec::new() }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
@@ -26,6 +27,85 @@ pub fn simplify(p: &mut Closed) {
     }
     p.exprs = next + 1;
     prune(p);
+}
+
+/// `text.insert(0, "a").append("b").reverse()` on a text that has a name: each change becomes a
+/// statement of its own. Chains that only append stay whole: they are one `write!`.
+fn chains(body: &mut Vec<Stmt>) {
+    let mut out = Vec::with_capacity(body.len());
+    for mut s in std::mem::take(body) {
+        let mut before = Vec::new();
+        match &mut s.kind {
+            StmtKind::Let { init: Some(e), .. }
+            | StmtKind::Return(Some(e))
+            | StmtKind::Expr(e)
+            | StmtKind::Throw(e)
+            | StmtKind::Yield(e) => first_chain(e, &mut before),
+            StmtKind::If { c, t, e } => {
+                first_chain(c, &mut before);
+                chains(t);
+                chains(e);
+            }
+            StmtKind::Loop { body, .. }
+            | StmtKind::Each { body, .. }
+            | StmtKind::Block(body)
+            | StmtKind::Labeled { body, .. } => chains(body),
+            StmtKind::Try { body, catches, last, .. } => {
+                chains(body);
+                catches.iter_mut().for_each(|c| chains(&mut c.body));
+                chains(last);
+            }
+            _ => {}
+        }
+        rewrite_stmt(&mut s, &mut |e| match &mut e.kind {
+            ExprKind::Lambda { body, .. } => chains(body),
+            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| chains(&mut a.body)),
+            _ => {}
+        });
+        out.extend(before);
+        // What is left of a chain that was all of its statement.
+        if !matches!(&s.kind, StmtKind::Expr(e) if pure(e) && !matches!(e.kind, ExprKind::Assign { .. })) {
+            out.push(s);
+        }
+    }
+    *body = out;
+}
+
+/// Takes the changes out of the chain that `e` starts with, if there is one.
+fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
+    let changes = |e: &Expr| {
+        matches!(&e.kind, ExprKind::Op(name, _) if matches!(name.as_str(),
+            "sb.push" | "sb.push_range" | "sb.insert" | "sb.reverse" | "sb.delete" | "sb.delete_at" | "sb.replace"))
+    };
+    if !changes(e) {
+        let mut first = None;
+        children_mut(e, &mut |x| first = first.or(Some(std::ptr::from_mut(x))), &mut |_| {});
+        if let Some(x) = first {
+            // SAFETY: a part of `e`, which nothing else looks at.
+            first_chain(unsafe { &mut *x }, before);
+        }
+        return;
+    }
+    let (mut root, mut links, mut plain) = (&*e, 0, true);
+    while changes(root) {
+        let ExprKind::Op(name, args) = &root.kind else { return };
+        plain &= name.starts_with("sb.push");
+        links += 1;
+        root = &args[0];
+    }
+    if plain || links < 2 || !pure(root) || matches!(root.kind, ExprKind::Null | ExprKind::Str(_)) {
+        return;
+    }
+    let root = root.clone();
+    let mut steps = Vec::new();
+    let mut at = std::mem::replace(e, root.clone());
+    while changes(&at) {
+        let ExprKind::Op(_, args) = &mut at.kind else { return };
+        let inner = std::mem::replace(&mut args[0], root.clone());
+        steps.push(Stmt { line: at.line, kind: StmtKind::Expr(at) });
+        at = inner;
+    }
+    before.extend(steps.into_iter().rev());
 }
 
 /// A cast that a test before it proves is no more than a name for the object. One that nothing
