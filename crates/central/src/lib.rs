@@ -18,6 +18,8 @@ mod plan;
 mod simplify;
 mod specialize;
 mod support;
+mod tidy;
+mod trim;
 mod unions;
 
 use std::path::Path;
