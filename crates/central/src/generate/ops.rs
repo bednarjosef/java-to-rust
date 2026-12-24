@@ -1478,6 +1478,9 @@ impl Gen<'_> {
 
     /// The loan of a key that a map or set is asked about.
     fn look(&mut self, k: &Expr, key: Ty) -> String {
+        if self.f.null(key) {
+            return format!("&{}", self.own(k, key));
+        }
         let v = self.val(k, false);
         let v = self.solid(v, false);
         if *self.f.shape(key) == Shape::Str {
@@ -2031,7 +2034,7 @@ impl Gen<'_> {
                 }
             }
             "list.shuffle" => {
-                let v = self.val(&args[1], true);
+                let v = self.container(&args[1], true);
                 let random = self.adapt_mut(v, false);
                 let (b, _) = base!(&args[0], true);
                 self.helpers.insert("Random");
@@ -3533,24 +3536,22 @@ impl Gen<'_> {
                 self.helpers.insert("Random");
                 if name == "rand.new" {
                     self.helpers.insert("clock");
-                    return out!("Random::new(nanos())");
+                    return self.made("Random::new(nanos())".into(), ty);
                 }
                 let v = self.prim(&args[0]);
-                out!("Random::new({})", v.0)
+                self.made(format!("Random::new({})", v.0), ty)
             }
             _ if name.starts_with("rand.") => {
-                let v = self.val(&args[0], true);
-                let v = self.solid(v, true);
+                let v = self.container(&args[0], true);
                 let list: Vec<String> = args[1..].iter().map(|a| self.prim(a).0).collect();
                 out!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "))
             }
             "input.new" => {
                 self.helpers.insert("Input");
-                out!("Input::new()")
+                self.made("Input::new()".into(), ty)
             }
             _ if name.starts_with("input.") => {
-                let v = self.val(&args[0], true);
-                let v = self.solid(v, true);
+                let v = self.container(&args[0], true);
                 let code = format!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[6..]);
                 if name.starts_with("input.next") {
                     let kind = crate::failures::raised_by(name).unwrap_or("Missing");

@@ -801,6 +801,7 @@ impl Gen<'_> {
                         .find_map(|a| if self.is_value(*a) { None } else { self.sharing(*a) })
                 }
             }
+            Shape::Random | Shape::Input => Some(Repair::PoolNode(self.f.root(t.node))),
             Shape::Opt | Shape::Entry => self.f.node(t).args.iter().find_map(|a| self.sharing(*a)),
             _ => None,
         }
@@ -838,7 +839,9 @@ impl Gen<'_> {
         }
         if exclusive {
             let v = self.val(e, true);
-            return self.adapt_mut(v, null);
+            // Lent to be changed while something else reaches it: it has to be shared.
+            let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
+            return format!("{mark}{}", self.adapt_mut(v, null));
         }
         let v = self.val(e, false);
         self.adapt_ref(&v, null)
@@ -1818,7 +1821,15 @@ impl Gen<'_> {
                     .collect();
                 format!("{}::{}", self.type_name(c), camel(&constants[0]))
             }
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map if self.is_copy(t) => {
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input
+                if self.is_copy(t) =>
+            {
                 self.helpers.insert("Pool");
                 "Id::NONE".into()
             }
