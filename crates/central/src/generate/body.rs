@@ -237,10 +237,57 @@ impl Gen<'_> {
                 out.push(code);
                 continue;
             }
+            if let Some(code) = self.apart_there(t, &tests[i + 1..], &then) {
+                out.push(code);
+                continue;
+            }
             let v = self.prim(t);
             out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
         }
         (out.join(" && "), known)
+    }
+
+    /// `let Shape::Circle { radius } = shape`, where all that follows reads the circle's fields.
+    fn apart_there(&mut self, test: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
+        let ExprKind::Is { e: of, class: Type::Class(c, _) } = &test.kind else { return None };
+        let ExprKind::Local(n) = &of.kind else { return None };
+        let [member] = &self.members_of(c)[..] else { return None };
+        if self.family(c).form != Form::Enum || self.pooled(c) || self.locals.get(n)?.fields.is_some() {
+            return None;
+        }
+        let mut all = 0;
+        let mut read = HashSet::new();
+        let mut through = 0;
+        let mut see = |e: &Expr| match &e.kind {
+            ExprKind::Field { obj, name, .. } if matches!(&obj.kind, ExprKind::Local(x) if x == n) => {
+                through += 1;
+                read.insert(name.clone());
+            }
+            ExprKind::Local(x) if x == n => all += 1,
+            _ => {}
+        };
+        for t in later {
+            walk_expr(t, &mut see, &mut |_| {});
+        }
+        walk_then(then, &mut see);
+        let assigned = matches!(then, Then::Body(b) if crate::specialize::assigns(b, n));
+        if through == 0 || all != through || assigned {
+            return None;
+        }
+        let v = self.val(of, false);
+        let base = tight(&v.code, v.prec, ATOM);
+        let (pattern, fields) = self.taken_apart(member, &|name| read.contains(name));
+        let (pattern, subject) = if v.null {
+            let mark = if self.is_copy(v.ty) { "" } else { "&" };
+            (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
+        } else if v.mode == Mode::Ref || v.mode == Mode::Mut {
+            (pattern, format!("*{base}"))
+        } else {
+            (pattern, base)
+        };
+        let l = Local { fields: Some(fields), null: false, ..Local::new("", Mode::Ref, v.ty) };
+        self.narrow.insert(n.clone(), l);
+        Some(format!("let {pattern} = {subject}"))
     }
 
     /// `let Some(x) = x`, if anything after it uses `x`.
@@ -855,13 +902,19 @@ impl Gen<'_> {
     // ---- loops
 
     /// Writes a loop's body with its label where a jump needs it. What comes first is all that goes
-    /// before the loop: the label is the last of it.
-    fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
+    /// before the loop: the label is the last of it. The header is what the loop walks or tests.
+    fn looped(
+        &mut self,
+        label: Option<&str>,
+        header: &[&Expr],
+        body: &[Stmt],
+        update: &[Stmt],
+    ) -> (String, String) {
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
         };
-        let (before, after) = self.released(body, update);
+        let (before, after) = self.released(header, body, update);
         let steps = (!update.is_empty() || !after.is_empty()) && continues(body, true);
         let next = steps.then(|| (self.fresh_label("next"), false));
         self.around.push(Around::Loop {
@@ -904,7 +957,7 @@ impl Gen<'_> {
         }
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         let code = if endless(cond) {
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[], body, update);
             format!("{name}loop {{\n{code}}}")
         } else if after {
             let cond = cond.expect("an endless loop has none");
@@ -912,7 +965,7 @@ impl Gen<'_> {
             let steps = continues(body, true);
             let marker =
                 if steps { vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }] } else { Vec::new() };
-            let (name, code) = self.looped(label, body, &marker);
+            let (name, code) = self.looped(label, &[cond], body, &marker);
             let test = self.negated(cond).0;
             format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
         } else {
@@ -926,7 +979,7 @@ impl Gen<'_> {
             let outer = std::mem::take(&mut self.pre);
             let test = self.condition(cond, Then::Loop(body, update));
             self.pre = outer;
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[cond], body, update);
             self.leave(test.1);
             format!("{name}while {} {{\n{code}}}", test.0)
         };
@@ -967,7 +1020,7 @@ impl Gen<'_> {
         let locals = self.locals.clone();
         let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(x);
-        let (mark, code) = (self.looped(label, rest, &[]), code);
+        let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
         Some(format!("{}while let Some({word}{name}) = {code} {{\n{}}}", mark.0, mark.1))
     }
@@ -1093,7 +1146,7 @@ impl Gen<'_> {
         }
         let rust =
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
-        let (mark, code) = self.looped(label.as_deref(), body, &[]);
+        let (mark, code) = self.looped(label.as_deref(), &[cond], body, &[]);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
@@ -1191,7 +1244,7 @@ impl Gen<'_> {
         } else {
             (body, "")
         };
-        let (mark, code) = self.looped(label, body, &[]);
+        let (mark, code) = self.looped(label, &[start, bound], body, &[]);
         self.chars.pop();
         self.names_used.remove(&c);
         let from = tight(&v.code, v.prec, ATOM);
@@ -1321,7 +1374,7 @@ impl Gen<'_> {
                 .declare(name, Local { null: self.f.null(elem), declared: true, ..Local::new("", mode, ty) });
             self.names_used.insert(at.clone());
             let mark = if own { String::new() } else { self.local_mark(name, elem) };
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.names_used.remove(&at);
             self.locals = locals;
             self.leave(known);
@@ -1356,7 +1409,7 @@ impl Gen<'_> {
             );
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.locals = locals;
             self.leave(known);
             return format!("{tag}for {word}{rust} in {mark}{} {{\n{code}}}", v.code);
@@ -1389,7 +1442,7 @@ impl Gen<'_> {
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
         self.leave(known);
         let inner_mark = if mode == Mode::Own {
@@ -1462,7 +1515,7 @@ impl Gen<'_> {
         let mark = if owned { String::new() } else { self.local_mark(name, elem) };
         let word = self.mut_word(name);
         let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         format!(
@@ -1553,7 +1606,7 @@ impl Gen<'_> {
         let entry = Local { entry: Some((Box::new(k), Box::new(v))), ..Local::new("", Mode::Own, m.ty) };
         self.locals.insert(name.to_string(), entry);
         let mark = self.mark(Repair::ByIndex(over.id));
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.names_used.remove(&kn);
         self.names_used.remove(&vn);
         let by_copy = self.d.has(&Repair::ByIndex(over.id));
@@ -2051,6 +2104,9 @@ impl Gen<'_> {
         sure: bool,
     ) -> String {
         let some = |s: String| if m.null { format!("Some({s})") } else { s };
+        // The object in the `Option` is lent.
+        let lent = m.null && !self.is_copy(on);
+        let object = |s: String| some(if lent && s != "_" { format!("&{s}") } else { s });
         match p {
             Pat::Default => "_".to_string(),
             Pat::Null => "None".to_string(),
@@ -2078,7 +2134,7 @@ impl Gen<'_> {
                         let (pattern, fields) = self.taken_apart(&members[0], &|name| field_used(n, name, m));
                         let l = Local { fields: Some(fields), ..Local::new("", Mode::Ref, on) };
                         self.locals.insert(n.clone(), l);
-                        return some(pattern);
+                        return object(pattern);
                     }
                     if let Some(l) = &m.local {
                         let l = if m.null { self.solid_local(n, l) } else { l.clone() };
@@ -2147,7 +2203,7 @@ impl Gen<'_> {
                 } else {
                     name
                 };
-                some(if fields.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) })
+                object(self.braced(c, &head, &parts))
             }
         }
     }
@@ -2209,8 +2265,10 @@ impl Gen<'_> {
             // A box, and an `Option`, bound by reference: a place behind it.
             let l = if copy {
                 Local { null, ..Local::new(&rust, Mode::Own, t) }
-            } else if boxed || null {
-                Local { null, boxed, ..Local::new(&rust, Mode::Place, t) }
+            } else if null {
+                Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
+            } else if boxed {
+                Local::new(&format!("(**{rust})"), Mode::Place, t)
             } else {
                 Local { null, ..Local::new(&rust, Mode::Ref, t) }
             };
@@ -2219,7 +2277,7 @@ impl Gen<'_> {
         if parts.len() < fields.len() {
             parts.push("..".to_string());
         }
-        (if fields.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) }, out)
+        (self.braced(class, &head, &parts), out)
     }
 }
 

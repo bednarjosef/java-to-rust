@@ -75,6 +75,9 @@ pub struct Node {
     pub frozen: bool,
     /// Its elements are in an order of the program's own (a function), not their natural one.
     pub by: bool,
+    /// It holds values of unlike kinds, and these are the kinds, each with what it holds.
+    pub mixed: bool,
+    kinds: Vec<(Shape, Vec<Ty>)>,
 }
 
 pub struct Facts {
@@ -216,6 +219,16 @@ impl Facts {
         &self.node(t).shape
     }
 
+    /// What a value of type `like` holds, where the place can hold values of other kinds, too.
+    pub fn args_as(&self, t: Ty, like: &crate::ir::Type) -> Vec<Ty> {
+        let n = self.node(t);
+        let fits = |s: &Shape| crate::unions::shape_like(like, s);
+        if fits(&n.shape) {
+            return n.args.clone();
+        }
+        n.kinds.iter().find(|(s, _)| fits(s)).map(|(_, a)| a.clone()).unwrap_or_default()
+    }
+
     pub fn arg(&self, t: Ty, i: usize) -> Ty {
         self.node(t).args[i]
     }
@@ -322,6 +335,8 @@ impl Infer<'_> {
             written: false,
             frozen: false,
             by: false,
+            mixed: false,
+            kinds: Vec::new(),
         });
         self.ty(node)
     }
@@ -402,6 +417,10 @@ impl Infer<'_> {
         let from = self.f.nodes[b as usize].clone();
         let into = &mut self.f.nodes[a as usize];
         let args = into.args.clone();
+        if into.mixed || from.mixed || self.unlike(a, b) {
+            return self.mix(a, b);
+        }
+        let into = &mut self.f.nodes[a as usize];
         match (&into.shape, &from.shape) {
             (Shape::Unknown, _) => {
                 into.shape = from.shape.clone();
@@ -415,13 +434,6 @@ impl Infer<'_> {
                     into.shape = from.shape.clone();
                 }
             }
-            (x, y) if x != y && !matches!((x, y), (Shape::Deque, Shape::List)) => {
-                let message = format!("one variable holds both {} and {}", describe(x), describe(y));
-                self.f
-                    .errors
-                    .push(format!("line {}: {message} (in {} {})", self.line, self.method.0, self.method.1));
-                return;
-            }
             _ => {}
         }
         let into = &mut self.f.nodes[a as usize];
@@ -433,6 +445,61 @@ impl Infer<'_> {
         self.f.nodes[b as usize].parent = a;
         for (x, y) in args.iter().zip(&from.args) {
             self.same(*x, *y);
+        }
+    }
+
+    /// Whether no value can be both what `a` holds and what `b` holds.
+    fn unlike(&self, a: u32, b: u32) -> bool {
+        match (&self.f.nodes[a as usize].shape, &self.f.nodes[b as usize].shape) {
+            (Shape::Unknown, _) | (_, Shape::Unknown) => false,
+            (Shape::List | Shape::Deque, Shape::List | Shape::Deque) => false,
+            (Shape::Class(x), Shape::Class(y)) => {
+                let related = |x: &str, y: &str| {
+                    self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
+                        || self.p.classes.keys().any(|c| self.p.extends(x, c) && self.p.extends(y, c))
+                };
+                x != y && !related(x, y)
+            }
+            (x, y) => x != y,
+        }
+    }
+
+    /// Brings together places that hold unlike values.
+    fn mix(&mut self, a: u32, b: u32) {
+        let from = self.f.nodes[b as usize].clone();
+        let into = self.f.nodes[a as usize].clone();
+        if let (x, y) = (&into.shape, &from.shape)
+            && self.unlike(a, b)
+            && !matches!((x, y), (Shape::Class(_), Shape::Class(_)))
+        {
+            let message = format!("one variable holds both {} and {}", describe(x), describe(y));
+            let at = format!("line {}: {message} (in {} {})", self.line, self.method.0, self.method.1);
+            self.f.errors.push(at);
+        }
+        self.f.nodes[b as usize].parent = a;
+        let kinds = |n: &Node| {
+            if n.kinds.is_empty() && n.shape != Shape::Unknown {
+                vec![(n.shape.clone(), n.args.clone())]
+            } else {
+                n.kinds.clone()
+            }
+        };
+        let (mut all, more) = (kinds(&into), kinds(&from));
+        let mut same = Vec::new();
+        for (shape, args) in more {
+            match all.iter().find(|(s, _)| *s == shape) {
+                Some((_, there)) => same.extend(there.iter().copied().zip(args)),
+                None => all.push((shape, args)),
+            }
+        }
+        let node = &mut self.f.nodes[a as usize];
+        node.mixed = true;
+        node.kinds = all;
+        if node.shape == Shape::Unknown {
+            (node.shape, node.args) = (from.shape, from.args);
+        }
+        for (x, y) in same {
+            self.same(x, y);
         }
     }
 
@@ -475,6 +542,14 @@ impl Infer<'_> {
         self.edge(from.wide, to.wide);
         self.edge(from.frozen, to.frozen);
         self.edge(from.open, to.open);
+    }
+
+    /// The elements of a container go into another one. Of one that is made only for that, they are
+    /// made as the other wants them.
+    fn copied(&mut self, source: &Expr, from: Ty, to: Ty) {
+        let only = matches!(&source.kind, ExprKind::Items(_))
+            || matches!(&source.kind, ExprKind::Op(n, _) if matches!(n.as_str(), "list.of" | "set.of" | "array.to_list" | "map.of"));
+        if only { self.same(from, to) } else { self.flow(from, to) }
     }
 
     /// A read of a place.
@@ -1136,7 +1211,7 @@ impl Infer<'_> {
         };
         match name {
             // ---- what any container has
-            "len" | "is_empty" | "is_null" | "non_null_test" => out(self),
+            "len" | "is_empty" | "is_null" | "non_null_test" | "done" => out(self),
             "clear" => {
                 self.write(t[0]);
                 out(self)
@@ -1212,7 +1287,7 @@ impl Infer<'_> {
             "list.copy" | "deque.copy" | "heap.copy" | "list.frozen_copy" | "set.frozen_copy" => {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
-                self.flow(from, to);
+                self.copied(&args[0], from, to);
                 if name != "set.frozen_copy" {
                     self.node(t[0]).ordered = true;
                     self.order_of_views(&args[0]);
@@ -1400,7 +1475,7 @@ impl Infer<'_> {
                 let r = out(self);
                 for i in 0..self.node(r).args.len() {
                     let (from, to) = (self.arg(t[0], i), self.arg(r, i));
-                    self.flow(from, to);
+                    self.copied(&args[0], from, to);
                 }
                 if name.ends_with("linked") {
                     self.node(t[0]).ordered = true;
@@ -1591,6 +1666,13 @@ impl Infer<'_> {
                 } else {
                     self.flow(made, r);
                 }
+                r
+            }
+            "null.map" => {
+                let there = self.present(t[0]);
+                let made = self.call(t[1], &[there]);
+                let r = self.view(made);
+                self.edge(t[0].null, r.null);
                 r
             }
             "opt.filter" => {
@@ -2030,7 +2112,9 @@ pub fn pure(e: &Expr) -> bool {
         ExprKind::Field { obj, .. } => pure(obj),
         ExprKind::Binary { op, l, r } => !matches!(op, BinOp::Div | BinOp::Rem) && pure(l) && pure(r),
         ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
-        ExprKind::Unary { e, .. } | ExprKind::Cast(e) | ExprKind::Is { e, .. } => pure(e),
+        // A cast to a class that is still there can fail.
+        ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
+        ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => pure(e),
         ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
         ExprKind::Op(name, args) => {
             matches!(
