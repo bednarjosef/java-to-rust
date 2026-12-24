@@ -1,0 +1,1106 @@
+//! Makes the program concrete and closed: starting at its entry, it keeps the classes and methods
+//! that can run, a copy of each generic one for each set of types it is used with, and turns the
+//! functions that stand for the program's own interfaces into classes. After this there is no type
+//! variable, and every call of a method knows the implementations it can reach.
+
+use crate::ir::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The program, closed: classes and methods under names of their own, `Box<I32>` and `max/2<I32>`.
+#[derive(Debug, Default)]
+pub struct Closed {
+    pub entry: MethodKey,
+    pub classes: BTreeMap<String, Class>,
+    /// The methods that can run, by class and name. A constructor's is whole: its superclass's and
+    /// its fields' first values are part of it.
+    pub methods: BTreeMap<MethodKey, Method>,
+    /// Classes that some `new` makes.
+    pub created: BTreeSet<String>,
+    pub failures: BTreeMap<String, String>,
+    /// The statics, by class and name, with their first values, in the order they get them.
+    pub statics: Vec<Static>,
+    pub exprs: u32,
+    /// The class in the source that each class comes from, and what it holds.
+    pub kinds: BTreeMap<String, (String, Vec<Type>)>,
+}
+
+pub type MethodKey = (String, String);
+
+#[derive(Debug, Clone)]
+pub struct Static {
+    pub class: String,
+    pub name: String,
+    pub ty: Type,
+    pub init: Option<Expr>,
+    pub is_final: bool,
+}
+
+type Subst = HashMap<String, Type>;
+
+struct Specializer<'a> {
+    source: HashMap<&'a str, &'a Class>,
+    out: Closed,
+    /// Each closed class's class in the source and what its type variables are.
+    origin: HashMap<String, (&'a str, Subst)>,
+    virtual_calls: BTreeSet<(String, String, Vec<Type>)>,
+    work: Vec<(String, String, Vec<Type>)>,
+    reached: HashSet<(String, String, Vec<Type>)>,
+    statics: HashSet<(String, String)>,
+    statics_of: HashSet<String>,
+    lambdas: u32,
+    next: u32,
+    /// What the locals of the method at hand hold, where the source says less than is known.
+    locals: HashMap<String, Type>,
+    /// What the types that leave something out stand for.
+    same: HashMap<String, Vec<Type>>,
+    /// Those of them that are given a second value.
+    changing: HashSet<String>,
+}
+
+/// Gives every method that takes a value of any kind a type variable for it, so that there is a
+/// version of the method for each kind it is given. `equals` takes one of its own class.
+pub fn open(program: &mut Program) {
+    let mut declared: HashMap<&str, u32> = HashMap::new();
+    for m in program.classes.iter().flat_map(|c| &c.methods) {
+        *declared.entry(m.name.as_str()).or_default() += 1;
+    }
+    let once: HashSet<String> =
+        declared.into_iter().filter(|(_, n)| *n == 1).map(|(m, _)| m.to_string()).collect();
+    for c in &mut program.classes {
+        let own = Type::Class(c.name.clone(), c.params.iter().cloned().map(Type::Var).collect());
+        for m in &mut c.methods {
+            if m.name == "equals/1" && m.params[0].ty == Type::Any {
+                m.params[0].ty = own.clone();
+            }
+            if m.kind == MethodKind::Ctor || m.kind == MethodKind::Instance && !once.contains(&m.name) {
+                continue;
+            }
+            for p in &mut m.params {
+                let (class, name, tparams) = (&c.name, &m.name, &mut m.tparams);
+                p.ty = p.ty.open(&mut || {
+                    let v = format!("{class}.{name}.{}", tparams.len());
+                    tparams.push(v.clone());
+                    Type::Var(v)
+                });
+            }
+        }
+    }
+}
+
+/// Finds what the type variable `v` of a parameter's type is in an argument's.
+fn find(param: &Type, v: &str, arg: &Type) -> Option<Type> {
+    match (param, arg) {
+        (Type::Var(x), a) if x == v => {
+            Some(if a.is_prim() { Type::Boxed(Box::new(a.clone())) } else { a.clone() })
+        }
+        (Type::Class(a, x), Type::Class(b, y)) if a == b => x.iter().zip(y).find_map(|(p, a)| find(p, v, a)),
+        (Type::Fn(a, x), Type::Fn(b, y)) => {
+            a.iter().zip(b).find_map(|(p, a)| find(p, v, a)).or_else(|| find(x, v, y))
+        }
+        (p, a) => {
+            let (p, a) = (p.parts(), a.parts());
+            p.iter().zip(&a).find_map(|(p, a)| find(p, v, a))
+        }
+    }
+}
+
+pub fn close(program: &Program) -> Result<Closed, String> {
+    // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is.
+    let first = close_with(program, HashMap::new())?;
+    let mut kinds: HashMap<&str, (Vec<&String>, Vec<&Vec<Type>>)> = HashMap::new();
+    for (name, (class, args)) in &first.kinds {
+        if args.is_empty() {
+            continue;
+        }
+        let (vague, whole) = kinds.entry(class.as_str()).or_default();
+        if args.iter().any(Type::vague) { vague.push(name) } else { whole.push(args) }
+    }
+    let mut same = HashMap::new();
+    for (vague, whole) in kinds.into_values() {
+        if let [one] = whole[..] {
+            same.extend(vague.into_iter().map(|v| (v.clone(), one.clone())));
+        }
+    }
+    if same.is_empty() { Ok(first) } else { close_with(program, same) }
+}
+
+fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Closed, String> {
+    let source = program.classes.iter().map(|c| (c.name.as_str(), c)).collect();
+    let mut s = Specializer {
+        source,
+        out: Closed { failures: program.failures.clone(), ..Closed::default() },
+        origin: HashMap::new(),
+        virtual_calls: BTreeSet::new(),
+        work: Vec::new(),
+        reached: HashSet::new(),
+        statics: HashSet::new(),
+        statics_of: HashSet::new(),
+        lambdas: 0,
+        next: 1,
+        locals: HashMap::new(),
+        same,
+        changing: HashSet::new(),
+    };
+    let entry = s.class(&program.entry.0, &[]);
+    s.reach(&entry, &program.entry.1, &[]);
+    s.out.entry = (entry, program.entry.1.clone());
+    for f in program.failures.values() {
+        s.class(f, &[]);
+    }
+    loop {
+        while let Some((class, method, targs)) = s.work.pop() {
+            s.method(&class, &method, &targs)?;
+        }
+        let calls: Vec<_> = s.virtual_calls.iter().cloned().collect();
+        let created: Vec<_> = s.out.created.iter().cloned().collect();
+        for (class, method, targs) in &calls {
+            for c in &created {
+                if s.out.extends(c, class)
+                    && let Some(owner) = s.implementation(c, method)
+                {
+                    s.reach(&owner, method, targs);
+                }
+            }
+        }
+        if s.work.is_empty() {
+            break;
+        }
+    }
+    s.inline_accessors();
+    s.out.exprs = s.next;
+    crate::simplify::simplify(&mut s.out);
+    Ok(s.out)
+}
+
+pub fn key(name: &str, args: &[Type]) -> String {
+    if args.is_empty() {
+        return name.to_string();
+    }
+    let args: Vec<String> = args.iter().map(type_key).collect();
+    format!("{name}<{}>", args.join(","))
+}
+
+fn type_key(t: &Type) -> String {
+    match t {
+        Type::Class(n, args) => key(n, args),
+        other => format!("{other:?}"),
+    }
+}
+
+impl Closed {
+    pub fn extends(&self, class: &str, of: &str) -> bool {
+        class == of
+            || self.classes.get(class).is_some_and(|c| {
+                c.supers.iter().any(|s| matches!(s, Type::Class(n, _) if self.extends(n, of)))
+            })
+    }
+
+    /// The class that `class` gets `method` from: itself, else its superclass, else an interface.
+    pub fn implementation(&self, class: &str, method: &str) -> Option<String> {
+        let key = (class.to_string(), method.to_string());
+        if self.methods.get(&key).is_some_and(|m| m.body.is_some()) {
+            return Some(class.to_string());
+        }
+        let supers = &self.classes.get(class)?.supers;
+        supers.iter().find_map(|s| match s {
+            Type::Class(n, _) => self.implementation(n, method),
+            _ => None,
+        })
+    }
+
+    /// The implementations that a call of `method` on a `class` can run, by the object's class.
+    pub fn targets(&self, class: &str, method: &str) -> Vec<(String, String)> {
+        self.created
+            .iter()
+            .filter(|c| self.extends(c, class))
+            .filter_map(|c| Some((c.clone(), self.implementation(c, method)?)))
+            .collect()
+    }
+
+    pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {
+        self.classes.get(class).into_iter().flat_map(|c| &c.supers).filter_map(|s| match s {
+            Type::Class(n, _) => Some(n.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The class that declares the instance field `name` that an object of `class` has.
+    pub fn declaring(&self, class: &str, name: &str) -> Option<&str> {
+        let (k, c) = self.classes.get_key_value(class)?;
+        if c.fields.iter().any(|f| f.name == name && !f.is_static) {
+            return Some(k);
+        }
+        c.supers.iter().find_map(|s| match s {
+            Type::Class(n, _) => self.declaring(n, name),
+            _ => None,
+        })
+    }
+}
+
+/// Whether the type leaves open what a class of the program is made for: `Pair<?, ?>`.
+fn hollow(ty: &Type) -> bool {
+    let open = |name: &str| name.split(['<', '>', ',']).skip(1).any(|part| part == "Any");
+    ty.vague() || matches!(ty, Type::Class(n, _) if open(n))
+}
+
+/// `Pair<?, ?>`, for a value that is known to be a `Pair<String, Integer>`: that.
+fn known(ty: Type, from: &Type) -> Type {
+    let base =
+        |t: &Type| if let Type::Class(n, _) = t { n.split('<').next().map(str::to_string) } else { None };
+    if matches!(ty, Type::Class(..)) && hollow(&ty) && base(&ty) == base(from) { from.clone() } else { ty }
+}
+
+impl<'a> Specializer<'a> {
+    fn ty(&mut self, t: &Type, subst: &Subst) -> Type {
+        match t {
+            Type::Var(v) => subst.get(v).cloned().unwrap_or(Type::Any),
+            Type::Class(n, args) => {
+                let args: Vec<Type> = args.iter().map(|a| self.ty(a, subst)).collect();
+                Type::Class(self.class(n, &args), Vec::new())
+            }
+            other => other.map(&mut |t| self.ty(t, subst)),
+        }
+    }
+
+    fn class(&mut self, name: &str, args: &[Type]) -> String {
+        let count = self.source.get(name).map_or(0, |c| c.params.len());
+        let missing = vec![Type::Any; count.saturating_sub(args.len())];
+        let args = [args, &missing].concat();
+        let args = self.same.get(&key(name, &args)).cloned().unwrap_or(args);
+        let k = key(name, &args);
+        if self.out.classes.contains_key(&k) {
+            return k;
+        }
+        let Some((&name, &c)) = self.source.get_key_value(name) else {
+            return k;
+        };
+        let subst: Subst = c.params.iter().cloned().zip(args.iter().cloned()).collect();
+        self.origin.insert(k.clone(), (name, subst.clone()));
+        self.out.kinds.insert(k.clone(), (name.to_string(), args.clone()));
+        let shell = Class {
+            name: k.clone(),
+            params: Vec::new(),
+            supers: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            constants: Vec::new(),
+            static_code: Vec::new(),
+            ..c.clone()
+        };
+        self.out.classes.insert(k.clone(), shell);
+        let supers = c.supers.iter().map(|s| self.ty(s, &subst)).collect();
+        let fields = c
+            .fields
+            .iter()
+            .filter(|f| !f.is_static)
+            .map(|f| Field { ty: self.ty(&f.ty, &subst), init: None, ..f.clone() })
+            .collect();
+        let closed = self.out.classes.get_mut(&k).expect("just made");
+        closed.supers = supers;
+        closed.fields = fields;
+        if c.kind == ClassKind::Enum {
+            for constant in &c.constants {
+                let class = constant.class.as_ref().map(|b| self.class(b, &[]));
+                let made = class.clone().unwrap_or_else(|| k.clone());
+                self.create(&made);
+                self.reach(&k, &constant.ctor, &[]);
+                let args = constant.args.iter().map(|a| self.expr(a, &subst, &k)).collect();
+                let constant = Constant { class, args, ..constant.clone() };
+                self.out.classes.get_mut(&k).expect("made above").constants.push(constant);
+            }
+        }
+        k
+    }
+
+    fn create(&mut self, class: &str) {
+        if self.out.created.insert(class.to_string()) {
+            // What texts, comparisons and collections ask of an object. The generator writes only
+            // those that something does ask for.
+            for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1"] {
+                self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
+            }
+            self.statics_of(class);
+        }
+    }
+
+    fn method_of(&self, class: &str, method: &str) -> Option<&'a Method> {
+        let (source, _) = self.origin.get(class)?;
+        self.source[source].methods.iter().find(|m| m.name == method)
+    }
+
+    fn implementation(&self, class: &str, method: &str) -> Option<String> {
+        if self.method_of(class, method).is_some_and(|m| m.body.is_some()) {
+            return Some(class.to_string());
+        }
+        if self.out.methods.contains_key(&(class.to_string(), method.to_string())) {
+            return Some(class.to_string());
+        }
+        let supers: Vec<String> = self.out.supers(class).map(str::to_string).collect();
+        supers.iter().find_map(|s| self.implementation(s, method))
+    }
+
+    fn reach(&mut self, class: &str, method: &str, targs: &[Type]) {
+        let item = (class.to_string(), method.to_string(), targs.to_vec());
+        if self.reached.insert(item.clone()) {
+            self.work.push(item);
+        }
+    }
+
+    /// The statics of a class, and what they need, come into the program with the class's first use.
+    fn statics_of(&mut self, class: &str) {
+        if !self.statics_of.insert(class.to_string()) {
+            return;
+        }
+        let Some((source, _)) = self.origin.get(class) else { return };
+        let source = self.source[source];
+        for s in &source.static_code {
+            // `static { X = ...; }`: a first value like one at the declaration.
+            if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+                && let ExprKind::Static { class: c, name } = &target.kind
+                && c == &source.name
+            {
+                let init = self.expr(value, &Subst::new(), class);
+                self.fixed_static(class, name, Some(init));
+            }
+        }
+    }
+
+    fn fixed_static(&mut self, class: &str, name: &str, init: Option<Expr>) {
+        let (source, _) = self.origin[class].clone();
+        if let Some(f) = self.source[source].fields.iter().find(|f| f.is_static && f.name == name) {
+            if let Some(known) = self.out.statics.iter_mut().find(|s| s.class == class && s.name == name) {
+                known.init = init.or(known.init.take());
+                return;
+            }
+            self.statics.insert((class.to_string(), name.to_string()));
+            let ty = self.ty(&f.ty, &Subst::new());
+            self.out.statics.push(Static {
+                class: class.into(),
+                name: name.into(),
+                ty,
+                init,
+                is_final: f.is_final,
+            });
+        }
+    }
+
+    fn static_field(&mut self, class: &str, name: &str) {
+        self.statics_of(class);
+        if !self.statics.insert((class.to_string(), name.to_string())) {
+            return;
+        }
+        let Some((source, _)) = self.origin.get(class).cloned() else { return };
+        let Some(f) = self.source[source].fields.iter().find(|f| f.is_static && f.name == name) else {
+            return;
+        };
+        // The statics that the first value reads are made first: they are pushed on the way.
+        let init = f.init.as_ref().map(|e| self.expr(e, &Subst::new(), class));
+        let ty = self.ty(&f.ty, &Subst::new());
+        self.out.statics.push(Static {
+            class: class.into(),
+            name: name.into(),
+            ty,
+            init,
+            is_final: f.is_final,
+        });
+    }
+
+    fn method(&mut self, class: &str, method: &str, targs: &[Type]) -> Result<(), String> {
+        let Some(m) = self.method_of(class, method) else {
+            return Ok(());
+        };
+        let mut subst = self.origin[class].1.clone();
+        subst.extend(m.tparams.iter().cloned().zip(targs.iter().cloned()));
+        let name = key(method, targs);
+        let at = (class.to_string(), name.clone());
+        let params: Vec<Param> =
+            m.params.iter().map(|p| Param { name: p.name.clone(), ty: self.ty(&p.ty, &subst) }).collect();
+        self.locals = params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+        self.changing.clear();
+        let changing = &mut self.changing;
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                if let ExprKind::Assign { target, .. } = &e.kind
+                    && let ExprKind::Local(n) = &target.kind
+                {
+                    changing.insert(n.clone());
+                }
+            },
+            &mut |_| {},
+        );
+        let ret = self.ty(&m.ret, &subst);
+        let body = match (&m.body, m.kind) {
+            (Some(_), MethodKind::Ctor) => {
+                let mut names = 0;
+                Some(self.constructor(class, m, &subst, &mut names)?)
+            }
+            (Some(b), _) => Some(self.stmts(b, &subst, class)),
+            (None, _) => None,
+        };
+        self.statics_of(class);
+        let closed = Method {
+            name,
+            short: m.short.clone(),
+            kind: m.kind,
+            params,
+            ret,
+            body,
+            tparams: Vec::new(),
+            line: m.line,
+        };
+        self.out.methods.insert(at, closed);
+        Ok(())
+    }
+
+    /// A constructor's whole body: the constructor it calls first, with its parameters as locals,
+    /// the fields' first values, then its own code.
+    fn constructor(
+        &mut self,
+        class: &str,
+        m: &Method,
+        subst: &Subst,
+        names: &mut u32,
+    ) -> Result<Vec<Stmt>, String> {
+        let mut out = Vec::new();
+        for s in m.body.iter().flatten() {
+            match &s.kind {
+                StmtKind::Construct { on, ctor, args } => {
+                    let Type::Class(on, _) = self.ty(on, subst) else { continue };
+                    let args: Vec<Expr> = args.iter().map(|a| self.expr(a, subst, class)).collect();
+                    let Some(target) = self.method_of(&on, ctor).cloned() else {
+                        // A library exception's: its message and cause.
+                        out.push(Stmt {
+                            line: s.line,
+                            kind: StmtKind::Construct {
+                                on: Type::Class(on, Vec::new()),
+                                ctor: ctor.clone(),
+                                args,
+                            },
+                        });
+                        continue;
+                    };
+                    let inner = self.origin[&on].1.clone();
+                    let outer = std::mem::take(&mut self.locals);
+                    let mut body = self.constructor(&on, &target, &inner, names)?;
+                    self.locals = outer;
+                    *names += 1;
+                    let mut renames = HashMap::new();
+                    let mut lets = Vec::new();
+                    for (p, a) in target.params.iter().zip(args) {
+                        let assigned = assigns(&body, &p.name);
+                        let simple = matches!(
+                            a.kind,
+                            ExprKind::Local(_)
+                                | ExprKind::Int(_)
+                                | ExprKind::Float(_)
+                                | ExprKind::Str(_)
+                                | ExprKind::Bool(_)
+                                | ExprKind::Char(_)
+                                | ExprKind::Null
+                                | ExprKind::Enum { .. }
+                        );
+                        if simple && !assigned {
+                            renames.insert(p.name.clone(), a.kind);
+                        } else {
+                            let name = format!("{}#s{names}", p.name.split('#').next().unwrap_or(""));
+                            let ty = self.ty(&p.ty, &inner);
+                            lets.push(Stmt {
+                                line: s.line,
+                                kind: StmtKind::Let { name: name.clone(), ty, init: Some(a) },
+                            });
+                            renames.insert(p.name.clone(), ExprKind::Local(name));
+                        }
+                    }
+                    let own = declared(&body);
+                    for name in own {
+                        let base = name.split('#').next().unwrap_or("");
+                        renames.insert(name.clone(), ExprKind::Local(format!("{base}#c{names}")));
+                    }
+                    rename(&mut body, &renames);
+                    out.append(&mut lets);
+                    out.append(&mut body);
+                }
+                StmtKind::Fields => {
+                    let source = self.source[self.origin[class].0];
+                    for f in source.fields.iter().filter(|f| !f.is_static) {
+                        if let Some(init) = &f.init {
+                            let ty = self.ty(&f.ty, subst);
+                            let value = self.expr(init, subst, class);
+                            out.push(self.assign_field(class, &f.name, ty, value, s.line));
+                        }
+                    }
+                    if let Some(code) = source.methods.iter().find(|m| m.name == "<fields>") {
+                        out.extend(self.stmts(code.body.as_deref().unwrap_or_default(), subst, class));
+                    }
+                }
+                _ => {
+                    let s = self.stmt(s, subst, class);
+                    out.push(s);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn assign_field(&mut self, class: &str, name: &str, ty: Type, value: Expr, line: u32) -> Stmt {
+        let mut e = |ty: Type, kind| {
+            self.next += 1;
+            Expr { id: self.next, ty, line, kind }
+        };
+        let this = e(Type::Class(class.to_string(), Vec::new()), ExprKind::This);
+        let field = ExprKind::Field { obj: Box::new(this), class: class.to_string(), name: name.to_string() };
+        let target = e(ty.clone(), field);
+        let assign = e(ty, ExprKind::Assign { target: Box::new(target), value: Box::new(value) });
+        Stmt { line, kind: StmtKind::Expr(assign) }
+    }
+
+    fn stmts(&mut self, body: &[Stmt], subst: &Subst, class: &str) -> Vec<Stmt> {
+        body.iter().map(|s| self.stmt(s, subst, class)).collect()
+    }
+
+    fn stmt(&mut self, s: &Stmt, subst: &Subst, class: &str) -> Stmt {
+        let kind = match &s.kind {
+            StmtKind::Let { name, ty, init } => {
+                let init = init.as_ref().map(|e| self.expr(e, subst, class));
+                let mut ty = self.ty(ty, subst);
+                if let Some(e) = &init
+                    && hollow(&ty)
+                    && !self.changing.contains(name)
+                    && e.ty != Type::Null
+                {
+                    ty = if e.ty.is_prim() { Type::Boxed(Box::new(e.ty.clone())) } else { e.ty.clone() };
+                }
+                self.locals.insert(name.clone(), ty.clone());
+                StmtKind::Let { name: name.clone(), ty, init }
+            }
+            StmtKind::Expr(e) => StmtKind::Expr(self.expr(e, subst, class)),
+            StmtKind::Throw(e) => StmtKind::Throw(self.expr(e, subst, class)),
+            StmtKind::Yield(e) => StmtKind::Yield(self.expr(e, subst, class)),
+            StmtKind::Return(e) => StmtKind::Return(e.as_ref().map(|e| self.expr(e, subst, class))),
+            StmtKind::If { c, t, e } => StmtKind::If {
+                c: self.expr(c, subst, class),
+                t: self.stmts(t, subst, class),
+                e: self.stmts(e, subst, class),
+            },
+            StmtKind::Loop { label, cond, update, body, after } => StmtKind::Loop {
+                label: label.clone(),
+                cond: cond.as_ref().map(|e| self.expr(e, subst, class)),
+                update: self.stmts(update, subst, class),
+                body: self.stmts(body, subst, class),
+                after: *after,
+            },
+            StmtKind::Each { label, name, ty, over, body } => {
+                let over = self.expr(over, subst, class);
+                let mut ty = self.ty(ty, subst);
+                if hollow(&ty)
+                    && let Some(t) = over.ty.parts().into_iter().next()
+                {
+                    ty = t;
+                }
+                self.locals.insert(name.clone(), ty.clone());
+                let body = self.stmts(body, subst, class);
+                StmtKind::Each { label: label.clone(), name: name.clone(), ty, over, body }
+            }
+            StmtKind::Block(body) => StmtKind::Block(self.stmts(body, subst, class)),
+            StmtKind::Labeled { label, body } => {
+                StmtKind::Labeled { label: label.clone(), body: self.stmts(body, subst, class) }
+            }
+            StmtKind::Try { resources, body, catches, last } => StmtKind::Try {
+                resources: resources
+                    .iter()
+                    .map(|r| Resource {
+                        name: r.name.clone(),
+                        ty: self.ty(&r.ty, subst),
+                        init: self.expr(&r.init, subst, class),
+                        close: self.expr(&r.close, subst, class),
+                    })
+                    .collect(),
+                body: self.stmts(body, subst, class),
+                catches: catches
+                    .iter()
+                    .map(|c| Catch {
+                        classes: c.classes.iter().map(|n| self.class(n, &[])).collect(),
+                        name: c.name.clone(),
+                        ty: self.ty(&c.ty, subst),
+                        body: self.stmts(&c.body, subst, class),
+                    })
+                    .collect(),
+                last: self.stmts(last, subst, class),
+            },
+            StmtKind::Construct { .. } | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Fields => {
+                s.kind.clone()
+            }
+        };
+        Stmt { line: s.line, kind }
+    }
+
+    fn exprs(&mut self, args: &[Expr], subst: &Subst, class: &str) -> Vec<Expr> {
+        args.iter().map(|a| self.expr(a, subst, class)).collect()
+    }
+
+    fn pat(&mut self, p: &Pat, subst: &Subst, class: &str) -> Pat {
+        match p {
+            Pat::Const(e) => Pat::Const(self.expr(e, subst, class)),
+            Pat::Type { class, bind } => Pat::Type { class: self.ty(class, subst), bind: bind.clone() },
+            Pat::Record { class: c, fields, subs } => Pat::Record {
+                class: self.ty(c, subst),
+                fields: fields.clone(),
+                subs: subs.iter().map(|p| self.pat(p, subst, class)).collect(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, subst: &Subst, class: &str) -> Expr {
+        let mut ty = self.ty(&e.ty, subst);
+        let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));
+        let kind = match &e.kind {
+            ExprKind::Local(n) if hollow(&ty) => {
+                self.next += 1;
+                let ty = self.locals.get(n).cloned().unwrap_or(ty);
+                return Expr { id: self.next, ty, line: e.line, kind: e.kind.clone() };
+            }
+            ExprKind::Field { obj, class: _, name } => {
+                let obj = b(self, obj);
+                let on = match &obj.ty {
+                    Type::Class(n, _) => self.out.declaring(n, name).map(str::to_string),
+                    _ => None,
+                };
+                let on = on.unwrap_or_else(|| match &obj.ty {
+                    Type::Class(n, _) => n.clone(),
+                    _ => String::new(),
+                });
+                if hollow(&ty)
+                    && let Some(f) =
+                        self.out.classes.get(&on).and_then(|c| c.fields.iter().find(|f| f.name == *name))
+                {
+                    ty = f.ty.clone();
+                }
+                ExprKind::Field { obj, class: on, name: name.clone() }
+            }
+            ExprKind::Static { class: c, name } => {
+                let c = self.class(c, &[]);
+                self.static_field(&c, name);
+                ExprKind::Static { class: c, name: name.clone() }
+            }
+            ExprKind::Enum { class: c, name } => {
+                ExprKind::Enum { class: self.class(c, &[]), name: name.clone() }
+            }
+            ExprKind::Index { array, index } => {
+                ExprKind::Index { array: b(self, array), index: b(self, index) }
+            }
+            ExprKind::Assign { target, value } => {
+                ExprKind::Assign { target: b(self, target), value: b(self, value) }
+            }
+            ExprKind::Update { target, op, value, at, post } => ExprKind::Update {
+                target: b(self, target),
+                op: *op,
+                value: b(self, value),
+                at: at.clone(),
+                post: *post,
+            },
+            ExprKind::Unary { op, e } => ExprKind::Unary { op: *op, e: b(self, e) },
+            ExprKind::Binary { op, l, r } => ExprKind::Binary { op: *op, l: b(self, l), r: b(self, r) },
+            ExprKind::Logic { and, l, r } => ExprKind::Logic { and: *and, l: b(self, l), r: b(self, r) },
+            ExprKind::Cond { c, t, e } => ExprKind::Cond { c: b(self, c), t: b(self, t), e: b(self, e) },
+            ExprKind::Cast(e) => {
+                let e = b(self, e);
+                ty = known(ty, &e.ty);
+                ExprKind::Cast(e)
+            }
+            ExprKind::Is { e, class: c } => {
+                let e = b(self, e);
+                let class = known(self.ty(c, subst), &e.ty);
+                ExprKind::Is { e, class }
+            }
+            ExprKind::Call { class: owner, on, method, recv, args, direct, targs } => {
+                let recv = recv.as_ref().map(|r| b(self, r));
+                let args = self.exprs(args, subst, class);
+                let mut targs: Vec<Type> = targs.iter().map(|t| self.ty(t, subst)).collect();
+                if let Some(m) =
+                    self.source.get(owner.as_str()).and_then(|c| c.methods.iter().find(|m| m.name == *method))
+                {
+                    for v in m.tparams.iter().skip(targs.len()) {
+                        let found = m.params.iter().zip(&args).find_map(|(p, a)| find(&p.ty, v, &a.ty));
+                        targs.push(self.widest(found.unwrap_or(Type::Any)));
+                    }
+                }
+                let on = match on {
+                    Some(t) => match self.ty(t, subst) {
+                        Type::Class(n, _) => n,
+                        _ => self.class(owner, &[]),
+                    },
+                    None => self.class(owner, &[]),
+                };
+                if recv.is_none() || *direct {
+                    let target = if *direct {
+                        self.implementation(&on, method).unwrap_or(on.clone())
+                    } else {
+                        on.clone()
+                    };
+                    self.reach(&target, method, &targs);
+                    self.statics_of(&target);
+                    let kind = ExprKind::Call {
+                        class: target,
+                        on: None,
+                        method: key(method, &targs),
+                        recv,
+                        args,
+                        direct: true,
+                        targs: Vec::new(),
+                    };
+                    self.next += 1;
+                    return Expr { id: self.next, ty, line: e.line, kind };
+                }
+                self.virtual_calls.insert((on.clone(), method.clone(), targs.clone()));
+                let method = key(method, &targs);
+                ExprKind::Call { class: on, on: None, method, recv, args, direct: false, targs: Vec::new() }
+            }
+            ExprKind::New { ctor, args } => {
+                let args = self.exprs(args, subst, class);
+                if let Type::Class(c, _) = &ty {
+                    self.create(c);
+                    self.reach(c, ctor, &[]);
+                }
+                ExprKind::New { ctor: ctor.clone(), args }
+            }
+            ExprKind::Lambda { params, body, method: None } => ExprKind::Lambda {
+                params: params
+                    .iter()
+                    .map(|p| Param { name: p.name.clone(), ty: self.ty(&p.ty, subst) })
+                    .collect(),
+                body: self.stmts(body, subst, class),
+                method: None,
+            },
+            ExprKind::Lambda { params, body, method: Some(method) } => {
+                return self.object(e, &ty, params, body, method, subst, class);
+            }
+            ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
+            ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
+            ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),
+            ExprKind::Items(args) => ExprKind::Items(self.exprs(args, subst, class)),
+            ExprKind::Match { subject, arms } => ExprKind::Match {
+                subject: b(self, subject),
+                arms: arms
+                    .iter()
+                    .map(|a| Arm {
+                        pats: a.pats.iter().map(|p| self.pat(p, subst, class)).collect(),
+                        guard: a.guard.as_ref().map(|g| self.expr(g, subst, class)),
+                        body: self.stmts(&a.body, subst, class),
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
+        };
+        self.next += 1;
+        Expr { id: self.next, ty, line: e.line, kind }
+    }
+
+    /// The class at the top of a class's line: one version of a method serves the whole line.
+    fn widest(&self, t: Type) -> Type {
+        let Type::Class(mut n, args) = t else { return t };
+        let class = |s: &&str| self.out.classes.get(*s).is_some_and(|c| c.kind == ClassKind::Class);
+        loop {
+            let up = self.out.supers(&n).find(class).map(str::to_string);
+            let Some(up) = up else { break };
+            n = up;
+        }
+        Type::Class(n, args)
+    }
+
+    /// A function that stands for an object of one of the program's interfaces: a class of its own,
+    /// whose fields are what the function captures. All of them are known, so a call of the
+    /// interface is a match over them and needs no pointer to code.
+    #[allow(clippy::too_many_arguments)]
+    fn object(
+        &mut self,
+        e: &Expr,
+        ty: &Type,
+        params: &[Param],
+        body: &[Stmt],
+        method: &str,
+        subst: &Subst,
+        class: &str,
+    ) -> Expr {
+        let Type::Class(interface, _) = ty else { return e.clone() };
+        let mut code = self.stmts(body, subst, class);
+        let params: Vec<Param> =
+            params.iter().map(|p| Param { name: p.name.clone(), ty: self.ty(&p.ty, subst) }).collect();
+        let mut own: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        own.extend(declared(&code));
+        let mut captured: BTreeMap<String, Type> = BTreeMap::new();
+        let mut this = None;
+        walk(
+            &code,
+            &mut |e| match &e.kind {
+                ExprKind::Local(n) if !own.contains(n) => {
+                    captured.insert(n.clone(), e.ty.clone());
+                }
+                ExprKind::This => this = Some(e.ty.clone()),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        self.lambdas += 1;
+        let short = self.out.classes[interface].short.clone();
+        let name = format!("{interface}$Lambda{}", self.lambdas);
+        let own_type = Type::Class(name.clone(), Vec::new());
+        let mut fields = Vec::new();
+        let mut args = Vec::new();
+        let mut field = |n: &str, ty: &Type| {
+            fields.push(Field {
+                name: n.to_string(),
+                ty: ty.clone(),
+                is_static: false,
+                is_final: true,
+                init: None,
+            });
+        };
+        for (n, t) in &captured {
+            let n = n.split('#').next().unwrap_or(n);
+            field(n, t);
+        }
+        if let Some(t) = &this {
+            field("outer", t);
+        }
+        for (n, t) in &captured {
+            self.next += 1;
+            args.push(Expr { id: self.next, ty: t.clone(), line: e.line, kind: ExprKind::Local(n.clone()) });
+        }
+        if let Some(t) = &this {
+            self.next += 1;
+            args.push(Expr { id: self.next, ty: t.clone(), line: e.line, kind: ExprKind::This });
+        }
+        let mut next = self.next;
+        rewrite_stmts(&mut code, &mut |x| {
+            let field = match &x.kind {
+                ExprKind::Local(n) if captured.contains_key(n) => {
+                    n.split('#').next().unwrap_or(n).to_string()
+                }
+                ExprKind::This => "outer".to_string(),
+                _ => return,
+            };
+            next += 1;
+            let obj = Expr { id: next, ty: own_type.clone(), line: x.line, kind: ExprKind::This };
+            x.kind = ExprKind::Field { obj: Box::new(obj), class: name.clone(), name: field };
+        });
+        self.next = next;
+        let mut ctor = Vec::new();
+        for f in &fields {
+            self.next += 1;
+            let value =
+                Expr { id: self.next, ty: f.ty.clone(), line: e.line, kind: ExprKind::Local(f.name.clone()) };
+            ctor.push(self.assign_field(&name, &f.name, f.ty.clone(), value, e.line));
+        }
+        let ret = self.returned(interface, method, subst);
+        let ctor_params = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
+        let closed = Class {
+            name: name.clone(),
+            short: format!("{short}{}", self.lambdas),
+            kind: ClassKind::Class,
+            params: Vec::new(),
+            is_abstract: false,
+            supers: vec![ty.clone()],
+            fields,
+            methods: Vec::new(),
+            constants: Vec::new(),
+            static_code: Vec::new(),
+            file: String::new(),
+            place: u32::MAX / 2 + self.lambdas,
+        };
+        self.out.classes.insert(name.clone(), closed);
+        let m = |name: &str, short: &str, kind, params, ret, body| Method {
+            name: name.to_string(),
+            short: short.to_string(),
+            kind,
+            params,
+            ret,
+            body: Some(body),
+            tparams: Vec::new(),
+            line: e.line,
+        };
+        let short = method.split('/').next().unwrap_or(method);
+        let init = m("<init>", "new", MethodKind::Ctor, ctor_params, own_type.clone(), ctor);
+        self.out.methods.insert((name.clone(), "<init>".to_string()), init);
+        let run = m(method, short, MethodKind::Instance, params, ret, code);
+        self.out.methods.insert((name.clone(), method.to_string()), run);
+        self.create(&name);
+        self.next += 1;
+        Expr {
+            id: self.next,
+            ty: own_type,
+            line: e.line,
+            kind: ExprKind::New { ctor: "<init>".into(), args },
+        }
+    }
+
+    fn returned(&mut self, interface: &str, method: &str, subst: &Subst) -> Type {
+        let mut at = vec![interface.to_string()];
+        while let Some(c) = at.pop() {
+            if let Some(m) = self.method_of(&c, method) {
+                let mut s = self.origin[&c].1.clone();
+                s.extend(subst.iter().map(|(k, v)| (k.clone(), v.clone())).filter(|(k, _)| k.contains('.')));
+                return self.ty(&m.ret, &s);
+            }
+            at.extend(self.out.supers(&c).map(str::to_string));
+        }
+        Type::Void
+    }
+
+    /// A call of a method that only gives a field becomes the read of the field.
+    fn inline_accessors(&mut self) {
+        let mut accessors: HashMap<(String, String), (String, String, Type)> = HashMap::new();
+        let calls: Vec<_> = self.virtual_calls.iter().cloned().collect();
+        for (class, method, targs) in calls {
+            let method = key(&method, &targs);
+            let targets = self.out.targets(&class, &method);
+            let mut owners: Vec<&String> = targets.iter().map(|(_, o)| o).collect();
+            owners.dedup();
+            let [owner] = owners[..] else { continue };
+            let Some(m) = self.out.methods.get(&(owner.clone(), method.clone())) else { continue };
+            if let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref()
+                && let ExprKind::Field { obj, class: on, name } = &e.kind
+                && matches!(obj.kind, ExprKind::This)
+                && m.params.is_empty()
+                && self.out.classes[owner].kind != ClassKind::Enum
+                && !method.starts_with("toString/")
+                && !method.starts_with("hashCode/")
+            {
+                accessors.insert((class, method), (on.clone(), name.clone(), e.ty.clone()));
+            }
+        }
+        for m in self.out.methods.values_mut() {
+            if let Some(body) = &mut m.body {
+                rewrite_stmts(body, &mut |e| {
+                    if let ExprKind::Call { class, method, recv: Some(recv), direct: false, .. } = &mut e.kind
+                        && let Some((on, name, ty)) = accessors.get(&(class.clone(), method.clone()))
+                    {
+                        let obj = std::mem::replace(
+                            recv,
+                            Box::new(Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null }),
+                        );
+                        e.kind = ExprKind::Field { obj, class: on.clone(), name: name.clone() };
+                        e.ty = ty.clone();
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// The locals that `body` declares, lambdas' parameters included.
+pub fn declared(body: &[Stmt]) -> Vec<String> {
+    let mut out = std::cell::RefCell::new(Vec::new());
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Lambda { params, .. } => out.borrow_mut().extend(params.iter().map(|p| p.name.clone())),
+            ExprKind::Match { arms, .. } => {
+                for p in arms.iter().flat_map(|a| &a.pats) {
+                    pat_names(p, &mut out.borrow_mut());
+                }
+            }
+            _ => {}
+        },
+        &mut |s| match &s.kind {
+            StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => out.borrow_mut().push(name.clone()),
+            StmtKind::Try { resources, catches, .. } => {
+                out.borrow_mut().extend(resources.iter().map(|r| r.name.clone()));
+                out.borrow_mut().extend(catches.iter().map(|c| c.name.clone()));
+            }
+            _ => {}
+        },
+    );
+    std::mem::take(out.get_mut())
+}
+
+pub fn pat_names(p: &Pat, out: &mut Vec<String>) {
+    match p {
+        Pat::Type { bind: Some(n), .. } => out.push(n.clone()),
+        Pat::Record { subs, .. } => subs.iter().for_each(|p| pat_names(p, out)),
+        _ => {}
+    }
+}
+
+/// Whether `body` assigns the local `name`.
+pub fn assigns(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && matches!(&target.kind, ExprKind::Local(n) if n == name)
+            {
+                found = true;
+            }
+        },
+        &mut |_| {},
+    );
+    found
+}
+
+/// Renames locals, where they are declared and where they are used.
+fn rename(body: &mut Vec<Stmt>, names: &HashMap<String, ExprKind>) {
+    let new = |n: &mut String| {
+        if let Some(ExprKind::Local(to)) = names.get(n) {
+            *n = to.clone();
+        }
+    };
+    fn pat(p: &mut Pat, new: &dyn Fn(&mut String)) {
+        match p {
+            Pat::Type { bind: Some(n), .. } => new(n),
+            Pat::Record { subs, .. } => subs.iter_mut().for_each(|p| pat(p, new)),
+            _ => {}
+        }
+    }
+    fn stmts(body: &mut Vec<Stmt>, new: &dyn Fn(&mut String)) {
+        for s in body {
+            match &mut s.kind {
+                StmtKind::Let { name, .. } => new(name),
+                StmtKind::Each { name, body, .. } => {
+                    new(name);
+                    stmts(body, new);
+                }
+                StmtKind::If { t, e, .. } => {
+                    stmts(t, new);
+                    stmts(e, new);
+                }
+                StmtKind::Loop { update, body, .. } => {
+                    stmts(update, new);
+                    stmts(body, new);
+                }
+                StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => stmts(b, new),
+                StmtKind::Try { resources, body, catches, last } => {
+                    resources.iter_mut().for_each(|r| new(&mut r.name));
+                    stmts(body, new);
+                    for c in catches {
+                        new(&mut c.name);
+                        stmts(&mut c.body, new);
+                    }
+                    stmts(last, new);
+                }
+                _ => {}
+            }
+        }
+    }
+    stmts(body, &new);
+    rewrite_stmts(body, &mut |e| match &mut e.kind {
+        ExprKind::Local(n) => {
+            if let Some(to) = names.get(n) {
+                e.kind = to.clone();
+            }
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            params.iter_mut().for_each(|p| new(&mut p.name));
+            stmts(body, &new);
+        }
+        ExprKind::Match { arms, .. } => {
+            for a in arms {
+                a.pats.iter_mut().for_each(|p| pat(p, &new));
+                stmts(&mut a.body, &new);
+            }
+        }
+        _ => {}
+    });
+}

@@ -1,0 +1,2069 @@
+//! What each value of the closed program can be: whether it can be missing, whether a text is only
+//! ever one of the program's literals, which containers can be the same object, whether anything
+//! looks at the order a map keeps, and what an untyped value really holds.
+//!
+//! Every place that holds a value has a type of nodes. A flow from one place to another makes an
+//! edge for what travels with the value (missing, not a literal) and joins the nodes of what is
+//! shared by it (a container's elements, its kind). One pass over the program collects both; the
+//! edges are then followed from their sources.
+
+use crate::ir::*;
+use crate::specialize::{Closed, MethodKey};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub type Q = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ty {
+    pub node: u32,
+    /// Whether the value can be missing.
+    pub null: Q,
+    /// Whether a text can be other than a literal of the program.
+    pub dynamic: Q,
+    /// Whether a text or a character can be other than ASCII. In a text that cannot, every
+    /// position is a byte.
+    pub wide: Q,
+    /// Whether it can be a container that refuses changes.
+    pub frozen: Q,
+    /// Whether it can be a container that takes them.
+    pub open: Q,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Unknown,
+    Void,
+    Prim(Type),
+    Str,
+    Class(String),
+    Array,
+    List,
+    Deque,
+    Set,
+    Map,
+    Entry,
+    Opt,
+    Iter,
+    Stream,
+    Builder,
+    Random,
+    Input,
+    Collector,
+    Fn,
+}
+
+/// How a map or set was made, or that a queue is a heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Made {
+    Hash,
+    Linked,
+    Tree,
+    Heap,
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    parent: u32,
+    pub shape: Shape,
+    pub args: Vec<Ty>,
+    pub made: BTreeSet<Made>,
+    /// Something can tell the order of a map's or a set's elements.
+    pub ordered: bool,
+    /// Something changes it after it is made.
+    pub written: bool,
+    /// Something refuses to change: the program can tell that it is a read-only one.
+    pub frozen: bool,
+    /// Its elements are in an order of the program's own (a function), not their natural one.
+    pub by: bool,
+}
+
+pub struct Facts {
+    nodes: Vec<Node>,
+    edges: Vec<Vec<Q>>,
+    on: Vec<bool>,
+    pub exprs: Vec<Option<Ty>>,
+    pub locals: HashMap<(MethodKey, String), Ty>,
+    pub fields: HashMap<(String, String), Ty>,
+    pub statics: HashMap<(String, String), Ty>,
+    pub returns: HashMap<MethodKey, Ty>,
+    pub messages: HashMap<String, Ty>,
+    /// Reads of locals that can be missing, at places where a test has shown that they are not.
+    pub narrowed: HashSet<ExprId>,
+    /// Classes whose objects are compared with one another by identity.
+    pub identity: HashSet<String>,
+    pub errors: Vec<String>,
+}
+
+struct Infer<'a> {
+    p: &'a Closed,
+    f: Facts,
+    method: MethodKey,
+    line: u32,
+    known: HashSet<String>,
+    returns: Vec<Ty>,
+    yields: Vec<Ty>,
+}
+
+pub fn infer(p: &Closed) -> Facts {
+    let facts = Facts {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        on: Vec::new(),
+        exprs: vec![None; p.exprs as usize + 1],
+        locals: HashMap::new(),
+        fields: HashMap::new(),
+        statics: HashMap::new(),
+        returns: HashMap::new(),
+        messages: HashMap::new(),
+        narrowed: HashSet::new(),
+        identity: HashSet::new(),
+        errors: Vec::new(),
+    };
+    let method = (String::new(), String::new());
+    let mut i = Infer {
+        p,
+        f: facts,
+        method,
+        line: 0,
+        known: HashSet::new(),
+        returns: Vec::new(),
+        yields: Vec::new(),
+    };
+    for (name, c) in &p.classes {
+        for field in &c.fields {
+            let ty = i.fresh(&field.ty);
+            i.f.fields.insert((name.clone(), field.name.clone()), ty);
+        }
+        if c.kind == ClassKind::Exception {
+            let ty = i.fresh(&Type::Str);
+            i.f.messages.insert(name.clone(), ty);
+        }
+    }
+    for s in &p.statics {
+        let ty = i.fresh(&s.ty);
+        i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
+        if s.init.is_none() && !matches!(s.ty, Type::Array(_)) || s.init.is_none() {
+            i.mark(ty.null);
+        }
+    }
+    for (k, m) in &p.methods {
+        for param in &m.params {
+            let ty = i.fresh(&param.ty);
+            i.f.locals.insert((k.clone(), param.name.clone()), ty);
+        }
+        let ret = i.fresh(&m.ret);
+        i.f.returns.insert(k.clone(), ret);
+    }
+    i.overrides();
+    for s in &p.statics {
+        if let Some(init) = &s.init {
+            i.method = (s.class.clone(), format!("static {}", s.name));
+            let from = i.expr(init);
+            let to = i.f.statics[&(s.class.clone(), s.name.clone())];
+            i.flow(from, to);
+        }
+    }
+    for (name, c) in &p.classes {
+        for constant in &c.constants {
+            i.method = (name.clone(), format!("constant {}", constant.name));
+            let args: Vec<Ty> = constant.args.iter().map(|a| i.expr(a)).collect();
+            i.arguments(&(name.clone(), constant.ctor.clone()), &args);
+        }
+    }
+    for (k, m) in &p.methods {
+        let Some(body) = &m.body else { continue };
+        i.method = k.clone();
+        i.known.clear();
+        i.returns.push(i.f.returns[k]);
+        i.stmts(body);
+        i.returns.pop();
+        if m.kind == MethodKind::Ctor && p.created.contains(&k.0) {
+            let plan = crate::construct::plan(body);
+            let mut at = vec![k.0.clone()];
+            while let Some(c) = at.pop() {
+                for f in &p.classes[&c].fields {
+                    if !f.ty.is_prim() && !plan.fields.iter().any(|x| x == &f.name) {
+                        let ty = i.f.fields[&(c.clone(), f.name.clone())];
+                        i.mark(ty.null);
+                    }
+                }
+                at.extend(p.supers(&c).map(str::to_string));
+            }
+        }
+    }
+    i.solve();
+    i.f
+}
+
+impl Facts {
+    pub fn root(&self, mut n: u32) -> u32 {
+        while self.nodes[n as usize].parent != n {
+            n = self.nodes[n as usize].parent;
+        }
+        n
+    }
+
+    pub fn node(&self, t: Ty) -> &Node {
+        &self.nodes[self.root(t.node) as usize]
+    }
+
+    pub fn shape(&self, t: Ty) -> &Shape {
+        &self.node(t).shape
+    }
+
+    pub fn arg(&self, t: Ty, i: usize) -> Ty {
+        self.node(t).args[i]
+    }
+
+    pub fn null(&self, t: Ty) -> bool {
+        self.on[t.null as usize]
+    }
+
+    pub fn dynamic(&self, t: Ty) -> bool {
+        self.on[t.dynamic as usize]
+    }
+
+    /// Whether it is a container that refuses changes.
+    pub fn frozen(&self, t: Ty) -> bool {
+        self.on[t.frozen as usize] && !self.on[t.open as usize]
+    }
+
+    pub fn wide(&self, t: Ty) -> bool {
+        self.on[t.wide as usize] || *self.shape(t) == Shape::Builder && self.wide(self.arg(t, 0))
+    }
+
+    pub fn of(&self, e: &Expr) -> Ty {
+        self.exprs[e.id as usize]
+            .unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+    }
+}
+
+impl Infer<'_> {
+    fn q(&mut self) -> Q {
+        self.f.edges.push(Vec::new());
+        self.f.on.push(false);
+        self.f.on.len() as Q - 1
+    }
+
+    fn mark(&mut self, q: Q) {
+        self.f.on[q as usize] = true;
+    }
+
+    fn edge(&mut self, from: Q, to: Q) {
+        if from != to {
+            self.f.edges[from as usize].push(to);
+        }
+    }
+
+    fn solve(&mut self) {
+        let mut work: Vec<Q> = (0..self.f.on.len() as Q).filter(|q| self.f.on[*q as usize]).collect();
+        while let Some(q) = work.pop() {
+            for to in std::mem::take(&mut self.f.edges[q as usize]) {
+                if !std::mem::replace(&mut self.f.on[to as usize], true) {
+                    work.push(to);
+                }
+            }
+        }
+    }
+
+    /// A method and those that override it are called in the same way, so they take and give their
+    /// values in the same form.
+    fn overrides(&mut self) {
+        let p = self.p;
+        let keys: Vec<&MethodKey> = p.methods.keys().collect();
+        for (class, method) in &keys {
+            if method.starts_with('<')
+                || p.methods[&(class.clone(), method.clone())].kind != MethodKind::Instance
+            {
+                continue;
+            }
+            let mut owners: Vec<String> = p.targets(class, method).into_iter().map(|(_, o)| o).collect();
+            owners.push(class.clone());
+            for c in p.classes.keys() {
+                // An interface that has no code of its own still brings its classes together.
+                if p.extends(class, c) && c != class && p.classes[c].kind != ClassKind::Exception {
+                    owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
+                }
+            }
+            owners.sort();
+            owners.dedup();
+            let first = (owners[0].clone(), method.to_string());
+            for o in &owners[1..] {
+                let other = (o.clone(), method.to_string());
+                let (Some(a), Some(b)) =
+                    (self.f.returns.get(&first).copied(), self.f.returns.get(&other).copied())
+                else {
+                    continue;
+                };
+                self.same(a, b);
+                for (x, y) in p.methods[&first].params.iter().zip(&p.methods[&other].params) {
+                    let a = self.f.locals[&(first.clone(), x.name.clone())];
+                    let b = self.f.locals[&(other.clone(), y.name.clone())];
+                    self.same(a, b);
+                }
+            }
+        }
+    }
+
+    fn new(&mut self, shape: Shape, args: Vec<Ty>) -> Ty {
+        let node = self.f.nodes.len() as u32;
+        let made = BTreeSet::new();
+        self.f.nodes.push(Node {
+            parent: node,
+            shape,
+            args,
+            made,
+            ordered: false,
+            written: false,
+            frozen: false,
+            by: false,
+        });
+        self.ty(node)
+    }
+
+    fn ty(&mut self, node: u32) -> Ty {
+        Ty { node, null: self.q(), dynamic: self.q(), wide: self.q(), frozen: self.q(), open: self.q() }
+    }
+
+    fn freeze(&mut self, t: Ty) {
+        self.node(t).frozen = true;
+        self.mark(t.frozen);
+    }
+
+    fn fresh(&mut self, t: &Type) -> Ty {
+        let one = |s: &mut Self, shape, t: &Type| {
+            let a = s.fresh(t);
+            s.new(shape, vec![a])
+        };
+        let two = |s: &mut Self, shape, k: &Type, v: &Type| {
+            let args = vec![s.fresh(k), s.fresh(v)];
+            s.new(shape, args)
+        };
+        match t {
+            Type::Void => self.new(Shape::Void, vec![]),
+            Type::Null | Type::Any | Type::Var(_) => self.new(Shape::Unknown, vec![]),
+            Type::Str => self.new(Shape::Str, vec![]),
+            Type::Builder => {
+                // Its characters, which every name for it shares.
+                let c = self.new(Shape::Prim(Type::Char), vec![]);
+                self.new(Shape::Builder, vec![c])
+            }
+            Type::Random => self.new(Shape::Random, vec![]),
+            Type::Input => self.new(Shape::Input, vec![]),
+            Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
+            Type::Boxed(t) => self.fresh(t),
+            Type::Array(t) => one(self, Shape::Array, t),
+            Type::List(t) => one(self, Shape::List, t),
+            Type::Deque(t) => one(self, Shape::Deque, t),
+            Type::Set(t) => one(self, Shape::Set, t),
+            Type::Opt(t) => one(self, Shape::Opt, t),
+            Type::Iter(t) => one(self, Shape::Iter, t),
+            Type::Stream(t) => one(self, Shape::Stream, t),
+            Type::Map(k, v) => two(self, Shape::Map, k, v),
+            Type::Entry(k, v) => two(self, Shape::Entry, k, v),
+            Type::Collector(k, v) => two(self, Shape::Collector, k, v),
+            Type::Fn(p, r) => {
+                let mut args: Vec<Ty> = p.iter().map(|t| self.fresh(t)).collect();
+                args.push(self.fresh(r));
+                self.new(Shape::Fn, args)
+            }
+            prim => self.new(Shape::Prim(prim.clone()), vec![]),
+        }
+    }
+
+    fn root(&mut self, n: u32) -> u32 {
+        let root = self.f.root(n);
+        self.f.nodes[n as usize].parent = root;
+        root
+    }
+
+    fn node(&mut self, t: Ty) -> &mut Node {
+        let r = self.root(t.node);
+        &mut self.f.nodes[r as usize]
+    }
+
+    fn arg(&mut self, t: Ty, i: usize) -> Ty {
+        match self.node(t).args.get(i) {
+            Some(a) => *a,
+            None => self.new(Shape::Unknown, vec![]),
+        }
+    }
+
+    fn unify(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.root(a), self.root(b));
+        if a == b {
+            return;
+        }
+        let from = self.f.nodes[b as usize].clone();
+        let into = &mut self.f.nodes[a as usize];
+        let args = into.args.clone();
+        match (&into.shape, &from.shape) {
+            (Shape::Unknown, _) => {
+                into.shape = from.shape.clone();
+                into.args = from.args.clone();
+            }
+            (_, Shape::Unknown) => {}
+            (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
+            (Shape::Class(x), Shape::Class(y)) if x != y => {
+                // The wider of the two, where one extends the other.
+                if self.p.extends(x, y) {
+                    into.shape = from.shape.clone();
+                }
+            }
+            (x, y) if x != y && !matches!((x, y), (Shape::Deque, Shape::List)) => {
+                let message = format!("one variable holds both {} and {}", describe(x), describe(y));
+                self.f
+                    .errors
+                    .push(format!("line {}: {message} (in {} {})", self.line, self.method.0, self.method.1));
+                return;
+            }
+            _ => {}
+        }
+        let into = &mut self.f.nodes[a as usize];
+        into.made.extend(from.made.iter().copied());
+        into.ordered |= from.ordered;
+        into.written |= from.written;
+        into.frozen |= from.frozen;
+        into.by |= from.by;
+        self.f.nodes[b as usize].parent = a;
+        for (x, y) in args.iter().zip(&from.args) {
+            self.same(*x, *y);
+        }
+    }
+
+    /// Values that are compared: of the same type, but not the same containers.
+    fn alike(&mut self, a: Ty, b: Ty) {
+        let (x, y) = (self.node(a).clone(), self.node(b).clone());
+        if x.shape != y.shape
+            || x.args.is_empty()
+            || x.args.len() != y.args.len()
+            || matches!(x.shape, Shape::Fn | Shape::Class(_))
+        {
+            self.unify(a.node, b.node);
+            return;
+        }
+        for (x, y) in x.args.iter().zip(&y.args) {
+            self.alike(*x, *y);
+        }
+    }
+
+    /// Two places that hold the same: what is in one can be in the other.
+    fn same(&mut self, a: Ty, b: Ty) {
+        self.unify(a.node, b.node);
+        self.edge(a.null, b.null);
+        self.edge(b.null, a.null);
+        self.edge(a.dynamic, b.dynamic);
+        self.edge(b.dynamic, a.dynamic);
+        self.edge(a.wide, b.wide);
+        self.edge(b.wide, a.wide);
+        self.edge(a.frozen, b.frozen);
+        self.edge(b.frozen, a.frozen);
+        self.edge(a.open, b.open);
+        self.edge(b.open, a.open);
+    }
+
+    /// A value goes from one place to another.
+    fn flow(&mut self, from: Ty, to: Ty) {
+        self.unify(to.node, from.node);
+        self.edge(from.null, to.null);
+        self.edge(from.dynamic, to.dynamic);
+        self.edge(from.wide, to.wide);
+        self.edge(from.frozen, to.frozen);
+        self.edge(from.open, to.open);
+    }
+
+    /// A read of a place.
+    fn view(&mut self, t: Ty) -> Ty {
+        let out = self.ty(t.node);
+        self.edge(t.null, out.null);
+        self.edge(t.dynamic, out.dynamic);
+        self.edge(t.wide, out.wide);
+        self.edge(t.frozen, out.frozen);
+        self.edge(t.open, out.open);
+        out
+    }
+
+    fn missing(&mut self, t: Ty) -> Ty {
+        let out = self.view(t);
+        self.mark(out.null);
+        out
+    }
+
+    /// The value where it is known to be there.
+    fn present(&mut self, t: Ty) -> Ty {
+        let out = self.ty(t.node);
+        self.edge(t.dynamic, out.dynamic);
+        self.edge(t.wide, out.wide);
+        self.edge(t.frozen, out.frozen);
+        self.edge(t.open, out.open);
+        out
+    }
+
+    fn text(&mut self) -> Ty {
+        let t = self.new(Shape::Str, vec![]);
+        self.mark(t.dynamic);
+        t
+    }
+
+    fn arguments(&mut self, target: &MethodKey, args: &[Ty]) {
+        let Some(m) = self.p.methods.get(target) else { return };
+        for (p, a) in m.params.iter().zip(args) {
+            let to = self.f.locals[&(target.clone(), p.name.clone())];
+            self.flow(*a, to);
+        }
+    }
+
+    fn call(&mut self, function: Ty, args: &[Ty]) -> Ty {
+        let n = self.node(function).args.len();
+        if n == 0 {
+            return self.new(Shape::Unknown, vec![]);
+        }
+        for (i, a) in args.iter().enumerate().take(n - 1) {
+            let to = self.arg(function, i);
+            self.flow(*a, to);
+        }
+        let ret = self.arg(function, n - 1);
+        self.view(ret)
+    }
+
+    // ---- statements; each gives whether the code after it is never reached
+
+    fn stmts(&mut self, body: &[Stmt]) -> bool {
+        let mut ends = false;
+        for s in body {
+            ends |= self.stmt(s);
+        }
+        ends
+    }
+
+    fn scope(&mut self, body: &[Stmt], known: &[String]) -> bool {
+        let before = self.known.clone();
+        self.known.extend(known.iter().cloned());
+        let ends = self.stmts(body);
+        // What the body assigned is not known after it either.
+        self.known = before.into_iter().filter(|n| !crate::specialize::assigns(body, n)).collect();
+        ends
+    }
+
+    fn declare(&mut self, name: &str, ty: &Type) -> Ty {
+        let t = self.fresh(ty);
+        self.f.locals.insert((self.method.clone(), name.to_string()), t);
+        t
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> bool {
+        match &s.kind {
+            StmtKind::Let { name, ty, init } => {
+                let to = self.declare(name, ty);
+                if let Some(e) = init {
+                    let from = self.expr(e);
+                    self.flow(from, to);
+                }
+                false
+            }
+            StmtKind::Expr(e) => {
+                self.expr(e);
+                matches!(&e.kind, ExprKind::Op(name, _) if name == "sys.exit")
+            }
+            StmtKind::If { c, t, e } => {
+                self.expr(c);
+                let (yes, no) = (narrows(c, true), narrows(c, false));
+                let ends = self.scope(t, &yes);
+                let otherwise = self.scope(e, &no);
+                if ends && !otherwise {
+                    self.known.extend(no);
+                } else if otherwise && !ends {
+                    self.known.extend(yes);
+                }
+                ends && otherwise && !e.is_empty()
+            }
+            StmtKind::Loop { cond, update, body, .. } => {
+                let names: Vec<String> = self.known.iter().cloned().collect();
+                for n in names {
+                    let one = Stmt { line: 0, kind: s.kind.clone() };
+                    if crate::specialize::assigns(std::slice::from_ref(&one), &n) {
+                        self.known.remove(&n);
+                    }
+                }
+                let mut inside = Vec::new();
+                if let Some(c) = cond {
+                    self.expr(c);
+                    inside = narrows(c, true);
+                }
+                self.scope(body, &inside);
+                self.stmts(update);
+                cond.is_none() && !breaks(body)
+            }
+            StmtKind::Each { name, ty, over, body, .. } => {
+                let list = self.expr(over);
+                let to = self.declare(name, ty);
+                let from = self.arg(list, 0);
+                self.flow(from, to);
+                if !order_free(body) {
+                    self.node(list).ordered = true;
+                    self.order_of_views(over);
+                }
+                self.known.retain(|n| !crate::specialize::assigns(body, n));
+                self.scope(body, &[]);
+                false
+            }
+            StmtKind::Return(e) => {
+                if let Some(e) = e {
+                    let from = self.expr(e);
+                    if let Some(to) = self.returns.last().copied() {
+                        self.flow(from, to);
+                    }
+                }
+                true
+            }
+            StmtKind::Yield(e) => {
+                let from = self.expr(e);
+                if let Some(to) = self.yields.last().copied() {
+                    self.flow(from, to);
+                }
+                true
+            }
+            StmtKind::Throw(e) => {
+                self.expr(e);
+                true
+            }
+            StmtKind::Break(_) | StmtKind::Continue(_) => true,
+            StmtKind::Block(b) => self.stmts(b),
+            StmtKind::Labeled { body, .. } => {
+                self.scope(body, &[]);
+                false
+            }
+            StmtKind::Try { resources, body, catches, last } => {
+                for r in resources {
+                    let to = self.declare(&r.name, &r.ty);
+                    let from = self.expr(&r.init);
+                    self.flow(from, to);
+                    self.expr(&r.close);
+                }
+                let mut ends = self.scope(body, &[]);
+                for c in catches {
+                    self.declare(&c.name, &c.ty);
+                    ends &= self.scope(&c.body, &[]);
+                }
+                self.scope(last, &[]) || ends
+            }
+            StmtKind::Construct { on, args, .. } => {
+                let args: Vec<Ty> = args.iter().map(|a| self.expr(a)).collect();
+                if let Type::Class(c, _) = on {
+                    let _ = c;
+                    let class = self.method.0.clone();
+                    self.exception(&class, &args);
+                }
+                false
+            }
+            StmtKind::Fields => false,
+        }
+    }
+
+    /// An exception of the class is made with these arguments: the message, the cause.
+    fn exception(&mut self, class: &str, args: &[Ty]) {
+        let message = self.f.messages[class];
+        match args.first() {
+            Some(a) if *self.f.shape(*a) == Shape::Str => self.flow(*a, message),
+            Some(_) => self.mark(message.dynamic),
+            None => self.mark(message.null),
+        }
+    }
+
+    // ---- expressions
+
+    fn expr(&mut self, e: &Expr) -> Ty {
+        if e.line > 0 {
+            self.line = e.line;
+        }
+        let t = self.typed(e);
+        self.f.exprs[e.id as usize] = Some(t);
+        t
+    }
+
+    fn typed(&mut self, e: &Expr) -> Ty {
+        match &e.kind {
+            ExprKind::Null => {
+                let t = self.fresh(&e.ty);
+                self.mark(t.null);
+                t
+            }
+            ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => self.fresh(&e.ty),
+            ExprKind::Char(_) | ExprKind::Str(_) => {
+                let t = self.fresh(&e.ty);
+                if matches!(e.kind, ExprKind::Char(c) if c >= 128)
+                    || matches!(&e.kind, ExprKind::Str(s) if !s.is_ascii())
+                {
+                    self.mark(t.wide);
+                }
+                t
+            }
+            ExprKind::Local(n) => {
+                let Some(t) = self.f.locals.get(&(self.method.clone(), n.clone())).copied() else {
+                    self.f.errors.push(format!(
+                        "the local {n} of {} {} is not declared",
+                        self.method.0, self.method.1
+                    ));
+                    return self.fresh(&e.ty);
+                };
+                if self.known.contains(n) {
+                    self.f.narrowed.insert(e.id);
+                    self.present(t)
+                } else {
+                    self.view(t)
+                }
+            }
+            ExprKind::This | ExprKind::Enum { .. } => self.fresh(&e.ty),
+            ExprKind::Field { obj, class, name } => {
+                self.expr(obj);
+                match self.f.fields.get(&(class.clone(), name.clone())).copied() {
+                    Some(t) => self.view(t),
+                    None => {
+                        self.f.errors.push(format!("{class} has no field {name}"));
+                        self.fresh(&e.ty)
+                    }
+                }
+            }
+            ExprKind::Static { class, name } => {
+                let t = self.f.statics[&(class.clone(), name.clone())];
+                self.view(t)
+            }
+            ExprKind::Index { array, index } => {
+                let a = self.expr(array);
+                self.expr(index);
+                let t = self.arg(a, 0);
+                self.view(t)
+            }
+            ExprKind::Assign { target, value } => {
+                let from = self.expr(value);
+                let to = self.place(target);
+                self.flow(from, to);
+                if let ExprKind::Local(n) = &target.kind {
+                    self.known.remove(n);
+                }
+                if let ExprKind::Index { array, .. } = &target.kind {
+                    let a = self.f.of(array);
+                    self.node(a).written = true;
+                }
+                self.view(from)
+            }
+            ExprKind::Update { target, value, .. } => {
+                let t = self.expr(target);
+                self.expr(value);
+                if let ExprKind::Index { array, .. } = &target.kind {
+                    let a = self.f.of(array);
+                    self.node(a).written = true;
+                }
+                self.present(t)
+            }
+            ExprKind::Unary { e: inner, .. } => {
+                self.expr(inner);
+                self.fresh(&e.ty)
+            }
+            ExprKind::Binary { op, l, r } => {
+                let (a, b) = (self.expr(l), self.expr(r));
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) {
+                        self.unify(a.node, b.node);
+                    } else {
+                        for t in [a, b] {
+                            if let Shape::Class(c) = self.f.shape(t).clone() {
+                                self.f.identity.insert(c);
+                            }
+                        }
+                    }
+                }
+                self.fresh(&e.ty)
+            }
+            ExprKind::Logic { and, l, r } => {
+                self.expr(l);
+                let before = self.known.clone();
+                self.known.extend(narrows(l, *and));
+                self.expr(r);
+                self.known = before;
+                self.fresh(&e.ty)
+            }
+            ExprKind::Cond { c, t, e: other } => {
+                self.expr(c);
+                let before = self.known.clone();
+                self.known.extend(narrows(c, true));
+                let a = self.expr(t);
+                self.known = before.clone();
+                self.known.extend(narrows(c, false));
+                let b = self.expr(other);
+                self.known = before;
+                let out = self.fresh(&e.ty);
+                self.flow(a, out);
+                self.flow(b, out);
+                out
+            }
+            ExprKind::Cast(inner) => {
+                let from = self.expr(inner);
+                let to = self.fresh(&e.ty);
+                let prim = |s: &Shape| matches!(s, Shape::Prim(_));
+                if prim(self.f.shape(from)) && prim(self.f.shape(to)) {
+                    if e.ty == Type::Char {
+                        if inner.ty == Type::Char {
+                            self.edge(from.wide, to.wide)
+                        } else {
+                            self.mark(to.wide)
+                        }
+                    }
+                    if matches!(e.ty, Type::Boxed(_)) && matches!(inner.ty, Type::Boxed(_)) {
+                        self.edge(from.null, to.null);
+                    }
+                    return to;
+                }
+                self.unify(from.node, to.node);
+                self.edge(from.dynamic, to.dynamic);
+                self.edge(from.wide, to.wide);
+                if !e.ty.is_prim() {
+                    self.edge(from.null, to.null);
+                }
+                to
+            }
+            ExprKind::Is { e: inner, .. } => {
+                self.expr(inner);
+                self.fresh(&Type::Bool)
+            }
+            ExprKind::Call { class, method, recv, args, direct, .. } => {
+                if let Some(r) = recv {
+                    self.expr(r);
+                }
+                let args: Vec<Ty> = args.iter().map(|a| self.expr(a)).collect();
+                let out = self.fresh(&e.ty);
+                let targets = if *direct {
+                    vec![class.clone()]
+                } else {
+                    self.p.targets(class, method).into_iter().map(|(_, owner)| owner).collect()
+                };
+                for owner in targets {
+                    let key = (owner, method.clone());
+                    self.arguments(&key, &args);
+                    if let Some(ret) = self.f.returns.get(&key).copied() {
+                        self.flow(ret, out);
+                    }
+                }
+                out
+            }
+            ExprKind::New { ctor, args } => {
+                let args: Vec<Ty> = args.iter().map(|a| self.expr(a)).collect();
+                if let Type::Class(c, _) = &e.ty {
+                    if ctor == "library" {
+                        self.exception(c, &args);
+                    } else {
+                        self.arguments(&(c.clone(), ctor.clone()), &args);
+                    }
+                }
+                self.fresh(&e.ty)
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let mut tys: Vec<Ty> = params.iter().map(|p| self.declare(&p.name, &p.ty)).collect();
+                let ret = match &e.ty {
+                    Type::Fn(_, r) => self.fresh(r),
+                    _ => self.fresh(&Type::Any),
+                };
+                self.returns.push(ret);
+                let yields = std::mem::take(&mut self.yields);
+                let known = self.known.clone();
+                self.stmts(body);
+                self.known = known;
+                self.yields = yields;
+                self.returns.pop();
+                tys.push(ret);
+                self.new(Shape::Fn, tys)
+            }
+            ExprKind::Concat(parts) => {
+                let out = self.text();
+                for p in parts {
+                    let t = self.expr(p);
+                    self.shown(p);
+                    self.widen(t, out);
+                }
+                out
+            }
+            ExprKind::Match { subject, arms } => {
+                let on = self.expr(subject);
+                let out = self.fresh(&e.ty);
+                self.yields.push(out);
+                let before = self.known.clone();
+                let has_null = arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Null)));
+                for a in arms {
+                    self.known = before.clone();
+                    if let (ExprKind::Local(n), false) = (&subject.kind, has_null) {
+                        self.known.insert(n.clone());
+                    }
+                    for p in &a.pats {
+                        self.pattern(p, on);
+                    }
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                    }
+                    self.stmts(&a.body);
+                }
+                self.known = before;
+                self.yields.pop();
+                out
+            }
+            ExprKind::NewArray(dims) => {
+                for d in dims {
+                    self.expr(d);
+                }
+                let out = self.fresh(&e.ty);
+                // The elements of the innermost array made are missing until they are set.
+                let mut at = out;
+                for _ in 1..dims.len() {
+                    at = self.arg(at, 0);
+                }
+                let element = self.arg(at, 0);
+                if !matches!(self.f.shape(element), Shape::Prim(_)) {
+                    self.mark(element.null);
+                }
+                out
+            }
+            ExprKind::Items(items) => {
+                let out = self.fresh(&e.ty);
+                let element = self.arg(out, 0);
+                for i in items {
+                    let t = self.expr(i);
+                    self.flow(t, element);
+                }
+                out
+            }
+            ExprKind::Op(name, args) => {
+                // Values of any types side by side, each for itself.
+                let loose = matches!(name.as_str(), "str.format" | "out.printf" | "err.printf" | "hash_all");
+                let mut parts = Vec::new();
+                let mut tys: Vec<Ty> = Vec::new();
+                for a in args {
+                    if let (true, ExprKind::Items(items)) = (loose, &a.kind) {
+                        for i in items {
+                            parts.push(self.expr(i));
+                        }
+                        let t = self.fresh(&a.ty);
+                        self.f.exprs[a.id as usize] = Some(t);
+                        tys.push(t);
+                    } else {
+                        tys.push(self.expr(a));
+                    }
+                }
+                let out = self.operation(e, name, args, &tys);
+                if name.contains("new")
+                    || name.contains(".copy")
+                    || name.contains("to_array")
+                    || matches!(
+                        name.as_str(),
+                        "stream.collect" | "list.copies" | "list.sub" | "array.to_list"
+                    )
+                {
+                    self.mark(out.open);
+                }
+                tys.extend(parts);
+                for t in &tys {
+                    self.widen(*t, out);
+                }
+                if name.starts_with("sb.") && !tys.is_empty() {
+                    let to = tys[0];
+                    for t in &tys[1..] {
+                        self.widen(*t, to);
+                    }
+                }
+                if name.starts_with("input.next") {
+                    self.mark(out.wide);
+                }
+                out
+            }
+        }
+    }
+
+    /// What a text or a character made from the value at `from` can hold, the one at `to` can.
+    fn widen(&mut self, from: Ty, to: Ty) {
+        let mut sources = Vec::new();
+        self.wides(from, true, 0, &mut sources);
+        let mut targets = Vec::new();
+        self.wides(to, false, 0, &mut targets);
+        for a in &sources {
+            for b in &targets {
+                self.edge(*a, *b);
+            }
+        }
+    }
+
+    fn wides(&mut self, t: Ty, objects: bool, depth: u32, out: &mut Vec<Q>) {
+        let n = self.node(t).clone();
+        match &n.shape {
+            Shape::Prim(Type::Char) | Shape::Str => out.push(t.wide),
+            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input => {}
+            Shape::Class(c) if objects => {
+                // Its text.
+                for (_, owner) in self.p.targets(c, "toString/0") {
+                    out.extend(self.f.returns.get(&(owner, "toString/0".to_string())).map(|t| t.wide));
+                }
+                out.extend(self.f.messages.get(c).map(|t| t.wide));
+            }
+            Shape::Class(_) => {}
+            Shape::Fn => {
+                if let Some(ret) = n.args.last()
+                    && depth < 4
+                {
+                    self.wides(*ret, objects, depth + 1, out);
+                }
+            }
+            _ if depth < 4 => {
+                out.push(t.wide);
+                for a in &n.args {
+                    self.wides(*a, objects, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A place that is written: the type of what it holds.
+    fn place(&mut self, target: &Expr) -> Ty {
+        let t = match &target.kind {
+            ExprKind::Local(n) => self.f.locals[&(self.method.clone(), n.clone())],
+            ExprKind::Field { obj, class, name } => {
+                self.expr(obj);
+                match self.f.fields.get(&(class.clone(), name.clone())) {
+                    Some(t) => *t,
+                    None => self.fresh(&target.ty),
+                }
+            }
+            ExprKind::Static { class, name } => self.f.statics[&(class.clone(), name.clone())],
+            ExprKind::Index { array, index } => {
+                let a = self.expr(array);
+                self.expr(index);
+                self.arg(a, 0)
+            }
+            _ => self.expr(target),
+        };
+        self.f.exprs[target.id as usize] = Some(t);
+        t
+    }
+
+    fn pattern(&mut self, p: &Pat, on: Ty) {
+        match p {
+            Pat::Const(e) => {
+                let t = self.expr(e);
+                self.unify(on.node, t.node);
+            }
+            Pat::Type { class, bind } => {
+                let t = self.fresh(class);
+                self.unify(on.node, t.node);
+                if let Some(n) = bind {
+                    let t = self.present(on);
+                    self.f.locals.insert((self.method.clone(), n.clone()), t);
+                }
+            }
+            Pat::Record { class, fields, subs } => {
+                let t = self.fresh(class);
+                self.unify(on.node, t.node);
+                let Type::Class(c, _) = class else { return };
+                for (name, sub) in fields.iter().zip(subs) {
+                    let field = self.f.fields[&(c.clone(), name.clone())];
+                    match sub {
+                        Pat::Type { bind: Some(n), .. } => {
+                            let t = self.view(field);
+                            self.f.locals.insert((self.method.clone(), n.clone()), t);
+                        }
+                        other => self.pattern(other, field),
+                    }
+                }
+            }
+            Pat::Default | Pat::Null => {}
+        }
+    }
+
+    /// A value is written as text: a map or a set in it shows its order.
+    fn shown(&mut self, e: &Expr) {
+        let t = self.f.of(e);
+        self.show(t, 0);
+        self.order_of_views(e);
+    }
+
+    fn show(&mut self, t: Ty, depth: u32) {
+        let n = self.node(t);
+        n.ordered = true;
+        if depth < 6 {
+            for a in n.args.clone() {
+                self.show(a, depth + 1);
+            }
+        }
+    }
+
+    /// The order of `m.keys()` is the order of `m`.
+    fn order_of_views(&mut self, e: &Expr) {
+        if let ExprKind::Op(name, args) = &e.kind
+            && matches!(
+                name.as_str(),
+                "map.keys"
+                    | "map.values"
+                    | "map.entries"
+                    | "stream"
+                    | "list.view"
+                    | "map.head"
+                    | "map.tail"
+                    | "iter"
+            )
+        {
+            let t = self.f.of(&args[0]);
+            self.node(t).ordered = true;
+            self.order_of_views(&args[0]);
+        }
+    }
+
+    fn made(&mut self, t: Ty, made: Made) -> Ty {
+        self.node(t).made.insert(made);
+        t
+    }
+
+    fn write(&mut self, t: Ty) {
+        self.node(t).written = true;
+    }
+
+    fn operation(&mut self, e: &Expr, name: &str, args: &[Expr], t: &[Ty]) -> Ty {
+        let out = |s: &mut Self| s.fresh(&e.ty);
+        let kind = |n: &str| match n.rsplit('_').next() {
+            Some("hash") => Made::Hash,
+            Some("linked") => Made::Linked,
+            _ => Made::Tree,
+        };
+        match name {
+            // ---- what any container has
+            "len" | "is_empty" | "is_null" | "non_null_test" => out(self),
+            "clear" => {
+                self.write(t[0]);
+                out(self)
+            }
+            "has" | "has_all" => out(self),
+            "add_all" | "map.put_all" | "remove_all" | "retain_all" => {
+                self.write(t[0]);
+                if name.ends_with("_all") && !matches!(name, "remove_all" | "retain_all") {
+                    for i in 0..self.node(t[0]).args.len() {
+                        let (from, to) = (self.arg(t[1], i), self.arg(t[0], i));
+                        self.flow(from, to);
+                    }
+                    self.node(t[1]).ordered = true;
+                    self.order_of_views(&args[1]);
+                }
+                out(self)
+            }
+            "remove_if" => {
+                self.write(t[0]);
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                out(self)
+            }
+            "for_each" | "iter.for_each" | "stream.for_each" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                self.node(t[0]).ordered = true;
+                self.order_of_views(&args[0]);
+                out(self)
+            }
+            "to_array"
+            | "stream.to_array"
+            | "array.to_list"
+            | "stream.to_frozen_list"
+            | "list.reversed"
+            | "array.clone" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.flow(from, to);
+                self.node(t[0]).ordered = true;
+                self.order_of_views(&args[0]);
+                if name == "stream.to_frozen_list" {
+                    self.freeze(r);
+                }
+                r
+            }
+            "stream" | "array.stream" | "iter" | "deque.iter_back" | "stream.iter" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                if name == "iter" {
+                    // What `set` puts there is then in the list.
+                    self.same(from, to);
+                } else {
+                    self.flow(from, to);
+                }
+                self.node(t[0]).ordered = true;
+                self.order_of_views(&args[0]);
+                r
+            }
+            // ---- lists, arrays, queues
+            "list.new" | "deque.new" | "sb.new" | "list.sized" => out(self),
+            "heap.new" => {
+                let r = out(self);
+                self.made(r, Made::Heap)
+            }
+            "heap.new_by" => {
+                let r = out(self);
+                let a = self.arg(r, 0);
+                self.call(t[0], &[a, a]);
+                self.node(r).by = true;
+                self.made(r, Made::Heap)
+            }
+            "list.copy" | "deque.copy" | "heap.copy" | "list.frozen_copy" | "set.frozen_copy" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.flow(from, to);
+                if name != "set.frozen_copy" {
+                    self.node(t[0]).ordered = true;
+                    self.order_of_views(&args[0]);
+                }
+                if name == "heap.copy" {
+                    self.made(r, Made::Heap);
+                }
+                if name == "set.frozen_copy" {
+                    self.made(r, Made::Hash);
+                }
+                if name.contains("frozen") {
+                    self.freeze(r);
+                }
+                r
+            }
+            "list.view" => {
+                let from = t[0];
+                let never = self.q();
+                let r = self.view(Ty { open: never, ..from });
+                self.freeze(r);
+                r
+            }
+            "list.of" | "set.of" => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                if let ExprKind::Items(_) = args.first().map_or(&ExprKind::Null, |a| &a.kind) {
+                    let from = self.arg(t[0], 0);
+                    self.flow(from, to);
+                } else {
+                    for a in t {
+                        self.flow(*a, to);
+                    }
+                }
+                if name == "set.of" {
+                    self.made(r, Made::Hash);
+                }
+                self.freeze(r);
+                r
+            }
+            "list.copies" => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                self.flow(t[1], to);
+                r
+            }
+            "list.push"
+            | "list.push_first"
+            | "deque.push_front"
+            | "deque.push_back"
+            | "deque.offer"
+            | "deque.offer_front"
+            | "deque.push_back_value"
+            | "set.add" => {
+                self.write(t[0]);
+                let to = self.arg(t[0], 0);
+                self.flow(t[1], to);
+                out(self)
+            }
+            "list.push_all" => {
+                self.write(t[0]);
+                let (from, to) = (self.arg(t[1], 0), self.arg(t[0], 0));
+                self.flow(from, to);
+                out(self)
+            }
+            "list.insert" | "list.set" => {
+                self.write(t[0]);
+                let to = self.arg(t[0], 0);
+                self.flow(t[2], to);
+                if name == "list.set" { self.view(to) } else { out(self) }
+            }
+            "array.fill" => {
+                self.write(t[0]);
+                let to = self.arg(t[0], 0);
+                self.flow(t[1], to);
+                out(self)
+            }
+            "array.fill_range" => {
+                self.write(t[0]);
+                let to = self.arg(t[0], 0);
+                self.flow(t[3], to);
+                out(self)
+            }
+            "list.get" | "list.first" | "list.last" | "deque.first" | "deque.last" | "set.first"
+            | "set.last" => {
+                let a = self.arg(t[0], 0);
+                if name.starts_with("set") {
+                    self.node(t[0]).ordered = true;
+                }
+                self.view(a)
+            }
+            "list.max" | "list.min" => {
+                let a = self.arg(t[0], 0);
+                self.present(a)
+            }
+            "list.max_by" | "list.min_by" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a, a]);
+                self.present(a)
+            }
+            "list.remove_at" | "list.remove_first" | "list.remove_last" | "deque.pop_front"
+            | "deque.pop_back" => {
+                self.write(t[0]);
+                let a = self.arg(t[0], 0);
+                self.view(a)
+            }
+            "deque.poll_front" | "deque.poll_back" | "set.poll_first" | "set.poll_last" => {
+                self.write(t[0]);
+                let a = self.arg(t[0], 0);
+                self.missing(a)
+            }
+            "deque.peek_front" | "deque.peek_back" | "set.floor" | "set.ceiling" | "set.higher"
+            | "set.lower" => {
+                let a = self.arg(t[0], 0);
+                self.missing(a)
+            }
+            "list.remove" | "deque.remove" | "set.remove" => {
+                self.write(t[0]);
+                out(self)
+            }
+            "list.index_of" | "list.last_index_of" | "list.frequency" => out(self),
+            "list.binary_search" | "list.binary_search_by" => {
+                let a = self.arg(t[0], 0);
+                match t.get(2) {
+                    Some(by) => _ = self.call(*by, &[a, a]),
+                    None => self.node(a).ordered = true,
+                }
+                out(self)
+            }
+            "list.sort" | "array.sort_by" => {
+                self.write(t[0]);
+                let a = self.arg(t[0], 0);
+                if !matches!(args[1].kind, ExprKind::Null) {
+                    self.call(t[1], &[a, a]);
+                }
+                out(self)
+            }
+            "list.sort_natural" | "list.reverse" | "list.swap" | "array.sort" | "array.sort_range"
+            | "list.shuffle" | "list.reserve" | "list.trim" => {
+                self.write(t[0]);
+                out(self)
+            }
+            "list.replace_all" => {
+                self.write(t[0]);
+                let a = self.arg(t[0], 0);
+                let r = self.call(t[1], &[a]);
+                self.flow(r, a);
+                out(self)
+            }
+            "list.sub" | "array.copy_range" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.flow(from, to);
+                r
+            }
+            "array.copy_of" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.flow(from, to);
+                if !matches!(self.f.shape(to), Shape::Prim(_)) {
+                    self.mark(to.null);
+                }
+                r
+            }
+            "array.copy" => {
+                self.write(t[2]);
+                let (from, to) = (self.arg(t[0], 0), self.arg(t[2], 0));
+                self.flow(from, to);
+                out(self)
+            }
+            // ---- maps
+            "map.new_hash" | "map.new_linked" | "map.new_tree" | "set.new_hash" | "set.new_linked"
+            | "set.new_tree" => {
+                let r = out(self);
+                self.made(r, kind(name))
+            }
+            "map.new_tree_by" | "set.new_tree_by" => {
+                let r = out(self);
+                let a = self.arg(r, 0);
+                self.call(t[0], &[a, a]);
+                self.node(r).by = true;
+                self.made(r, Made::Tree)
+            }
+            "map.copy_hash" | "map.copy_linked" | "map.copy_tree" | "set.copy_hash" | "set.copy_linked"
+            | "set.copy_tree" | "map.frozen_copy" => {
+                let r = out(self);
+                for i in 0..self.node(r).args.len() {
+                    let (from, to) = (self.arg(t[0], i), self.arg(r, i));
+                    self.flow(from, to);
+                }
+                if name.ends_with("linked") {
+                    self.node(t[0]).ordered = true;
+                    self.order_of_views(&args[0]);
+                }
+                if name == "map.frozen_copy" {
+                    self.freeze(r);
+                    return self.made(r, Made::Hash);
+                }
+                self.made(r, kind(name))
+            }
+            "map.of" => {
+                let r = out(self);
+                let items: Vec<Ty> = match args.first().map(|a| &a.kind) {
+                    Some(ExprKind::Items(items)) => items.iter().map(|i| self.f.of(i)).collect(),
+                    _ => t.to_vec(),
+                };
+                for (i, a) in items.iter().enumerate() {
+                    let to = self.arg(r, i % 2);
+                    self.flow(*a, to);
+                }
+                self.freeze(r);
+                self.made(r, Made::Hash)
+            }
+            "map.has" | "map.has_value" => out(self),
+            "map.get" | "map.remove" => {
+                if name == "map.remove" {
+                    self.write(t[0]);
+                }
+                let v = self.arg(t[0], 1);
+                self.missing(v)
+            }
+            "map.get_or" => {
+                let v = self.arg(t[0], 1);
+                let r = self.view(v);
+                self.flow(t[2], r);
+                r
+            }
+            "map.put" | "map.put_if_absent" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.flow(t[1], k);
+                self.flow(t[2], v);
+                self.missing(v)
+            }
+            "map.compute_if_absent" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.flow(t[1], k);
+                let made = self.call(t[2], &[k]);
+                self.flow(made, v);
+                self.view(v)
+            }
+            "map.compute_if_present" | "map.compute" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.flow(t[1], k);
+                let old = if name == "map.compute" { self.missing(v) } else { self.present(v) };
+                let made = self.call(t[2], &[k, old]);
+                self.unify(made.node, v.node);
+                self.edge(made.dynamic, v.dynamic);
+                self.edge(made.wide, v.wide);
+                self.missing(v)
+            }
+            "map.merge" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.flow(t[1], k);
+                self.flow(t[2], v);
+                let old = self.present(v);
+                let made = self.call(t[3], &[old, old]);
+                self.flow(made, v);
+                self.view(v)
+            }
+            "map.replace_all" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                let made = self.call(t[1], &[k, v]);
+                self.flow(made, v);
+                out(self)
+            }
+            "map.keys" | "map.values" => {
+                let r = out(self);
+                let from = self.arg(t[0], usize::from(name == "map.values"));
+                let to = self.arg(r, 0);
+                self.flow(from, to);
+                r
+            }
+            "map.entries" => {
+                let r = out(self);
+                let entry = self.arg(r, 0);
+                for i in 0..2 {
+                    let (from, to) = (self.arg(t[0], i), self.arg(entry, i));
+                    self.same(from, to);
+                }
+                r
+            }
+            "map.for_each" => {
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.call(t[1], &[k, v]);
+                self.node(t[0]).ordered = true;
+                out(self)
+            }
+            "map.first_key" | "map.last_key" => {
+                let k = self.arg(t[0], 0);
+                self.view(k)
+            }
+            "map.floor_key" | "map.ceiling_key" | "map.higher_key" | "map.lower_key" => {
+                let k = self.arg(t[0], 0);
+                self.missing(k)
+            }
+            "map.first_entry" | "map.last_entry" | "map.floor_entry" | "map.ceiling_entry"
+            | "map.poll_first" => {
+                let r = out(self);
+                for i in 0..2 {
+                    let (from, to) = (self.arg(t[0], i), self.arg(r, i));
+                    self.flow(from, to);
+                }
+                self.mark(r.null);
+                r
+            }
+            "map.head" | "map.tail" | "set.head" | "set.tail" => {
+                let r = self.view(t[0]);
+                self.present(r)
+            }
+            "entry.key" => {
+                let k = self.arg(t[0], 0);
+                self.view(k)
+            }
+            "entry.value" => {
+                let v = self.arg(t[0], 1);
+                self.view(v)
+            }
+            "entry.new" => {
+                let r = out(self);
+                for (i, a) in t.iter().enumerate() {
+                    let to = self.arg(r, i);
+                    self.flow(*a, to);
+                }
+                r
+            }
+            "entry.set" => {
+                let v = self.arg(t[0], 1);
+                self.flow(t[1], v);
+                self.view(v)
+            }
+            "set.all_of" | "set.enum_of" | "set.enum_rest" | "set.enum_range" => {
+                let r = out(self);
+                self.made(r, Made::Tree)
+            }
+            // ---- optional values
+            "opt.none" | "opt.is_some" | "opt.is_none" => out(self),
+            "opt.some" | "opt.of_nullable" => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                let from = self.present(t[0]);
+                self.flow(from, to);
+                r
+            }
+            "opt.get" | "opt.or_else_throw" => {
+                if t.len() > 1 {
+                    self.call(t[1], &[]);
+                }
+                let a = self.arg(t[0], 0);
+                self.present(a)
+            }
+            "opt.or_else" => {
+                let a = self.arg(t[0], 0);
+                let r = self.view(a);
+                self.flow(t[1], r);
+                r
+            }
+            "opt.or_else_get" => {
+                let a = self.arg(t[0], 0);
+                let r = self.view(a);
+                let made = self.call(t[1], &[]);
+                self.flow(made, r);
+                r
+            }
+            "opt.map" | "opt.flat_map" => {
+                let r = out(self);
+                let a = self.arg(t[0], 0);
+                let made = self.call(t[1], &[a]);
+                if name == "opt.map" {
+                    let to = self.arg(r, 0);
+                    let made = self.present(made);
+                    self.flow(made, to);
+                } else {
+                    self.flow(made, r);
+                }
+                r
+            }
+            "opt.filter" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                self.view(t[0])
+            }
+            "opt.if_some" | "opt.if_some_or" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                out(self)
+            }
+            // ---- streams
+            "stream.range" | "stream.range_closed" | "stream.sum" | "stream.count" | "stream.empty" => {
+                out(self)
+            }
+            "stream.of_items" => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                if let ExprKind::Items(_) = &args[0].kind {
+                    let from = self.arg(t[0], 0);
+                    self.flow(from, to);
+                } else {
+                    self.flow(t[0], to);
+                }
+                r
+            }
+            "stream.filter" | "stream.any" | "stream.all" | "stream.none" | "stream.peek"
+            | "stream.take_while" | "stream.drop_while" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                if e.ty == Type::Bool { out(self) } else { self.view(t[0]) }
+            }
+            "stream.map" => {
+                let r = out(self);
+                let a = self.arg(t[0], 0);
+                let made = self.call(t[1], &[a]);
+                let to = self.arg(r, 0);
+                self.flow(made, to);
+                r
+            }
+            "stream.flat_map" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a])
+            }
+            "stream.sorted" | "stream.distinct" | "stream.limit" | "stream.skip" | "stream.same" => {
+                self.view(t[0])
+            }
+            "stream.sorted_by" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a, a]);
+                self.view(t[0])
+            }
+            "stream.chain" => {
+                self.unify(t[0].node, t[1].node);
+                self.view(t[0])
+            }
+            "stream.to_f64" | "stream.to_i64" => out(self),
+            "stream.iterate" => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                self.flow(t[0], to);
+                let made = self.call(t[1], &[to]);
+                self.flow(made, to);
+                r
+            }
+            "stream.generate" => {
+                let r = out(self);
+                let made = self.call(t[0], &[]);
+                let to = self.arg(r, 0);
+                self.flow(made, to);
+                r
+            }
+            "stream.fold" => {
+                let a = self.arg(t[0], 0);
+                let r = self.view(t[1]);
+                let made = self.call(t[2], &[r, a]);
+                self.flow(made, r);
+                r
+            }
+            "stream.reduce" => {
+                let r = out(self);
+                let a = self.arg(t[0], 0);
+                let to = self.arg(r, 0);
+                self.flow(a, to);
+                let made = self.call(t[1], &[a, a]);
+                self.flow(made, to);
+                r
+            }
+            "stream.first" | "stream.min" | "stream.max" | "stream.average" => {
+                let r = out(self);
+                if name != "stream.average" {
+                    let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                    self.flow(from, to);
+                }
+                r
+            }
+            "stream.min_by" | "stream.max_by" => {
+                let r = out(self);
+                let (a, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.call(t[1], &[a, a]);
+                self.flow(a, to);
+                r
+            }
+            "stream.collect" => {
+                let a = self.arg(t[0], 0);
+                self.collected(&args[1], a)
+            }
+            _ if name.starts_with("into.") => out(self),
+            // ---- functions
+            "call" => self.call(t[0], &t[1..]),
+            "cmp.by" | "cmp.then" | "cmp.by_with" | "cmp.then_with" => {
+                let r = out(self);
+                let a = self.arg(r, 0);
+                let b = self.arg(r, 1);
+                self.same(a, b);
+                if name.starts_with("cmp.then") {
+                    self.call(t[0], &[a, a]);
+                }
+                let key = t.get(usize::from(name.starts_with("cmp.then"))).copied();
+                if let Some(key) = key {
+                    // `then` takes a key or another order.
+                    if self.node(key).args.len() == 3 {
+                        self.call(key, &[a, a]);
+                    } else {
+                        let k = self.call(key, &[a]);
+                        if name.ends_with("with")
+                            && let Some(order) = t.last().copied()
+                        {
+                            self.call(order, &[k, k]);
+                        }
+                    }
+                }
+                r
+            }
+            "cmp.reversed" | "cmp.nulls_first" | "cmp.nulls_last" => {
+                let r = out(self);
+                let a = self.arg(r, 0);
+                let b = self.arg(r, 1);
+                self.same(a, b);
+                let there = self.present(a);
+                if !matches!(args[0].kind, ExprKind::Null) {
+                    self.call(t[0], &[if name == "cmp.reversed" { a } else { there }; 2]);
+                }
+                r
+            }
+            _ if name.starts_with("cmp.") => {
+                let r = out(self);
+                if t.is_empty() {
+                    let (a, b) = (self.arg(r, 0), self.arg(r, 1));
+                    self.same(a, b);
+                }
+                r
+            }
+            "fn.and_then" | "fn.compose" => {
+                let r = out(self);
+                let n = self.node(r).args.len();
+                let (first, second) = if name == "fn.compose" { (t[1], t[0]) } else { (t[0], t[1]) };
+                let params: Vec<Ty> = (0..n - 1).map(|i| self.arg(r, i)).collect();
+                let middle = self.call(first, &params);
+                let last = self.call(second, &[middle]);
+                let to = self.arg(r, n - 1);
+                self.flow(last, to);
+                r
+            }
+            "fn.both" | "fn.and" | "fn.or" | "fn.not" => {
+                for x in &t[1..] {
+                    self.unify(t[0].node, x.node);
+                }
+                self.view(t[0])
+            }
+            "fn.max_by" | "fn.min_by" => {
+                let r = out(self);
+                let (a, b, to) = (self.arg(r, 0), self.arg(r, 1), self.arg(r, 2));
+                self.same(a, b);
+                self.same(a, to);
+                self.call(t[0], &[a, b]);
+                r
+            }
+            "fn.identity" => {
+                let r = out(self);
+                let (a, b) = (self.arg(r, 0), self.arg(r, 1));
+                self.same(a, b);
+                r
+            }
+            // ---- values
+            "same_value" | "stream.iter_next" | "str.same" => {
+                if matches!(self.f.shape(t[0]), Shape::Str) && !matches!(e.ty, Type::Str) {
+                    return out(self);
+                }
+                self.view(t[0])
+            }
+            "non_null" => self.present(t[0]),
+            "iter.next" => {
+                let a = self.arg(t[0], 0);
+                self.view(a)
+            }
+            "iter.set" => {
+                let a = self.arg(t[0], 0);
+                self.flow(t[1], a);
+                out(self)
+            }
+            "text" | "sb.push" | "str.format" | "str.join" | "sb.insert" | "sb.from" | "out.println"
+            | "out.print" | "out.printf" | "err.println" | "err.print" | "err.printf" | "array.text" => {
+                for a in args {
+                    self.shown(a);
+                    if let ExprKind::Items(items) = &a.kind {
+                        items.iter().for_each(|i| self.shown(i));
+                    }
+                }
+                if name.starts_with("sb.") {
+                    return if name == "sb.from" { out(self) } else { self.view(t[0]) };
+                }
+                let r = out(self);
+                self.mark(r.dynamic);
+                r
+            }
+            "enum.name" | "class.name" | "class.full_name" => out(self),
+            "enum.values" => out(self),
+            "exc.message" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                if let Shape::Class(c) = self.f.shape(t[0]).clone() {
+                    let below: Vec<String> =
+                        self.f.messages.keys().filter(|k| self.p.extends(k, &c)).cloned().collect();
+                    for k in below {
+                        let m = self.f.messages[&k];
+                        self.edge(m.null, r.null);
+                    }
+                }
+                r
+            }
+            "exc.cause" => {
+                let r = out(self);
+                self.mark(r.null);
+                r
+            }
+            "equals" | "compare" => {
+                let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
+                if a == Shape::Unknown || b == Shape::Unknown || a == b {
+                    self.alike(t[0], t[1]);
+                }
+                out(self)
+            }
+            _ => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                for a in self.node(r).args.clone() {
+                    self.mark(a.dynamic);
+                }
+                if matches!(name, "sb.reverse" | "sb.push_range") {
+                    return self.view(t[0]);
+                }
+                if name == "math.max" || name == "math.min" {
+                    return r;
+                }
+                r
+            }
+        }
+    }
+
+    /// What collecting elements `a` with the collector `c` gives.
+    fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
+        let ExprKind::Op(name, args) = &c.kind else {
+            self.f.errors.push(format!("line {}: a collector that is not named where it is used", c.line));
+            return self.fresh(&Type::Any);
+        };
+        let t: Vec<Ty> = args.iter().map(|x| self.f.of(x)).collect();
+        let result = match &c.ty {
+            Type::Collector(_, r) => self.fresh(r),
+            _ => self.fresh(&Type::Any),
+        };
+        match name.as_str() {
+            "into.list" | "into.set" => {
+                let to = self.arg(result, 0);
+                self.flow(a, to);
+                if name == "into.set" {
+                    self.made(result, Made::Hash);
+                }
+            }
+            "into.text" => self.mark(result.dynamic),
+            "into.groups" | "into.halves" => {
+                let key = self.call(t[0], &[a]);
+                let k = self.arg(result, 0);
+                self.flow(key, k);
+                let v = self.arg(result, 1);
+                let inner = if t.len() > 1 { args.last() } else { None };
+                match inner {
+                    Some(inner) => {
+                        let made = self.collected(inner, a);
+                        self.flow(made, v);
+                    }
+                    None => {
+                        let to = self.arg(v, 0);
+                        self.flow(a, to);
+                    }
+                }
+                if name == "into.halves" {
+                    self.made(result, Made::Tree);
+                } else if t.len() == 3 {
+                    let made = self.call(t[1], &[]);
+                    self.unify(result.node, made.node);
+                } else {
+                    self.made(result, Made::Hash);
+                }
+            }
+            "into.map" => {
+                for i in 0..2 {
+                    let made = self.call(t[i], &[a]);
+                    let to = self.arg(result, i);
+                    self.flow(made, to);
+                }
+                if t.len() > 2 {
+                    let v = self.arg(result, 1);
+                    let made = self.call(t[2], &[v, v]);
+                    self.flow(made, v);
+                }
+                if t.len() > 3 {
+                    let made = self.call(t[3], &[]);
+                    self.unify(result.node, made.node);
+                } else {
+                    self.made(result, Made::Hash);
+                }
+            }
+            "into.mapping" => {
+                let made = self.call(t[0], &[a]);
+                return self.collected(&args[1], made);
+            }
+            "into.collection" => {
+                let made = self.call(t[0], &[]);
+                self.unify(result.node, made.node);
+                let to = self.arg(result, 0);
+                self.flow(a, to);
+            }
+            "into.sum" | "into.average" => {
+                self.call(t[0], &[a]);
+            }
+            "into.min_by" | "into.max_by" => {
+                self.call(t[0], &[a, a]);
+                let to = self.arg(result, 0);
+                self.flow(a, to);
+            }
+            _ => {}
+        }
+        result
+    }
+}
+
+fn describe(s: &Shape) -> String {
+    match s {
+        Shape::Prim(t) => format!("{t:?}").to_lowercase(),
+        Shape::Class(c) => c.clone(),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+/// The locals that are not missing where `c` is `truth`.
+pub fn narrows(c: &Expr, truth: bool) -> Vec<String> {
+    match &c.kind {
+        ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(n), ExprKind::Null) | (ExprKind::Null, ExprKind::Local(n))
+                if (*op == BinOp::Ne) == truth =>
+            {
+                vec![n.clone()]
+            }
+            _ => Vec::new(),
+        },
+        ExprKind::Is { e, .. } if truth => match &e.kind {
+            ExprKind::Local(n) => vec![n.clone()],
+            ExprKind::Assign { target, .. } => match &target.kind {
+                ExprKind::Local(n) => vec![n.clone()],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        },
+        ExprKind::Logic { and, l, r } if *and == truth => {
+            let mut out = narrows(l, truth);
+            out.extend(narrows(r, truth));
+            out
+        }
+        ExprKind::Unary { op: UnOp::Not, e } => narrows(e, !truth),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a `break` in a loop's body leaves the loop.
+pub fn breaks(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Break(_) => true,
+        StmtKind::If { t, e, .. } => breaks(t) || breaks(e),
+        StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => breaks(b),
+        StmtKind::Try { body, catches, last, .. } => {
+            breaks(body) || breaks(last) || catches.iter().any(|c| breaks(&c.body))
+        }
+        StmtKind::Loop { body, .. } | StmtKind::Each { body, .. } => labelled_breaks(body),
+        StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => {
+            arms.iter().any(|a| breaks(&a.body))
+        }
+        _ => false,
+    })
+}
+
+fn labelled_breaks(body: &[Stmt]) -> bool {
+    let mut found = false;
+    walk(body, &mut |_| {}, &mut |s| found |= matches!(&s.kind, StmtKind::Break(Some(_))));
+    found
+}
+
+/// Whether a loop's body gives the same whatever order it gets the elements in: it only adds
+/// whole numbers up.
+fn order_free(body: &[Stmt]) -> bool {
+    body.iter().all(|s| match &s.kind {
+        StmtKind::Expr(e) => match &e.kind {
+            ExprKind::Update { target, op: BinOp::Add | BinOp::Sub, value, at, .. } => {
+                at.is_int() && matches!(target.kind, ExprKind::Local(_)) && pure(value)
+            }
+            _ => false,
+        },
+        StmtKind::If { c, t, e } => pure(c) && order_free(t) && order_free(e),
+        _ => false,
+    })
+}
+
+/// Whether evaluating `e` does nothing but give its value, by its form alone.
+pub fn pure(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Null
+        | ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::Local(_)
+        | ExprKind::This
+        | ExprKind::Static { .. }
+        | ExprKind::Enum { .. } => true,
+        ExprKind::Field { obj, .. } => pure(obj),
+        ExprKind::Binary { op, l, r } => !matches!(op, BinOp::Div | BinOp::Rem) && pure(l) && pure(r),
+        ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
+        ExprKind::Unary { e, .. } | ExprKind::Cast(e) | ExprKind::Is { e, .. } => pure(e),
+        ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
+        ExprKind::Op(name, args) => {
+            matches!(
+                name.as_str(),
+                "len"
+                    | "is_empty"
+                    | "array.len"
+                    | "str.len"
+                    | "entry.key"
+                    | "entry.value"
+                    | "str.is_empty"
+                    | "math.abs"
+                    | "math.min"
+                    | "math.max"
+            ) && args.iter().all(pure)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the expression makes a new container with nothing in it.
+pub fn fresh_empty(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Op(name, args) => {
+            name.ends_with(".new") && args.is_empty() || name.ends_with(".of") && args.is_empty()
+        }
+        ExprKind::Items(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `e` names the local `n`, and only once.
+pub fn mentions_once(e: &Expr, n: &str) -> bool {
+    let mut count = 0;
+    crate::ir::walk_expr(
+        e,
+        &mut |x| count += usize::from(matches!(&x.kind, ExprKind::Local(m) if m == n)),
+        &mut |_| {},
+    );
+    count == 1
+}

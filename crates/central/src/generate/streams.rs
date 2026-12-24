@@ -1,0 +1,933 @@
+//! Streams as Rust's iterators, collectors as `collect` or a loop, and the cursors of explicit
+//! iterators as positions.
+
+use super::expr::*;
+use super::ops::{Inline, Items};
+use super::text::Piece;
+use super::*;
+
+/// What a collector makes: the code that makes it empty, and the code that adds one element.
+struct Sink {
+    empty: String,
+    /// Adds `it` to `place`.
+    add: Box<dyn Fn(&str, &str) -> String>,
+}
+
+impl Gen<'_> {
+    /// Whether a function value written out here changes its `i`th parameter.
+    pub fn changes_param(&self, f: &Expr, i: usize) -> bool {
+        let ExprKind::Lambda { params, .. } = &f.kind else { return false };
+        params
+            .get(i)
+            .is_some_and(|p| self.d.exclusive_locals.contains(&(self.method.clone(), p.name.clone())))
+    }
+
+    /// The elements of any container, view or stream.
+    pub fn stream_of(&mut self, e: &Expr) -> Items {
+        match &e.kind {
+            ExprKind::Op(name, _)
+                if name.starts_with("stream") || name == "array.stream" || name.starts_with("str.") =>
+            {
+                self.stream(e)
+            }
+            _ => self.source(e),
+        }
+    }
+
+    /// The same of a container, as an iterator.
+    pub fn source(&mut self, e: &Expr) -> Items {
+        let ty = self.f.of(e);
+        let of = |code: String, elem: Ty, mode: Mode| Items {
+            code,
+            elem,
+            mode,
+            temp: false,
+            pair: false,
+            strs: false,
+        };
+        if let ExprKind::Op(name, args) = &e.kind {
+            match name.as_str() {
+                "list.view" | "same_value" => return self.source(&args[0]),
+                "str.split" => {
+                    let elem = self.f.arg(ty, 0);
+                    return Items {
+                        strs: true,
+                        ..of(format!("{}.into_iter()", self.split(args)), elem, Mode::Ref)
+                    };
+                }
+                "map.keys" | "map.values" => {
+                    let i = usize::from(name == "map.values");
+                    let m = self.container(&args[0], false);
+                    let elem = self.f.arg(m.ty, i);
+                    let view = if i == 0 { "keys" } else { "values" };
+                    let base = tight(&m.code, m.prec, ATOM);
+                    if m.mode == Mode::Own {
+                        return of(format!("{base}.into_{view}()"), elem, Mode::Own);
+                    }
+                    return self.copied(of(format!("{base}.{view}()"), elem, Mode::Ref));
+                }
+                "map.entries" => {
+                    let m = self.container(&args[0], false);
+                    let base = tight(&m.code, m.prec, ATOM);
+                    let elem = self.f.arg(ty, 0);
+                    if m.mode == Mode::Own {
+                        return of(format!("{base}.into_iter()"), elem, Mode::Own);
+                    }
+                    return Items { pair: true, ..of(format!("{base}.iter()"), elem, Mode::Ref) };
+                }
+                "map.head" | "map.tail" | "set.head" | "set.tail" => {
+                    let m = self.container(&args[0], false);
+                    let base = tight(&m.code, m.prec, ATOM);
+                    let kt = self.f.arg(m.ty, 0);
+                    let bounds = self.bounds(&args[1], kt, &name[4..]);
+                    if name.starts_with("set") {
+                        return self.copied(of(format!("{base}.range{bounds}"), kt, Mode::Ref));
+                    }
+                    let (k, v) = (self.cloned("k", kt), {
+                        let t = self.f.arg(m.ty, 1);
+                        self.cloned("v", t)
+                    });
+                    return of(format!("{base}.range{bounds}.map(|(k, v)| ({k}, {v}))"), kt, Mode::Own);
+                }
+                "list.sub" => {
+                    let v = self.op(e, name, args, false);
+                    let elem = self.f.arg(v.ty, 0);
+                    let base = v.code.strip_prefix('&').unwrap_or(&v.code).to_string();
+                    return self.copied(of(format!("{base}.iter()"), elem, Mode::Ref));
+                }
+                "list.reversed" => {
+                    let s = self.source(&args[0]);
+                    return Items { code: format!("{}.rev()", s.code), ..s };
+                }
+                "str.chars" | "str.units" | "str.lines" => return self.stream(e),
+                "enum.values" => {
+                    let elem = self.f.arg(ty, 0);
+                    let all = self.enum_all(elem);
+                    return of(format!("{all}.into_iter()"), elem, Mode::Own);
+                }
+                _ if name.starts_with("stream") || name == "array.stream" => return self.stream(e),
+                _ => {}
+            }
+        }
+        if let ExprKind::Items(items) = &e.kind {
+            let elem = self.f.arg(ty, 0);
+            let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
+            return of(format!("[{}].into_iter()", items.join(", ")), elem, Mode::Own);
+        }
+        let v = self.container(e, false);
+        let elem = self.f.arg(v.ty, 0);
+        let base = tight(&v.code, v.prec, ATOM);
+        if v.mode == Mode::Own {
+            return of(format!("{base}.into_iter()"), elem, Mode::Own);
+        }
+        self.copied(of(format!("{base}.iter()"), elem, Mode::Ref))
+    }
+
+    /// Loans of what can be copied become copies.
+    fn copied(&mut self, s: Items) -> Items {
+        if s.mode == Mode::Ref && !s.pair && self.is_copy(s.elem) {
+            return Items { code: format!("{}.copied()", s.code), mode: Mode::Own, ..s };
+        }
+        s
+    }
+
+    /// The iterator's elements as values of their own, for a place of type `elem`.
+    pub fn owned_items(&mut self, s: Items, elem: Ty) -> String {
+        let null = self.f.null(elem) && !self.f.null(s.elem);
+        let text = self.is_text(s.elem);
+        let mut code = s.code;
+        if s.pair {
+            let (kt, vt) = (self.f.arg(s.elem, 0), self.f.arg(s.elem, 1));
+            let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
+            code = format!("{code}.map(|(k, v)| ({k}, {v}))");
+        } else if s.mode != Mode::Own {
+            if !self.is_value(s.elem)
+                && let Some(r) = self.sharing(s.elem)
+            {
+                self.d.repair(r);
+            }
+            code = if self.is_copy(s.elem) {
+                format!("{code}.copied()")
+            } else if s.strs {
+                format!("{code}.map(str::to_string)")
+            } else {
+                format!("{code}.cloned()")
+            };
+        } else if text && self.is_copy(s.elem) && self.f.dynamic(elem) {
+            code = format!("{code}.map(str::to_string)");
+        }
+        if null { format!("{code}.map(Some)") } else { code }
+    }
+
+    /// The function `f` over the elements of `s`.
+    fn over(&mut self, f: &Expr, s: &Items, lent: bool, kind: Inline) -> (String, Val) {
+        let outer = std::mem::replace(&mut self.pair, s.pair);
+        let out = self.inline(f, &[(s.elem, s.mode)], lent, kind);
+        self.pair = outer;
+        out
+    }
+
+    pub fn stream(&mut self, e: &Expr) -> Items {
+        let of = |code: String, elem: Ty, mode: Mode| Items {
+            code,
+            elem,
+            mode,
+            temp: false,
+            pair: false,
+            strs: false,
+        };
+        let ty = self.f.of(e);
+        let ExprKind::Op(name, args) = &e.kind else {
+            let code = self.error("a stream that is kept in a variable");
+            return of(code, ty, Mode::Own);
+        };
+        let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
+        match name.as_str() {
+            "stream" | "array.stream" => self.source(&args[0]),
+            "stream.same" | "same_value" => self.stream(&args[0]),
+            "stream.range" | "stream.range_closed" => {
+                let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
+                let dots = if name.ends_with("closed") { "..=" } else { ".." };
+                of(format!("({}{dots}{})", tight(&a.0, a.1, 36), tight(&b.0, b.1, 36)), elem, Mode::Own)
+            }
+            "stream.empty" => {
+                let t = self.ty(elem);
+                of(format!("std::iter::empty::<{t}>()"), elem, Mode::Own)
+            }
+            "stream.of_items" => match &args[0].kind {
+                ExprKind::Items(_) => self.source(&args[0]),
+                _ if matches!(args[0].ty, Type::Array(_)) => self.source(&args[0]),
+                _ => {
+                    let items: Vec<String> = args.iter().map(|a| self.own(a, elem)).collect();
+                    of(format!("[{}].into_iter()", items.join(", ")), elem, Mode::Own)
+                }
+            },
+            "str.chars" | "str.units" => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                let base = tight(&v.code, v.prec, ATOM);
+                if name == "str.units" {
+                    return of(format!("{base}.chars().map(|c| c as i32)"), elem, Mode::Own);
+                }
+                of(format!("{base}.chars()"), elem, Mode::Own)
+            }
+            "str.lines" => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                Items {
+                    strs: true,
+                    ..of(format!("{}.lines()", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
+                }
+            }
+            "stream.iterate" => {
+                let first = self.own(&args[0], elem);
+                let copy = self.is_copy(elem);
+                let (p, next) = self.inline(&args[1], &[(elem, Mode::Ref)], false, Inline::Own);
+                let _ = copy;
+                of(
+                    format!("std::iter::successors(Some({first}), |{p}| Some({}))", next.code),
+                    elem,
+                    Mode::Own,
+                )
+            }
+            "stream.iterate_while" => {
+                let first = self.own(&args[0], elem);
+                let (p, next) = self.inline(&args[2], &[(elem, Mode::Ref)], false, Inline::Own);
+                let (q, test) = self.inline(&args[1], &[(elem, Mode::Own)], true, Inline::Own);
+                of(
+                    format!(
+                        "std::iter::successors(Some({first}), |{p}| Some({})).take_while(|{q}| {})",
+                        next.code, test.code
+                    ),
+                    elem,
+                    Mode::Own,
+                )
+            }
+            "stream.generate" => {
+                let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
+                of(format!("std::iter::repeat_with(|| {})", made.code), elem, Mode::Own)
+            }
+            "stream.filter" | "stream.take_while" | "stream.drop_while" => {
+                let s = self.stream(&args[0]);
+                let (p, test) = self.over(&args[1], &s, true, Inline::Own);
+                let how = match name.as_str() {
+                    "stream.filter" => "filter",
+                    "stream.take_while" => "take_while",
+                    _ => "skip_while",
+                };
+                Items { code: format!("{}.{how}(|{p}| {})", s.code, test.code), ..s }
+            }
+            "stream.peek" => {
+                let s = self.stream(&args[0]);
+                let (p, body) = self.over(&args[1], &s, true, Inline::Effect);
+                Items { code: format!("{}.inspect(|{p}| {})", s.code, body.code), ..s }
+            }
+            "stream.map" => {
+                let s = self.stream(&args[0]);
+                if matches!(&args[1].kind, ExprKind::Op(n, _) if n == "fn.identity") {
+                    return s;
+                }
+                let (p, made) = self.over(&args[1], &s, false, Inline::Value);
+                // `.map(|x| x)`
+                if made.code == p {
+                    return Items { elem: made.ty, ..s };
+                }
+                let strs = made.mode == Mode::Ref && self.is_text(made.ty);
+                let made_ty = if made.null { elem } else { made.ty };
+                Items {
+                    code: format!("{}.map(|{p}| {})", s.code, made.code),
+                    elem: made_ty,
+                    mode: made.mode,
+                    temp: false,
+                    pair: false,
+                    strs,
+                }
+            }
+            "stream.flat_map" => {
+                let s = self.stream(&args[0]);
+                let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
+                Items {
+                    code: format!("{}.flat_map(|{p}| {})", s.code, made.code),
+                    elem: made.ty,
+                    mode: made.mode,
+                    temp: false,
+                    pair: false,
+                    strs: false,
+                }
+            }
+            "stream.sorted" | "stream.sorted_by" => {
+                let s = self.stream(&args[0]);
+                let natural = name == "stream.sorted"
+                    || matches!(&args[1].kind, ExprKind::Op(n, _) if n == "cmp.natural");
+                if natural
+                    && matches!(self.f.shape(s.elem), Shape::Prim(_) | Shape::Str)
+                    && !matches!(self.f.shape(s.elem), Shape::Prim(Type::F32 | Type::F64))
+                {
+                    self.helpers.insert("sorted");
+                    return Items { code: format!("sorted({}).into_iter()", s.code), ..s };
+                }
+                self.helpers.insert("sorted_by");
+                let null = Expr { id: 0, ty: Type::Null, line: e.line, kind: ExprKind::Null };
+                let outer = std::mem::replace(&mut self.pair, s.pair);
+                let order = self.comparator(if name == "stream.sorted" { &null } else { &args[1] }, s.elem);
+                self.pair = outer;
+                Items { code: format!("sorted_by({}, {order}).into_iter()", s.code), ..s }
+            }
+            "stream.distinct" => {
+                let s = self.stream(&args[0]);
+                self.helpers.insert("distinct");
+                self.need(s.elem, "PartialEq", 0);
+                self.need(s.elem, "Hash", 0);
+                Items { code: format!("distinct({}).into_iter()", s.code), ..s }
+            }
+            "stream.limit" | "stream.skip" => {
+                let s = self.stream(&args[0]);
+                let n = self.count_code(&args[1]);
+                Items {
+                    code: format!("{}.{}({n})", s.code, if name == "stream.limit" { "take" } else { "skip" }),
+                    ..s
+                }
+            }
+            "stream.chain" => {
+                let (a, b) = (self.stream(&args[0]), self.stream(&args[1]));
+                if a.mode == b.mode && a.strs == b.strs && a.pair == b.pair {
+                    return Items { code: format!("{}.chain({})", a.code, b.code), ..a };
+                }
+                let (a, b) = (self.owned_items(a, elem), self.owned_items(b, elem));
+                of(format!("{a}.chain({b})"), elem, Mode::Own)
+            }
+            "stream.to_f64" | "stream.to_i64" => {
+                let s = self.stream(&args[0]);
+                let star = if s.mode == Mode::Own { "" } else { "*" };
+                of(format!("{}.map(|x| {star}x as {})", s.code, &name[10..]), elem, Mode::Own)
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                of(code, elem, Mode::Own)
+            }
+        }
+    }
+
+    fn count_code(&mut self, e: &Expr) -> String {
+        let bare = match &e.kind {
+            ExprKind::Cast(inner) if inner.ty.is_int() => inner,
+            _ => e,
+        };
+        self.index(bare)
+    }
+
+    /// The greatest or least element, as an `Option`.
+    pub fn extreme(&mut self, s: Items, which: &str, by: Option<&Expr>) -> Val {
+        let elem = s.elem;
+        let mode = s.mode;
+        let of = |code: String| Val { code, prec: ATOM, mode, ty: elem, null: true, boxed: false };
+        let (max, by) = (which.starts_with("max"), if which.ends_with("by") { by } else { None });
+        let plain =
+            by.is_none() || matches!(by.map(|b| &b.kind), Some(ExprKind::Op(n, _)) if n == "cmp.natural");
+        if plain {
+            match self.f.shape(elem) {
+                Shape::Prim(Type::F32 | Type::F64) => {
+                    let helper = if max { "fmax" } else { "fmin" };
+                    self.helpers.insert(helper);
+                    return of(format!("{}.reduce({helper})", s.code));
+                }
+                Shape::Prim(_) | Shape::Str => {
+                    return of(format!("{}.{}()", s.code, if max { "max" } else { "min" }));
+                }
+                _ => {}
+            }
+        }
+        // A key that is a number: `min_by_key` gives the first of several, as is right.
+        let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
+        let outer = std::mem::replace(&mut self.pair, s.pair);
+        let order = self.comparator(by.unwrap_or(&null), elem);
+        self.pair = outer;
+        if max {
+            // Rust's `max_by` gives the last of several that are equal.
+            self.helpers.insert("first_max_by");
+            return of(format!("first_max_by({}, {order})", s.code));
+        }
+        of(format!("{}.min_by({order})", s.code))
+    }
+
+    /// The texts of the elements, with `sep` between them.
+    pub fn joined(&mut self, s: Items, sep: &str) -> String {
+        self.helpers.insert("join");
+        let direct = !self.f.null(s.elem)
+            && match self.f.shape(s.elem) {
+                Shape::Str
+                | Shape::Prim(Type::Char | Type::I32 | Type::I64 | Type::Bool | Type::I16 | Type::I8) => true,
+                _ => false,
+            };
+        if direct {
+            return format!("join({}, {sep})", s.code);
+        }
+        let copy = self.is_copy(s.elem);
+        let v = Val {
+            code: "it".into(),
+            prec: ATOM,
+            mode: if s.mode == Mode::Own && !copy {
+                Mode::Place
+            } else if copy {
+                Mode::Own
+            } else {
+                Mode::Ref
+            },
+            ty: s.elem,
+            null: self.f.null(s.elem),
+            boxed: false,
+        };
+        let p = self.piece(v);
+        if matches!(&p, Piece::Code(c, spec) if c == "it" && spec.is_empty()) {
+            return format!("join({}, {sep})", s.code);
+        }
+        let one = match &p {
+            Piece::Code(c, spec) if spec.is_empty() => c.clone(),
+            _ => self.code_of("format!", "", &[p]),
+        };
+        format!("join({}.map(|it| {one}), {sep})", s.code)
+    }
+
+    /// The operations that end a stream.
+    pub fn stream_op(&mut self, e: &Expr, name: &str, args: &[Expr], ty: Ty) -> Val {
+        macro_rules! out {
+            ($($code:tt)*) => {{ let code = format!($($code)*); self.own_val(code, ATOM, ty) }};
+        }
+        match name {
+            "stream.any" | "stream.all" | "stream.none" => {
+                let s = self.stream(&args[0]);
+                let (p, test) = self.over(&args[1], &s, false, Inline::Own);
+                let how = if name == "stream.all" { "all" } else { "any" };
+                let code = format!("{}.{how}(|{p}| {})", s.code, test.code);
+                if name == "stream.none" {
+                    self.own_val(format!("!{code}"), UNARY, ty)
+                } else {
+                    out!("{code}")
+                }
+            }
+            "stream.count" => {
+                let s = self.stream(&args[0]);
+                self.own_val(format!("{}.count() as i64", s.code), AS, ty)
+            }
+            "stream.sum" => {
+                let s = self.stream(&args[0]);
+                let kind = super::prim(match &e.ty {
+                    Type::Boxed(t) => t,
+                    t => t,
+                });
+                if e.ty == Type::F64 {
+                    self.helpers.insert("sum_f64");
+                    return out!("sum_f64({})", s.code);
+                }
+                out!("{}.sum::<{kind}>()", s.code)
+            }
+            "stream.average" => {
+                let s = self.stream(&args[0]);
+                let float = matches!(self.f.shape(s.elem), Shape::Prim(Type::F32 | Type::F64));
+                let helper = if float { "average_f64" } else { "average" };
+                self.helpers.insert(helper);
+                if float {
+                    return out!("{helper}({})", s.code);
+                }
+                let code = if matches!(self.f.shape(s.elem), Shape::Prim(Type::I64)) {
+                    s.code
+                } else {
+                    format!("{}.map(i64::from)", s.code)
+                };
+                out!("{helper}({code})")
+            }
+            "stream.fold" => {
+                let s = self.stream(&args[0]);
+                let acc = ty;
+                let first = self.own(&args[1], acc);
+                if let Some(op) = simple_fold(&args[2], &args[1]) {
+                    let kind = match self.f.shape(s.elem) {
+                        Shape::Prim(p) if p.is_int() => Some(super::prim(p)),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        return out!("{}.{op}::<{kind}>()", s.code);
+                    }
+                }
+                let (p, body) =
+                    self.inline(&args[2], &[(acc, Mode::Own), (s.elem, s.mode)], false, Inline::Own);
+                out!("{}.fold({first}, |{p}| {})", s.code, body.code)
+            }
+            "stream.reduce" => {
+                let s = self.stream(&args[0]);
+                let elem = s.elem;
+                let mode = s.mode;
+                let code = if mode == Mode::Own { s.code } else { self.owned_items(s, elem) };
+                let (p, body) =
+                    self.inline(&args[1], &[(elem, Mode::Own), (elem, Mode::Own)], false, Inline::Own);
+                out!("{code}.reduce(|{p}| {})", body.code)
+            }
+            "stream.first" => {
+                let s = self.stream(&args[0]);
+                if s.pair {
+                    let elem = s.elem;
+                    let code = self.owned_items(s, elem);
+                    return out!("{code}.next()");
+                }
+                Val { mode: s.mode, ..out!("{}.next()", s.code) }
+            }
+            "stream.min" | "stream.max" | "stream.min_by" | "stream.max_by" => {
+                let s = self.stream(&args[0]);
+                let pair = s.pair;
+                let v = self.extreme(s, &name[7..], args.get(1));
+                if pair {
+                    let (kt, vt) = (self.f.arg(v.ty, 0), self.f.arg(v.ty, 1));
+                    let (k, x) = (self.cloned("k", kt), self.cloned("v", vt));
+                    return out!("{}.map(|(k, v)| ({k}, {x}))", v.code);
+                }
+                Val { ty, null: false, ..v }
+            }
+            "stream.collect" => {
+                let s = self.stream(&args[0]);
+                let code = self.collected(s, &args[1], ty);
+                let block = code.starts_with('{');
+                let v = self.made(code, ty);
+                Val { prec: if block { BLOCK } else { v.prec }, null: false, ..v }
+            }
+            "stream" | "array.stream" => {
+                let code = self.error("a stream that is kept in a variable");
+                self.own_val(code, ATOM, ty)
+            }
+            _ => {
+                let code = self.error(format!("the operation {name} here"));
+                self.own_val(code, ATOM, ty)
+            }
+        }
+    }
+
+    /// What `collector` makes of the elements, as a value of type `to`.
+    fn collected(&mut self, s: Items, collector: &Expr, to: Ty) -> String {
+        let ExprKind::Op(name, args) = &collector.kind else {
+            return self.error("a collector that is not named where it is used");
+        };
+        match name.as_str() {
+            "into.list" => {
+                let elem = self.f.arg(to, 0);
+                let code = self.owned_items(s, elem);
+                match code.strip_suffix(".into_iter()") {
+                    Some(code) if code.starts_with("sorted") || code.starts_with("distinct") => {
+                        code.to_string()
+                    }
+                    _ => format!("{code}.collect::<Vec<_>>()"),
+                }
+            }
+            "into.set" | "into.collection" => {
+                let elem = self.f.arg(to, 0);
+                if matches!(self.f.shape(to), Shape::Set) {
+                    self.need_key(to);
+                }
+                let kind = self.container_ty(to);
+                let kind = kind.split('<').next().unwrap_or("Vec").to_string();
+                let code = self.owned_items(s, elem);
+                format!("{code}.collect::<{kind}<_>>()")
+            }
+            "into.text" => {
+                let text = |g: &mut Self, i: usize| args.get(i).map(|a| g.text_of(a));
+                let sep = text(self, 0).unwrap_or_else(|| "\"\"".into());
+                let joined = self.joined(s, &sep);
+                if args.len() < 3 {
+                    return joined;
+                }
+                let mut pieces = self.pieces_of(&[&args[1]]);
+                pieces.push(Piece::Code(joined, String::new()));
+                pieces.extend(self.pieces_of(&[&args[2]]));
+                self.code_of("format!", "", &pieces)
+            }
+            "into.count" => format!("{}.count() as i64", s.code),
+            "into.mapping" => {
+                let (p, made) = self.over(&args[0], &s, false, Inline::Value);
+                let strs = made.mode == Mode::Ref && self.is_text(made.ty);
+                let s = Items {
+                    code: format!("{}.map(|{p}| {})", s.code, made.code),
+                    elem: made.ty,
+                    mode: made.mode,
+                    temp: false,
+                    pair: false,
+                    strs,
+                };
+                self.collected(s, &args[1], to)
+            }
+            "into.sum" | "into.average" => {
+                let (p, made) = self.over(&args[0], &s, false, Inline::Own);
+                let code = format!("{}.map(|{p}| {})", s.code, made.code);
+                let float = matches!(self.f.shape(made.ty), Shape::Prim(Type::F32 | Type::F64));
+                if name == "into.average" {
+                    let helper = if float { "average_f64" } else { "average" };
+                    self.helpers.insert(helper);
+                    let code = if float || matches!(self.f.shape(made.ty), Shape::Prim(Type::I64)) {
+                        code
+                    } else {
+                        format!("{code}.map(i64::from)")
+                    };
+                    return format!("{helper}({code}).unwrap_or(0.0)");
+                }
+                if float {
+                    self.helpers.insert("sum_f64");
+                    return format!("sum_f64({code})");
+                }
+                let kind = match self.f.shape(to) {
+                    Shape::Prim(p) => super::prim(p),
+                    _ => "i32",
+                };
+                format!("{code}.sum::<{kind}>()")
+            }
+            "into.min_by" | "into.max_by" => {
+                let own = s.mode == Mode::Own;
+                let v = self.extreme(s, &name[5..], args.first());
+                let _ = own;
+                let elem = self.f.arg(to, 0);
+                let dynamic = self.f.dynamic(elem);
+                self.to_own(Val { null: true, ..v }, None, true, dynamic).0
+            }
+            "into.map" => {
+                self.need_key(to);
+                let vt = self.f.arg(to, 1);
+                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1]);
+                let whole = self.container_ty(to);
+                let kind = whole.split('<').next().unwrap_or("").to_string();
+                if args.len() < 3 {
+                    self.helpers.insert("unique");
+                    self.panics = true;
+                    return format!("unique({}.map(|{p}| ({k}, {v})), {kind}::<_, _>::len)", s.code);
+                }
+                let new = if kind.starts_with("BTree") { "new" } else { "default" };
+                let map = self.free_name("map");
+                let (q, made) =
+                    self.inline(&args[2], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
+                let mut names = q.split(", ").map(|n| n.trim_start_matches('&').to_string());
+                let (old, new_name) =
+                    (names.next().unwrap_or("_".into()), names.next().unwrap_or("_".into()));
+                let copy = self.is_copy(vt);
+                let old = if old == "_" { "old".to_string() } else { old };
+                let value = if new_name == "_" { "value".to_string() } else { new_name };
+                let code = if copy {
+                    super::ops::replace_word(
+                        &made.code.replace(&format!("{old}."), &format!("(*{old}).")),
+                        &format!("{old}"),
+                        &format!("*{old}"),
+                    )
+                    .replace("(**", "(*")
+                } else {
+                    made.code
+                };
+                let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
+                let keep = if copy { value.clone() } else { format!("{value}.clone()") };
+                format!(
+                    "{{\nlet mut {map}: {whole} = {kind}::{new}();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
+                    s.code
+                )
+            }
+            "into.groups" | "into.halves" => {
+                let (kt, vt) = (self.f.arg(to, 0), self.f.arg(to, 1));
+                self.need_key(to);
+                let kind = self.container_ty(to);
+                let head = kind.split('<').next().unwrap_or("").to_string();
+                let new = if head.starts_with("BTree") { "new" } else { "default" };
+                let groups = self.free_name("groups");
+                let inner = if args.len() > 1 { args.last() } else { None };
+                let (p, k) = self.over(&args[0], &s, true_lent(&s), Inline::Own);
+                let _ = kt;
+                let item = p.trim_start_matches('&').to_string();
+                let item = if item == "_" { "it".to_string() } else { item };
+                let p = if p == "_" { item.clone() } else { p };
+                let elem = Items {
+                    code: item.clone(),
+                    elem: s.elem,
+                    mode: s.mode,
+                    temp: false,
+                    pair: s.pair,
+                    strs: s.strs,
+                };
+                let halves = name == "into.halves";
+                if let Some(sink) = self.sink(&elem, &item, inner, vt) {
+                    let place = if sink.empty == "Default::default()" {
+                        format!("{groups}.entry({}).or_default()", k.code)
+                    } else {
+                        format!("{groups}.entry({}).or_insert({})", k.code, sink.empty)
+                    };
+                    let empty = if sink.empty == "Default::default()" {
+                        "Vec::new()".to_string()
+                    } else {
+                        sink.empty.clone()
+                    };
+                    let start = if halves {
+                        format!("BTreeMap::from([(false, {empty}), (true, {empty})])")
+                    } else {
+                        format!("{head}::{new}()")
+                    };
+                    let add = (sink.add)(&place, &item);
+                    return format!(
+                        "{{\nlet mut {groups}: {kind} = {start};\nfor {p} in {} {{\n{add};\n}}\n{groups}\n}}",
+                        s.code
+                    );
+                }
+                // Anything else is made of each group once it is whole.
+                let one = {
+                    let t = s.elem;
+                    let inner = self.ty_with(t, self.f.null(t));
+                    match s.mode {
+                        Mode::Own => inner,
+                        _ => "_".to_string(),
+                    }
+                };
+                let parts = Items {
+                    code: "group.into_iter()".into(),
+                    elem: s.elem,
+                    mode: s.mode,
+                    temp: false,
+                    pair: s.pair,
+                    strs: s.strs,
+                };
+                let whole = self.collected(parts, inner.expect("lists have a sink"), vt);
+                let start = if halves {
+                    "BTreeMap::from([(false, Vec::new()), (true, Vec::new())])".to_string()
+                } else {
+                    format!("{head}::{new}()")
+                };
+                let key_ty = self.ty(kt);
+                format!(
+                    "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.entry({}).or_default().push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
+                    s.code, k.code
+                )
+            }
+            _ => self.error(format!("the collector {name}")),
+        }
+    }
+
+    /// One pattern for an element, and the key and the value that two functions make of it.
+    fn key_and_value(&mut self, s: &Items, key: &Expr, value: &Expr) -> (String, String, String) {
+        let (p, k) = self.over(key, s, false, Inline::Own);
+        let (q, v) = self.over(value, s, false, Inline::Own);
+        if p == q || q == "_" {
+            return (p, k.code, v.code);
+        }
+        if p == "_" {
+            return (q, k.code, v.code);
+        }
+        let (from, to) = (q.trim_start_matches('&'), p.trim_start_matches('&'));
+        if s.pair {
+            // Both take the entry apart, each what it needs.
+            let parts = |x: &str| -> Vec<String> {
+                x.trim_matches(['(', ')', '&']).split(", ").map(str::to_string).collect()
+            };
+            let (a, b) = (parts(&p), parts(&q));
+            let pick = |i: usize| {
+                if a.get(i).is_some_and(|x| x != "_") {
+                    a[i].clone()
+                } else {
+                    b.get(i).cloned().unwrap_or("_".into())
+                }
+            };
+            return (format!("({}, {})", pick(0), pick(1)), k.code, v.code);
+        }
+        (p.clone(), k.code, super::ops::replace_word(&v.code, from, to))
+    }
+
+    /// How a group takes one more element, where that is a step of its own.
+    fn sink(&mut self, s: &Items, item: &str, inner: Option<&Expr>, to: Ty) -> Option<Sink> {
+        let default = "Default::default()".to_string();
+        let own = |g: &mut Self, s: &Items, t: Ty| -> String {
+            // One element, as the collection keeps it.
+            let elem = g.f.arg(t, 0);
+            let v = Val {
+                code: item.to_string(),
+                prec: ATOM,
+                mode: if s.mode == Mode::Own { Mode::Own } else { Mode::Ref },
+                ty: s.elem,
+                null: g.f.null(s.elem),
+                boxed: false,
+            };
+            let (null, dynamic) = (g.f.null(elem), g.f.dynamic(elem));
+            g.to_own(v, None, null, dynamic).0
+        };
+        let Some(inner) = inner else {
+            let x = own(self, s, to);
+            return Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.push({x})")) });
+        };
+        let ExprKind::Op(name, args) = &inner.kind else { return None };
+        match name.as_str() {
+            "into.list" if !s.pair => {
+                let x = own(self, s, to);
+                Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.push({x})")) })
+            }
+            "into.set" if !s.pair => {
+                self.need_key(to);
+                let x = own(self, s, to);
+                Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.insert({x})")) })
+            }
+            "into.count" => Some(Sink { empty: "0".into(), add: Box::new(|p, _| format!("*{p} += 1")) }),
+            "into.sum" => {
+                let (_, x) = self.renamed(&args[0], s, item);
+                if matches!(self.f.shape(x.ty), Shape::Prim(Type::F32 | Type::F64)) {
+                    return None;
+                }
+                Some(Sink { empty: "0".into(), add: Box::new(move |p, _| format!("*{p} += {}", x.code)) })
+            }
+            "into.mapping" => {
+                let more = matches!(&args[1].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "into.list" | "into.set"));
+                if !more {
+                    return None;
+                }
+                let (_, x) = self.renamed(&args[0], s, item);
+                let set = matches!(&args[1].kind, ExprKind::Op(n, _) if n == "into.set");
+                if set {
+                    self.need_key(to);
+                }
+                let push = if set { "insert" } else { "push" };
+                Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.{push}({})", x.code)) })
+            }
+            _ => None,
+        }
+    }
+
+    /// The function's value for the element that is called `item` here.
+    fn renamed(&mut self, f: &Expr, s: &Items, item: &str) -> (String, Val) {
+        let (p, mut v) = self.over(f, s, false, Inline::Own);
+        if !s.pair {
+            v.code = super::ops::replace_word(&v.code, p.trim_start_matches('&'), item);
+        }
+        (p, v)
+    }
+
+    // ---- explicit iterators
+
+    /// `Iterator<T> it = list.iterator()`: the position that it is at.
+    pub fn cursor(&mut self, core: &str, ty: Ty, op: &str, over: &Expr) -> String {
+        let rust = self.declare(core, Local { declared: true, size: true, ..Local::new("", Mode::Own, ty) });
+        let t = self.f.of(over);
+        if op == "deque.iter_back"
+            || !matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
+            || !crate::infer::pure(over)
+        {
+            return self.error("an iterator that is walked by hand over something other than a list");
+        }
+        self.cursors.insert(core.to_string(), over.clone());
+        self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), core.to_string()));
+        format!("let mut {rust} = 0;")
+    }
+
+    pub fn cursor_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
+        let found = match &args[0].kind {
+            ExprKind::Local(n) => self.cursors.get(n).cloned().map(|c| (self.locals[n].rust.clone(), c)),
+            _ => None,
+        };
+        let Some((at, over)) = found else {
+            let code = self.error("an iterator that comes from elsewhere");
+            return self.own_val(code, ATOM, ty);
+        };
+        let v = self.container(&over, matches!(name, "iter.remove" | "iter.set"));
+        let base = tight(&v.code, v.prec, ATOM);
+        let elem = self.f.arg(v.ty, 0);
+        match name {
+            "iter.has_next" => self.own_val(format!("{at} < {base}.len()"), 50, ty),
+            "iter.index" => self.own_val(format!("{at} as i32"), AS, ty),
+            "iter.next" => {
+                self.panics = true;
+                let copy = self.is_copy(elem);
+                let code = format!("{{ {at} += 1; {}{base}[{at} - 1] }}", if copy { "" } else { "&" });
+                Val {
+                    null: self.f.null(elem),
+                    mode: if copy { Mode::Own } else { Mode::Ref },
+                    ..self.own_val(code, BLOCK, elem)
+                }
+            }
+            "iter.set" => {
+                let x = self.own(&args[1], elem);
+                self.own_val(format!("{base}[{at} - 1] = {x}"), 30, ty)
+            }
+            _ => self.own_val(format!("{{ {at} -= 1; {base}.remove({at}); }}"), BLOCK, ty),
+        }
+    }
+
+    /// `while (it.hasNext()) { T x = it.next(); .. }`, with `it` used for nothing else.
+    pub fn cursor_loop(
+        &mut self,
+        label: Option<&str>,
+        cond: &Expr,
+        update: &[Stmt],
+        body: &[Stmt],
+    ) -> Option<String> {
+        let ExprKind::Op(name, args) = &cond.kind else { return None };
+        let ExprKind::Local(it) = &args.first()?.kind else { return None };
+        let over = self.cursors.get(it)?.clone();
+        let [
+            Stmt {
+                kind: StmtKind::Let { name: x, init: Some(Expr { kind: ExprKind::Op(next, from), .. }), .. },
+                ..
+            },
+            rest @ ..,
+        ] = body
+        else {
+            return None;
+        };
+        let is_it = matches!(&from.first()?.kind, ExprKind::Local(n) if n == it);
+        if name != "iter.has_next"
+            || next != "iter.next"
+            || !is_it
+            || !update.is_empty()
+            || super::body::uses(rest, it)
+        {
+            return None;
+        }
+        Some(self.each(label, x, &over, rest))
+    }
+}
+
+fn true_lent(_: &Items) -> bool {
+    false
+}
+
+/// `reduce(0, Integer::sum)` is a sum.
+fn simple_fold(f: &Expr, first: &Expr) -> Option<&'static str> {
+    let mut start = first;
+    while let ExprKind::Cast(inner) = &start.kind {
+        start = inner;
+    }
+    let ExprKind::Int(n) = start.kind else { return None };
+    if n == 0 && super::ops::adds(f) { Some("sum") } else { None }
+}
