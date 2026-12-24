@@ -581,8 +581,11 @@ final class Lowering {
         for (ClassSymbol c : library) {
             output.add(libraryClass(c));
         }
+        List<String> kinds = new ArrayList<>();
+        JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "entry", entry,
-                "failures", Json.object(failures.toArray(String[]::new)), "classes", Json.list(output)) + "\n";
+                "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
+                "classes", Json.list(output)) + "\n";
     }
 
     /** A library interface (its abstract methods) or exception (its place among the others). */

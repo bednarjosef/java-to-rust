@@ -13,6 +13,9 @@ pub struct Program {
     /// Core's names of the failures its operations raise, and the program's exception for each.
     #[serde(default)]
     pub failures: std::collections::BTreeMap<String, String>,
+    /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
     pub classes: Vec<Class>,
 }
 
@@ -48,6 +51,9 @@ pub struct Class {
     pub constants: Vec<Constant>,
     #[serde(default)]
     pub file: String,
+    /// The whole name of the class in the program's own language, where it is not `name`.
+    #[serde(default)]
+    pub source: Option<String>,
     /// Where the class is in the program.
     #[serde(skip)]
     pub place: u32,
