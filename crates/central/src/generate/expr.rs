@@ -720,6 +720,7 @@ impl Gen<'_> {
             Mode::Place if self.movable(e, &v) => {
                 let id = e.map_or(0, |e| e.id);
                 if self.d.has(&Repair::Clone(id)) && self.is_value(v.ty) {
+                    self.note_copy(v.ty);
                     (format!("{base}.clone()"), ATOM)
                 } else {
                     let r = if self.is_value(v.ty) { Some(Repair::Clone(id)) } else { self.sharing(v.ty) };
@@ -758,13 +759,22 @@ impl Gen<'_> {
                 }
                 (v.code.clone(), v.prec)
             }
-            Mode::Place => (format!("{base}.clone()"), ATOM),
+            Mode::Place => {
+                self.note_copy(v.ty);
+                match (v.boxed, v.null) {
+                    (true, true) => (format!("{base}.as_deref().cloned()"), ATOM),
+                    (true, false) => (format!("(*{base}).clone()"), ATOM),
+                    _ => (format!("{base}.clone()"), ATOM),
+                }
+            }
             Mode::Ref | Mode::Mut => {
                 if let Some(ExprKind::Local(n)) = e.map(|e| &e.kind)
                     && self.locals.get(n).is_some_and(|l| l.param.is_some() && !l.owned)
                     && !self.narrow.contains_key(n)
                 {
                     self.own_param(n);
+                } else {
+                    self.note_copy(v.ty);
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
@@ -780,6 +790,23 @@ impl Gen<'_> {
             }
         };
         self.wrap_null(code, prec, v.null, null)
+    }
+
+    /// The program copies a value of the type: what it leads to must not be copied with it.
+    fn note_copy(&mut self, t: Ty) {
+        let t = self.inner(t);
+        if let Shape::Class(c) = self.f.shape(t)
+            && !self.is_exception(c)
+            && self.plan.recursive(c)
+        {
+            let name = self.family(c).name.clone();
+            self.d.changed |= self.d.counted.insert(name);
+        }
+    }
+
+    /// What the class's objects hold others of their family behind.
+    pub fn pointer(&self, class: &str) -> &'static str {
+        if self.d.counted.contains(&self.family(class).name) { "Rc" } else { "Box" }
     }
 
     /// The parameter is kept: its callers give it away instead of lending it.
@@ -1865,8 +1892,10 @@ impl Gen<'_> {
             _ => (self.f.null(to), false),
         };
         let mut code = self.own_as(value, null, self.f.dynamic(to)).0;
-        if boxed {
-            code = box_it(code, null);
+        if let ExprKind::Field { class, .. } = &target.kind
+            && boxed
+        {
+            code = box_it(code, null, self.pointer(class));
         }
         let place = self.val(target, true);
         if let ExprKind::Index { array, index } = &target.kind {
@@ -2038,20 +2067,32 @@ impl Gen<'_> {
     }
 }
 
-pub fn box_it(code: String, null: bool) -> String {
+/// The value behind a pointer: `Box` or `Rc`.
+pub fn box_it(code: String, null: bool, pointer: &str) -> String {
+    // A copy of what is behind such a pointer already: the pointer's own copy.
+    let copied = if null { code.strip_suffix(".as_deref().cloned()") } else { behind(&code) };
+    if let Some(place) = copied {
+        return format!("{place}.clone()");
+    }
     match (null, code.strip_prefix("Some(").and_then(|c| c.strip_suffix(')'))) {
         _ if code == "None" => code,
-        (true, Some(inner)) => format!("Some(Box::new({inner}))"),
+        (true, Some(inner)) => format!("Some({pointer}::new({inner}))"),
         (true, None) => format!(
-            "{}.map(Box::new)",
+            "{}.map({pointer}::new)",
             tight(
                 &code,
                 if code.starts_with("if ") || code.starts_with("match ") { BLOCK } else { ATOM },
                 ATOM
             )
         ),
-        _ => format!("Box::new({code})"),
+        _ => format!("{pointer}::new({code})"),
     }
+}
+
+/// `x` where the code is `(*x).clone()`.
+fn behind(code: &str) -> Option<&str> {
+    let place = code.strip_prefix("(*")?.strip_suffix(").clone()")?;
+    place.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.').then_some(place)
 }
 
 fn text_is_block(code: &str) -> bool {

@@ -201,7 +201,7 @@ impl Gen<'_> {
                     let dynamic = self.f.dynamic(t);
                     let mut code = self.own_as(value, null, dynamic).0;
                     if self.plan.boxed.contains(&(class.clone(), name.clone())) {
-                        code = box_it(code, null);
+                        code = box_it(code, null, "Box");
                     }
                     fields.retain(|(n, _)| n != name);
                     fields.push((name.clone(), code));

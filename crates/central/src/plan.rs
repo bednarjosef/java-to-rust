@@ -85,6 +85,9 @@ pub struct Decisions {
     pub world: HashMap<MethodKey, u8>,
     /// The same for the functions kept in values of one kind.
     pub fn_world: HashMap<u32, u8>,
+    /// Recursive families whose objects are copied somewhere: they hold one another by counted
+    /// references, so that a copy takes one object with it and not all that it leads to.
+    pub counted: HashSet<String>,
     /// Some failure has no message.
     pub bare_errors: bool,
     pub changed: bool,
@@ -249,6 +252,11 @@ impl Plan {
         plan.boxes(p, f);
         plan.optional(p, f);
         plan
+    }
+
+    /// Whether objects of the class's family hold others of it by value.
+    pub fn recursive(&self, class: &str) -> bool {
+        self.family(class).classes.iter().any(|c| self.boxed.iter().any(|(b, _)| b == c))
     }
 
     pub fn family(&self, class: &str) -> &Family {
