@@ -434,7 +434,8 @@ final class Lowering {
             output.add(libraryClass(c));
         }
         output.addAll(lambdaClasses);
-        return Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "entry", entry,
+        return Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
+                Json.object("texts", "\"Bare\"", "positions", "\"Units\"", "hashed", "\"Buckets\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)), "classes", Json.list(output)) + "\n";
     }
 
