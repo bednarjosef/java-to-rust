@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Translates Java programs through the central layer, builds and runs them, and compares with Java.
+"""Translates programs through the central layer, builds and runs them, and compares with Java, or
+with Python for the programs that are written in it.
 
     scripts/central-check.py                          # the programs of targets/
     scripts/central-check.py features programs        # those of corpus/features and corpus/programs
     scripts/central-check.py features/Anon*           # some of them
     scripts/central-check.py ShapesAbstract           # one of targets/ by its name
+    scripts/central-check.py python                   # the Python programs of corpus/python
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
-What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
+What Java and Python print is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
 directory). Everything written for a program is in target/central-check/NAME.
 """
 import argparse, collections, concurrent.futures, fnmatch, hashlib, os, pathlib, re, shutil, subprocess, sys
@@ -18,7 +20,7 @@ CACHE = pathlib.Path(os.environ.get("CENTRAL_CACHE", pathlib.Path.home() / ".cac
 EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
-        "whole-program": ROOT / "corpus/whole-program"}
+        "whole-program": ROOT / "corpus/whole-program", "python": ROOT / "corpus/python"}
 
 
 def run(command, **more):
@@ -31,31 +33,29 @@ def find(patterns):
         set_, _, name = p.rpartition("/")
         if p in SETS:
             set_, name = p, "*"
-        for f in sorted((SETS[set_ or "targets"]).glob("*.java")):
+        for f in sorted((SETS[set_ or "targets"]).glob("*.py" if set_ == "python" else "*.java")):
             if fnmatch.fnmatch(f.stem, name):
                 found.append(f)
     return found
 
 
-def java(file, work):
-    """What Java prints for the program, and its exit code."""
+def language(file):
+    return "Python" if file.suffix == ".py" else "Java"
+
+
+def printed(file, work):
+    """What Java or Python prints for the program, and its exit code."""
     expected = file.with_suffix(".expected")
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
     key = CACHE / hashlib.sha256(file.read_bytes()).hexdigest()[:32]
     if not key.exists():
-        classes = work / "classes"
-        shutil.rmtree(classes, ignore_errors=True)
-        classes.mkdir(parents=True)
-        made = run(["javac", "-nowarn", "-d", classes, file])
-        if made.returncode:
+        command = [sys.executable, file] if language(file) == "Python" else java(file, work)
+        if command is None:
             return None
-        text = file.read_text()
-        package = re.search(r"^package ([\w.]+);", text, re.M)
-        main = (package.group(1) + "." if package else "") + file.stem
         try:
-            r = run(["java", "-cp", classes, main, *arguments(file)], stdin=given(file), timeout=30)
+            r = run([*command, *arguments(file)], stdin=given(file), timeout=30)
         except subprocess.TimeoutExpired:
             return None
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -64,6 +64,17 @@ def java(file, work):
         part.rename(key)
     code, _, out = key.read_bytes().partition(b"\n")
     return out, int(code)
+
+
+def java(file, work):
+    """Compiles the program: the command that runs it."""
+    classes = work / "classes"
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir(parents=True)
+    if run(["javac", "-nowarn", "-d", classes, file]).returncode:
+        return None
+    package = re.search(r"^package ([\w.]+);", file.read_text(), re.M)
+    return ["java", "-cp", classes, (package.group(1) + "." if package else "") + file.stem]
 
 
 def arguments(file):
@@ -96,13 +107,15 @@ def check(file, central):
         return "CENTRAL", "takes longer than two minutes"
     if r.returncode:
         return "CENTRAL", r.stderr.decode(errors="replace")
-    r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", work / "src/main.rs"])
+    # As the program's own Cargo.toml has it.
+    checks = re.search(r"overflow-checks = (\w+)", (work / "Cargo.toml").read_text())[1]
+    r = run(["rustc", "--edition", "2024", "-O", "-C", f"overflow-checks={checks}", "-o", work / "bin", work / "src/main.rs"])
     if r.returncode:
         return "RUSTC", r.stderr.decode(errors="replace")
     warnings = len(re.findall(rb"^warning: (?!\d+ warnings? emitted|`)", r.stderr, re.M))
-    expected = java(file, work)
+    expected = printed(file, work)
     if expected is None:
-        return "JAVA", "Java itself does not finish"
+        return language(file).upper(), f"{language(file)} itself does not finish"
     try:
         r = run([work / "bin", *arguments(file)], stdin=given(file), timeout=30)
     except subprocess.TimeoutExpired:
@@ -113,9 +126,9 @@ def check(file, central):
     if r.stdout != expected[0] or r.returncode != expected[1]:
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
-        return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
+        return "DIFF", f"exit {r.returncode}, {language(file)} {expected[1]}; {first}\n" + "\n".join(diff)
     lines = sum(len(f.read_text().splitlines()) for f in (work / "src").glob("*.rs"))
-    return "PASS", f"java {len(file.read_text().splitlines())} rust {lines} warnings {warnings}"
+    return "PASS", f"{language(file).lower()} {len(file.read_text().splitlines())} rust {lines} warnings {warnings}"
 
 
 def main():
@@ -131,9 +144,11 @@ def main():
         sys.exit(made.stderr.decode())
     front = OUT / "front-end"
     front.mkdir(parents=True, exist_ok=True)
-    made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
-    if made.returncode:
-        sys.exit(made.stderr.decode())
+    sources = {l: [f for f in files if language(f) == l] for l in ("Java", "Python")}
+    if sources["Java"]:
+        made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
+        if made.returncode:
+            sys.exit(made.stderr.decode())
     core = OUT / "core"
     core.mkdir(exist_ok=True)
     for f in files:
@@ -141,8 +156,10 @@ def main():
         core.joinpath(f"{f.stem}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        list(pool.map(lambda part: run(["java", *EXPORTS, "-cp", front, "JavaFrontend", "--batch", core, *part]),
-                      [files[i::workers] for i in range(workers)]))
+        fronts = {"Java": ["java", *EXPORTS, "-cp", front, "JavaFrontend"],
+                  "Python": [sys.executable, "-B", ROOT / "frontends/python/python_frontend.py"]}
+        parts = [(l, some[i::workers]) for l, some in sources.items() for i in range(workers)]
+        list(pool.map(lambda p: run([*fronts[p[0]], "--batch", core, *p[1]]), [p for p in parts if p[1]]))
         results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central"), files)))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()
