@@ -61,7 +61,6 @@ impl<K, V, O> Default for OrderedMap<K, V, O> {
     }
 }
 
-#[allow(dead_code)]
 impl<K: Eq, V, O: Order<K>> OrderedMap<K, V, O> {
     pub fn len(&self) -> usize {
         self.nodes.len() - self.free.len()
@@ -337,7 +336,6 @@ pub struct Entry<'a, K, V, O> {
     at: Option<usize>,
 }
 
-#[allow(dead_code)]
 impl<'a, K: Eq, V, O: Order<K>> Entry<'a, K, V, O> {
     pub fn or_insert_with_key(self, value: impl FnOnce(&K) -> V) -> &'a mut V {
         let Entry { map, key, at } = self;
