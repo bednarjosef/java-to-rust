@@ -149,20 +149,15 @@ impl Gen<'_> {
         if fate == Fate::End || fate == Fate::Bare && !self.is_told(&class) {
             return v;
         }
-        let message = if !self.is_told(&class) {
-            "a missing value".to_string()
-        } else if text.is_empty() {
+        let message = if !self.is_told(&class) { Some("a missing value".to_string()) } else { text };
+        if message.as_ref().is_some_and(String::is_empty) {
             self.error("the message of a NullPointerException, which the program reads");
-            text
-        } else {
-            text
-        };
-        let message = super::text::literal(&message);
+        }
+        let message = message.map(|m| super::text::literal(&m));
         let (option, mode) = self.lent_there(&v, write);
-        let code = if fate == Fate::Bare {
-            format!("{option}.expect({message})")
-        } else {
-            self.or_failure(option, fate, &class, Some(message))
+        let code = match &message {
+            Some(message) if fate == Fate::Bare => format!("{option}.expect({message})"),
+            _ => self.or_failure(option, fate, &class, message),
         };
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
     }

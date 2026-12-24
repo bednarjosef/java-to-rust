@@ -24,8 +24,8 @@ pub struct Closed {
     /// The class in the source that each class comes from, and what it holds.
     pub kinds: BTreeMap<String, (String, Vec<Type>)>,
     /// The values that the program needs where they are, and what the failure says if one is
-    /// missing: nothing where that is not known.
-    pub needed: HashMap<ExprId, String>,
+    /// missing, if it says anything: an empty text where that is not known.
+    pub needed: HashMap<ExprId, Option<String>>,
 }
 
 pub type MethodKey = (String, String);
@@ -662,8 +662,8 @@ impl<'a> Specializer<'a> {
         {
             let out = self.expr(&args[0], subst, class);
             let text = match args.get(1).map(|a| &a.kind) {
-                Some(ExprKind::Str(text)) => text.clone(),
-                _ => String::new(),
+                Some(ExprKind::Str(text)) => Some(text.clone()),
+                _ => None,
             };
             let mut at = &out;
             loop {
