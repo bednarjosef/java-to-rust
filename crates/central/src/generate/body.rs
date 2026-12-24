@@ -1,6 +1,7 @@
 //! Statements. What a body gives in the end is written as Rust writes it: as the value of its last
 //! expression.
 
+use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
 use crate::positions::{Counted, Numbers, counted};
@@ -43,12 +44,18 @@ pub struct Known {
 pub enum Then<'a> {
     Expr(&'a Expr),
     Body(&'a [Stmt]),
+    /// The body of a loop, and what runs after it each time.
+    Loop(&'a [Stmt], &'a [Stmt]),
 }
 
 fn walk_then<'a>(then: &Then<'a>, f: &mut dyn FnMut(&'a Expr)) {
     match then {
         Then::Expr(e) => walk_expr(e, f, &mut |_| {}),
         Then::Body(b) => walk(b, f, &mut |_| {}),
+        Then::Loop(b, update) => {
+            walk(b, f, &mut |_| {});
+            walk(update, f, &mut |_| {});
+        }
     }
 }
 
@@ -83,6 +90,43 @@ pub fn uses(body: &[Stmt], name: &str) -> bool {
     let mut found = false;
     walk(body, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
     found
+}
+
+/// The code of `exit` among the jumps out of a closure.
+fn number(jumps: &mut Vec<Exit>, exit: Exit) -> usize {
+    let at = jumps.iter().position(|j| *j == exit).unwrap_or_else(|| {
+        jumps.push(exit);
+        jumps.len() - 1
+    });
+    at + 1
+}
+
+/// Whether a `return` in `body` leaves the function with a value.
+fn returns_value(body: &[Stmt]) -> bool {
+    fn within(e: &Expr) -> bool {
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            return false;
+        }
+        let found = std::cell::Cell::new(false);
+        children(e, &mut |e| found.set(found.get() || within(e)), &mut |s| {
+            found.set(found.get() || returns_value(std::slice::from_ref(s)))
+        });
+        found.get()
+    }
+    body.iter().any(|s| {
+        let found = std::cell::Cell::new(matches!(s.kind, StmtKind::Return(Some(_))));
+        stmt_children(s, &mut |e| found.set(found.get() || within(e)), &mut |s| {
+            found.set(found.get() || returns_value(std::slice::from_ref(s)))
+        });
+        found.get()
+    })
+}
+
+/// What the body of a `try` gives: its type, and the arms for when it did not fail.
+struct Given {
+    ty: String,
+    done: String,
+    returned: bool,
 }
 
 /// Whether something in `body` leaves it other than at its end.
@@ -315,6 +359,9 @@ impl Gen<'_> {
                 }
                 let assigned = match then {
                     Then::Body(b) => crate::specialize::assigns(b, n),
+                    Then::Loop(b, update) => {
+                        crate::specialize::assigns(b, n) || crate::specialize::assigns(update, n)
+                    }
                     Then::Expr(_) => false,
                 };
                 let l = self.locals[n].clone();
@@ -678,50 +725,59 @@ impl Gen<'_> {
     }
 
     fn return_(&mut self, e: Option<&Expr>, tail: bool) -> String {
-        // What has to run before the function is left, innermost first.
-        let mut last: Vec<Vec<Stmt>> = Vec::new();
+        let made = matches!(self.ret, Ret::Made);
+        let Some(e) = e else { return self.leave_with(if made { "this" } else { "" }, tail) };
+        let value = self.ret_value(e);
+        if self.last_steps().is_empty() {
+            return self.leave_with(&value, tail);
+        }
+        let name = self.free_name("result");
+        self.names_used.insert(name.clone());
+        let leave = self.leave_with(&name, tail);
+        format!("let {name} = {value};\n{leave}")
+    }
+
+    /// What has to run before the function, or the closure around, is left, innermost first.
+    fn last_steps(&self) -> Vec<Vec<Stmt>> {
+        let mut out = Vec::new();
         for a in self.around.iter().rev() {
             match a {
-                Around::Finally(f) => last.push(f.clone()),
-                Around::Function => break,
-                Around::Closure => {
-                    return self.error(
-                        "a return from inside a try that catches a failure of the machine, such as an index",
-                    );
-                }
+                Around::Finally(f) => out.push(f.clone()),
+                Around::Function | Around::Closure { .. } => break,
                 _ => {}
             }
         }
+        out
+    }
+
+    /// Leaves the function with `value`, which is there already.
+    fn leave_with(&mut self, value: &str, tail: bool) -> String {
+        let last = self.last_steps();
         let fails = self.fails_here();
-        let mut before = String::new();
-        let mut value = match e {
-            Some(e) => {
-                let e_value = self.ret_value(e);
-                if last.is_empty() {
-                    e_value
-                } else {
-                    let name = self.free_name("result");
-                    before = format!("let {name} = {e_value};\n");
-                    self.names_used.insert(name.clone());
-                    name
-                }
-            }
-            None if matches!(self.ret, Ret::Made) => "this".to_string(),
-            None => String::new(),
+        let closure = self.around.iter_mut().rev().find_map(|a| match a {
+            Around::Closure { exits, .. } => Some(Some(exits)),
+            Around::Function => Some(None),
+            _ => None,
+        });
+        let given = match closure.flatten() {
+            Some(Exits::Value) => format!("Ok({value})"),
+            Some(Exits::Some) => format!("Ok(Some({value}))"),
+            Some(Exits::Jumps(jumps)) => format!("Ok({})", number(jumps, Exit::Return)),
+            None if fails => format!("Ok({})", if value.is_empty() { "()" } else { value }),
+            None => value.to_string(),
         };
-        let saved = std::mem::take(&mut self.around);
+        let mut before = String::new();
+        let saved = self.around.clone();
         for f in &last {
             // They run outside of the try they belong to.
+            while !matches!(self.around.pop(), Some(Around::Finally(_)) | None) {}
             before.push_str(&self.block(f, &Tail::None));
         }
         self.around = saved;
-        if fails {
-            value = format!("Ok({})", if value.is_empty() { "()" } else { &value });
-        }
         if tail {
-            format!("{before}{value}")
+            format!("{before}{given}")
         } else {
-            format!("{before}return {value};").replace("return ;", "return;")
+            format!("{before}return {given};").replace("return ;", "return;")
         }
     }
 
@@ -738,21 +794,28 @@ impl Gen<'_> {
         let v = self.val(e, false);
         self.top = false;
         let error = self.to_own(v, Some(e), false, true).0;
-        self.raise(error, Some(e), tail)
+        let fate = match &e.ty {
+            Type::Class(c, _) => self.fate(c, false),
+            _ => Fate::End,
+        };
+        self.raise(error, Some(e), fate, tail)
     }
 
-    pub fn raise(&mut self, error: String, e: Option<&Expr>, tail: bool) -> String {
-        for a in self.around.iter().rev() {
-            match a {
-                Around::Block { label, .. } => return format!("break '{label} Err({error});"),
-                Around::Closure => return format!("return Err({error});"),
-                Around::Function => break,
-                _ => {}
+    pub fn raise(&mut self, error: String, e: Option<&Expr>, fate: Fate, tail: bool) -> String {
+        if fate == Fate::Value {
+            for a in self.around.iter().rev() {
+                match a {
+                    Around::Block { label, .. } => return format!("break '{label} Err({error});"),
+                    Around::Closure { .. } => return format!("return Err({error});"),
+                    Around::Function => break,
+                    _ => {}
+                }
             }
-        }
-        if self.fails_here() {
             let (open, close) = if tail { ("", "") } else { ("return ", ";") };
             return format!("{open}Err({error}){close}");
+        }
+        if fate != Fate::End {
+            return format!("panic_any({error}){}", if tail { "" } else { ";" });
         }
         self.panics = true;
         // Nothing catches it: the program ends, saying what was wrong.
@@ -797,7 +860,12 @@ impl Gen<'_> {
             match a {
                 Around::Finally(f) => last.push(f.clone()),
                 Around::Block { .. } => blocks = true,
-                Around::Closure => {
+                Around::Closure { exits: Exits::Jumps(jumps), .. } => {
+                    let n = number(jumps, Exit::Jump(label.map(str::to_string), again));
+                    out = Some(Ok(format!("return Ok({n});")));
+                    break;
+                }
+                Around::Closure { .. } => {
                     out = Some(Err(()));
                     break;
                 }
@@ -830,8 +898,10 @@ impl Gen<'_> {
         let code = match out {
             Some(Ok(code)) => code,
             Some(Err(())) => {
-                return self
-                    .error("a jump out of a try that catches a failure of the machine, such as an index");
+                return self.error(
+                    "a jump out of a try that catches a failure of the machine, such as an index, and that \
+                     a value is returned from, too",
+                );
             }
             None => return self.error("a jump to nowhere"),
         };
@@ -916,13 +986,21 @@ impl Gen<'_> {
 
     // ---- loops
 
-    /// Writes a loop's body with its label where a jump needs it.
-    fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
+    /// Writes a loop's body with its label where a jump needs it. What comes first is all that goes
+    /// before the loop: the label is the last of it. The header is what the loop walks or tests.
+    fn looped(
+        &mut self,
+        label: Option<&str>,
+        header: &[&Expr],
+        body: &[Stmt],
+        update: &[Stmt],
+    ) -> (String, String) {
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
         };
-        let steps = !update.is_empty() && continues(body, true);
+        let (before, after) = self.released(header, body, update);
+        let steps = (!update.is_empty() || !after.is_empty()) && continues(body, true);
         let next = steps.then(|| (self.fresh_label("next"), false));
         self.around.push(Around::Loop {
             label: label.map(str::to_string),
@@ -939,7 +1017,10 @@ impl Gen<'_> {
             let step = self.stmts(update, &Tail::None);
             code.push_str(&step);
         }
-        (if used { format!("'{rust}: ") } else { String::new() }, code)
+        if !super::body::diverges(body) || steps {
+            code.push_str(&after);
+        }
+        (if used { format!("{before}'{rust}: ") } else { before }, code)
     }
 
     fn loop_(
@@ -961,7 +1042,7 @@ impl Gen<'_> {
         }
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         let code = if endless(cond) {
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[], body, update);
             format!("{name}loop {{\n{code}}}")
         } else if after {
             let cond = cond.expect("an endless loop has none");
@@ -969,7 +1050,7 @@ impl Gen<'_> {
             let steps = continues(body, true);
             let marker =
                 if steps { vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }] } else { Vec::new() };
-            let (name, code) = self.looped(label, body, &marker);
+            let (name, code) = self.looped(label, &[cond], body, &marker);
             let test = self.negated(cond).0;
             format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
         } else {
@@ -981,9 +1062,9 @@ impl Gen<'_> {
                 return code;
             }
             let outer = std::mem::take(&mut self.pre);
-            let test = self.condition(cond, Then::Body(body));
+            let test = self.condition(cond, Then::Loop(body, update));
             self.pre = outer;
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[cond], body, update);
             self.leave(test.1);
             format!("{name}while {} {{\n{code}}}", test.0)
         };
@@ -1024,7 +1105,7 @@ impl Gen<'_> {
         let locals = self.locals.clone();
         let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(x);
-        let (mark, code) = (self.looped(label, rest, &[]), code);
+        let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
         Some(format!("{}while let Some({word}{name}) = {code} {{\n{}}}", mark.0, mark.1))
     }
@@ -1084,7 +1165,7 @@ impl Gen<'_> {
         let natural = up && self.natural(start);
         let rust =
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
-        let (mark, code) = self.looped(label, body, &[]);
+        let (mark, code) = self.looped(label, &[r], body, &[]);
         self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
@@ -1183,7 +1264,7 @@ impl Gen<'_> {
         } else {
             (body, "")
         };
-        let (mark, code) = self.looped(label, body, &[]);
+        let (mark, code) = self.looped(label, &[start, bound], body, &[]);
         self.chars.pop();
         self.names_used.remove(&c);
         let from = tight(&v.code, v.prec, ATOM);
@@ -1313,7 +1394,7 @@ impl Gen<'_> {
                 .declare(name, Local { null: self.f.null(elem), declared: true, ..Local::new("", mode, ty) });
             self.names_used.insert(at.clone());
             let mark = if own { String::new() } else { self.local_mark(name, elem) };
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.names_used.remove(&at);
             self.locals = locals;
             self.leave(known);
@@ -1325,6 +1406,9 @@ impl Gen<'_> {
                 _ => format!("{mark}&{base}[{at}]"),
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
+        }
+        if list && self.d.has(&Repair::Lift(over.id)) {
+            return self.each_lifted(label, name, over, body);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
@@ -1345,7 +1429,7 @@ impl Gen<'_> {
             );
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.locals = locals;
             self.leave(known);
             return format!("{tag}for {word}{rust} in {mark}{} {{\n{code}}}", v.code);
@@ -1378,10 +1462,16 @@ impl Gen<'_> {
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
         self.leave(known);
-        let inner_mark = if mode == Mode::Own { String::new() } else { self.local_mark(name, items.elem) };
+        let inner_mark = if mode == Mode::Own {
+            String::new()
+        } else if self.liftable(over, body) {
+            self.mark(Repair::Lift(over.id))
+        } else {
+            self.local_mark(name, items.elem)
+        };
         let used = uses(body, name);
         let shown = if !used {
             "_".to_string()
@@ -1392,6 +1482,62 @@ impl Gen<'_> {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
         format!("{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", items.code)
+    }
+
+    /// Whether the loop can take the list that it walks out of the field that holds it: running its
+    /// body never comes back to that field, and always comes back to the loop.
+    fn liftable(&self, over: &Expr, body: &[Stmt]) -> bool {
+        let (place, holder) = match &over.kind {
+            ExprKind::Field { obj, class, name } => ((class.clone(), name.clone()), Some(obj)),
+            ExprKind::Static { class, name } => ((class.clone(), name.clone()), None),
+            _ => return false,
+        };
+        let t = self.f.of(over);
+        matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
+            && !self.is_copy(t)
+            && holder.is_none_or(|o| matches!(o.kind, ExprKind::This) || self.steady(o, body))
+            && !self.built.contains_key(&place.1)
+            && !self.plan.touches.touched(self.p, body, &place)
+            && !leaves(body)
+            && self.unseen_failures(body)
+    }
+
+    /// Whether no failure that something catches leaves the statements.
+    fn unseen_failures(&self, body: &[Stmt]) -> bool {
+        let (values, panics) = self.leaving(body, &BTreeSet::new());
+        values.is_empty() && panics.is_empty()
+    }
+
+    /// The loop over a field's list with the list out of the field meanwhile.
+    fn each_lifted(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
+        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        let v = self.container(over, true);
+        let (ExprKind::Field { name: field, .. } | ExprKind::Static { name: field, .. }) = &over.kind else {
+            unreachable!("checked")
+        };
+        let lifted = self.free_name(&snake(field));
+        self.names_used.insert(lifted.clone());
+        let elem = self.f.arg(v.ty, 0);
+        let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        let mode = match (owned, write) {
+            (true, _) => Mode::Own,
+            (_, true) => Mode::Mut,
+            _ => Mode::Ref,
+        };
+        let null = self.f.null(elem);
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let locals = self.locals.clone();
+        let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
+        let mark = if owned { String::new() } else { self.local_mark(name, elem) };
+        let word = self.mut_word(name);
+        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let (tag, code) = self.looped(label, &[over], body, &[]);
+        self.locals = locals;
+        let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
+        format!(
+            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {rust} in {mark}{lend}{lifted} {{\n{again}{code}}}\n{} = {lifted};",
+            v.code, v.code
+        )
     }
 
     /// A loop over a map's entries that uses only their keys and values.
@@ -1476,7 +1622,7 @@ impl Gen<'_> {
         let entry = Local { entry: Some((Box::new(k), Box::new(v))), ..Local::new("", Mode::Own, m.ty) };
         self.locals.insert(name.to_string(), entry);
         let mark = self.mark(Repair::ByIndex(over.id));
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.names_used.remove(&kn);
         self.names_used.remove(&vn);
         let by_copy = self.d.has(&Repair::ByIndex(over.id));
@@ -1523,132 +1669,37 @@ impl Gen<'_> {
                 },
             }];
             let inner: &[Stmt] = if catches.is_empty() { body } else { &inner };
-            let raised = self.raised(inner);
-            // Every way through gives a value: `last` runs once it is there.
-            if raised.is_empty()
-                && matches!(tail, Tail::Return)
-                && let Ret::Value(ty) = self.ret
-                && let Some(inner) = giving(inner)
-                && !diverges(last)
-            {
-                let label = self.fresh_label("value");
-                self.yields.push((label.clone(), false, ty));
-                let (locals, narrow, aliases) =
-                    (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
-                let code = self.block(&inner, &Tail::Yield(ty));
-                let used = self.yields.pop().is_some_and(|y| y.1);
-                self.leave(Known { narrow, aliases });
-                self.locals = locals;
-                let name = self.free_name("result");
-                self.names_used.insert(name.clone());
-                let shown = self.ty(ty);
-                let after = self.block(last, &Tail::None);
-                let code = if used { format!("'{label}: {{\n{code}}}") } else { peel(&code) };
-                let gives = if self.fails_here() { format!("Ok({name})") } else { name.clone() };
-                return format!("let {name}: {shown} = {code};\n{after}{gives}");
-            }
-            if raised.is_empty() {
-                self.around.push(Around::Finally(last.to_vec()));
-                let code = self.block(inner, &Tail::None);
-                self.around.pop();
-                let after = if diverges(inner) { String::new() } else { self.block(last, &Tail::None) };
-                return format!("{code}{after}");
-            }
-            let label = self.fresh_label("attempt");
-            self.around.push(Around::Finally(last.to_vec()));
-            self.around.push(Around::Block {
-                label: label.clone(),
-                catches: BTreeSet::from([crate::failures::ANY.to_string()]),
-            });
-            let code = self.block(inner, &Tail::None);
-            self.around.pop();
-            self.around.pop();
-            let end = if diverges(inner) { "" } else { "Ok(())\n" };
-            let name = self.free_name("outcome");
-            self.names_used.insert(name.clone());
-            let after = self.block(last, &Tail::None);
-            self.names_used.remove(&name);
-            self.helpers.insert("Error");
-            let error = self.raise("failure".to_string(), None, false);
-            let ending = if diverges(last) {
-                String::new()
-            } else {
-                format!("if let Err(failure) = {name} {{\n{error}\n}}\n")
-            };
-            let ending = if diverges(inner) && !diverges(last) {
-                format!("let Err(failure) = {name} else {{ unreachable!() }};\n{error}\n")
-            } else {
-                ending
-            };
-            return format!("let {name}: Result<(), Error> = '{label}: {{\n{code}{end}}};\n{after}{ending}");
+            return self.finally(inner, last, tail);
         }
         if catches.is_empty() {
             return self.block(body, tail);
         }
-        let raised = self.raised(body);
-        let implicit = self.implicit(body, catches);
-        if raised.is_empty() && implicit.is_empty() {
+        let classes: BTreeSet<String> = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
+        let (raised, panics) = self.leaving(body, &classes);
+        if raised.is_empty() && panics.is_empty() {
             // Nothing in it fails in a way that is caught here.
             let code = self.block(body, tail);
             return format!("{{\n{code}}}");
         }
         self.helpers.insert("Error");
-        let classes: BTreeSet<String> = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
-        // A last `return` gives its value through the block.
-        let value = matches!(tail, Tail::Return) && matches!(self.ret, Ret::Value(_) | Ret::Lent(_));
-        let yields = if let Tail::Yield(t) = tail { Some(*t) } else { None };
-        let (body_, returned) = match body.split_last() {
-            Some((Stmt { kind: StmtKind::Return(Some(e)), .. }, rest)) if value => (rest, Some(e)),
-            Some((Stmt { kind: StmtKind::Yield(e), .. }, rest)) if yields.is_some() => (rest, Some(e)),
-            _ => (body, None),
-        };
-        let guard = !implicit.is_empty();
-        let label = self.fresh_label("attempt");
-        self.around.push(if guard {
-            Around::Closure
-        } else {
-            Around::Block { label: label.clone(), catches: classes }
-        });
-        let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
-        let mut code = self.stmts(body_, &Tail::None);
-        if let Some(e) = returned {
-            let outer = std::mem::take(&mut self.pre);
-            let v = match yields {
-                Some(t) => {
-                    self.top = true;
-                    let v = self.own(e, t);
-                    self.top = false;
-                    v
-                }
-                None => self.ret_value(e),
-            };
-            let pre = std::mem::replace(&mut self.pre, outer);
-            code.push_str(&format!("{pre}Ok({v})\n"));
-        } else if !diverges(body_) {
-            code.push_str("Ok(())\n");
-        }
-        self.leave(Known { narrow, aliases });
-        self.locals = locals;
-        self.around.pop();
-        let result_ty = match (&self.ret, returned) {
-            (_, Some(_)) if yields.is_some() => yields.map(|t| self.ty(t)).unwrap_or_default(),
-            (Ret::Value(t), Some(_)) => {
-                let t = *t;
-                self.ty(t)
-            }
-            (Ret::Lent(t), Some(_)) => {
-                let t = *t;
-                let write = self.d.mutable_returns.contains(&self.group);
-                self.param_ty(t, write)
-            }
-            _ => "()".to_string(),
-        };
-        // The arms: which failure, then what to do.
-        let mut left: BTreeSet<String> = raised.iter().cloned().collect();
-        left.extend(implicit.iter().map(|k| self.p.failures[*k].clone()));
+        let mut left: BTreeSet<String> = raised.union(&panics).cloned().collect();
         for k in &left {
             self.kinds.insert(k.clone());
         }
+        let (subject, mut done) = if panics.is_empty() {
+            let label = self.fresh_label("attempt");
+            let around = Around::Block { label: label.clone(), catches: classes };
+            let (code, given) = self.attempted(body, around, tail);
+            let wrapped = given.done == "Ok(value) => Ok(value),\n";
+            if let Some((call, done)) = first_only(&code, &label, !given.returned, wrapped) {
+                (call, done)
+            } else {
+                (format!("'{label}: {{\n{code}}}: {}", given.ty), given.done)
+            }
+        } else {
+            self.guarded(body, classes, &panics, tail)
+        };
+        // The arms: which failure, then what to do.
         let mut arms = String::new();
         for c in catches {
             let mine: Vec<String> =
@@ -1675,53 +1726,20 @@ impl Gen<'_> {
             arms.push_str(&format!("{pattern} => {{\n{handler}}}\n"));
         }
         if !left.is_empty() {
-            let again = self.raise("e".to_string(), None, false);
+            let fate = self.fate_of(&left);
+            let again = self.raise("e".to_string(), None, fate, false);
             arms.push_str(&format!("Err(e) => {{ {again} }}\n"));
         }
-        let mut done = if returned.is_some() {
-            let v = if yields.is_none() && self.fails_here() { "Ok(value)" } else { "value" };
-            format!("Ok(value) => {v},\n")
-        } else if diverges(body_) {
-            "Ok(()) => unreachable!(),\n".to_string()
-        } else {
-            "Ok(()) => {}\n".to_string()
-        };
-        // Where only the first step can fail, the rest is what follows its success.
-        let subject = if guard {
-            self.guards = true;
-            self.helpers.insert("guard");
-            let mut kinds = Vec::new();
-            for k in &implicit {
-                let word = match *k {
-                    "Arithmetic" => "divide",
-                    _ => "index",
-                };
-                let class = self.p.failures[*k].clone();
-                kinds.push(format!("(\"{word}\", ErrorKind::{})", self.kind_variant(&class)));
-            }
-            format!("guard(&[{}], || -> Result<{result_ty}, Error> {{\n{code}}})", kinds.join(", "))
-        } else if let Some((call, ok)) =
-            first_only(&code, &label, returned.is_none(), yields.is_none() && self.fails_here())
-        {
-            done = ok;
-            call
-        } else {
+        // A block with a label needs its type said.
+        if let Some(rest) = subject.strip_prefix('\'') {
+            let (code, ty) = rest.rsplit_once("}: ").expect("written above");
             let name = self.free_name("outcome");
-            return format!(
-                "let {name}: Result<{result_ty}, Error> = '{label}: {{\n{code}}};\nmatch {name} {{\n{done}{arms}}}"
-            );
-        };
-        if done == "Ok(_) => {}\n"
-            && left.is_empty()
-            && !arms.contains(" if matches!")
-            && !arms.contains("kind: ")
-            && let Some((pattern, handler)) = arms.split_once(" => ")
-            && !pattern.contains(['(', ' '])
-        {
-            return format!("if let {pattern} = {subject} {handler}");
+            return format!("let {name}: {ty} = '{code}}};\nmatch {name} {{\n{done}{arms}}}");
         }
-        if arms.lines().count() > 0
-            && done == "Ok(()) => {}\n"
+        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
+            done = "Ok(_) => {}\n".into();
+        }
+        if matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
             && left.is_empty()
             && !arms.contains(" if matches!")
             && !arms.contains("kind: ")
@@ -1730,6 +1748,263 @@ impl Gen<'_> {
             return format!("if let {pattern} = {subject} {handler}");
         }
         format!("match {subject} {{\n{done}{arms}}}")
+    }
+
+    /// `last` runs after `inner`, whatever happens in there.
+    fn finally(&mut self, inner: &[Stmt], last: &[Stmt], tail: &Tail) -> String {
+        let catches = if crate::failures::shows(last) {
+            BTreeSet::from([crate::failures::ANY.to_string()])
+        } else {
+            BTreeSet::new()
+        };
+        let (raised, panics) = self.leaving(inner, &catches);
+        let quiet = raised.is_empty() && panics.is_empty();
+        // Every way through gives a value: `last` runs once it is there.
+        if quiet
+            && matches!(tail, Tail::Return)
+            && let Ret::Value(ty) = self.ret
+            && let Some(inner) = giving(inner)
+            && !diverges(last)
+        {
+            let label = self.fresh_label("value");
+            self.yields.push((label.clone(), false, ty));
+            let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
+            let code = self.block(&inner, &Tail::Yield(ty));
+            let used = self.yields.pop().is_some_and(|y| y.1);
+            self.leave(Known { narrow, aliases });
+            self.locals = locals;
+            let name = self.free_name("result");
+            self.names_used.insert(name.clone());
+            let shown = self.ty(ty);
+            let after = self.block(last, &Tail::None);
+            let code = if used { format!("'{label}: {{\n{code}}}") } else { peel(&code) };
+            let gives = self.leave_with(&name, true);
+            return format!("let {name}: {shown} = {code};\n{after}{gives}");
+        }
+        if quiet {
+            self.around.push(Around::Finally(last.to_vec()));
+            let code = self.block(inner, &Tail::None);
+            self.around.pop();
+            let after = if diverges(inner) { String::new() } else { self.block(last, &Tail::None) };
+            return format!("{code}{after}");
+        }
+        self.helpers.insert("Error");
+        let left: BTreeSet<String> = raised.union(&panics).cloned().collect();
+        for k in &left {
+            self.kinds.insert(k.clone());
+        }
+        let catches = if catches.is_empty() { left.clone() } else { catches };
+        let (ty, subject, done) = if panics.is_empty() {
+            let label = self.fresh_label("attempt");
+            self.around.push(Around::Finally(last.to_vec()));
+            let around = Around::Block { label: label.clone(), catches };
+            let code = self.scoped(inner, around).0;
+            self.around.pop();
+            let (end, done) = if diverges(inner) {
+                ("", "Ok(()) => unreachable!(),\n")
+            } else {
+                ("Ok(())\n", "Ok(()) => {}\n")
+            };
+            ("Result<(), Error>".to_string(), format!("'{label}: {{\n{code}{end}}}"), done.to_string())
+        } else {
+            let (subject, done) = self.guarded(inner, catches, &panics, tail);
+            (String::new(), subject, done)
+        };
+        let name = self.free_name("outcome");
+        self.names_used.insert(name.clone());
+        let after = self.block(last, &Tail::None);
+        self.names_used.remove(&name);
+        let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
+        let start = format!("let {name}{typed} = {subject};\n{after}");
+        if diverges(last) {
+            return start.replacen("let outcome", "let _outcome", 1);
+        }
+        let fate = self.fate_of(&left);
+        let error = self.raise("failure".to_string(), None, fate, false);
+        if done == "Ok(()) => {}\n" {
+            return format!("{start}if let Err(failure) = {name} {{\n{error}\n}}\n");
+        }
+        if done == "Ok(()) => unreachable!(),\n" {
+            return format!("{start}let Err(failure) = {name} else {{ unreachable!() }};\n{error}\n");
+        }
+        format!("{start}match {name} {{\n{done}Err(failure) => {{ {error} }}\n}}")
+    }
+
+    /// Statements inside of `around`, and `around` as they leave it.
+    fn scoped(&mut self, body: &[Stmt], around: Around) -> (String, Around) {
+        let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
+        self.around.push(around);
+        let code = self.stmts(body, &Tail::None);
+        let around = self.around.pop().expect("pushed above");
+        self.leave(Known { narrow, aliases });
+        self.locals = locals;
+        (code, around)
+    }
+
+    /// The body of a `try` that gives a `Result`, whose last `return` gives its value through it.
+    fn attempted(&mut self, body: &[Stmt], around: Around, tail: &Tail) -> (String, Given) {
+        let value = matches!(tail, Tail::Return) && matches!(self.ret, Ret::Value(_) | Ret::Lent(_));
+        let yields = if let Tail::Yield(t) = tail { Some(*t) } else { None };
+        let (body_, returned) = match body.split_last() {
+            Some((Stmt { kind: StmtKind::Return(Some(e)), .. }, rest)) if value => (rest, Some(e)),
+            Some((Stmt { kind: StmtKind::Yield(e), .. }, rest)) if yields.is_some() => (rest, Some(e)),
+            _ => (body, None),
+        };
+        let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
+        self.around.push(around);
+        let mut code = self.stmts(body_, &Tail::None);
+        if let Some(e) = returned {
+            let outer = std::mem::take(&mut self.pre);
+            let v = match yields {
+                Some(t) => {
+                    self.top = true;
+                    let v = self.own(e, t);
+                    self.top = false;
+                    v
+                }
+                None => self.ret_value(e),
+            };
+            let pre = std::mem::replace(&mut self.pre, outer);
+            code.push_str(&format!("{pre}Ok({v})\n"));
+        } else if !diverges(body_) {
+            code.push_str("Ok(())\n");
+        }
+        self.around.pop();
+        self.leave(Known { narrow, aliases });
+        self.locals = locals;
+        let ty = match (returned, yields) {
+            (Some(_), Some(t)) => self.ty(t),
+            (Some(_), None) => self.ret_type(),
+            _ => "()".to_string(),
+        };
+        let done = if returned.is_some() {
+            let v = if yields.is_none() { self.leave_with("value", true) } else { "value".to_string() };
+            if v.contains('\n') {
+                format!("Ok(value) => {{\n{v}\n}}\n")
+            } else {
+                format!("Ok(value) => {v},\n")
+            }
+        } else if diverges(body_) {
+            "Ok(()) => unreachable!(),\n".to_string()
+        } else {
+            "Ok(()) => {}\n".to_string()
+        };
+        (code, Given { ty: format!("Result<{ty}, Error>"), done, returned: returned.is_some() })
+    }
+
+    /// What the function that is being written returns.
+    fn ret_type(&mut self) -> String {
+        match self.ret {
+            Ret::Value(t) => self.ty(t),
+            Ret::Lent(t) => {
+                let write = self.d.mutable_returns.contains(&self.group);
+                self.param_ty(t, write)
+            }
+            Ret::Ordering => "Ordering".to_string(),
+            _ => "()".to_string(),
+        }
+    }
+
+    /// The body of a `try` where a panic is caught, too, and what follows if nothing failed.
+    fn guarded(
+        &mut self,
+        body: &[Stmt],
+        catches: BTreeSet<String>,
+        panics: &BTreeSet<String>,
+        tail: &Tail,
+    ) -> (String, String) {
+        self.guards = true;
+        self.helpers.insert("guard");
+        let kinds = self.guard_kinds(panics);
+        let closure =
+            |ty: &str, code: &str| format!("guard(&[{kinds}], || -> Result<{ty}, Error> {{\n{code}}})");
+        let ends = matches!(tail, Tail::Yield(_))
+            && matches!(body.last(), Some(Stmt { kind: StmtKind::Yield(_), .. }));
+        let returns = returns_value(body);
+        if ends || returns && diverges(body) {
+            let around = Around::Closure { catches, exits: Exits::Value };
+            if ends
+                || matches!(tail, Tail::Return)
+                    && matches!(body.last(), Some(Stmt { kind: StmtKind::Return(_), .. }))
+            {
+                let (code, given) = self.attempted(body, around, tail);
+                let ty = given.ty.trim_start_matches("Result<").trim_end_matches(", Error>").to_string();
+                return (closure(&ty, &code), given.done);
+            }
+            let code = self.scoped(body, around).0;
+            let v = self.leave_with("value", matches!(tail, Tail::Return));
+            return (closure(&self.ret_type(), &code), format!("Ok(value) => {{ {v} }}\n"));
+        }
+        if returns {
+            let around = Around::Closure { catches, exits: Exits::Some };
+            let code = self.scoped(body, around).0;
+            let v = self.leave_with("value", false);
+            let ty = self.ret_type();
+            return (
+                closure(&format!("Option<{ty}>"), &format!("{code}Ok(None)\n")),
+                format!("Ok(Some(value)) => {{ {v} }}\nOk(None) => {{}}\n"),
+            );
+        }
+        let (code, around) = self.scoped(body, Around::Closure { catches, exits: Exits::Jumps(Vec::new()) });
+        let Around::Closure { exits: Exits::Jumps(jumps), .. } = around else { unreachable!("pushed above") };
+        if jumps.is_empty() {
+            return if diverges(body) {
+                (closure("()", &code), "Ok(()) => unreachable!(),\n".into())
+            } else {
+                (closure("()", &format!("{code}Ok(())\n")), "Ok(()) => {}\n".into())
+            };
+        }
+        let mut done = String::new();
+        let falls = !diverges(body);
+        for (i, exit) in jumps.iter().enumerate() {
+            let code = match exit {
+                Exit::Return => self.leave_with("", false),
+                Exit::Jump(label, again) => self.jump(label.as_deref(), *again),
+            };
+            let n = if !falls && i + 1 == jumps.len() { "_".to_string() } else { (i + 1).to_string() };
+            done.push_str(&format!("Ok({n}) => {{ {code} }}\n"));
+        }
+        if falls {
+            done.push_str("Ok(_) => {}\n");
+        }
+        (closure("u8", &format!("{code}{}", if falls { "Ok(0)\n" } else { "" })), done)
+    }
+
+    /// How a guard knows the panics that Rust's own code raises, by what they begin with.
+    fn guard_kinds(&mut self, panics: &BTreeSet<String>) -> String {
+        let mut out = Vec::new();
+        let mut known = |g: &mut Self, start: &str, class: &str| {
+            let kind = g.kind_variant(class);
+            out.push(format!("(\"{start}\", ErrorKind::{kind})"));
+        };
+        let bare = |g: &Self, class: &String| panics.contains(class) && g.failures.bare.contains(class);
+        if let Some(class) = self.bare_index().filter(|c| bare(self, c)) {
+            known(self, "index", &class);
+        }
+        let class = self.failure_class("Arithmetic");
+        if bare(self, &class) {
+            known(self, "attempt", &class);
+        }
+        let class = self.failure_class("Null");
+        if bare(self, &class) {
+            known(self, "called `Option", &class);
+            if self.is_told(&class) {
+                known(self, "Cannot ", &class);
+            }
+        }
+        out.join(", ")
+    }
+
+    /// The failures that leave `body` as values and as panics, of those that `catches` or
+    /// something further out can see.
+    fn leaving(&self, body: &[Stmt], catches: &BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+        let group = |k: &MethodKey| self.group_of(k);
+        let it = crate::failures::Program { p: self.p, f: self.f, group: &group };
+        let mut around = self.catches().1;
+        around.extend(catches.iter().cloned());
+        crate::failures::leaving(&it, &self.failures, &self.method, body, &|class| {
+            crate::failures::observes(self.p, class, &around)
+        })
     }
 
     /// `try (R r = ..) { .. }`: the resource is closed after the body, however that ends.
@@ -1768,28 +2043,6 @@ impl Gen<'_> {
             return format!("{{\n{code}}}");
         }
         self.try_(&[], &whole, catches, last, tail)
-    }
-
-    /// The failures that leave `body`, of those that something around it could see.
-    fn raised(&self, body: &[Stmt]) -> BTreeSet<String> {
-        crate::failures::raised_in(
-            self.p,
-            &|k| self.group_of(k),
-            &|e| frozen(self.f, e),
-            &self.failures,
-            body,
-        )
-    }
-
-    /// The failures of the machine (an index, a division) under `body` that the catches would see.
-    fn implicit(&self, body: &[Stmt], catches: &[Catch]) -> BTreeSet<&'static str> {
-        let around: BTreeSet<String> = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
-        crate::failures::implicit_in(self.p, &|k| self.group_of(k), &self.failures, body)
-            .into_iter()
-            .filter(|k| {
-                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, &around))
-            })
-            .collect()
     }
 
     // ---- matches

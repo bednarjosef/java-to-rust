@@ -215,6 +215,11 @@ impl Facts {
         &self.nodes[self.root(t.node) as usize]
     }
 
+    /// The type of what the node is, for one that nothing is asked of but its node.
+    pub fn whole(&self, node: u32) -> Ty {
+        Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
+    }
+
     pub fn shape(&self, t: Ty) -> &Shape {
         &self.node(t).shape
     }
@@ -381,6 +386,10 @@ impl Infer<'_> {
             Type::Stream(t) => one(self, Shape::Stream, t),
             Type::Map(k, v) => two(self, Shape::Map, k, v),
             Type::Entry(k, v) => two(self, Shape::Entry, k, v),
+            Type::Tuple(parts) => {
+                let args = parts.iter().map(|t| self.fresh(t)).collect();
+                self.new(Shape::Entry, args)
+            }
             Type::Collector(k, v) => two(self, Shape::Collector, k, v),
             Type::Fn(p, r) => {
                 let mut args: Vec<Ty> = p.iter().map(|t| self.fresh(t)).collect();
