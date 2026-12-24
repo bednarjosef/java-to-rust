@@ -1478,7 +1478,7 @@ fn reads_field(e: &Expr, name: &str) -> bool {
 }
 
 /// The class and those it extends, the highest first.
-fn lineage(p: &Closed, class: &str) -> Vec<String> {
+pub fn lineage(p: &Closed, class: &str) -> Vec<String> {
     let mut out = Vec::new();
     for s in p.supers(class) {
         for c in lineage(p, s) {

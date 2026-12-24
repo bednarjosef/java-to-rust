@@ -507,10 +507,10 @@ impl Unions<'_> {
                 let items = args.iter_mut().filter(|a| !matches!(a.kind, ExprKind::Items(_)));
                 items.for_each(|a| self.coerce(a, &t));
             }
-            "list.push" | "list.push_first" | "deque.offer" | "deque.push_back" | "deque.push_front"
-            | "deque.offer_front" | "list.insert" | "list.set" | "has" | "list.index_of"
-            | "list.last_index_of" | "list.frequency" | "list.remove" | "deque.remove" | "set.remove"
-            | "array.fill" | "opt.or_else" => {
+            "list.push" | "array.push" | "list.push_first" | "deque.offer" | "deque.push_back"
+            | "deque.push_front" | "deque.offer_front" | "list.insert" | "list.set" | "has"
+            | "list.index_of" | "list.last_index_of" | "list.frequency" | "list.remove" | "deque.remove"
+            | "set.remove" | "array.fill" | "opt.or_else" => {
                 if let Some(t) = inside(&of, 0) {
                     self.coerce(&mut args[last], &t);
                 }

@@ -58,7 +58,8 @@ pub fn conflicts(place: &str, arg: &str) -> bool {
         let rest = code.split_once(root)?.1.strip_prefix('.')?;
         Some(rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()?.to_string())
     };
-    whole(arg, root) || indexed && field(arg) == field(place) || !place.contains('.')
+    let same = field(place).is_some_and(|f| mentions(arg, &format!("{root}.{f}")));
+    whole(arg, root) || indexed && same || !place.contains('.')
 }
 
 impl Gen<'_> {
@@ -1426,7 +1427,8 @@ impl Gen<'_> {
                 Form::Flat => out.push(format!("{name}Kind::{}", self.variant(m))),
                 Form::Struct => out.push("_".into()),
                 _ => {
-                    let empty = self.p.classes[m].fields.is_empty();
+                    let empty =
+                        super::items::lineage(self.p, m).iter().all(|c| self.p.classes[c].fields.is_empty());
                     let head = format!("{name}::{}", self.variant(m));
                     out.push(if empty { head } else { self.braced(m, &head, &["..".to_string()]) });
                 }
@@ -1565,11 +1567,14 @@ impl Gen<'_> {
 
     /// A name that nothing here has.
     pub fn free_name(&mut self, base: &str) -> String {
+        let is = |l: &Local, n: &str| {
+            let named = |l: &Local| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == n;
+            named(l) || l.fields.as_ref().is_some_and(|f| f.values().any(named))
+        };
         let used = |g: &Self, n: &str| {
-            g.locals.values().any(|l| l.rust == n)
-                || g.names_used.contains(n)
-                || g.narrow.values().any(|l| l.rust == n)
-                || g.built.values().any(|l| l.rust == n)
+            g.names_used.contains(n)
+                || [&g.locals, &g.narrow, &g.built].into_iter().any(|m| m.values().any(|l| is(l, n)))
+                || g.aliases.iter().any(|(_, l)| is(l, n))
         };
         if !used(self, base) {
             return base.to_string();
@@ -2035,7 +2040,7 @@ impl Gen<'_> {
             return format!("{place}[{i}] = {code}; {step}");
         }
         let i = self.index(index);
-        if conflicts(&place, &i) || !crate::infer::pure(value) && !crate::infer::pure(index) {
+        if conflicts(&format!("{place}["), &i) || !crate::infer::pure(value) && !crate::infer::pure(index) {
             let name = self.free_name("at");
             return format!("{{ let {name} = {i}; {place}[{name}] = {code}; }}");
         }
@@ -2124,7 +2129,7 @@ impl Gen<'_> {
             let a = self.container(array, true);
             let place = tight(&a.code, a.prec, ATOM);
             let i = self.index(index);
-            if conflicts(&place, &i) || !crate::infer::pure(index) {
+            if conflicts(&format!("{place}["), &i) || !crate::infer::pure(index) {
                 let name = self.free_name("at");
                 let elem = self.f.arg(a.ty, 0);
                 let rest =

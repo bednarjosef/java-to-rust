@@ -2227,15 +2227,18 @@ impl Gen<'_> {
         } else {
             name
         };
-        let fields = self.p.classes[class].fields.clone();
+        let mut fields = Vec::new();
+        for c in super::items::lineage(self.p, class) {
+            fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.clone())));
+        }
         let mut parts = Vec::new();
         let mut out = HashMap::new();
-        for f in &fields {
+        for (owner, f) in &fields {
             if !used(&f.name) {
                 continue;
             }
-            let (t, null) = self.repr_of_field(class, &f.name);
-            let boxed = self.field_boxed(class, &f.name);
+            let (t, null) = self.repr_of_field(owner, &f.name);
+            let boxed = self.field_boxed(owner, &f.name);
             let base = snake(&f.name);
             let rust = self.free_name(&base);
             let copy = self.is_copy(t);

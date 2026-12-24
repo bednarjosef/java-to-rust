@@ -600,6 +600,7 @@ pub fn opaque(p: &Closed, f: &Facts, op: &str, args: &[Expr]) -> bool {
         || op.starts_with("list.set")
         || op.starts_with("list.new")
         || op.starts_with("list.push")
+        || matches!(op, "array.push" | "array.empty")
         || op.starts_with("list.remove_")
         || op.starts_with("deque.p")
         || op.starts_with("opt.")
@@ -618,6 +619,7 @@ pub fn resizes(op: &str) -> bool {
             | "retain_all"
             | "remove_if"
             | "list.push"
+            | "array.push"
             | "list.push_first"
             | "list.push_all"
             | "deque.push_front"

@@ -145,7 +145,7 @@ pub fn infer(p: &Closed) -> Facts {
     for s in &p.statics {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
-        if s.init.is_none() && !matches!(s.ty, Type::Array(_)) || s.init.is_none() {
+        if s.init.is_none() && !s.ty.is_prim() {
             i.mark(ty.null);
         }
     }
@@ -1269,7 +1269,7 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)
@@ -1331,6 +1331,7 @@ impl Infer<'_> {
                 r
             }
             "list.push"
+            | "array.push"
             | "list.push_first"
             | "deque.push_front"
             | "deque.push_back"

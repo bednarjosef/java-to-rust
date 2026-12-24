@@ -1258,7 +1258,7 @@ impl Gen<'_> {
                 let l = self.container(&args[0], true);
                 let place = tight(&l.code, l.prec, ATOM);
                 let i = self.index(&args[1]);
-                if conflicts(&place, &i) {
+                if conflicts(&format!("{place}["), &i) {
                     let name = self.free_name("at");
                     return format!("{{ let {name} = {i}; {place}[{name}] = {v}; }}");
                 }
@@ -1266,6 +1266,7 @@ impl Gen<'_> {
             }
             "set.add"
             | "list.push"
+            | "array.push"
             | "deque.offer"
             | "deque.push_back"
             | "deque.push_back_value"
@@ -1767,6 +1768,10 @@ impl Gen<'_> {
             }
             // ---- lists
             "list.new" => self.made("Vec::new()".into(), ty),
+            "array.empty" => {
+                let n = self.index(&args[0]);
+                self.made(format!("Vec::with_capacity({n})"), ty)
+            }
             "deque.new" => {
                 let code = if self.f.node(ty).made.contains(&Made::Heap) {
                     "Heap::new()"
