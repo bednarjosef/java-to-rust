@@ -1,6 +1,7 @@
 //! The operations of Core on texts, numbers, containers and optional values.
 
 use super::body::Then;
+use super::exceptions::Fate;
 use super::expr::*;
 use super::text::Piece;
 use super::*;
@@ -1106,32 +1107,24 @@ impl Gen<'_> {
 
     /// Whether something that catches it could see a failure raised here.
     fn seen(&self, kind: &str) -> Option<String> {
-        let class = self.p.failures.get(kind)?.clone();
-        let mut lexical = BTreeSet::new();
-        for a in &self.around {
-            if let Around::Block { catches, .. } = a {
-                lexical.extend(catches.iter().cloned());
-            }
-        }
-        let observed = self.failures.observed.get(&self.group).cloned().unwrap_or_default();
-        lexical.extend(observed);
-        (crate::failures::observes(self.p, &class, &lexical)
-            || self.around.iter().any(|a| matches!(a, Around::Closure)))
-        .then_some(class)
+        let class = self.p.failures.get(kind)?;
+        (self.fate(class, false) != Fate::End).then(|| class.clone())
     }
 
     /// The value of an `Option`, or the failure that its lack is.
     fn or_fail(&mut self, option: String, kind: &str, message: Option<String>) -> String {
-        match self.seen(kind) {
-            Some(class) => {
-                let error = self.library_error(&class, message);
-                self.unfold(format!("{option}.ok_or_else(|| {error})")).0
-            }
-            None => {
-                self.panics = true;
-                format!("{option}.unwrap()")
-            }
-        }
+        let class = self.failure_class(kind);
+        let fate = self.fate(&class, false);
+        self.or_failure(option, fate, &class, message)
+    }
+
+    /// The index `at` into the list `base`, if it is one, else the failure that it is not.
+    fn within(&mut self, base: &str, at: &str, or_end: &str, fate: Fate, class: &str, says: &str) -> String {
+        let shown = says.replacen("{}", "{}", 1);
+        let message = format!("format!(\"{shown}\", at as i32, {base}.len())");
+        let found = format!("Some({at}).filter(|at| *at <{or_end} {base}.len())");
+        let message = message.replace("at as i32", &format!("({at}) as i32"));
+        self.or_failure(found, fate, class, Some(message))
     }
 
     // ---- the operations
@@ -1142,9 +1135,10 @@ impl Gen<'_> {
         match name {
             _ if super::body::frozen(self.f, e) => {
                 let class = self.p.failures["Unsupported"].clone();
-                if self.seen("Unsupported").is_some() {
+                let fate = self.fate(&class, false);
+                if fate != Fate::End {
                     let error = self.library_error(&class, None);
-                    return self.raise(error, None, false).trim_end_matches(';').to_string();
+                    return self.raise(error, None, fate, false).trim_end_matches(';').to_string();
                 }
                 self.panics = true;
                 format!("panic!(\"{class}\")")
@@ -1242,6 +1236,11 @@ impl Gen<'_> {
                     let t = self.f.of(&args[0]);
                     self.f.arg(t, 0)
                 };
+                let fate = self.index_fate("Index", true).0;
+                if !matches!(fate, Fate::Bare | Fate::End) {
+                    let v = self.own(&args[2], elem);
+                    return self.store_checked(&args[0], &args[1], fate, "item", v, &args[2]);
+                }
                 let v = self.own(&args[2], elem);
                 let l = self.container(&args[0], true);
                 let place = tight(&l.code, l.prec, ATOM);
@@ -1845,7 +1844,13 @@ impl Gen<'_> {
                 let (b, _) = base!(&args[0], true);
                 let mut list = vec![("at".to_string(), i), ("item".to_string(), x)];
                 let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
-                let code = format!("{b}.insert({}, {})", list[0].1, list[1].1);
+                let (fate, class) = self.index_fate("Index", false);
+                let code = if fate == Fate::End {
+                    format!("{b}.insert({}, {})", list[0].1, list[1].1)
+                } else {
+                    let place = self.within(&b, &list[0].1, "=", fate, &class, "Index: {}, Size: {}");
+                    format!("{b}.insert({place}, {})", list[1].1)
+                };
                 if lets.is_empty() {
                     self.own_val(code, ATOM, ty)
                 } else {
@@ -1853,22 +1858,27 @@ impl Gen<'_> {
                 }
             }
             "list.get" => {
-                let v = self.container(&args[0], write);
-                let i = self.index(&args[1]);
-                let elem = self.f.arg(v.ty, 0);
-                Val {
-                    code: format!("{}[{i}]", tight(&v.code, v.prec, ATOM)),
-                    prec: ATOM,
-                    mode: Mode::Place,
-                    ty: elem,
-                    null: self.f.null(elem),
-                    boxed: false,
-                }
+                let fate = self.index_fate("Index", true).0;
+                self.element(&args[0], &args[1], fate, "item", write)
             }
             "list.set" => {
                 let t = self.f.of(&args[0]);
                 let elem = self.f.arg(t, 0);
                 let x = self.own(&args[2], elem);
+                let fate = self.index_fate("Index", true).0;
+                if !matches!(fate, Fate::Bare | Fate::End) {
+                    let place = self.element(&args[0], &args[1], fate, "item", true);
+                    let lent = if place.mode == Mode::Mut {
+                        place.code
+                    } else {
+                        place.code.trim_start_matches('*').to_string()
+                    };
+                    return Val {
+                        null: self.f.null(elem),
+                        ty: elem,
+                        ..out!("std::mem::replace({lent}, {x})")
+                    };
+                }
                 let i = self.index(&args[1]);
                 let (b, _) = base!(&args[0], true);
                 Val { null: self.f.null(elem), ty: elem, ..out!("std::mem::replace(&mut {b}[{i}], {x})") }
@@ -1913,7 +1923,13 @@ impl Gen<'_> {
                 let deque = *self.f.shape(v.ty) == Shape::Deque;
                 let mut list = vec![("at".to_string(), i)];
                 let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
-                let code = format!("{b}.remove({}){}", list[0].1, if deque { ".unwrap()" } else { "" });
+                let (fate, class) = self.index_fate("Index", false);
+                let at = if fate == Fate::End {
+                    list[0].1.clone()
+                } else {
+                    self.within(&b, &list[0].1, "", fate, &class, "Index {} out of bounds for length {}")
+                };
+                let code = format!("{b}.remove({at}){}", if deque { ".unwrap()" } else { "" });
                 let code =
                     if lets.is_empty() { (code, ATOM) } else { (format!("{{ {lets}{code} }}"), BLOCK) };
                 Val { null: self.f.null(elem), ..self.own_val(code.0, code.1, elem) }
@@ -2826,9 +2842,18 @@ impl Gen<'_> {
                     let c = c.clone();
                     return self.local_val(&c);
                 }
+                let wide = self.f.wide(self.f.of(&args[0]));
+                let fate = self.index_fate("TextIndex", !wide).0;
+                if !matches!(fate, Fate::Bare | Fate::End) {
+                    self.helpers.insert("unit");
+                    let s = self.text_of(&args[0]);
+                    let i = self.index(&args[1]);
+                    let (code, prec) = self.settle(format!("unit({s}, {i})"), fate);
+                    return self.own_val(code, prec, ty);
+                }
                 let s = text!(0);
                 let i = self.index(&args[1]);
-                if self.f.wide(self.f.of(&args[0])) {
+                if wide {
                     self.helpers.insert("char_at");
                     let v = self.val(&args[0], false);
                     let v = self.solid(v, false);
@@ -2838,6 +2863,15 @@ impl Gen<'_> {
                 self.own_val(format!("{s}.as_bytes()[{i}] as char"), AS, ty)
             }
             "str.sub" | "str.sub_from" => {
+                let fate = self.index_fate("TextIndex", false).0;
+                if fate != Fate::End {
+                    self.helpers.insert("part");
+                    let s = self.text_of(&args[0]);
+                    let from = self.prim(&args[1]).0;
+                    let to = args.get(2).map_or("None".to_string(), |a| format!("Some({})", self.prim(a).0));
+                    let (code, prec) = self.settle(format!("part({s}, {from}, {to})"), fate);
+                    return Val { mode: Mode::Ref, prec, ..out!("{code}") };
+                }
                 let s = text!(0);
                 let from = self.index_code(&args[1]);
                 let to = args.get(2).map(|a| self.index_code(a));
@@ -3486,13 +3520,20 @@ impl Gen<'_> {
                 let (code, mode) = self.opt_ref(&v, t, write);
                 let (_, made) = self.inline(&args[1], &[], false, Inline::Own);
                 self.helpers.insert("Error");
-                let code = if self.fails_here()
-                    || self.around.iter().any(|a| matches!(a, Around::Block { .. } | Around::Closure))
-                {
-                    self.unfold(format!("{code}.ok_or_else(|| {})", made.code)).0
-                } else {
-                    self.panics = true;
-                    format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code)
+                let class = match &args[1].ty {
+                    Type::Fn(_, r) => match &**r {
+                        Type::Class(c, _) => c.clone(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                let code = match self.fate(&class, false) {
+                    Fate::Value => self.unfold(format!("{code}.ok_or_else(|| {})", made.code)).0,
+                    Fate::End => {
+                        self.panics = true;
+                        format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code)
+                    }
+                    _ => format!("{code}.unwrap_or_else(|| panic_any({}))", made.code),
                 };
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
             }

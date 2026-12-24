@@ -22,6 +22,9 @@ pub struct Closed {
     pub exprs: u32,
     /// The class in the source that each class comes from, and what it holds.
     pub kinds: BTreeMap<String, (String, Vec<Type>)>,
+    /// The values that the program needs where they are, and what the failure says if one is
+    /// missing: nothing where that is not known.
+    pub needed: HashMap<ExprId, String>,
 }
 
 pub type MethodKey = (String, String);
@@ -653,6 +656,22 @@ impl<'a> Specializer<'a> {
     }
 
     fn expr(&mut self, e: &Expr, subst: &Subst, class: &str) -> Expr {
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "needed"
+        {
+            let out = self.expr(&args[0], subst, class);
+            let text = match args.get(1).map(|a| &a.kind) {
+                Some(ExprKind::Str(text)) => text.clone(),
+                _ => String::new(),
+            };
+            let mut at = &out;
+            loop {
+                self.out.needed.insert(at.id, text.clone());
+                let ExprKind::Cast(inner) = &at.kind else { break };
+                at = inner;
+            }
+            return out;
+        }
         let mut ty = self.ty(&e.ty, subst);
         let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));
         let kind = match &e.kind {
