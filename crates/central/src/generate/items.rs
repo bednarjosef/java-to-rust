@@ -238,8 +238,16 @@ impl Gen<'_> {
             } else {
                 Mode::Ref
             };
-            let shown = if copy || owned { self.ty(ty) } else { self.param_ty(ty, exclusive) };
+            let size = self.f.positions.size(key, &p.name);
+            let shown = if size {
+                "usize".to_string()
+            } else if copy || owned {
+                self.ty(ty)
+            } else {
+                self.param_ty(ty, exclusive)
+            };
             let l = Local {
+                size,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,

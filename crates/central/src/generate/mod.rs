@@ -5,6 +5,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod numbers;
 mod ops;
 mod streams;
 mod text;
@@ -196,6 +197,8 @@ pub struct Gen<'a> {
     yields: Vec<(String, bool, Ty)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
+    /// What the counters of the loops around keep to.
+    limits: Vec<numbers::Limit>,
     line: u32,
     temps: u32,
     /// Fields of the object under construction that have their value, as locals.
@@ -365,6 +368,7 @@ impl<'a> Gen<'a> {
             around: Vec::new(),
             yields: Vec::new(),
             chars: Vec::new(),
+            limits: Vec::new(),
             line: 0,
             temps: 0,
             built: HashMap::new(),
