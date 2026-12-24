@@ -3181,7 +3181,18 @@ impl Gen<'_> {
                 out!("{b}.replace_range({range}, {with})")
             }
             // ---- characters
-            "char.is_digit" => out!("{}.is_ascii_digit()", number!(0)),
+            "char.is_digit" | "char.in_digits" | "char.in_lower" | "char.in_upper" => {
+                let kind = match name {
+                    "char.in_lower" => "lowercase",
+                    "char.in_upper" => "uppercase",
+                    _ => "digit",
+                };
+                let v = self.prim(&args[0]);
+                match super::expr::byte_of(&v.0) {
+                    Some(byte) => out!("{byte}.is_ascii_{kind}()"),
+                    None => out!("{}.is_ascii_{kind}()", tight(&v.0, v.1, ATOM)),
+                }
+            }
             "char.is_letter" => out!("{}.is_alphabetic()", number!(0)),
             "char.is_letter_or_digit" => out!("{}.is_alphanumeric()", number!(0)),
             "char.is_space" => out!("{}.is_whitespace()", number!(0)),
