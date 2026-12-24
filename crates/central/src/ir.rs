@@ -18,6 +18,9 @@ pub struct Program {
     /// What those failures say, under the same names; `{}` stands for the value they are about.
     #[serde(default)]
     pub messages: std::collections::BTreeMap<String, String>,
+    /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
     pub classes: Vec<Class>,
 }
 
@@ -94,6 +97,9 @@ pub struct Class {
     pub static_code: Vec<Stmt>,
     #[serde(default)]
     pub file: String,
+    /// The whole name of the class in the program's own language, where it is not `name`.
+    #[serde(default)]
+    pub source: Option<String>,
     /// Where the class is in the program.
     #[serde(skip)]
     pub place: u32,

@@ -7,7 +7,7 @@ use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The program, closed: classes and methods under names of their own, `Box<I32>` and `max/2<I32>`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Closed {
     pub entry: MethodKey,
     pub classes: BTreeMap<String, Class>,
@@ -21,8 +21,7 @@ pub struct Closed {
     pub manner: Manner,
     /// Whether arithmetic past the end of its type's range stops the program.
     pub traps: bool,
-    /// The least value that each whole number can have, where there is a bound (`bounds`).
-    pub least: HashMap<ExprId, i64>,
+    pub names: BTreeMap<String, String>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
     pub exprs: u32,
@@ -137,6 +136,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         out: Closed {
             failures: program.failures.clone(),
             messages: program.messages.clone(),
+            names: program.names.clone(),
             manner: program.manner,
             traps: program.overflow == Overflow::Trap,
             ..Closed::default()
@@ -908,6 +908,7 @@ impl<'a> Specializer<'a> {
         let ret = self.returned(interface, method, subst);
         let ctor_params = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
         let closed = Class {
+            source: None,
             name: name.clone(),
             short: format!("{short}{}", self.lambdas),
             kind: ClassKind::Class,
