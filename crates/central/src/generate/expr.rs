@@ -2,6 +2,7 @@
 //! value of their own, or take a loan, ask for the form they need.
 
 use super::*;
+use crate::positions::Numbers;
 
 /// `x` in the form a larger expression can hold: with parentheses if it binds less tightly.
 pub fn tight(code: &str, prec: u8, least: u8) -> String {
@@ -167,7 +168,10 @@ impl Gen<'_> {
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
             },
-            ExprKind::Binary { op, l, r } => self.binary(*op, l, r, ty),
+            ExprKind::Binary { op, l, r } => match self.whole_size(e) {
+                Some(v) => self.own_val(v.0, v.1, ty),
+                None => self.binary(*op, l, r, ty),
+            },
             ExprKind::Logic { and, l, r } => {
                 let (level, sign) = if *and { (45, "&&") } else { (40, "||") };
                 let a = self.prim(l);
@@ -202,6 +206,11 @@ impl Gen<'_> {
                 self.own_val(format!("Rc::new({code})"), ATOM, ty)
             }
             ExprKind::Op(name, args) => {
+                if matches!(name.as_str(), "math.min" | "math.max")
+                    && let Some(v) = self.whole_size(e)
+                {
+                    return self.own_val(v.0, v.1, ty);
+                }
                 self.top = top;
                 let v = self.op(e, name, args, write);
                 self.top = false;
@@ -338,6 +347,9 @@ impl Gen<'_> {
     }
 
     pub fn local_val(&self, l: &Local) -> Val {
+        if l.size && *self.f.shape(l.ty) == Shape::Prim(Type::I32) {
+            return self.own_val(format!("{} as i32", l.rust), AS, l.ty);
+        }
         let mode = if l.mode == Mode::Own { Mode::Place } else { l.mode };
         let prec = if l.rust.starts_with(['*', '&']) { UNARY } else { ATOM };
         Val { code: l.rust.clone(), prec, mode, ty: l.ty, null: l.null, boxed: l.boxed }
@@ -881,74 +893,6 @@ impl Gen<'_> {
 
     // ---- numbers
 
-    /// An index: whole numbers index as `usize`.
-    pub fn index(&mut self, e: &Expr) -> String {
-        self.index_code(e).0
-    }
-
-    pub fn index_code(&mut self, e: &Expr) -> (String, u8) {
-        match &e.kind {
-            ExprKind::Int(n) if *n >= 0 => return (n.to_string(), ATOM),
-            ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.size) => {
-                return (self.locals[n].rust.clone(), ATOM);
-            }
-            ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
-                let code = self.length(name, &args[0]);
-                return (code, ATOM);
-            }
-            ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r } if self.sized(e) => {
-                let (level, sign) = match op {
-                    BinOp::Add => (75, "+"),
-                    BinOp::Sub => (75, "-"),
-                    _ => (80, "*"),
-                };
-                let a = self.index_code(l);
-                let b = self.index_code(r);
-                return (
-                    format!("{} {sign} {}", tight(&a.0, a.1, level), tight(&b.0, b.1, level + 1)),
-                    level,
-                );
-            }
-            _ => {}
-        }
-        let v = self.prim(e);
-        (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
-    }
-
-    /// Whether a number is worked out from lengths and positions alone, and can be so in `usize`.
-    fn sized(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Int(n) => (0..1 << 31).contains(n),
-            ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size),
-            ExprKind::Op(name, _) => matches!(name.as_str(), "len" | "array.len" | "str.len"),
-            ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, l, r } => {
-                self.sized(l)
-                    && self.sized(r)
-                    && !(matches!(l.kind, ExprKind::Int(_)) && matches!(r.kind, ExprKind::Int(_)))
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a whole number is never negative, by how it is written.
-    pub fn natural(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Int(n) => *n >= 0,
-            ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size || l.natural),
-            ExprKind::Op(name, args) => match name.as_str() {
-                "len" | "array.len" | "str.len" => true,
-                "math.max" => args.iter().any(|a| self.natural(a)),
-                "math.min" => args.iter().all(|a| self.natural(a)),
-                _ => false,
-            },
-            ExprKind::Binary { op: BinOp::And, l, r } => self.natural(l) || self.natural(r),
-            ExprKind::Binary { op: BinOp::Rem | BinOp::Div | BinOp::Shr, l, r } => {
-                self.natural(l) && self.natural(r)
-            }
-            _ => false,
-        }
-    }
-
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Ty) -> Val {
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             let not = op == BinOp::Ne;
@@ -986,28 +930,20 @@ impl Gen<'_> {
         {
             return self.own_val(format!("{a} {} {b}", sign(op)), 50, ty);
         }
-        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
-            && self.sized(l)
-            && self.sized(r)
-            && !matches!((&l.kind, &r.kind), (ExprKind::Int(_), ExprKind::Int(_)))
-            && no_minus(l)
-            && no_minus(r)
-        {
-            let a = self.index_code(l);
-            let b = self.index_code(r);
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
             // `v.len() == 0` is `v.is_empty()`.
-            if let (ExprKind::Op(_, args), ExprKind::Int(0)) = (&l.kind, &r.kind) {
+            if let (ExprKind::Op(name, args), ExprKind::Int(0)) = (&l.kind, &r.kind)
+                && matches!(name.as_str(), "len" | "array.len" | "str.len")
+            {
                 match op {
                     BinOp::Eq | BinOp::Le => return self.empty(&args[0], false, ty),
                     BinOp::Ne | BinOp::Gt => return self.empty(&args[0], true, ty),
                     _ => {}
                 }
             }
-            return self.own_val(
-                format!("{} {} {}", tight(&a.0, a.1, 51), sign(op), tight(&b.0, b.1, 51)),
-                50,
-                ty,
-            );
+            if let Some(v) = self.compare_sizes(op, l, r) {
+                return self.own_val(v.0, v.1, ty);
+            }
         }
         let mut a = self.prim(l);
         let mut b = self.prim(r);
@@ -1070,15 +1006,7 @@ impl Gen<'_> {
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
         }
-        let level = match op {
-            BinOp::Mul | BinOp::Div | BinOp::Rem => 80,
-            BinOp::Add | BinOp::Sub => 75,
-            BinOp::Shl | BinOp::Shr | BinOp::UShr => 70,
-            BinOp::And => 65,
-            BinOp::Xor => 60,
-            BinOp::Or => 55,
-            _ => 50,
-        };
+        let level = level(op);
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
         let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
@@ -1160,12 +1088,12 @@ impl Gen<'_> {
                 return self.own_val(format!("'{}'", super::text::escape_char(c)), ATOM, ty);
             }
             // A length or a position goes to the wider types without a stop at `i32`.
-            if to == Type::I64 && self.sized(inner) && no_minus(inner) {
-                let v = self.index_code(inner);
-                return self.own_val(format!("{} as i64", tight(&v.0, v.1, AS)), AS, ty);
-            }
-            if to.is_float() && self.sized(inner) && no_minus(inner) {
-                let v = self.index_code(inner);
+            let plain = match to {
+                Type::I64 | Type::F32 | Type::F64 => self.plain_size(inner),
+                Type::I8 | Type::I16 => self.cut_size(inner),
+                _ => None,
+            };
+            if let Some(v) = plain {
                 return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
             }
             let v = self.prim(inner);
@@ -1244,7 +1172,7 @@ impl Gen<'_> {
                     && below(b)
                     && self.natural(b)
                 {
-                    let n = self.prim(b);
+                    let n = self.plain_size(b).unwrap_or_else(|| self.prim(b));
                     let c = char::from_u32(c).unwrap_or('a');
                     let code = format!(
                         "(b'{}' + {} as u8) as char",
@@ -1523,7 +1451,9 @@ impl Gen<'_> {
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let code = if self.d.owned_params.contains(&at) || self.is_copy(to) {
+            let code = if self.f.positions.size(&key, &p.name) {
+                self.index(a)
+            } else if self.d.owned_params.contains(&at) || self.is_copy(to) {
                 self.own(a, to)
             } else {
                 let exclusive = self.d.mutable_params.contains(&at);
@@ -1948,6 +1878,9 @@ impl Gen<'_> {
         if l.declared {
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.to_string()));
         }
+        if l.size {
+            return format!("{} = {}", l.rust, self.index(value));
+        }
         if l.mode == Mode::Own {
             let code = self.own_as(value, l.null, self.f.dynamic(l.ty)).0;
             return format!("{} = {code}", l.rust);
@@ -1996,6 +1929,12 @@ impl Gen<'_> {
         if let ExprKind::Local(n) = &target.kind {
             self.narrow.remove(n);
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.clone()));
+        }
+        if let ExprKind::Local(n) = &target.kind
+            && let Some(l) = self.locals.get(n).filter(|l| l.size)
+        {
+            let name = l.rust.clone();
+            return format!("{name} {}= {}", sign(op), self.index(value));
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let a = self.container(array, true);
@@ -2097,15 +2036,8 @@ fn text_is_block(code: &str) -> bool {
     mentions(code, "world")
 }
 
-fn no_minus(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Binary { op, l, r } => *op != BinOp::Sub && no_minus(l) && no_minus(r),
-        _ => true,
-    }
-}
-
 /// Digits in groups of three: `1_000_000`.
-fn grouped(n: i64) -> String {
+pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -2115,6 +2047,19 @@ fn grouped(n: i64) -> String {
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
+}
+
+/// How tightly the operator binds.
+pub fn level(op: BinOp) -> u8 {
+    match op {
+        BinOp::Mul | BinOp::Div | BinOp::Rem => 80,
+        BinOp::Add | BinOp::Sub => 75,
+        BinOp::Shl | BinOp::Shr | BinOp::UShr => 70,
+        BinOp::And => 65,
+        BinOp::Xor => 60,
+        BinOp::Or => 55,
+        _ => 50,
+    }
 }
 
 pub fn sign(op: BinOp) -> &'static str {

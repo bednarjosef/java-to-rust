@@ -8,6 +8,7 @@
 //! edges are then followed from their sources.
 
 use crate::ir::*;
+use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -95,6 +96,8 @@ pub struct Facts {
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
     pub errors: Vec<String>,
+    /// Which whole numbers are positions.
+    pub positions: Positions,
 }
 
 struct Infer<'a> {
@@ -121,6 +124,7 @@ pub fn infer(p: &Closed) -> Facts {
         narrowed: HashSet::new(),
         identity: HashSet::new(),
         errors: Vec::new(),
+        positions: Positions::default(),
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
