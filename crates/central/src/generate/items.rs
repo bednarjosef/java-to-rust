@@ -412,7 +412,7 @@ impl Gen<'_> {
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     if boxed {
-                        value = box_it(value, null);
+                        value = box_it(value, null, self.pointer(&owner));
                     }
                     let rust = self.field_name(&owner, name);
                     let later = &plan.parts[i + 1..];
@@ -1176,7 +1176,7 @@ impl Gen<'_> {
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
             if self.plan.boxed.contains(&(class.to_string(), f.name.clone())) {
-                ty = format!("Box<{ty}>");
+                ty = format!("{}<{ty}>", self.pointer(class));
             }
             let ty = if null { format!("Option<{ty}>") } else { ty };
             out.push(format!("{}: {ty}", self.field_name(class, &f.name)));
