@@ -5,6 +5,10 @@
     scripts/central-check.py features programs        # those of corpus/features and corpus/programs
     scripts/central-check.py features/Anon*           # some of them
     scripts/central-check.py ShapesAbstract           # one of targets/ by its name
+    scripts/central-check.py projects                 # programs of many files: a directory with the
+                                                      # name of the main class in `main`, its sources
+                                                      # in `src` and `lib`, and in `optional` what
+                                                      # only Java gets
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
@@ -18,7 +22,7 @@ CACHE = pathlib.Path(os.environ.get("CENTRAL_CACHE", pathlib.Path.home() / ".cac
 EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
-        "whole-program": ROOT / "corpus/whole-program"}
+        "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects"}
 
 
 def run(command, **more):
@@ -31,10 +35,15 @@ def find(patterns):
         set_, _, name = p.rpartition("/")
         if p in SETS:
             set_, name = p, "*"
-        for f in sorted((SETS[set_ or "targets"]).glob("*.java")):
+        for f in sorted((SETS[set_ or "targets"]).glob("*/main" if set_ == "projects" else "*.java")):
+            f = f.parent if f.name == "main" else f
             if fnmatch.fnmatch(f.stem, name):
                 found.append(f)
     return found
+
+
+def sources(file):
+    return sorted(file.rglob("*.java")) if file.is_dir() else [file]
 
 
 def java(file, work):
@@ -43,17 +52,19 @@ def java(file, work):
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
-    key = CACHE / hashlib.sha256(file.read_bytes()).hexdigest()[:32]
+    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in sources(file))).hexdigest()[:32]
     if not key.exists():
         classes = work / "classes"
         shutil.rmtree(classes, ignore_errors=True)
         classes.mkdir(parents=True)
-        made = run(["javac", "-nowarn", "-d", classes, file])
+        made = run(["javac", "-nowarn", "-d", classes, *sources(file)])
         if made.returncode:
             return None
-        text = file.read_text()
-        package = re.search(r"^package ([\w.]+);", text, re.M)
-        main = (package.group(1) + "." if package else "") + file.stem
+        if file.is_dir():
+            main = file.joinpath("main").read_text().strip()
+        else:
+            package = re.search(r"^package ([\w.]+);", file.read_text(), re.M)
+            main = (package.group(1) + "." if package else "") + file.stem
         try:
             r = run(["java", "-cp", classes, main, *arguments(file)], stdin=given(file), timeout=30)
         except subprocess.TimeoutExpired:
@@ -115,7 +126,21 @@ def check(file, central):
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
         return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
     lines = sum(len(f.read_text().splitlines()) for f in (work / "src").glob("*.rs"))
-    return "PASS", f"java {len(file.read_text().splitlines())} rust {lines} warnings {warnings}"
+    ours = sum(len(f.read_text().splitlines()) for f in sources(file))
+    return "PASS", f"java {ours} rust {lines} warnings {warnings}"
+
+
+def lower(files, core, front):
+    """The Core of each program, or why there is none, in the directory `core`."""
+    command = ["java", *EXPORTS, "-cp", front, "JavaFrontend"]
+    for project in [f for f in files if f.is_dir()]:
+        parts = [project / d for d in ("src", "lib") if (project / d).exists()]
+        r = run([*command, "--main", project.joinpath("main").read_text().strip(), *parts])
+        name, text = (f"{project.name}.err", r.stderr) if r.returncode else (f"{project.name}.json", r.stdout)
+        core.joinpath(name).write_bytes(text)
+    single = [f for f in files if not f.is_dir()]
+    if single:
+        run([*command, "--batch", core, *single])
 
 
 def main():
@@ -141,8 +166,7 @@ def main():
         core.joinpath(f"{f.stem}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        list(pool.map(lambda part: run(["java", *EXPORTS, "-cp", front, "JavaFrontend", "--batch", core, *part]),
-                      [files[i::workers] for i in range(workers)]))
+        list(pool.map(lambda part: lower(part, core, front), [files[i::workers] for i in range(workers)]))
         results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central"), files)))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()

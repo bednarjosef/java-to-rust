@@ -47,8 +47,6 @@ pub struct Class {
     #[serde(default)]
     pub constants: Vec<Constant>,
     #[serde(default)]
-    pub static_code: Vec<Stmt>,
-    #[serde(default)]
     pub file: String,
     /// Where the class is in the program.
     #[serde(skip)]
@@ -61,6 +59,8 @@ impl Class {
     }
 }
 
+/// The statics of a class get their first values in the order they are in. One of type `Void` is
+/// code: its value is computed for what that does.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Field {
     pub name: String,
