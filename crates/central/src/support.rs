@@ -37,6 +37,7 @@ const PARTS: &[Part] = &[
     part("guard", &["guard"], &["guarded"], file!("guard")),
     part("attempt", &["attempt"], &[], file!("attempt")),
     part("Error", &[], &[], ""),
+    part("with_closed", &["with_closed"], &[], file!("with_closed")),
     part("at", &["at"], &["no_element"], file!("at")),
     part("at_mut", &["at_mut"], &["no_element"], file!("at_mut")),
     part("item", &["item"], &["no_element"], file!("item")),

@@ -449,11 +449,17 @@ impl Gen<'_> {
     }
 
     pub fn exception_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
-        let v = self.val(&args[0], false);
-        let v = self.solid(v, false);
+        let v = self.val(&args[0], name == "exc.add_suppressed");
+        let v = self.solid(v, name == "exc.add_suppressed");
         let base = tight(&v.code, v.prec, ATOM);
         self.helpers.insert("Error");
         match name {
+            // Nothing asks for them.
+            "exc.add_suppressed" if !self.asks("exc.suppressed") => self.own_val("()", ATOM, ty),
+            "exc.add_suppressed" => {
+                let more = self.own_as(&args[1], false, true).0;
+                self.own_val(format!("{base}.suppressed.push({more})"), ATOM, ty)
+            }
             "exc.message" => Val {
                 code: format!("{base}.message"),
                 prec: ATOM,
@@ -467,6 +473,14 @@ impl Gen<'_> {
                 null: true,
                 mode: Mode::Ref,
                 ..self.own_val(format!("{base}.cause.as_deref()"), ATOM, ty)
+            },
+            "exc.suppressed" => Val {
+                code: format!("{base}.suppressed"),
+                prec: ATOM,
+                mode: Mode::Place,
+                ty,
+                null: false,
+                boxed: false,
             },
             "exc.print" => self.own_val(format!("eprintln!(\"{{}}\", {base})"), ATOM, ty),
             _ => {
@@ -516,6 +530,10 @@ impl Gen<'_> {
         if causes {
             out.push_str("cause: Option<Box<Error>>,\n");
         }
+        let suppressed = self.asks("exc.suppressed");
+        if suppressed {
+            out.push_str("/// Failures of closing what this one left.\nsuppressed: Vec<Error>,\n");
+        }
         out.push_str("}\n\n#[derive(Clone, Debug)]\nenum ErrorKind {\n");
         let mut kinds: Vec<String> = self.kinds.iter().cloned().collect();
         kinds.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
@@ -551,15 +569,16 @@ impl Gen<'_> {
         }
         out.push_str("}\n\nimpl Error {\n");
         let both = format!("{rest}{}", self.section(items::Section::Error));
-        let cause = if causes { ", cause: None" } else { "" };
+        let mut more = if causes { ", cause: None" } else { "" }.to_string();
+        more.push_str(if suppressed { ", suppressed: Vec::new()" } else { "" });
         let helped = crate::support::text(&self.helpers, &both);
         if both.contains("Error::new(") || helped.is_some_and(|t| t.contains("Error::new(")) {
             let message = if bare { "Some(message.into())" } else { "message.into()" };
-            out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{cause} }}\n}}\n\n"));
+            out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{more} }}\n}}\n\n"));
         }
         if both.contains("Error::bare(") {
             out.push_str(&format!(
-                "fn bare(kind: ErrorKind) -> Error {{\nError {{ kind, message: None{cause} }}\n}}\n\n"
+                "fn bare(kind: ErrorKind) -> Error {{\nError {{ kind, message: None{more} }}\n}}\n\n"
             ));
         }
         if both.contains(".caused_by(") {

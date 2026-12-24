@@ -1708,6 +1708,9 @@ impl Gen<'_> {
 
     /// `last` runs after `inner`, whatever happens in there.
     fn finally(&mut self, inner: &[Stmt], last: &[Stmt], tail: &Tail) -> String {
+        // A resource is closed: a failure of that goes into the one that was there before it.
+        let closing = matches!(last, [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(n, _), .. }), .. }] if n == "close");
+        let last = &self.closing(last);
         let catches = if crate::failures::shows(last) {
             BTreeSet::from([crate::failures::ANY.to_string()])
         } else {
@@ -1745,7 +1748,7 @@ impl Gen<'_> {
             return format!("{code}{after}");
         }
         self.helpers.insert("Error");
-        let left: BTreeSet<String> = raised.union(&panics).cloned().collect();
+        let mut left: BTreeSet<String> = raised.union(&panics).cloned().collect();
         for k in &left {
             self.kinds.insert(k.clone());
         }
@@ -1768,6 +1771,40 @@ impl Gen<'_> {
         };
         let name = self.free_name("outcome");
         self.names_used.insert(name.clone());
+        let any = BTreeSet::from([crate::failures::ANY.to_string()]);
+        let (closed, panics) = if closing { self.leaving(last, &any) } else { Default::default() };
+        if !(closed.is_empty() && panics.is_empty()) {
+            let end = if panics.is_empty() {
+                let label = self.fresh_label("attempt");
+                let around = Around::Block { label: label.clone(), catches: any };
+                let (code, given) = self.attempted(last, around, &Tail::None);
+                let whole = format!("attempt!('{label}, ");
+                match code.strip_prefix(&whole).and_then(|c| c.strip_suffix(");\nOk(())\n")) {
+                    Some(call) if !call.contains(&label) => format!("let closed = {call};\n"),
+                    _ => format!("let closed: {} = '{label}: {{\n{code}}};\n", given.ty),
+                }
+            } else {
+                format!("let closed = {};\n", self.guarded(last, any, &panics, &Tail::None).0)
+            };
+            self.names_used.remove(&name);
+            left.extend(closed);
+            left.extend(panics);
+            for k in &left {
+                self.kinds.insert(k.clone());
+            }
+            let fate = self.fate_of(&left);
+            let error = self.raise("failure".to_string(), None, fate, false);
+            let both = if self.asks("exc.suppressed") {
+                self.helpers.insert("with_closed");
+                format!("with_closed({name}, closed)")
+            } else {
+                format!("{name}.and_then(|done| closed.map(|()| done))")
+            };
+            let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
+            return format!(
+                "let {name}{typed} = {subject};\n{end}match {both} {{\n{done}Err(failure) => {{ {error} }}\n}}"
+            );
+        }
         let after = self.block(last, &Tail::None);
         self.names_used.remove(&name);
         let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
@@ -1784,6 +1821,25 @@ impl Gen<'_> {
             return format!("{start}let Err(failure) = {name} else {{ unreachable!() }};\n{error}\n");
         }
         format!("{start}match {name} {{\n{done}Err(failure) => {{ {error} }}\n}}")
+    }
+
+    /// The steps that `last` is: a resource that is missing is not closed.
+    fn closing(&self, last: &[Stmt]) -> Vec<Stmt> {
+        let [Stmt { line, kind: StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }) }] = last else {
+            return last.to_vec();
+        };
+        if name != "close" {
+            return last.to_vec();
+        }
+        let close = Stmt { line: *line, kind: StmtKind::Expr(args[0].clone()) };
+        match args.get(1) {
+            Some(Expr { kind: ExprKind::Binary { l, .. }, .. }) if !self.f.null(self.f.of(l)) => vec![close],
+            Some(there) => {
+                let kind = StmtKind::If { c: there.clone(), t: vec![close], e: Vec::new() };
+                vec![Stmt { line: *line, kind }]
+            }
+            None => vec![close],
+        }
     }
 
     /// Statements inside of `around`, and `around` as they leave it.
@@ -1985,7 +2041,14 @@ impl Gen<'_> {
                 last: Vec::new(),
             })]
         };
-        let close = s(StmtKind::Expr(first.close.clone()));
+        let close = match &first.close.kind {
+            ExprKind::Op(name, _) if name == "close" => first.close.clone(),
+            _ => {
+                let op = ExprKind::Op("close".into(), vec![first.close.clone()]);
+                Expr { id: 0, ty: Type::Void, line, kind: op }
+            }
+        };
+        let close = s(StmtKind::Expr(close));
         let whole = vec![
             s(StmtKind::Let {
                 name: first.name.clone(),

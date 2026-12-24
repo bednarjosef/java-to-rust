@@ -281,20 +281,7 @@ pub fn shows(last: &[Stmt]) -> bool {
     let shows = std::cell::Cell::new(false);
     walk(
         last,
-        &mut |e| {
-            shows.set(
-                shows.get()
-                    || match &e.kind {
-                        ExprKind::Call { .. } | ExprKind::New { .. } => true,
-                        ExprKind::Op(name, _) => {
-                            name.starts_with("out.")
-                                || name.starts_with("err.")
-                                || matches!(name.as_str(), "call" | "sys.exit" | "exc.print")
-                        }
-                        _ => false,
-                    },
-            )
-        },
+        &mut |e| shows.set(shows.get() || acts(e)),
         &mut |s| {
             shows.set(
                 shows.get()
@@ -306,6 +293,25 @@ pub fn shows(last: &[Stmt]) -> bool {
         },
     );
     shows.get()
+}
+
+fn visible(e: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |e| found |= acts(e), &mut |_| {});
+    found
+}
+
+/// Whether the expression itself can do something that others see.
+fn acts(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Call { .. } | ExprKind::New { .. } => true,
+        ExprKind::Op(name, _) => {
+            name.starts_with("out.")
+                || name.starts_with("err.")
+                || matches!(name.as_str(), "call" | "sys.exit" | "exc.print")
+        }
+        _ => false,
+    }
 }
 
 struct Visit<'a> {
@@ -423,16 +429,19 @@ impl<'a> Visit<'a> {
                 if !catches.is_empty() {
                     self.handle(catches.iter().flat_map(|c| c.classes.iter().cloned()).collect());
                 }
+                // Each is closed after what follows it, whatever that raises.
                 for r in resources {
                     self.expr(&r.init);
-                    self.expr(&r.close);
-                }
-                if !resources.is_empty() {
-                    self.handle(vec![ANY.to_string()]);
+                    if visible(&r.close) {
+                        self.handle(vec![ANY.to_string()]);
+                    }
                 }
                 self.stmts(body);
-                if !resources.is_empty() {
-                    self.close();
+                for r in resources.iter().rev() {
+                    if visible(&r.close) {
+                        self.close();
+                    }
+                    self.expr(&r.close);
                 }
                 if !catches.is_empty() {
                     self.close();

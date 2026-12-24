@@ -1218,6 +1218,11 @@ final class ClassLowering {
             }
             String closing = invoke(r, close, close.type, local, type, null, List.of(), null,
                     JavaFrontend.symbols.voidType, false);
+            if (!(TreeInfo.skipParens(made) instanceof JCNewClass)) {
+                // A resource that is missing is not closed.
+                String there = expr("\"Bool\"", r, Json.node("Binary", "op", "\"Ne\"", "l", local, "r", expr("\"Null\"", r, "\"Null\"")));
+                closing = op("\"Void\"", r, "close", List.of(closing, there));
+            }
             resources.add(Json.object("name", Json.string(name), "ty", type(type), "init", init, "close", closing));
         }
         List<String> body = statements(t.body.stats);

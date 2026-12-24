@@ -275,10 +275,13 @@ impl Gen<'_> {
         } else {
             (String::new(), at)
         };
+        let through = self.pooled_node(a.ty);
         let (code, mode) = if write {
-            (format!("{changing}({}, {at})", self.adapt_mut(a, false)), Mode::Mut)
+            let list = if through { format!("&mut {}", a.code) } else { self.adapt_mut(a, false) };
+            (format!("{changing}({list}, {at})"), Mode::Mut)
         } else {
-            (format!("{get}({}, {at})", self.adapt_ref(&a, false)), Mode::Ref)
+            let list = if through { format!("&{}", a.code) } else { self.adapt_ref(&a, false) };
+            (format!("{get}({list}, {at})"), Mode::Ref)
         };
         let code = self.settle(code, fate).0;
         let code = if before.is_empty() { code } else { format!("{{ {before}{code} }}") };
