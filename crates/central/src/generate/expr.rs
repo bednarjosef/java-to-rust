@@ -123,9 +123,22 @@ impl Gen<'_> {
             }
             ExprKind::Index { array, index } => {
                 let a = self.container(array, write);
+                let elem = self.f.arg(a.ty, 0);
+                // `a[--n]`: the step comes before, where nothing else of the place can tell.
+                if let ExprKind::Update { target, op, value: by, at, post: false } = &index.kind
+                    && a.code.starts_with("world.")
+                    && crate::infer::pure(array)
+                    && !reads(array, target)
+                    && !write
+                    && self.is_copy(elem)
+                {
+                    let step = self.update(target, *op, by, at);
+                    let i = self.index(target);
+                    let code = format!("{{ {step}; {}[{i}] }}", tight(&a.code, a.prec, ATOM));
+                    return Val { code, prec: BLOCK, mode: Mode::Own, ty: elem, null: self.f.null(elem), boxed: false };
+                }
                 let at = self.index(index);
                 let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
-                let elem = self.f.arg(a.ty, 0);
                 Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null: self.f.null(elem), boxed: false }
             }
             ExprKind::Assign { target, value } => {
@@ -1913,6 +1926,10 @@ impl Gen<'_> {
         {
             let i = self.index(target);
             let step = self.update(target, *op, by, at);
+            if conflicts(&place, &i) {
+                let name = self.free_name("at");
+                return format!("{{ let {name} = {i}; {place}[{name}] = {code}; {step}; }}");
+            }
             return format!("{place}[{i}] = {code}; {step}");
         }
         let i = self.index(index);

@@ -306,7 +306,7 @@ final class ClassLowering {
             case JCFieldAccess s -> select(s);
             case JCBinary b -> binary(b);
             case JCUnary u -> unary(u);
-            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", value(a.lhs), "value", value(a.rhs, a.lhs.type)));
+            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", target(a.lhs), "value", value(a.rhs, a.lhs.type)));
             case JCAssignOp a -> compound(a);
             case JCConditional c -> expr(type(c.type), c, Json.node("Cond", "c", value(c.cond), "t", value(c.truepart, c.type),
                     "e", value(c.falsepart, c.type)));
@@ -368,6 +368,9 @@ final class ClassLowering {
         if (v.getKind() == javax.lang.model.element.ElementKind.ENUM_CONSTANT) {
             return expr(type(owner.type), at, Json.node("Enum", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
         }
+        if (v.isStatic() && v.getConstValue() == null && owner != self && all.statics.late(owner)) {
+            return added(owner, "<get " + v.name + ">", type(type), List.of(), at);
+        }
         if (v.isStatic()) {
             return expr(type(type), at, Json.node("Static", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
         }
@@ -422,6 +425,15 @@ final class ClassLowering {
                 value(b.lhs, operands.get(0)), "r", value(b.rhs, operands.get(1))));
     }
 
+    /** The place that an assignment writes to. */
+    String target(JCExpression e) {
+        if (TreeInfo.symbol(e) instanceof VarSymbol v && v.isStatic() && v.owner instanceof ClassSymbol c && c != self
+                && all.statics.late(c)) {
+            return unsupported(e, "a change of " + c.name + "." + v.name + ", whose class has static code that can be seen");
+        }
+        return value(e);
+    }
+
     String unary(JCUnary u) {
         return switch (u.getTag()) {
             case NEG -> expr(type(u.type), u, Json.node("Unary", "op", "\"Neg\"", "e", value(u.arg, u.type)));
@@ -432,7 +444,7 @@ final class ClassLowering {
                 Type at = u.operator.type.getParameterTypes().head;
                 boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
                 boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
-                yield expr(type(u.type), u, Json.node("Update", "target", value(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
+                yield expr(type(u.type), u, Json.node("Update", "target", target(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
                         "value", literal(1, at, u), "at", type(at), "post", post ? "true" : "false"));
             }
             default -> unsupported(u, "the operator " + u.getTag());
@@ -443,11 +455,11 @@ final class ClassLowering {
         if (isString(a.lhs.type)) {
             List<String> parts = new ArrayList<>(List.of(value(a.lhs)));
             parts(a.rhs, parts);
-            return expr("\"Str\"", a, Json.node("Assign", "target", value(a.lhs), "value",
+            return expr("\"Str\"", a, Json.node("Assign", "target", target(a.lhs), "value",
                     expr("\"Str\"", a, Json.tuple("Concat", Json.list(parts)))));
         }
         List<Type> operands = a.operator.type.getParameterTypes();
-        return expr(type(a.type), a, Json.node("Update", "target", value(a.lhs), "op",
+        return expr(type(a.type), a, Json.node("Update", "target", target(a.lhs), "op",
                 Json.string(OPERATORS.get(a.getTag().noAssignOp())), "value", value(a.rhs, operands.get(1)), "at",
                 type(operands.get(0)), "post", "false"));
     }
@@ -749,6 +761,12 @@ final class ClassLowering {
             List<String> args = hidden(c, n.def == null ? n.encl : null, n);
             args.addAll(arguments(n.args, n.constructorType, varargs, n));
             Type type = n.def != null ? c.type : n.type;
+            if (c != self && all.statics.late(c)) {
+                if (n.args.stream().anyMatch(a -> all.statics.seen((ClassSymbol) type.tsym, a) != null)) {
+                    return unsupported(n, "arguments of new " + c.name + " that can be seen to run before its static code");
+                }
+                return added(c, "<make>" + all.methodName(ctor), type(type), args, n);
+            }
             return expr(type(type), n, Json.node("New", "ctor", Json.string(all.methodName(ctor)), "args", Json.list(args)));
         }
         if (Lowering.isException(n.type)) {
@@ -899,7 +917,9 @@ final class ClassLowering {
             } else {
                 ClassSymbol c = (ClassSymbol) sym.owner;
                 produced = r.expr.type;
-                if (all.classes.containsKey(c)) {
+                if (c != self && all.statics.late(c)) {
+                    body = unsupported(r, "a reference to a constructor of " + c.name + ", whose static code can be seen");
+                } else if (all.classes.containsKey(c)) {
                     List<String> with = hidden(c, null, r);
                     with.addAll(converted(args, given, sym.type.getParameterTypes(), r));
                     Type made = c.type.getTypeArguments().isEmpty() ? c.type : r.expr.type.isParameterized() ? r.expr.type : result;
@@ -1428,18 +1448,19 @@ final class ClassLowering {
      */
     void statics(List<String> fields, List<String> methods) {
         boolean runs = all.reached.initialized.contains(self);
-        if (runs && self != all.start && all.start != null && all.statics.seen(self) != null) {
+        boolean late = all.statics.late(self);
+        if (runs && !late && self != all.start && all.start != null && all.statics.seen(self) != null) {
             unsupported(tree, "the static code of " + self + ", which " + all.statics.seen(self) + ": when it runs can be seen");
         }
         // The statics that have no value yet, and those among them that some code has named.
         Map<VarSymbol, JCVariableDecl> open = new LinkedHashMap<>();
         List<JCTree> passed = new ArrayList<>();
         // From the first code of the main class on that can be seen, all runs in its order.
-        List<String> code = null;
+        List<String> code = late ? new ArrayList<>() : null;
         for (JCTree def : tree.defs) {
             here = def;
             if (def instanceof JCVariableDecl v && v.sym.isStatic() && (v.sym.flags() & Flags.ENUM) == 0) {
-                boolean seen = v.init != null && self == all.start && all.statics.seen(self, v) != null;
+                boolean seen = v.init != null && (late || self == all.start) && all.statics.seen(self, v) != null;
                 if (!seen && !all.reached.uses(v.sym) || broken(v)) {
                     continue;
                 }
@@ -1503,8 +1524,61 @@ final class ClassLowering {
             }
         }
         fields.addAll(0, takeOpen(open));
-        if (code != null) {
+        if (late) {
+            starts(code, fields, methods);
+        } else if (code != null) {
             fields.add(codeField(prepared(tree, "\"Void\"", code, methods)));
+        }
+    }
+
+    /** The call of a static method that the front end adds to a class, such as {@code <start>}. */
+    String added(ClassSymbol c, String name, String type, List<String> args, JCTree at) {
+        return expr(type, at, Json.node("Call", "class", Json.string(all.name(c)), "on", "null", "method", Json.string(name), "recv",
+                "null", "args", Json.list(args), "direct", "false", "targs", "[]"));
+    }
+
+    /**
+     * The methods of a class whose static code runs at its first use: one that runs it once, and one
+     * for each constructor and static field, which outside code uses in their place.
+     */
+    void starts(List<String> code, List<String> fields, List<String> methods) {
+        here = tree;
+        String started = expr("\"Bool\"", tree, Json.node("Static", "class", Json.string(all.name(self)), "name", "\"<started>\""));
+        fields.add(Json.object("name", "\"<started>\"", "ty", "\"Bool\"", "static", "true", "final", "false", "init",
+                expr("\"Bool\"", tree, Json.tuple("Bool", "false"))));
+        List<String> body = new ArrayList<>();
+        body.add(stmt(tree, Json.node("If", "c", started, "t", Json.list(List.of(stmt(tree, Json.tuple("Return", "null")))), "e", "[]")));
+        body.add(stmt(tree, Json.tuple("Expr", expr("\"Bool\"", tree, Json.node("Assign", "target", started, "value",
+                expr("\"Bool\"", tree, Json.tuple("Bool", "true")))))));
+        if (JavaFrontend.types.supertype(self.type).tsym instanceof ClassSymbol s && all.statics.late(s)) {
+            body.add(stmt(tree, Json.tuple("Expr", added(s, "<start>", "\"Void\"", List.of(), tree))));
+        }
+        body.addAll(code);
+        methods.add(method("<start>", "start", "Static", List.of(), "\"Void\"", body, List.of(), line(tree)));
+        String start = stmt(tree, Json.tuple("Expr", added(self, "<start>", "\"Void\"", List.of(), tree)));
+        for (JCTree def : tree.defs) {
+            if (def instanceof JCVariableDecl v && v.sym.isStatic() && v.sym.getConstValue() == null && all.reached.uses(v.sym)) {
+                String value = expr(type(v.type), v, Json.node("Static", "class", Json.string(all.name(self)), "name", Json.string(v.name.toString())));
+                methods.add(method("<get " + v.name + ">", "get_" + v.name, "Static", List.of(), type(v.type),
+                        List.of(start, stmt(v, Json.tuple("Return", value))), List.of(), line(v)));
+            } else if (def instanceof JCMethodDecl m && m.sym.isConstructor() && all.reached.runs(m.sym)) {
+                reset();
+                List<String> params = new ArrayList<>();
+                List<String> args = new ArrayList<>();
+                for (String h : hiddenNames()) {
+                    used.merge(h, 1, Integer::sum);
+                    params.add(param(h, hiddenType(h)));
+                    args.add(expr(hiddenType(h), m, Json.tuple("Local", Json.string(h))));
+                }
+                for (JCVariableDecl p : m.params) {
+                    String name = declare(p.sym);
+                    params.add(param(name, type(p.type)));
+                    args.add(expr(type(p.type), m, Json.tuple("Local", Json.string(name))));
+                }
+                String made = expr(type(self.type), m, Json.node("New", "ctor", Json.string(all.methodName(m.sym)), "args", Json.list(args)));
+                methods.add(method("<make>" + all.methodName(m.sym), "make", "Static", params, type(self.type),
+                        List.of(start, stmt(m, Json.tuple("Return", made))), List.of(), line(m)));
+            }
         }
     }
 
@@ -1642,6 +1716,9 @@ final class ClassLowering {
             } else if (m.body != null) {
                 // A version of the method that no object has is only its declaration.
                 body = all.reached.runs(m.sym) ? statements(m.body.stats) : null;
+                if (m.sym.isStatic() && all.statics.late(self)) {
+                    body.add(0, stmt(m, Json.tuple("Expr", added(self, "<start>", "\"Void\"", List.of(), m))));
+                }
             }
             String kind = m.sym.isConstructor() ? "Ctor" : m.sym.isStatic() ? "Static" : "Instance";
             List<String> tparams = m.typarams.stream().map(p -> variable(p.type)).toList();
