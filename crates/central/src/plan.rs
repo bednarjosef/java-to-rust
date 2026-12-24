@@ -1,0 +1,579 @@
+//! The shape each class and container gets in Rust, and the decisions about single places.
+//!
+//! A decision starts at the leanest form and moves one way only: when writing the code, or rustc
+//! checking it, shows that a form cannot hold, the place takes the next one. Every form means the
+//! same, so what remains once rustc accepts the program is right, and close to the leanest.
+//!
+//! For the objects of a class (or of the classes that one variable can hold, a *family*):
+//!
+//! 1. *Value*: never changed once made, and nobody asks which one it is. A plain struct or enum,
+//!    copied where Java copies the reference.
+//! 2. *Owned*: changed, but in one place at a time. A plain struct, moved and borrowed.
+//! 3. *Pooled*: shared and changed. The objects lie side by side in a `Vec` of the program's
+//!    `World`, and a reference is a 4-byte index into it, which is copied freely. This one always
+//!    works, since an index borrows nothing.
+
+use crate::infer::{Facts, Shape, Ty};
+use crate::ir::*;
+use crate::specialize::{Closed, MethodKey};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storage {
+    Value,
+    Owned,
+    Pooled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// One class: a struct.
+    Struct,
+    /// Several classes that share nothing and never change: an enum of their fields.
+    Enum,
+    /// Several classes: one struct with all their fields, and which class it is.
+    Flat,
+    /// An enum of the program: its constants.
+    Constants,
+}
+
+#[derive(Clone, Debug)]
+pub struct Family {
+    pub name: String,
+    pub classes: Vec<String>,
+    /// Those of them that are made, in the order of the source.
+    pub members: Vec<String>,
+    pub form: Form,
+    pub storage: Storage,
+    pub copy: bool,
+}
+
+/// What a place falls back to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Repair {
+    /// Copy the value here instead of moving or lending it.
+    Clone(ExprId),
+    /// Give the local a value of its own instead of a loan.
+    Own(MethodKey, String),
+    /// The loop over a list takes its elements out: the list is not used again.
+    Take(MethodKey, String),
+    /// Walk the list by index instead of borrowing it for the loop.
+    ByIndex(ExprId),
+    /// Work the arguments out before borrowing the receiver.
+    Hoist(ExprId),
+    /// Give the caller a value of its own instead of a loan.
+    Return(MethodKey),
+    /// Read the object through the pool each time instead of borrowing it once.
+    Reload(MethodKey),
+    Pool(String),
+    PoolNode(u32),
+    /// Start the local with an empty value: not every way to its first use gives it one.
+    Start(MethodKey, String),
+}
+
+#[derive(Default, Debug)]
+pub struct Decisions {
+    pub repairs: HashSet<Repair>,
+    pub owned_params: HashSet<(MethodKey, String)>,
+    pub mutable_params: HashSet<(MethodKey, String)>,
+    pub mutable_self: HashSet<MethodKey>,
+    pub mutable_locals: HashSet<(MethodKey, String)>,
+    /// Locals that lend something to change it.
+    pub exclusive_locals: HashSet<(MethodKey, String)>,
+    pub mutable_returns: HashSet<MethodKey>,
+    /// Whether a method uses the program's world: 1 to read it, 2 to change it.
+    pub world: HashMap<MethodKey, u8>,
+    /// The same for the functions kept in values of one kind.
+    pub fn_world: HashMap<u32, u8>,
+    /// Some failure has no message.
+    pub bare_errors: bool,
+    pub changed: bool,
+}
+
+impl Decisions {
+    pub fn has(&self, r: &Repair) -> bool {
+        self.repairs.contains(r)
+    }
+
+    pub fn repair(&mut self, r: Repair) {
+        self.changed |= self.repairs.insert(r);
+    }
+}
+
+pub struct Plan {
+    pub families: Vec<Family>,
+    pub family_of: HashMap<String, usize>,
+    /// Fields that something changes after the object is made.
+    pub written_fields: HashSet<(String, String)>,
+    /// Fields whose value holds, by value, an object of the class itself.
+    pub boxed: HashSet<(String, String)>,
+    /// Fields of a flat family that some of its classes do not have and that have no empty value.
+    pub optional: HashSet<(String, String)>,
+    /// The fields that each method, and what it calls, assigns.
+    pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
+    /// The containers that each method, and what it calls, changes.
+    pub resizes: HashMap<MethodKey, HashSet<u32>>,
+}
+
+/// The classes of every variable, method and field that the program really uses.
+fn used_types(p: &Closed) -> HashSet<String> {
+    fn add(t: &Type, out: &mut HashSet<String>) {
+        if let Type::Class(n, _) = t {
+            out.insert(n.clone());
+        }
+        t.map(&mut |t| {
+            add(t, out);
+            t.clone()
+        });
+    }
+    let mut out = HashSet::new();
+    let mut found = Vec::new();
+    for (k, m) in &p.methods {
+        found.push(&m.ret);
+        found.extend(m.params.iter().map(|p| &p.ty));
+        let mut more = Vec::new();
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                if !matches!(e.kind, ExprKind::This) {
+                    found.push(&e.ty);
+                }
+            },
+            &mut |s| {
+                if let StmtKind::Let { ty, .. } | StmtKind::Each { ty, .. } = &s.kind {
+                    more.push(ty);
+                }
+            },
+        );
+        found.extend(more);
+        if m.kind == MethodKind::Instance && m.body.is_some() {
+            out.insert(k.0.clone());
+        }
+    }
+    for c in &p.created {
+        found.extend(p.classes[c].fields.iter().map(|f| &f.ty));
+    }
+    found.extend(p.statics.iter().map(|s| &s.ty));
+    for t in found {
+        add(t, &mut out);
+    }
+    out
+}
+
+impl Plan {
+    pub fn new(p: &Closed, f: &Facts, d: &Decisions) -> Plan {
+        let used = used_types(p);
+        let names: Vec<&String> = p.classes.keys().collect();
+        let mut group: HashMap<&str, &str> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+        fn find<'a>(g: &HashMap<&'a str, &'a str>, mut n: &'a str) -> &'a str {
+            while g[n] != n {
+                n = g[n];
+            }
+            n
+        }
+        for (n, c) in &p.classes {
+            for s in p.supers(n) {
+                let Some((s, sup)) = p.classes.get_key_value(s) else { continue };
+                let linked = c.kind == ClassKind::Exception
+                    || sup.kind != ClassKind::Interface
+                    || used.contains(s.as_str());
+                if linked {
+                    let (a, b) = (find(&group, n), find(&group, s));
+                    group.insert(a, b);
+                }
+            }
+        }
+        let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for n in &names {
+            groups.entry(find(&group, n)).or_default().push(n.to_string());
+        }
+        let mut plan = Plan {
+            families: Vec::new(),
+            family_of: HashMap::new(),
+            written_fields: HashSet::new(),
+            boxed: HashSet::new(),
+            optional: HashSet::new(),
+            assigns: HashMap::new(),
+            resizes: HashMap::new(),
+        };
+        plan.effects(p, f);
+        for classes in groups.into_values() {
+            let mut members: Vec<String> =
+                classes.iter().filter(|c| p.created.contains(*c)).cloned().collect();
+            members.sort_by_key(|m| p.classes[m].order());
+            let kind = p.classes[&classes[0]].kind;
+            // The class that all of them extend; an interface only where no class is.
+            let root = classes
+                .iter()
+                .max_by_key(|c| {
+                    let below = members.iter().filter(|m| p.extends(m, c)).count();
+                    (
+                        below,
+                        p.classes[*c].kind != ClassKind::Interface,
+                        std::cmp::Reverse(p.classes[*c].order()),
+                    )
+                })
+                .expect("a family has a class");
+            let is_enum =
+                classes.iter().any(|c| p.classes[c].kind == ClassKind::Enum) && kind != ClassKind::Exception;
+            let shared = classes.iter().any(|c| {
+                !p.classes[c].fields.is_empty() && members.iter().filter(|m| p.extends(m, c)).count() > 1
+            });
+            let written = classes.iter().any(|c| plan.written_fields.iter().any(|(w, _)| w == c));
+            let form = if is_enum
+                && members.iter().all(|m| p.classes[m].kind == ClassKind::Enum || enum_body(p, m))
+            {
+                Form::Constants
+            } else if members.len() < 2 {
+                Form::Struct
+            } else if written || shared && !apart(p, f, &classes, &members) {
+                Form::Flat
+            } else {
+                Form::Enum
+            };
+            let named = if members.len() == 1 && form == Form::Struct { &members[0] } else { root };
+            let index = plan.families.len();
+            for c in &classes {
+                plan.family_of.insert(c.clone(), index);
+            }
+            plan.families.push(Family {
+                name: named.clone(),
+                classes,
+                members,
+                form,
+                storage: Storage::Value,
+                copy: is_enum,
+            });
+        }
+        plan.storage(p, f, d);
+        plan.boxes(p, f);
+        plan.optional(p, f);
+        plan
+    }
+
+    pub fn family(&self, class: &str) -> &Family {
+        &self.families[self.family_of[class]]
+    }
+
+    fn storage(&mut self, p: &Closed, f: &Facts, d: &Decisions) {
+        // Assume the best of every family and take back what does not hold until nothing changes.
+        for i in 0..self.families.len() {
+            let family = &self.families[i];
+            if family.form == Form::Constants {
+                continue;
+            }
+            let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
+            let written = family.classes.iter().any(|c| self.written_fields.iter().any(|(w, _)| w == c));
+            let identity = family.classes.iter().any(|c| f.identity.contains(c));
+            let storage = if family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone()))) {
+                Storage::Pooled
+            } else if exception || !written && !identity {
+                Storage::Value
+            } else if identity {
+                Storage::Pooled
+            } else {
+                Storage::Owned
+            };
+            self.families[i].storage = storage;
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..self.families.len() {
+                let family = &self.families[i];
+                if family.storage != Storage::Value || family.form == Form::Constants {
+                    continue;
+                }
+                let value = family.classes.iter().all(|c| {
+                    p.classes[c]
+                        .fields
+                        .iter()
+                        .all(|x| self.is_value(f, d, f.fields[&(c.clone(), x.name.clone())], 0))
+                });
+                if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
+                    self.families[i].storage = Storage::Owned;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..self.families.len() {
+                let family = &self.families[i];
+                if family.copy || family.storage != Storage::Value || family.members.is_empty() {
+                    continue;
+                }
+                let fields: Vec<Ty> = family
+                    .classes
+                    .iter()
+                    .flat_map(|c| p.classes[c].fields.iter().map(|x| f.fields[&(c.clone(), x.name.clone())]))
+                    .collect();
+                let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
+                if !exception && fields.len() <= 6 && fields.iter().all(|t| self.is_copy(f, d, *t)) {
+                    self.families[i].copy = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Whether a copy of the value cannot be told from the value.
+    pub fn is_value(&self, f: &Facts, d: &Decisions, t: Ty, depth: u32) -> bool {
+        let n = f.node(t);
+        match &n.shape {
+            Shape::Class(c) => {
+                let family = self.family(c);
+                family.form == Form::Constants || family.storage != Storage::Owned
+            }
+            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
+                d.has(&Repair::PoolNode(f.root(t.node)))
+                    || !n.written && (depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1)))
+            }
+            Shape::Entry | Shape::Opt => {
+                depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
+            }
+            Shape::Builder | Shape::Random | Shape::Input | Shape::Iter | Shape::Stream => false,
+            _ => true,
+        }
+    }
+
+    pub fn is_copy(&self, f: &Facts, d: &Decisions, t: Ty) -> bool {
+        let n = f.node(t);
+        match &n.shape {
+            Shape::Prim(_) | Shape::Void | Shape::Unknown => true,
+            Shape::Str => !f.dynamic(t),
+            Shape::Class(c) => {
+                let family = self.family(c);
+                family.copy || family.storage == Storage::Pooled
+            }
+            Shape::Opt | Shape::Entry => n.args.iter().all(|a| self.is_copy(f, d, *a)),
+            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
+                d.has(&Repair::PoolNode(f.root(t.node)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Finds the fields of flat families that some objects lack and that have no empty value.
+    fn optional(&mut self, p: &Closed, f: &Facts) {
+        for family in self.families.iter().filter(|x| x.form == Form::Flat) {
+            for c in family.classes.iter().filter(|c| !family.members.iter().all(|m| p.extends(m, c))) {
+                for x in &p.classes[c].fields {
+                    let empty = match f.shape(f.fields[&(c.clone(), x.name.clone())]) {
+                        Shape::Class(k) => {
+                            let of = self.family(k);
+                            of.form == Form::Constants || of.storage == Storage::Pooled
+                        }
+                        Shape::Fn | Shape::Random | Shape::Input | Shape::Iter | Shape::Entry => false,
+                        _ => true,
+                    };
+                    if !empty {
+                        self.optional.insert((c.clone(), x.name.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds the fields that hold their own family by value, which need a box.
+    fn boxes(&mut self, p: &Closed, f: &Facts) {
+        let mut holds: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+        let mut direct = Vec::new();
+        for (i, family) in self.families.iter().enumerate() {
+            if family.storage == Storage::Pooled || family.form == Form::Constants {
+                continue;
+            }
+            for c in &family.classes {
+                for x in &p.classes[c].fields {
+                    if let Shape::Class(k) = f.shape(f.fields[&(c.clone(), x.name.clone())]) {
+                        let j = self.family_of[k];
+                        let to = &self.families[j];
+                        if to.storage != Storage::Pooled && to.form != Form::Constants {
+                            holds.entry(i).or_default().insert(j);
+                            direct.push((c.clone(), x.name.clone(), i, j));
+                        }
+                    }
+                }
+            }
+        }
+        let reaches = |from: usize, to: usize| {
+            let mut seen = BTreeSet::new();
+            let mut work = vec![from];
+            while let Some(n) = work.pop() {
+                if n == to {
+                    return true;
+                }
+                if seen.insert(n) {
+                    work.extend(holds.get(&n).into_iter().flatten());
+                }
+            }
+            false
+        };
+        self.boxed = direct
+            .iter()
+            .filter(|(_, _, i, j)| reaches(*j, *i))
+            .map(|(c, n, _, _)| (c.clone(), n.clone()))
+            .collect();
+    }
+
+    /// What each method assigns and resizes, itself and through what it calls.
+    fn effects(&mut self, p: &Closed, f: &Facts) {
+        let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
+        for (k, m) in &p.methods {
+            let Some(body) = &m.body else { continue };
+            let mut assigned = HashSet::new();
+            let mut resized = HashSet::new();
+            let mut called = HashSet::new();
+            let skip: HashSet<ExprId> = if m.kind == MethodKind::Ctor {
+                let plan = crate::construct::plan(body);
+                let rest = plan.rest.as_ptr();
+                let mut first = HashSet::new();
+                for s in body.iter().take_while(|s| !std::ptr::eq(*s, rest)) {
+                    walk_stmt(
+                        s,
+                        &mut |e| {
+                            first.insert(e.id);
+                        },
+                        &mut |_| {},
+                    );
+                }
+                first
+            } else {
+                HashSet::new()
+            };
+            walk(
+                body,
+                &mut |e| match &e.kind {
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        if let ExprKind::Field { class, name, .. } = &target.kind {
+                            assigned.insert((class.clone(), name.clone()));
+                            if !skip.contains(&e.id) {
+                                self.written_fields.insert((class.clone(), name.clone()));
+                            }
+                        }
+                        if let ExprKind::Static { class, name } = &target.kind {
+                            assigned.insert((class.clone(), name.clone()));
+                        }
+                    }
+                    ExprKind::Op(name, args) if resizes(name) => {
+                        if let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize]) {
+                            resized.insert(f.root(t.node));
+                        }
+                    }
+                    ExprKind::Call { class, method, direct, .. } => {
+                        if *direct {
+                            called.insert((class.clone(), method.clone()));
+                        } else {
+                            called.extend(
+                                p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())),
+                            );
+                        }
+                    }
+                    ExprKind::New { ctor, .. } => {
+                        if let Type::Class(c, _) = &e.ty {
+                            called.insert((c.clone(), ctor.clone()));
+                        }
+                    }
+                    _ => {}
+                },
+                &mut |_| {},
+            );
+            self.assigns.insert(k.clone(), assigned);
+            self.resizes.insert(k.clone(), resized);
+            calls.insert(k.clone(), called);
+        }
+        loop {
+            let mut changed = false;
+            for (k, called) in &calls {
+                let mut a = self.assigns[k].clone();
+                let mut r = self.resizes[k].clone();
+                let before = (a.len(), r.len());
+                for c in called {
+                    a.extend(self.assigns.get(c).into_iter().flatten().cloned());
+                    r.extend(self.resizes.get(c).into_iter().flatten().copied());
+                }
+                if (a.len(), r.len()) != before {
+                    changed = true;
+                    self.assigns.insert(k.clone(), a);
+                    self.resizes.insert(k.clone(), r);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+}
+
+/// Whether the objects of a family differ too much to share one struct: one of them holds other
+/// objects of the family that the rest do not have.
+fn apart(p: &Closed, f: &Facts, classes: &[String], members: &[String]) -> bool {
+    classes.iter().any(|c| {
+        !members.iter().all(|m| p.extends(m, c))
+            && p.classes[c].fields.iter().any(|x| match f.shape(f.fields[&(c.clone(), x.name.clone())]) {
+                Shape::Class(k) => classes.contains(k),
+                _ => false,
+            })
+    })
+}
+
+/// Whether the class is the body of an enum's constant.
+pub fn enum_body(p: &Closed, class: &str) -> bool {
+    p.classes.values().any(|c| c.constants.iter().any(|k| k.class.as_deref() == Some(class)))
+}
+
+/// Whether an operation can change how many elements its first operand has.
+pub fn resizes(op: &str) -> bool {
+    matches!(
+        op,
+        "clear"
+            | "add_all"
+            | "map.put_all"
+            | "remove_all"
+            | "retain_all"
+            | "remove_if"
+            | "list.push"
+            | "list.push_first"
+            | "list.push_all"
+            | "deque.push_front"
+            | "deque.push_back"
+            | "deque.offer"
+            | "deque.offer_front"
+            | "deque.push_back_value"
+            | "set.add"
+            | "list.insert"
+            | "list.remove_at"
+            | "list.remove"
+            | "list.remove_first"
+            | "list.remove_last"
+            | "deque.pop_front"
+            | "deque.pop_back"
+            | "deque.poll_front"
+            | "deque.poll_back"
+            | "deque.remove"
+            | "set.remove"
+            | "set.poll_first"
+            | "set.poll_last"
+            | "map.put"
+            | "map.put_if_absent"
+            | "map.remove"
+            | "map.compute"
+            | "map.compute_if_absent"
+            | "map.compute_if_present"
+            | "map.merge"
+            | "map.poll_first"
+            | "sb.push"
+            | "sb.insert"
+            | "sb.set_len"
+            | "sb.delete"
+            | "sb.delete_at"
+            | "sb.replace"
+            | "sb.push_range"
+            | "iter.remove"
+    )
+}

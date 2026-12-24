@@ -1,0 +1,11 @@
+[package]
+name = "central"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+description = "The central layer: turns programs in Core, which any language's front end can write, into lean Rust"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["unbounded_depth"] }

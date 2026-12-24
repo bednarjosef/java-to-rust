@@ -1,0 +1,1491 @@
+import com.sun.source.tree.*;
+import com.sun.tools.javac.code.Flags;
+import com.sun.tools.javac.code.Kinds.Kind;
+import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.Type.*;
+import com.sun.tools.javac.code.TypeTag;
+import com.sun.tools.javac.tree.JCTree;
+import com.sun.tools.javac.tree.JCTree.*;
+import com.sun.tools.javac.tree.TreeInfo;
+import java.util.*;
+import java.util.stream.*;
+
+/** Lowers one class: its fields, its methods and their code. */
+final class ClassLowering {
+    final Lowering all;
+    final ClassSymbol self;
+    final JCClassDecl tree;
+    final Map<VarSymbol, String> locals = new HashMap<>();
+    /** Variables of record patterns: the fields that they name. */
+    final Map<VarSymbol, String> named = new HashMap<>();
+    /** Locals that hold an iterator of the library. */
+    final Set<VarSymbol> walkers = new HashSet<>();
+    final Map<String, Integer> used = new HashMap<>();
+    /** Statements that go before the one being lowered. */
+    List<String> before = new ArrayList<>();
+    /** The loops and labelled statements around the code, innermost last. */
+    final List<JCTree> targets = new ArrayList<>();
+    final Map<JCTree, String> labels = new HashMap<>();
+    int temps;
+
+    ClassLowering(Lowering all, ClassSymbol self, JCClassDecl tree) {
+        this.all = all;
+        this.self = self;
+        this.tree = tree;
+    }
+
+    // ---- reporting
+
+    int line(JCTree at) {
+        JCCompilationUnit unit = all.unitOf.get(self);
+        return at == null || unit == null || at.getStartPosition() < 0 ? 0 : unit.lineMap.getLineNumber(at.getStartPosition());
+    }
+
+    String unsupported(JCTree at, String what) {
+        JCCompilationUnit unit = all.unitOf.get(self);
+        String place = JavaFrontend.survey ? "" : (unit == null ? "" : unit.sourcefile.getName()) + ":" + line(at) + ": ";
+        JavaFrontend.problems.merge(place + what, 1, Integer::sum);
+        return expr("\"Null\"", at, "\"Null\"");
+    }
+
+    // ---- types
+
+    /** The type variables of a class: its own, those of the classes around it, and those of the method it is in. */
+    List<Type> variables(ClassSymbol c) {
+        List<Type> out = new ArrayList<>(c.type.allparams());
+        for (Symbol at = c.owner; at != null && at.kind != Kind.PCK; at = at.owner) {
+            if (at instanceof MethodSymbol m && m.type != null) {
+                out.addAll(m.type.getTypeArguments());
+            }
+        }
+        return out;
+    }
+
+    static String variable(Type t) {
+        return t.tsym.name + (t.tsym.owner instanceof MethodSymbol m ? "." + m.name : "");
+    }
+
+    String type(Type t) {
+        switch (t.getTag()) {
+            case VOID: return "\"Void\"";
+            case BOOLEAN: return "\"Bool\"";
+            case BYTE: return "\"I8\"";
+            case SHORT: return "\"I16\"";
+            case INT: return "\"I32\"";
+            case LONG: return "\"I64\"";
+            case CHAR: return "\"Char\"";
+            case FLOAT: return "\"F32\"";
+            case DOUBLE: return "\"F64\"";
+            case BOT: return "\"Null\"";
+            case ARRAY: return Json.tuple("Array", type(((ArrayType) t).elemtype));
+            case TYPEVAR:
+                if (t instanceof CapturedType c) {
+                    return c.lower != null && !c.lower.hasTag(TypeTag.BOT) ? type(c.lower) : type(c.getUpperBound());
+                }
+                return Json.tuple("Var", Json.string(variable(t)));
+            case WILDCARD:
+                WildcardType w = (WildcardType) t;
+                return w.isUnbound() ? "\"Any\"" : type(w.type);
+            case CLASS: break;
+            default: return "\"Any\"";
+        }
+        if (t.isIntersection()) {
+            return type(((IntersectionClassType) t).getExplicitComponents().head);
+        }
+        Type unboxed = JavaFrontend.types.unboxedType(t);
+        if (!unboxed.hasTag(TypeTag.NONE)) {
+            return Json.tuple("Boxed", type(unboxed));
+        }
+        ClassSymbol c = (ClassSymbol) t.tsym;
+        if (all.ours(c)) {
+            List<String> args = new ArrayList<>();
+            List<Type> given = t.allparams();
+            List<Type> declared = variables(c);
+            for (int i = 0; i < declared.size(); i++) {
+                args.add(i < given.size() ? type(given.get(i)) : type(declared.get(i)));
+            }
+            return Json.tuple("Class", Json.string(all.name(c)), Json.list(args));
+        }
+        if (JavaOps.functional(t) != null) {
+            Type descriptor = descriptor(t);
+            return Json.tuple("Fn", Json.list(descriptor.getParameterTypes().stream().map(this::type).toList()),
+                    type(descriptor.getReturnType()));
+        }
+        if (Lowering.isException(t)) {
+            all.library.add(c);
+            return Json.tuple("Class", Json.string(all.name(c)), "[]");
+        }
+        String core = JavaOps.type(c.getQualifiedName().toString());
+        if (core == null) {
+            JavaFrontend.problems.merge("the type " + c.getQualifiedName(), 1, Integer::sum);
+            return "\"Any\"";
+        }
+        List<Type> args = t.getTypeArguments();
+        return switch (core) {
+            case "List", "Deque", "Set", "Opt", "Iter", "Stream" ->
+                    Json.tuple(core, args.isEmpty() ? "\"Any\"" : type(args.get(0)));
+            case "Map", "Entry" -> args.size() < 2 ? Json.tuple(core, "\"Any\"", "\"Any\"")
+                    : Json.tuple(core, type(args.get(0)), type(args.get(1)));
+            case "Collector" -> args.size() < 3 ? "\"Any\"" : Json.tuple(core, type(args.get(0)), type(args.get(2)));
+            case "OptInt" -> Json.tuple("Opt", "\"I32\"");
+            case "OptLong" -> Json.tuple("Opt", "\"I64\"");
+            case "OptDouble" -> Json.tuple("Opt", "\"F64\"");
+            case "IntStream" -> Json.tuple("Stream", "\"I32\"");
+            case "LongStream" -> Json.tuple("Stream", "\"I64\"");
+            case "DoubleStream" -> Json.tuple("Stream", "\"F64\"");
+            default -> "\"" + core + "\"";
+        };
+    }
+
+    Type descriptor(Type t) {
+        return JavaFrontend.types.findDescriptorType(JavaFrontend.types.removeWildcards(t));
+    }
+
+    // ---- expressions
+
+    String expr(String type, JCTree at, String kind) {
+        return "{\"t\":" + type + ",\"l\":" + line(at) + ",\"k\":" + kind + "}";
+    }
+
+    /** The same expression, known to be of another type. */
+    String retyped(String e, Type type) {
+        return "{\"t\":" + type(type) + e.substring(e.indexOf(",\"l\":"));
+    }
+
+    String op(Type type, JCTree at, String name, List<String> args) {
+        return op(name.equals("iter") ? walker(type) : type(type), at, name, args);
+    }
+
+    String op(String type, JCTree at, String name, List<String> args) {
+        return expr(type, at, Json.tuple("Op", Json.string(name), Json.list(args)));
+    }
+
+    String cast(String e, String to, JCTree at) {
+        return expr(to, at, Json.tuple("Cast", e));
+    }
+
+    /** {@code e}, of the type {@code from}, where Java converts it to {@code to}. */
+    String convert(String e, Type from, Type to, JCTree at) {
+        if (to == null || from == null || from.hasTag(TypeTag.BOT) || to.hasTag(TypeTag.VOID)) {
+            return e;
+        }
+        Type fromPrimitive = from.isPrimitive() ? from : JavaFrontend.types.unboxedType(from);
+        if (to.isPrimitive()) {
+            if (!from.isPrimitive() && !fromPrimitive.hasTag(TypeTag.NONE)) {
+                e = cast(e, type(fromPrimitive), at);
+            }
+            return fromPrimitive.getTag() == to.getTag() ? e : cast(e, type(to), at);
+        }
+        if (from.isPrimitive()) {
+            Type target = JavaFrontend.types.unboxedType(to);
+            if (!target.hasTag(TypeTag.NONE) && target.getTag() != from.getTag()) {
+                e = cast(e, type(target), at);
+                from = target;
+            }
+            return cast(e, Json.tuple("Boxed", type(from)), at);
+        }
+        return e;
+    }
+
+    String value(JCExpression e, Type to) {
+        return convert(value(e), e.type, to, e);
+    }
+
+    String walker(Type iterator) {
+        return Json.tuple("Iter", iterator.getTypeArguments().isEmpty() ? "\"Any\"" : type(iterator.getTypeArguments().head));
+    }
+
+    String local(VarSymbol v, JCTree at) {
+        if (walkers.contains(v)) {
+            return expr(walker(v.type), at, Json.tuple("Local", Json.string(locals.get(v))));
+        }
+        if (named.containsKey(v)) {
+            return named.get(v);
+        }
+        String name = locals.get(v);
+        if (name == null && all.captures(self).contains(v)) {
+            return expr(type(v.type), at, Json.node("Field", "obj", self(at), "class", Json.string(all.name(self)),
+                    "name", Json.string(v.name.toString())));
+        }
+        if (name == null) {
+            name = declare(v);
+        }
+        return expr(type(v.type), at, Json.tuple("Local", Json.string(name)));
+    }
+
+    String declare(VarSymbol v) {
+        return declare(v, v.name.toString());
+    }
+
+    String declare(VarSymbol v, String base) {
+        String name = fresh(base.isEmpty() ? "ignored" : base);
+        if (v != null) {
+            locals.put(v, name);
+        }
+        return name;
+    }
+
+    /** A name for a local that no other local of the method has: {@code i}, {@code i#2}, ... */
+    String fresh(String base) {
+        int n = used.merge(base, 1, Integer::sum);
+        return n == 1 ? base : base + "#" + n;
+    }
+
+    String self(JCTree at) {
+        return expr(type(self.type), at, "\"This\"");
+    }
+
+    /** The instance of {@code owner} that a member named without a receiver belongs to. */
+    String receiver(ClassSymbol owner, JCTree at) {
+        String e = self(at);
+        ClassSymbol c = self;
+        while (!c.isSubClass(owner, JavaFrontend.types)) {
+            Symbol around = Lowering.enclosingClass(c);
+            if (!(around instanceof ClassSymbol k)) {
+                return unsupported(at, "a member of " + owner + " used where no instance of it is around");
+            }
+            e = expr(type(k.type), at, Json.node("Field", "obj", e, "class", Json.string(all.name(c)), "name", "\"outer\""));
+            c = k;
+        }
+        return e;
+    }
+
+    String literal(Object value, Type type, JCTree at) {
+        String t = type(type);
+        return switch (type.getTag()) {
+            case BOOLEAN -> expr(t, at, Json.tuple("Bool", value instanceof Boolean b ? b.toString() : ((Number) value).intValue() != 0 ? "true" : "false"));
+            case CHAR -> expr(t, at, Json.tuple("Char", Integer.toString(value instanceof Character c ? c : ((Number) value).intValue())));
+            case FLOAT -> expr(t, at, Json.tuple("Float", Json.string(Float.toString(((Number) value).floatValue()))));
+            case DOUBLE -> expr(t, at, Json.tuple("Float", Json.string(Double.toString(((Number) value).doubleValue()))));
+            case BYTE, SHORT, INT, LONG -> expr(t, at, Json.tuple("Int", Long.toString(((Number) value).longValue())));
+            default -> expr(t, at, Json.tuple("Str", Json.string(value.toString())));
+        };
+    }
+
+    /** Whether the expression names a constant of the program, which the output keeps by its name. */
+    boolean namesConstant(JCTree e) {
+        boolean[] found = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitIdent(JCIdent id) {
+                found[0] |= id.sym instanceof VarSymbol v && (v.owner.kind != Kind.TYP || all.classes.containsKey(v.owner));
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                found[0] |= s.sym instanceof VarSymbol v && all.classes.containsKey(v.owner);
+            }
+        }.scan(e);
+        return found[0];
+    }
+
+    String value(JCExpression e) {
+        Object constant = e.type == null ? null : e.type.constValue();
+        if (constant != null && !(e instanceof JCLiteral) && !namesConstant(e)) {
+            return literal(constant, e.type, e);
+        }
+        return switch (e) {
+            case JCParens p -> value(p.expr);
+            case JCLiteral l -> l.type.hasTag(TypeTag.BOT) ? expr("\"Null\"", l, "\"Null\"") : literal(l.getValue(), l.type, l);
+            case JCIdent id -> ident(id);
+            case JCFieldAccess s -> select(s);
+            case JCBinary b -> binary(b);
+            case JCUnary u -> unary(u);
+            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", value(a.lhs), "value", value(a.rhs, a.lhs.type)));
+            case JCAssignOp a -> compound(a);
+            case JCConditional c -> expr(type(c.type), c, Json.node("Cond", "c", value(c.cond), "t", value(c.truepart, c.type),
+                    "e", value(c.falsepart, c.type)));
+            case JCTypeCast c -> c.expr.type.isPrimitive() || c.type.isPrimitive() ? value(c.expr, c.type)
+                    : cast(value(c.expr), type(c.type), c);
+            case JCInstanceOf i -> instance(i);
+            case JCArrayAccess a -> expr(type(a.type), a, Json.node("Index", "array", value(a.indexed), "index",
+                    value(a.index, JavaFrontend.symbols.intType)));
+            case JCMethodInvocation m -> call(m);
+            case JCNewClass n -> create(n);
+            case JCNewArray n -> array(n);
+            case JCLambda l -> lambda(l);
+            case JCMemberReference r -> reference(r);
+            case JCSwitchExpression s -> match(s, s.selector, s.cases, s.type);
+            default -> unsupported(e, "the expression " + e.getKind());
+        };
+    }
+
+    String ident(JCIdent id) {
+        if (id.name.contentEquals("this") || id.name.contentEquals("super")) {
+            return self(id);
+        }
+        if (id.sym instanceof VarSymbol v) {
+            return v.owner.kind == Kind.TYP ? field(v, null, id) : v.getConstValue() != null && !locals.containsKey(v)
+                    ? literal(v.getConstValue(), v.type, id) : local(v, id);
+        }
+        return unsupported(id, "the name " + id);
+    }
+
+    String select(JCFieldAccess s) {
+        if (s.name.contentEquals("this")) {
+            return receiver((ClassSymbol) s.selected.type.tsym, s);
+        }
+        if (s.name.contentEquals("length") && s.selected.type.hasTag(TypeTag.ARRAY)) {
+            return op(s.type, s, "array.len", List.of(value(s.selected)));
+        }
+        if (s.name.contentEquals("class")) {
+            return op("\"Any\"", s, "class_of", List.of(expr("\"Str\"", s, Json.tuple("Str", Json.string(type(s.selected.type))))));
+        }
+        if (s.sym instanceof VarSymbol v) {
+            return field(v, v.isStatic() ? null : value(s.selected), s);
+        }
+        return unsupported(s, "the name " + s);
+    }
+
+    String field(VarSymbol v, String object, JCTree at) {
+        ClassSymbol owner = (ClassSymbol) v.owner;
+        if (!all.classes.containsKey(owner)) {
+            if (v.getConstValue() != null) {
+                return literal(v.getConstValue(), v.type, at);
+            }
+            return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
+        }
+        Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
+        if (v.getKind() == javax.lang.model.element.ElementKind.ENUM_CONSTANT) {
+            return expr(type(owner.type), at, Json.node("Enum", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
+        }
+        if (v.isStatic()) {
+            return expr(type(type), at, Json.node("Static", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
+        }
+        return expr(type(type), at, Json.node("Field", "obj", object == null ? receiver(owner, at) : object, "class",
+                Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
+    }
+
+    static final Map<JCTree.Tag, String> OPERATORS = Map.ofEntries(Map.entry(JCTree.Tag.PLUS, "Add"),
+            Map.entry(JCTree.Tag.MINUS, "Sub"), Map.entry(JCTree.Tag.MUL, "Mul"), Map.entry(JCTree.Tag.DIV, "Div"),
+            Map.entry(JCTree.Tag.MOD, "Rem"), Map.entry(JCTree.Tag.BITAND, "And"), Map.entry(JCTree.Tag.BITOR, "Or"),
+            Map.entry(JCTree.Tag.BITXOR, "Xor"), Map.entry(JCTree.Tag.SL, "Shl"), Map.entry(JCTree.Tag.SR, "Shr"),
+            Map.entry(JCTree.Tag.USR, "UShr"), Map.entry(JCTree.Tag.LT, "Lt"), Map.entry(JCTree.Tag.LE, "Le"),
+            Map.entry(JCTree.Tag.GT, "Gt"), Map.entry(JCTree.Tag.GE, "Ge"), Map.entry(JCTree.Tag.EQ, "Eq"),
+            Map.entry(JCTree.Tag.NE, "Ne"));
+
+    boolean isString(Type t) {
+        return t.tsym != null && t.tsym.getQualifiedName().contentEquals("java.lang.String");
+    }
+
+    void parts(JCExpression e, List<String> out) {
+        JCExpression bare = TreeInfo.skipParens(e);
+        if (bare instanceof JCBinary b && b.hasTag(JCTree.Tag.PLUS) && isString(b.type)
+                && (b.type.constValue() == null || namesConstant(b))) {
+            parts(b.lhs, out);
+            // `a + (b + c)` is one text; `1 + 2 + "a"` adds first, which is a sum of its own here.
+            parts(b.rhs, out);
+        } else {
+            out.add(value(bare));
+        }
+    }
+
+    String binary(JCBinary b) {
+        if (b.hasTag(JCTree.Tag.AND) || b.hasTag(JCTree.Tag.OR)) {
+            return expr("\"Bool\"", b, Json.node("Logic", "and", b.hasTag(JCTree.Tag.AND) ? "true" : "false", "l",
+                    value(b.lhs, b.type), "r", value(b.rhs, b.type)));
+        }
+        if (b.hasTag(JCTree.Tag.PLUS) && isString(b.type)) {
+            List<String> parts = new ArrayList<>();
+            parts(b, parts);
+            return expr("\"Str\"", b, Json.tuple("Concat", Json.list(parts)));
+        }
+        List<Type> operands = b.operator.type.getParameterTypes();
+        boolean references = !b.lhs.type.isPrimitive() && !b.rhs.type.isPrimitive();
+        if (references && (b.hasTag(JCTree.Tag.EQ) || b.hasTag(JCTree.Tag.NE))) {
+            if (!b.lhs.type.hasTag(TypeTag.BOT) && !b.rhs.type.hasTag(TypeTag.BOT)
+                    && (!JavaFrontend.types.unboxedType(b.lhs.type).hasTag(TypeTag.NONE) || isString(b.lhs.type))) {
+                return unsupported(b, "== on two " + b.lhs.type.tsym.name + " objects, which compares their identity");
+            }
+            return expr("\"Bool\"", b, Json.node("Binary", "op", Json.string(OPERATORS.get(b.getTag())), "l", value(b.lhs), "r", value(b.rhs)));
+        }
+        return expr(type(b.type), b, Json.node("Binary", "op", Json.string(OPERATORS.get(b.getTag())), "l",
+                value(b.lhs, operands.get(0)), "r", value(b.rhs, operands.get(1))));
+    }
+
+    String unary(JCUnary u) {
+        return switch (u.getTag()) {
+            case NEG -> expr(type(u.type), u, Json.node("Unary", "op", "\"Neg\"", "e", value(u.arg, u.type)));
+            case NOT -> expr("\"Bool\"", u, Json.node("Unary", "op", "\"Not\"", "e", value(u.arg, u.type)));
+            case COMPL -> expr(type(u.type), u, Json.node("Unary", "op", "\"BitNot\"", "e", value(u.arg, u.type)));
+            case POS -> value(u.arg, u.type);
+            case PREINC, PREDEC, POSTINC, POSTDEC -> {
+                Type at = u.operator.type.getParameterTypes().head;
+                boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
+                boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
+                yield expr(type(u.type), u, Json.node("Update", "target", value(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
+                        "value", literal(1, at, u), "at", type(at), "post", post ? "true" : "false"));
+            }
+            default -> unsupported(u, "the operator " + u.getTag());
+        };
+    }
+
+    String compound(JCAssignOp a) {
+        if (isString(a.lhs.type)) {
+            List<String> parts = new ArrayList<>(List.of(value(a.lhs)));
+            parts(a.rhs, parts);
+            return expr("\"Str\"", a, Json.node("Assign", "target", value(a.lhs), "value",
+                    expr("\"Str\"", a, Json.tuple("Concat", Json.list(parts)))));
+        }
+        List<Type> operands = a.operator.type.getParameterTypes();
+        return expr(type(a.type), a, Json.node("Update", "target", value(a.lhs), "op",
+                Json.string(OPERATORS.get(a.getTag().noAssignOp())), "value", value(a.rhs, operands.get(1)), "at",
+                type(operands.get(0)), "post", "false"));
+    }
+
+    String instance(JCInstanceOf i) {
+        String e = value(i.expr);
+        if (i.pattern instanceof JCBindingPattern p) {
+            if (TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v)
+                    && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0) {
+                locals.put(p.var.sym, locals.get(v));
+            } else {
+                String name = declare(p.var.sym);
+                before.add(stmt(i, Json.node("Let", "name", Json.string(name), "ty", type(p.var.type), "init", "null")));
+                e = expr(type(i.expr.type), i, Json.node("Assign", "target",
+                        expr(type(p.var.type), i, Json.tuple("Local", Json.string(name))), "value", e));
+            }
+            return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", type(p.var.type)));
+        }
+        if (i.pattern instanceof JCRecordPattern r) {
+            String on = e;
+            if (!(TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v))) {
+                String name = fresh("subject");
+                before.add(stmt(i, Json.node("Let", "name", Json.string(name), "ty", type(i.expr.type), "init", "null")));
+                on = expr(type(i.expr.type), i, Json.tuple("Local", Json.string(name)));
+                e = expr(type(i.expr.type), i, Json.node("Assign", "target", on, "value", e));
+            }
+            return parts(r, e, on, i);
+        }
+        return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", type(((JCTree) i.pattern).type)));
+    }
+
+    /** The tests of a record pattern; its variables become other names of the record's fields, which never change. */
+    String parts(JCRecordPattern r, String tested, String on, JCTree at) {
+        String all = expr("\"Bool\"", at, Json.node("Is", "e", tested, "class", type(r.type)));
+        String record = retyped(on, r.type);
+        int i = 0;
+        for (RecordComponent c : ((ClassSymbol) r.type.tsym).getRecordComponents()) {
+            Type type = JavaFrontend.types.memberType(r.type, c);
+            String part = expr(type(type), at, Json.node("Field", "obj", record, "class", Json.string(this.all.name((ClassSymbol) r.type.tsym)),
+                    "name", Json.string(c.name.toString())));
+            String test = null;
+            JCPattern nested = r.nested.get(i++);
+            if (nested instanceof JCRecordPattern more) {
+                test = parts(more, part, part, at);
+            } else if (nested instanceof JCBindingPattern b) {
+                if (!JavaFrontend.types.isSubtype(type, b.var.type)) {
+                    test = expr("\"Bool\"", at, Json.node("Is", "e", part, "class", type(b.var.type)));
+                }
+                named.put(b.var.sym, retyped(part, b.var.type));
+            }
+            if (test != null) {
+                all = expr("\"Bool\"", at, Json.node("Logic", "and", "true", "l", all, "r", test));
+            }
+        }
+        return all;
+    }
+
+    List<String> arguments(List<JCExpression> args, Type method, Type varargs, JCTree at) {
+        List<Type> params = method.getParameterTypes();
+        List<String> out = new ArrayList<>();
+        int fixed = varargs == null ? params.size() : params.size() - 1;
+        for (int i = 0; i < fixed && i < args.size(); i++) {
+            out.add(value(args.get(i), params.get(i)));
+        }
+        if (varargs != null) {
+            List<String> rest = new ArrayList<>();
+            for (int i = fixed; i < args.size(); i++) {
+                rest.add(value(args.get(i), varargs));
+            }
+            out.add(expr(Json.tuple("Array", type(varargs)), at, Json.tuple("Items", Json.list(rest))));
+        }
+        return out;
+    }
+
+    /** The type arguments of a call of a generic method, found by matching its declared type with the call's. */
+    List<String> typeArguments(MethodSymbol m, Type instance) {
+        Map<Symbol, Type> found = new HashMap<>();
+        List<Type> declared = m.type.getParameterTypes();
+        List<Type> given = instance.getParameterTypes();
+        for (int i = 0; i < declared.size() && i < given.size(); i++) {
+            match(declared.get(i), given.get(i), found);
+        }
+        match(m.type.getReturnType(), instance.getReturnType(), found);
+        List<String> out = new ArrayList<>();
+        for (Type v : m.type.getTypeArguments()) {
+            Type t = found.get(v.tsym);
+            out.add(t == null ? "\"Any\"" : type(t));
+        }
+        return out;
+    }
+
+    private void match(Type declared, Type given, Map<Symbol, Type> found) {
+        if (declared == null || given == null) {
+            return;
+        }
+        if (declared.hasTag(TypeTag.TYPEVAR)) {
+            if (!given.hasTag(TypeTag.BOT) && !given.isPrimitive()) {
+                found.putIfAbsent(declared.tsym, given);
+            }
+            return;
+        }
+        if (declared.hasTag(TypeTag.ARRAY) && given.hasTag(TypeTag.ARRAY)) {
+            match(((ArrayType) declared).elemtype, ((ArrayType) given).elemtype, found);
+            return;
+        }
+        if (declared.hasTag(TypeTag.WILDCARD)) {
+            Type inner = ((WildcardType) declared).type;
+            match(inner, given.hasTag(TypeTag.WILDCARD) ? ((WildcardType) given).type : given, found);
+            return;
+        }
+        if (declared.hasTag(TypeTag.CLASS) && given.hasTag(TypeTag.CLASS)) {
+            Type same = JavaFrontend.types.asSuper(given, declared.tsym);
+            List<Type> a = declared.getTypeArguments();
+            List<Type> b = (same == null ? given : same).getTypeArguments();
+            for (int i = 0; i < a.size() && i < b.size(); i++) {
+                match(a.get(i), b.get(i), found);
+            }
+        }
+    }
+
+    boolean printer(JCTree e) {
+        return e instanceof JCFieldAccess s && (s.name.contentEquals("out") || s.name.contentEquals("err"))
+                && s.sym != null && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+    }
+
+    String call(JCMethodInvocation m) {
+        JCExpression meth = TreeInfo.skipParens(m.meth);
+        MethodSymbol sym = (MethodSymbol) TreeInfo.symbol(meth);
+        JCExpression site = meth instanceof JCFieldAccess s ? s.selected : null;
+        if (site != null && printer(site)) {
+            String stream = ((JCFieldAccess) site).name.toString();
+            String name = sym.name.toString();
+            List<String> args = new ArrayList<>();
+            if (name.equals("printf") || name.equals("format")) {
+                m.args.forEach(a -> args.add(value(a)));
+                return op("\"Void\"", m, stream + ".printf", args);
+            }
+            m.args.forEach(a -> args.add(value(a)));
+            return op("\"Void\"", m, stream + "." + name, args);
+        }
+        boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
+        String receiver = sym.isStatic() ? null
+                : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : value(site);
+        Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
+        return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, meth.type, m.varargsElement, m),
+                m.args, m.type, isSuper);
+    }
+
+    String invoke(JCTree at, MethodSymbol sym, Type instance, String receiver, Type siteType, JCExpression site,
+            List<String> args, List<JCExpression> given, Type result, boolean direct) {
+        ClassSymbol owner = (ClassSymbol) sym.owner;
+        String name = sym.name.toString();
+        if (receiver != null && name.equals("getClass") && args.isEmpty()) {
+            return op("\"Any\"", at, "class_of", List.of(receiver));
+        }
+        if (name.equals("getDeclaringClass") && owner.getQualifiedName().contentEquals("java.lang.Enum")) {
+            return op("\"Any\"", at, "class_of", List.of(receiver));
+        }
+        if (owner.getQualifiedName().contentEquals("java.lang.Class")) {
+            if (name.equals("getSimpleName") || name.equals("getName")) {
+                return op("\"Str\"", at, name.equals("getName") ? "class.full_name" : "class.name", List.of(receiver));
+            }
+            if (name.equals("isEnum") && site instanceof JCMethodInvocation c && TreeInfo.name(c.meth).contentEquals("getDeclaringClass")) {
+                return expr("\"Bool\"", at, Json.tuple("Bool", "true"));
+            }
+            return unsupported(at, "reflection (Class." + name + ")");
+        }
+        if (all.classes.containsKey(owner) && owner.isEnum() && sym.isStatic() && (sym.flags() & Flags.ENUM) == 0
+                && (name.equals("values") && args.isEmpty() || name.equals("valueOf") && args.size() == 1)
+                && isSynthetic(owner, sym)) {
+            return op(result, at, name.equals("values") ? "enum.values" : "enum.value_of", args);
+        }
+        boolean made = owner.isRecord() && all.classes.containsKey(owner) && isSynthetic(owner, sym)
+                && (name.equals("toString") || name.equals("hashCode") || name.equals("equals"));
+        made |= site != null && TreeInfo.skipParens(site) instanceof JCIdent id && walkers.contains(id.sym);
+        if (!made && (all.ours(owner) && !Lowering.isException(owner.type) || all.classes.containsKey(owner))) {
+            if (owner.isRecord() && !sym.isStatic() && args.isEmpty() && isSynthetic(owner, sym)
+                    && owner.getRecordComponents().stream().anyMatch(c -> c.name == sym.name)) {
+                return expr(type(result), at, Json.node("Field", "obj", receiver, "class", Json.string(all.name(owner)),
+                        "name", Json.string(name)));
+            }
+            Type on = sym.isStatic() ? null : JavaFrontend.types.asSuper(siteType, owner);
+            if (on == null && !sym.isStatic()) {
+                on = owner.type;
+            }
+            return expr(type(result), at, Json.node("Call", "class", Json.string(all.name(owner)), "on",
+                    on == null ? "null" : type(on), "method", Json.string(all.methodName(sym)), "recv",
+                    receiver == null ? "null" : receiver, "args", Json.list(args), "direct", direct ? "true" : "false",
+                    "targs", Json.list(typeArguments(sym, instance))));
+        }
+        if (receiver != null && siteType != null && JavaOps.functional(siteType) != null
+                && (sym.flags() & (Flags.ABSTRACT | Flags.DEFAULT)) == Flags.ABSTRACT) {
+            List<String> with = new ArrayList<>(List.of(receiver));
+            with.addAll(args);
+            return op(result, at, "call", with);
+        }
+        // A class of the program that inherits the method from a library class or `Object`.
+        String operation = JavaOps.operation(sym);
+        if (operation == null && !sym.isStatic() && siteType != null) {
+            // A method declared in a supertype that the table lists under the receiver's class.
+            for (Type t : JavaFrontend.types.closure(JavaFrontend.types.erasure(siteType))) {
+                for (Symbol s : t.tsym.members().getSymbolsByName(sym.name)) {
+                    if (operation == null && s instanceof MethodSymbol o && o.params().size() == sym.params().size()) {
+                        operation = JavaOps.operation(o);
+                    }
+                }
+            }
+        }
+        if (operation == null) {
+            return unsupported(at, owner.getQualifiedName() + "." + name + "/" + sym.type.getParameterTypes().size());
+        }
+        List<String> with = new ArrayList<>();
+        if (receiver != null) {
+            with.add(receiver);
+        }
+        with.addAll(args);
+        return op(result, at, operation, with);
+    }
+
+    /** Whether the method is one that javac makes up: a record's accessor, an enum's {@code values}. */
+    boolean isSynthetic(ClassSymbol owner, MethodSymbol m) {
+        for (JCTree def : all.classes.get(owner).defs) {
+            if (def instanceof JCMethodDecl d && d.sym == m) {
+                return (d.mods.flags & (Flags.GENERATEDCONSTR | Flags.GENERATED_MEMBER)) != 0;
+            }
+        }
+        return true;
+    }
+
+    /** The arguments that a class's constructor takes besides its own: the outer instance and the captured locals. */
+    List<String> hidden(ClassSymbol c, JCExpression encl, JCTree at) {
+        List<String> out = new ArrayList<>();
+        if (all.classes.containsKey(c)) {
+            if (all.usesOuter(c)) {
+                out.add(encl != null ? value(encl) : receiver((ClassSymbol) Lowering.enclosingClass(c), at));
+            }
+            for (VarSymbol v : all.captures(c)) {
+                out.add(local(v, at));
+            }
+        }
+        return out;
+    }
+
+    String create(JCNewClass n) {
+        ClassSymbol c = (ClassSymbol) n.type.tsym;
+        if (n.def != null) {
+            c = n.def.sym;
+            Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
+            if (JavaOps.functional(base) != null && !all.library.contains(base.tsym)) {
+                return anonymousFunction(n, base);
+            }
+            if (!all.ours(base.tsym) && !base.tsym.getQualifiedName().contentEquals("java.lang.Object")) {
+                return unsupported(n, "an anonymous subclass of " + base.tsym.getQualifiedName());
+            }
+        }
+        Type varargs = n.varargsElement;
+        MethodSymbol ctor = (MethodSymbol) n.constructor;
+        if (all.classes.containsKey(c)) {
+            List<String> args = hidden(c, n.def == null ? n.encl : null, n);
+            args.addAll(arguments(n.args, n.constructorType, varargs, n));
+            Type type = n.def != null ? c.type : n.type;
+            return expr(type(type), n, Json.node("New", "ctor", Json.string(all.methodName(ctor)), "args", Json.list(args)));
+        }
+        if (Lowering.isException(n.type)) {
+            List<String> args = new ArrayList<>();
+            n.args.forEach(a -> args.add(value(a)));
+            return expr(type(n.type), n, Json.node("New", "ctor", "\"library\"", "args", Json.list(args)));
+        }
+        String name = c.getQualifiedName().toString();
+        if (name.equals("java.util.Scanner") && n.args.head.toString().equals("System.in")) {
+            return op(n.type, n, "input.new", List.of());
+        }
+        List<String> args = arguments(n.args, n.constructorType, varargs, n);
+        Type first = n.args.isEmpty() ? null : n.args.head.type;
+        boolean sized = first != null && first.isPrimitive();
+        boolean compared = first != null && JavaOps.functional(first) != null;
+        String operation = switch (name) {
+            case "java.util.ArrayList" -> first == null ? "list.new" : sized ? "list.sized" : "list.copy";
+            case "java.util.LinkedList", "java.util.ArrayDeque", "java.util.Stack", "java.util.Vector" ->
+                    first == null || sized ? "deque.new" : "deque.copy";
+            case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
+                    : compared || sized ? "heap.new_by" : "heap.copy";
+            case "java.util.HashMap", "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.LinkedHashMap" -> first == null || sized && args.size() < 3 ? "map.new_linked"
+                    : sized ? null : "map.copy_linked";
+            case "java.util.TreeMap" -> first == null ? "map.new_tree" : compared ? "map.new_tree_by" : "map.copy_tree";
+            case "java.util.EnumMap" -> "map.new_tree";
+            case "java.util.HashSet" -> first == null || sized ? "set.new_hash" : "set.copy_hash";
+            case "java.util.LinkedHashSet" -> first == null || sized ? "set.new_linked" : "set.copy_linked";
+            case "java.util.TreeSet" -> first == null ? "set.new_tree" : compared ? "set.new_tree_by" : "set.copy_tree";
+            case "java.lang.StringBuilder", "java.lang.StringBuffer" -> first == null || sized ? "sb.new" : "sb.from";
+            case "java.lang.String" -> first == null ? null : first.hasTag(TypeTag.ARRAY)
+                    ? (args.size() == 3 ? "str.from_range" : "text") : "str.same";
+            case "java.util.Random" -> first == null ? "rand.new" : "rand.seeded";
+            case "java.util.AbstractMap.SimpleEntry" -> "entry.new";
+            case "java.lang.Object" -> null;
+            default -> null;
+        };
+        if (operation == null) {
+            return unsupported(n, "new " + name + "/" + n.args.size());
+        }
+        if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
+                || operation.endsWith("new_tree") || operation.equals("list.sized")) {
+            args = operation.equals("heap.new_by") ? args.subList(args.size() - 1, args.size()) : List.of();
+            operation = operation.equals("list.sized") ? "list.new" : operation;
+        }
+        return op(n.type, n, operation, args);
+    }
+
+    /** An anonymous class of a library's function type is a lambda, where its one method is all it has. */
+    String anonymousFunction(JCNewClass n, Type base) {
+        JCMethodDecl only = null;
+        for (JCTree def : n.def.defs) {
+            if (def instanceof JCMethodDecl m && !m.sym.isConstructor()) {
+                if (only != null) {
+                    return unsupported(n, "an anonymous " + base.tsym.name + " with more than one method");
+                }
+                only = m;
+            } else if (!(def instanceof JCMethodDecl)) {
+                return unsupported(n, "an anonymous " + base.tsym.name + " with fields");
+            }
+        }
+        List<String> params = new ArrayList<>();
+        for (JCVariableDecl p : only.params) {
+            params.add(Json.object("name", Json.string(declare(p.sym)), "ty", type(p.type)));
+        }
+        return expr(type(base), n, Json.node("Lambda", "params", Json.list(params), "body", Json.list(nested(only.body.stats))));
+    }
+
+    String array(JCNewArray n) {
+        if (n.elems != null) {
+            Type element = ((ArrayType) n.type).elemtype;
+            List<String> items = n.elems.stream().map(e -> value(e, element)).toList();
+            return expr(type(n.type), n, Json.tuple("Items", Json.list(items)));
+        }
+        List<String> dims = n.dims.stream().map(d -> value(d, JavaFrontend.symbols.intType)).toList();
+        return expr(type(n.type), n, Json.tuple("NewArray", Json.list(dims)));
+    }
+
+    /** The statements of a lambda's or a nested method's body, whose jumps do not leave it. */
+    List<String> nested(List<? extends JCStatement> body) {
+        List<JCTree> outerTargets = new ArrayList<>(targets);
+        List<String> outerBefore = before;
+        targets.clear();
+        List<String> out = statements(body);
+        targets.addAll(outerTargets);
+        before = outerBefore;
+        return out;
+    }
+
+    String lambda(JCLambda l) {
+        List<String> params = new ArrayList<>();
+        for (JCVariableDecl p : l.params) {
+            params.add(Json.object("name", Json.string(declare(p.sym)), "ty", type(p.sym.type)));
+        }
+        Type result = descriptor(l.type).getReturnType();
+        List<String> body;
+        if (l.body instanceof JCExpression e) {
+            List<String> outerBefore = before;
+            before = new ArrayList<>();
+            boolean isVoid = result.hasTag(TypeTag.VOID);
+            String v = isVoid ? value(e) : value(e, result);
+            body = new ArrayList<>(before);
+            body.add(stmt(e, isVoid ? Json.tuple("Expr", v) : Json.tuple("Return", v)));
+            before = outerBefore;
+        } else {
+            Type outerResult = this.result;
+            this.result = result;
+            body = nested(((JCBlock) l.body).stats);
+            this.result = outerResult;
+        }
+        return function(l, l.type, params, body);
+    }
+
+    /** A function value; one of the program's own interfaces becomes a class with what it captures. */
+    String function(JCTree at, Type type, List<String> params, List<String> body) {
+        if (!all.ours(type.tsym)) {
+            return expr(type(type), at, Json.node("Lambda", "params", Json.list(params), "body", Json.list(body)));
+        }
+        MethodSymbol m = (MethodSymbol) JavaFrontend.types.findDescriptorSymbol(type.tsym);
+        return expr(type(type), at, Json.node("Lambda", "params", Json.list(params), "body", Json.list(body), "method",
+                Json.string(all.methodName(m))));
+    }
+
+    String reference(JCMemberReference r) {
+        Type descriptor = descriptor(r.type);
+        List<String> params = new ArrayList<>();
+        List<String> args = new ArrayList<>();
+        List<Type> given = descriptor.getParameterTypes();
+        List<String> names = new ArrayList<>();
+        for (Type p : given) {
+            String name = fresh(given.size() == 1 ? "it" : "abcdefgh".substring(names.size(), names.size() + 1));
+            names.add(name);
+            params.add(Json.object("name", Json.string(name), "ty", type(p)));
+            args.add(expr(type(p), r, Json.tuple("Local", Json.string(name))));
+        }
+        Type result = descriptor.getReturnType();
+        MethodSymbol sym = (MethodSymbol) r.sym;
+        String body;
+        Type produced;
+        if (sym.isConstructor()) {
+            if (r.expr.type.hasTag(TypeTag.ARRAY)) {
+                body = expr(type(r.expr.type), r, Json.tuple("NewArray", Json.list(args)));
+                produced = r.expr.type;
+            } else {
+                ClassSymbol c = (ClassSymbol) sym.owner;
+                produced = r.expr.type;
+                if (all.classes.containsKey(c)) {
+                    List<String> with = hidden(c, null, r);
+                    with.addAll(converted(args, given, sym.type.getParameterTypes(), r));
+                    Type made = c.type.getTypeArguments().isEmpty() ? c.type : r.expr.type.isParameterized() ? r.expr.type : result;
+                    body = expr(type(made), r, Json.node("New", "ctor", Json.string(all.methodName(sym)), "args", Json.list(with)));
+                } else if (Lowering.isException(c.type)) {
+                    body = expr(type(c.type), r, Json.node("New", "ctor", "\"library\"", "args", Json.list(args)));
+                } else {
+                    String operation = switch (c.getQualifiedName().toString()) {
+                        case "java.util.ArrayList" -> "list.new";
+                        case "java.util.HashMap" -> "map.new_hash";
+                        case "java.util.LinkedHashMap" -> "map.new_linked";
+                        case "java.util.TreeMap" -> "map.new_tree";
+                        case "java.util.HashSet" -> "set.new_hash";
+                        case "java.util.LinkedHashSet" -> "set.new_linked";
+                        case "java.util.TreeSet" -> "set.new_tree";
+                        case "java.util.LinkedList", "java.util.ArrayDeque" -> "deque.new";
+                        case "java.lang.StringBuilder" -> args.isEmpty() ? "sb.new" : "sb.from";
+                        default -> null;
+                    };
+                    if (operation == null || operation.contains("new") && !args.isEmpty()) {
+                        return unsupported(r, "the reference " + r);
+                    }
+                    body = op(result, r, operation, args);
+                }
+            }
+        } else if (printer(r.expr)) {
+            body = op("\"Void\"", r, ((JCFieldAccess) r.expr).name + "." + sym.name, args);
+            produced = result;
+        } else {
+            String receiver = null;
+            Type site = r.expr.type;
+            List<Type> formals = sym.type.getParameterTypes();
+            List<Type> rest = given;
+            if (!sym.isStatic()) {
+                if (r.kind == JCMemberReference.ReferenceKind.UNBOUND) {
+                    receiver = args.remove(0);
+                    if (given.get(0).isPrimitive()) {
+                        receiver = convert(receiver, given.get(0), site, r);
+                    }
+                    rest = given.subList(1, given.size());
+                    if (!site.isParameterized() && !site.tsym.type.getTypeArguments().isEmpty()) {
+                        site = given.get(0);
+                    }
+                } else {
+                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : value(r.expr);
+                }
+                formals = JavaFrontend.types.memberType(site, sym).getParameterTypes();
+            }
+            if (sym.isVarArgs() && r.varargsElement != null) {
+                return unsupported(r, "a reference to a method with a variable number of arguments");
+            }
+            List<String> with = sym.type.getTypeArguments().isEmpty() ? converted(args, rest, formals, r) : args;
+            // What the call gives: the method's own result, or where that is generic the wanted one.
+            Type declared = sym.isStatic() ? sym.type.getReturnType() : JavaFrontend.types.memberType(site, sym).getReturnType();
+            Type instance = r.referentType != null && !r.referentType.getParameterTypes().isEmpty() ? r.referentType
+                    : new MethodType(com.sun.tools.javac.util.List.from(rest), result, com.sun.tools.javac.util.List.nil(), sym.owner.type.tsym);
+            produced = declared.hasTag(TypeTag.VOID) || sym.type.getTypeArguments().isEmpty() ? declared
+                    : r.referentType != null ? r.referentType.getReturnType() : result;
+            body = invoke(r, sym, instance, receiver, sym.isStatic() ? null : site, null, with, null, produced,
+                    r.kind == JCMemberReference.ReferenceKind.SUPER);
+        }
+        String statement = result.hasTag(TypeTag.VOID) ? Json.tuple("Expr", body)
+                : Json.tuple("Return", convert(body, produced, result, r));
+        return function(r, r.type, params, List.of(stmt(r, statement)));
+    }
+
+    List<String> converted(List<String> args, List<Type> from, List<Type> to, JCTree at) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < args.size(); i++) {
+            out.add(i < to.size() && !to.get(i).hasTag(TypeTag.TYPEVAR) ? convert(args.get(i), from.get(i), to.get(i), at) : args.get(i));
+        }
+        return out;
+    }
+
+    // ---- statements
+
+    Type result;
+
+    String stmt(JCTree at, String kind) {
+        return "{\"l\":" + line(at) + ",\"k\":" + kind + "}";
+    }
+
+    List<String> statements(List<? extends JCStatement> body) {
+        List<String> out = new ArrayList<>();
+        for (JCStatement s : body) {
+            List<String> outer = before;
+            before = new ArrayList<>();
+            String text = statement(s);
+            out.addAll(before);
+            before = outer;
+            if (text != null) {
+                out.add(text);
+            }
+        }
+        return out;
+    }
+
+    List<String> body(JCStatement s) {
+        return statements(s instanceof JCBlock b ? b.stats : s == null ? List.of() : List.of(s));
+    }
+
+    String loop(JCTree at, JCTree target, String cond, List<String> update, List<String> body, boolean after) {
+        return stmt(at, Json.node("Loop", "label", label(target), "cond", cond == null ? "null" : cond, "update",
+                Json.list(update), "body", Json.list(body), "after", after ? "true" : "false"));
+    }
+
+    String label(JCTree target) {
+        return labels.containsKey(target) ? Json.string(labels.get(target)) : "null";
+    }
+
+    /** The label of a jump to {@code target}: none for the innermost loop. */
+    String jump(JCTree target) {
+        JCTree at = target instanceof JCLabeledStatement l && isLoop(l.body) ? l.body : target;
+        if (!targets.isEmpty() && targets.getLast() == at && isLoop(at)) {
+            return "null";
+        }
+        String base = target instanceof JCLabeledStatement l ? l.label.toString() : isLoop(at) ? "outer" : "done";
+        for (int i = 0; i < targets.size(); i++) {
+            if (targets.get(i) instanceof JCLabeledStatement l && l.body == at) {
+                base = l.label.toString();
+            }
+        }
+        String name = base;
+        return Json.string(labels.computeIfAbsent(at, t -> fresh("'" + name)));
+    }
+
+    static boolean isLoop(JCTree t) {
+        return t instanceof JCForLoop || t instanceof JCWhileLoop || t instanceof JCDoWhileLoop || t instanceof JCEnhancedForLoop;
+    }
+
+    List<String> loopBody(JCTree loop, JCStatement body) {
+        targets.add(loop);
+        List<String> out = body(body);
+        targets.removeLast();
+        return out;
+    }
+
+    String statement(JCStatement s) {
+        switch (s) {
+            case JCExpressionStatement e:
+                return expressionStatement(e);
+            case JCVariableDecl v: {
+                if (v.init != null && TreeInfo.skipParens(v.init) instanceof JCMethodInvocation m
+                        && TreeInfo.symbol(m.meth) instanceof MethodSymbol made && "iter".equals(JavaOps.operation(made))
+                        && all.ours(v.type.tsym)) {
+                    // The library's own iterator, where the program has some of its own, too.
+                    walkers.add(v.sym);
+                    return stmt(v, Json.node("Let", "name", Json.string(declare(v.sym)), "ty", walker(v.type), "init", value(v.init)));
+                }
+                String init = v.init == null ? "null" : value(v.init, v.type);
+                return stmt(v, Json.node("Let", "name", Json.string(declare(v.sym)), "ty", type(v.type), "init", init));
+            }
+            case JCIf i:
+                return stmt(i, Json.node("If", "c", value(TreeInfo.skipParens(i.cond)), "t", Json.list(body(i.thenpart)), "e",
+                        Json.list(body(i.elsepart))));
+            case JCWhileLoop w: {
+                String cond = value(TreeInfo.skipParens(w.cond));
+                List<String> body = loopBody(w, w.body);
+                return loop(w, w, cond, List.of(), body, false);
+            }
+            case JCDoWhileLoop w: {
+                List<String> body = loopBody(w, w.body);
+                return loop(w, w, value(TreeInfo.skipParens(w.cond)), List.of(), body, true);
+            }
+            case JCForLoop f: {
+                List<String> out = new ArrayList<>(statements(f.init));
+                String cond = f.cond == null ? null : value(f.cond);
+                List<String> update = statements(f.step);
+                List<String> body = loopBody(f, f.body);
+                out.add(loop(f, f, cond, update, body, false));
+                return out.size() == 1 ? out.get(0) : stmt(f, Json.tuple("Block", Json.list(out)));
+            }
+            case JCEnhancedForLoop f:
+                return forEach(f);
+            case JCReturn r:
+                return stmt(r, Json.tuple("Return", r.expr == null ? "null" : value(r.expr, result)));
+            case JCBreak b:
+                return stmt(b, Json.tuple("Break", jump(b.target)));
+            case JCContinue c:
+                return stmt(c, Json.tuple("Continue", jump(c.target)));
+            case JCYield y:
+                return stmt(y, Json.tuple("Yield", value(y.value, yields.getLast())));
+            case JCThrow t:
+                return stmt(t, Json.tuple("Throw", value(t.expr)));
+            case JCBlock b:
+                return stmt(b, Json.tuple("Block", Json.list(statements(b.stats))));
+            case JCLabeledStatement l: {
+                if (isLoop(l.body)) {
+                    targets.add(l);
+                    String loop = statement(l.body);
+                    targets.removeLast();
+                    return loop;
+                }
+                targets.add(l);
+                List<String> body = body(l.body);
+                targets.removeLast();
+                return stmt(l, Json.node("Labeled", "label", label(l), "body", Json.list(body)));
+            }
+            case JCSwitch w: {
+                targets.add(w);
+                String m = match(w, w.selector, w.cases, null);
+                targets.removeLast();
+                String text = stmt(w, Json.tuple("Expr", m));
+                return labels.containsKey(w) ? stmt(w, Json.node("Labeled", "label", label(w), "body", Json.list(List.of(text)))) : text;
+            }
+            case JCTry t:
+                return attempt(t);
+            case JCSkip k:
+                return null;
+            case JCAssert a:
+                return null;
+            case JCClassDecl c:
+                return null;
+            case JCSynchronized y:
+                return stmt(y, Json.tuple("Block", Json.list(statements(y.body.stats))));
+            default:
+                return stmt(s, Json.tuple("Expr", unsupported(s, "the statement " + s.getKind())));
+        }
+    }
+
+    String expressionStatement(JCExpressionStatement s) {
+        if (s.expr instanceof JCMethodInvocation m && TreeInfo.name(m.meth) != null) {
+            boolean isThis = TreeInfo.name(m.meth).contentEquals("this");
+            if (isThis || TreeInfo.name(m.meth).contentEquals("super")) {
+                MethodSymbol ctor = (MethodSymbol) TreeInfo.symbol(m.meth);
+                ClassSymbol c = (ClassSymbol) ctor.owner;
+                List<String> args = new ArrayList<>();
+                if (all.classes.containsKey(c)) {
+                    if (isThis) {
+                        args.addAll(ownHidden(m));
+                    } else {
+                        args.addAll(hidden(c, m.meth instanceof JCFieldAccess a ? a.selected : null, m));
+                    }
+                    args.addAll(arguments(m.args, m.meth.type, m.varargsElement, m));
+                } else {
+                    m.args.forEach(a -> args.add(value(a)));
+                }
+                if (!all.classes.containsKey(c) && !Lowering.isException(c.type)) {
+                    return null;
+                }
+                String on = isThis ? type(self.type) : type(JavaFrontend.types.supertype(self.type));
+                return stmt(s, Json.node("Construct", "on", on, "ctor",
+                        all.classes.containsKey(c) ? Json.string(all.methodName(ctor)) : "\"library\"", "args", Json.list(args)));
+            }
+        }
+        if (s.expr instanceof JCMethodInvocation m && m.meth instanceof JCFieldAccess on && TreeInfo.symbol(m.meth) instanceof MethodSymbol f
+                && f.owner.getQualifiedName().contentEquals("java.lang.Iterable") && f.name.contentEquals("forEach")
+                && all.ours(on.selected.type.tsym)) {
+            // `things.forEach(use)`, for an Iterable of the program: its iterator, walked.
+            Type used = m.meth.type.getParameterTypes().head;
+            String use = value(m.args.head, used);
+            return walk(s, on.selected, (element, next) -> List.of(stmt(s, Json.tuple("Expr", op("\"Void\"", s, "call", List.of(use, next))))));
+        }
+        return stmt(s, Json.tuple("Expr", value(s.expr)));
+    }
+
+    List<String> ownHidden(JCTree at) {
+        List<String> out = new ArrayList<>();
+        for (String name : hiddenNames()) {
+            out.add(expr(hiddenType(name), at, Json.tuple("Local", Json.string(name))));
+        }
+        return out;
+    }
+
+    List<String> hiddenNames() {
+        List<String> out = new ArrayList<>();
+        if (all.usesOuter(self)) {
+            out.add("outer");
+        }
+        all.captures(self).forEach(v -> out.add(v.name.toString()));
+        return out;
+    }
+
+    String hiddenType(String name) {
+        if (name.equals("outer")) {
+            return type(Lowering.enclosingClass(self).type);
+        }
+        return all.captures(self).stream().filter(v -> v.name.contentEquals(name)).map(v -> type(v.type)).findFirst().orElseThrow();
+    }
+
+    /** The loop over a class of the program that is an Iterable; {@code body} gets the type and the value of each element. */
+    String walk(JCTree at, JCExpression over, java.util.function.BiFunction<Type, String, List<String>> body) {
+        Type t = over.type;
+        Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+        Type element = iterable.getTypeArguments().head;
+        Type iterator = JavaFrontend.types.memberType(iterable, member(iterable.tsym, "iterator")).getReturnType();
+        String it = fresh("iterator");
+        String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
+        String make = invoke(at, member(iterable.tsym, "iterator"), member(iterable.tsym, "iterator").type, value(over), t, null,
+                List.of(), null, iterator, false);
+        String more = invoke(at, member(iterator.tsym, "hasNext"), member(iterator.tsym, "hasNext").type, local, iterator, null,
+                List.of(), null, JavaFrontend.symbols.booleanType, false);
+        String next = invoke(at, member(iterator.tsym, "next"), member(iterator.tsym, "next").type, local, iterator, null,
+                List.of(), null, element, false);
+        return stmt(at, Json.tuple("Block", Json.list(List.of(
+                stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", make)),
+                loop(at, at, more, List.of(), body.apply(element, next), false)))));
+    }
+
+    String forEach(JCEnhancedForLoop f) {
+        Type t = f.expr.type;
+        if (all.ours(t.tsym)) {
+            return walk(f, f.expr, (element, next) -> {
+                List<String> body = new ArrayList<>(List.of(stmt(f, Json.node("Let", "name", Json.string(declare(f.var.sym)), "ty",
+                        type(f.var.type), "init", convert(next, element, f.var.type, f)))));
+                body.addAll(loopBody(f, f.body));
+                return body;
+            });
+        }
+        String over = value(f.expr);
+        Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
+        String name = declare(f.var.sym);
+        List<String> body = loopBody(f, f.body);
+        if (element == null) {
+            Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+            element = iterable == null || iterable.getTypeArguments().isEmpty() ? f.var.type : iterable.getTypeArguments().head;
+        }
+        return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(name), "ty", type(f.var.type), "over", over,
+                "body", Json.list(body)));
+    }
+
+    static MethodSymbol member(Symbol type, String name) {
+        for (Symbol s : type.members().getSymbols()) {
+            if (s instanceof MethodSymbol m && s.name.contentEquals(name)) {
+                return m;
+            }
+        }
+        throw new NoSuchElementException(type + "." + name);
+    }
+
+    String attempt(JCTry t) {
+        List<String> resources = new ArrayList<>();
+        for (JCTree r : t.resources) {
+            JCVariableDecl v = r instanceof JCVariableDecl d ? d : null;
+            JCExpression made = v == null ? (JCExpression) r : v.init;
+            Type type = v == null ? made.type : v.type;
+            String init = value(made, type);
+            String name = v == null ? fresh("resource") : declare(v.sym);
+            String local = expr(type(type), r, Json.tuple("Local", Json.string(name)));
+            MethodSymbol close = null;
+            for (Type at : JavaFrontend.types.closure(type)) {
+                for (Symbol s : at.tsym.members().getSymbols()) {
+                    if (close == null && s instanceof MethodSymbol m && s.name.contentEquals("close") && m.params().isEmpty()) {
+                        close = m;
+                    }
+                }
+            }
+            String closing = invoke(r, close, close.type, local, type, null, List.of(), null,
+                    JavaFrontend.symbols.voidType, false);
+            resources.add(Json.object("name", Json.string(name), "ty", type(type), "init", init, "close", closing));
+        }
+        List<String> body = statements(t.body.stats);
+        List<String> catches = new ArrayList<>();
+        for (JCCatch c : t.catchers) {
+            List<JCExpression> alternatives = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);
+            List<String> caught = new ArrayList<>();
+            for (JCExpression a : alternatives) {
+                type(a.type);
+                caught.add(all.name((ClassSymbol) a.type.tsym));
+            }
+            String name = declare(c.param.sym);
+            catches.add(Json.object("classes", Json.strings(caught), "name", Json.string(name), "ty", type(c.param.type), "body",
+                    Json.list(statements(c.body.stats))));
+        }
+        List<String> last = t.finalizer == null ? List.of() : statements(t.finalizer.stats);
+        return stmt(t, Json.node("Try", "resources", Json.list(resources), "body", Json.list(body), "catches",
+                Json.list(catches), "finally", Json.list(last)));
+    }
+
+    // ---- switch
+
+    final List<Type> yields = new ArrayList<>();
+
+    String pattern(JCTree label, Type subject) {
+        return switch (label) {
+            case JCDefaultCaseLabel d -> "\"Default\"";
+            case JCConstantCaseLabel c -> {
+                JCExpression e = TreeInfo.skipParens(c.expr);
+                if (e.type.hasTag(TypeTag.BOT)) {
+                    yield "\"Null\"";
+                }
+                yield Json.tuple("Const", e.type.constValue() != null && !subject.tsym.isEnum()
+                        ? literal(e.type.constValue(), subject.isPrimitive() || isString(subject) ? subject
+                                : JavaFrontend.types.unboxedType(subject), e) : value(e));
+            }
+            case JCPatternCaseLabel p -> pattern(p.pat, subject);
+            case JCBindingPattern b -> Json.node("Type", "class", type(b.var.type), "bind",
+                    b.var.name.isEmpty() ? "null" : Json.string(declare(b.var.sym)));
+            case JCRecordPattern r -> {
+                List<String> subs = new ArrayList<>();
+                List<String> names = new ArrayList<>();
+                List<Type> parts = new ArrayList<>();
+                for (RecordComponent c : ((ClassSymbol) r.type.tsym).getRecordComponents()) {
+                    names.add(c.name.toString());
+                    parts.add(JavaFrontend.types.memberType(r.type, c));
+                }
+                for (int i = 0; i < r.nested.size(); i++) {
+                    subs.add(pattern(r.nested.get(i), parts.get(i)));
+                }
+                yield Json.node("Record", "class", type(r.type), "fields", Json.strings(names), "subs", Json.list(subs));
+            }
+            case JCAnyPattern a -> "\"Default\"";
+            default -> {
+                unsupported(label, "the case label " + label);
+                yield "\"Default\"";
+            }
+        };
+    }
+
+    boolean endsInJump(List<JCStatement> body) {
+        if (body.isEmpty()) {
+            return false;
+        }
+        return switch (body.get(body.size() - 1)) {
+            case JCBreak b -> true;
+            case JCContinue c -> true;
+            case JCReturn r -> true;
+            case JCThrow t -> true;
+            case JCYield y -> true;
+            case JCBlock b -> endsInJump(b.stats);
+            case JCWhileLoop w -> w.cond.type.isTrue();
+            default -> false;
+        };
+    }
+
+    String match(JCTree at, JCExpression selector, List<JCCase> cases, Type type) {
+        String subject = value(TreeInfo.skipParens(selector));
+        Type on = TreeInfo.skipParens(selector).type;
+        if (type != null) {
+            yields.add(type);
+        }
+        List<String> arms = new ArrayList<>();
+        List<String> patterns = new ArrayList<>();
+        for (int i = 0; i < cases.size(); i++) {
+            JCCase c = cases.get(i);
+            c.labels.forEach(l -> patterns.add(pattern(l, on)));
+            String guard = c.guard == null ? "null" : value(c.guard);
+            boolean arrow = c.caseKind == CaseTree.CaseKind.RULE;
+            if (!arrow && c.stats.isEmpty() && i + 1 < cases.size()) {
+                continue;
+            }
+            // Where a group falls through, it runs the groups after it up to a jump.
+            List<JCStatement> body = new ArrayList<>(c.stats);
+            for (int j = i + 1; !arrow && j < cases.size() && !endsInJump(body); j++) {
+                body.addAll(cases.get(j).stats);
+            }
+            if (!body.isEmpty() && body.getLast() instanceof JCBreak b && b.target == at) {
+                body.removeLast();
+            } else if (body.size() == 1 && body.get(0) instanceof JCBlock k && !k.stats.isEmpty()
+                    && k.stats.last() instanceof JCBreak b && b.target == at) {
+                body = new ArrayList<>(k.stats);
+                body.removeLast();
+            }
+            arms.add(Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body))));
+            patterns.clear();
+        }
+        if (!patterns.isEmpty()) {
+            arms.add(Json.object("pats", Json.list(patterns), "guard", "null", "body", "[]"));
+        }
+        if (type != null) {
+            yields.removeLast();
+        }
+        return expr(type == null ? "\"Void\"" : type(type), at, Json.node("Match", "subject", subject, "arms", Json.list(arms)));
+    }
+
+    // ---- the class
+
+    String param(String name, String type) {
+        return Json.object("name", Json.string(name), "ty", type);
+    }
+
+    String method(String name, String shortName, String kind, List<String> params, String ret, List<String> body, List<String> tparams, int line) {
+        return Json.object("name", Json.string(name), "short", Json.string(shortName), "kind", Json.string(kind), "params",
+                Json.list(params), "ret", ret, "body", body == null ? "null" : Json.list(body), "tparams", Json.strings(tparams),
+                "line", Integer.toString(line));
+    }
+
+    void reset() {
+        locals.clear();
+        used.clear();
+        labels.clear();
+        targets.clear();
+        before = new ArrayList<>();
+    }
+
+    String lower() {
+        List<String> fields = new ArrayList<>();
+        List<String> methods = new ArrayList<>();
+        List<String> constants = new ArrayList<>();
+        List<String> staticCode = new ArrayList<>();
+        List<String> instanceCode = new ArrayList<>();
+        boolean isEnum = self.isEnum();
+        for (String h : hiddenNames()) {
+            fields.add(Json.object("name", Json.string(h), "ty", hiddenType(h), "static", "false", "final", "true", "init", "null", "line", "0"));
+        }
+        for (JCTree def : tree.defs) {
+            if (def instanceof JCVariableDecl v) {
+                reset();
+                if (v.sym.getKind() == javax.lang.model.element.ElementKind.ENUM_CONSTANT) {
+                    JCNewClass n = (JCNewClass) v.init;
+                    constants.add(Json.object("name", Json.string(v.name.toString()), "class",
+                            n.def == null ? "null" : Json.string(all.name(n.def.sym)), "ctor",
+                            Json.string(all.methodName((MethodSymbol) (n.def == null ? n.constructor : superConstructor(n)))), "args",
+                            Json.list(arguments(n.args, n.def == null ? n.constructorType : superConstructor(n).type, n.varargsElement, n))));
+                    continue;
+                }
+                String init = v.init == null ? "null" : value(v.init, v.type);
+                if (!before.isEmpty()) {
+                    unsupported(v, "a pattern in the initializer of a field");
+                }
+                fields.add(Json.object("name", Json.string(v.name.toString()), "ty", type(v.type), "static",
+                        v.sym.isStatic() ? "true" : "false", "final", (v.sym.flags() & Flags.FINAL) != 0 ? "true" : "false",
+                        "init", init, "line", Integer.toString(line(v))));
+            } else if (def instanceof JCBlock b) {
+                reset();
+                (b.isStatic() ? staticCode : instanceCode).addAll(statements(b.stats));
+            }
+        }
+        boolean constructed = false;
+        for (JCTree def : tree.defs) {
+            if (!(def instanceof JCMethodDecl m)) {
+                continue;
+            }
+            reset();
+            boolean compact = (m.mods.flags & Flags.COMPACT_RECORD_CONSTRUCTOR) != 0;
+            boolean generated = (m.mods.flags & (Flags.GENERATEDCONSTR | Flags.GENERATED_MEMBER)) != 0;
+            if (generated && !m.sym.isConstructor()) {
+                continue;
+            }
+            List<String> params = new ArrayList<>();
+            List<String> body = new ArrayList<>();
+            if (m.sym.isConstructor()) {
+                constructed = true;
+                for (String h : hiddenNames()) {
+                    used.merge(h, 1, Integer::sum);
+                    params.add(param(h, hiddenType(h)));
+                }
+            }
+            for (JCVariableDecl p : m.params) {
+                params.add(param(declare(p.sym), type(p.type)));
+            }
+            result = m.sym.getReturnType();
+            if (m.sym.isConstructor()) {
+                List<String> code = m.body == null ? List.of() : statements(m.body.stats);
+                boolean delegates = m.body != null && !m.body.stats.isEmpty() && m.body.stats.head instanceof JCExpressionStatement x
+                        && x.expr instanceof JCMethodInvocation i && TreeInfo.name(i.meth) != null && TreeInfo.name(i.meth).contentEquals("this");
+                if (!delegates) {
+                    for (String h : hiddenNames()) {
+                        body.add(assignField(h, hiddenType(h), h));
+                    }
+                }
+                boolean fields_ = !delegates && !code.isEmpty() && code.get(0).contains("\"k\":{\"Construct\"");
+                if (fields_) {
+                    body.add(code.get(0));
+                    code = code.subList(1, code.size());
+                }
+                if (!delegates) {
+                    body.add(stmt(m, "\"Fields\""));
+                }
+                body.addAll(code);
+                if (self.isRecord() && (compact || generated)) {
+                    // javac adds the assignments itself in some versions: ours go in only where it has not.
+                    String text = String.join("", code);
+                    for (JCVariableDecl p : m.params) {
+                        if (!text.contains("\"name\":" + Json.string(p.name.toString()) + "}}},\"value\"") || compact) {
+                            body.add(assignField(p.name.toString(), type(p.type), locals.get(p.sym)));
+                        }
+                    }
+                }
+            } else if (m.body != null) {
+                body = statements(m.body.stats);
+            }
+            String kind = m.sym.isConstructor() ? "Ctor" : m.sym.isStatic() ? "Static" : "Instance";
+            List<String> tparams = m.typarams.stream().map(p -> variable(p.type)).toList();
+            if (!m.sym.isConstructor() && m.sym.name.contentEquals("equals") && m.params.size() == 1) {
+                // `equals(Object o)` is only ever asked about objects of the class's own family.
+                params = List.of(param(locals.get(m.params.head.sym), type(self.type)));
+            }
+            methods.add(method(all.methodName(m.sym), m.name.toString(), kind, params,
+                    m.sym.isConstructor() ? type(self.type) : type(result), m.body == null ? null : body, tparams, line(m)));
+        }
+        if (self.isRecord() && methods.stream().noneMatch(m -> m.startsWith("{\"name\":\"toString/0\""))) {
+            reset();
+            methods.add(method("toString/0", "toString", "Instance", List.of(), "\"Str\"", List.of(recordText()), List.of(), line(tree)));
+        }
+        if (!instanceCode.isEmpty()) {
+            methods.add(method("<fields>", "<fields>", "Instance", List.of(), "\"Void\"", instanceCode, List.of(), line(tree)));
+        }
+        List<String> supers = new ArrayList<>();
+        if (!self.isInterface() && !isEnum && !self.isRecord()) {
+            Type s = JavaFrontend.types.supertype(self.type);
+            if (all.ours(s.tsym) || Lowering.isException(s)) {
+                supers.add(type(s));
+            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !(self.isAnonymous())) {
+                unsupported(tree, "a class that extends " + s.tsym.getQualifiedName());
+            }
+        }
+        if (isEnum && self.isAnonymous()) {
+            supers.add(type(JavaFrontend.types.supertype(self.type)));
+        }
+        for (Type i : JavaFrontend.types.interfaces(self.type)) {
+            if (all.ours(i.tsym)) {
+                supers.add(type(i));
+            } else if (!i.tsym.getQualifiedName().contentEquals("java.lang.Comparable")
+                    && !i.tsym.getQualifiedName().contentEquals("java.io.Serializable")
+                    && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
+                    && !(self.isAnonymous() && JavaOps.functional(i) != null)) {
+                unsupported(tree, "a class that implements " + i.tsym.getQualifiedName());
+            }
+        }
+        String kind = Lowering.isException(self.type) ? "Exception" : isEnum && !self.isAnonymous() ? "Enum"
+                : self.isInterface() ? "Interface" : self.isRecord() ? "Record" : "Class";
+        return Json.object("name", Json.string(all.name(self)), "short", Json.string(all.shortName(self)), "kind",
+                Json.string(kind), "params", Json.strings(variables(self).stream().map(ClassLowering::variable).toList()), "abstract",
+                (self.flags() & (Flags.ABSTRACT | Flags.INTERFACE)) != 0 ? "true" : "false", "supers", Json.list(supers), "fields",
+                Json.list(fields), "methods", Json.list(methods), "constants", Json.list(constants), "static_code",
+                Json.list(staticCode), "file", Json.string(all.unitOf.get(self).sourcefile.getName()));
+    }
+
+    /** What a record says of itself: {@code return "Point[x=" + x + ", y=" + y + "]"}. */
+    String recordText() {
+        List<String> parts = new ArrayList<>();
+        String before = all.shortName(self) + "[";
+        for (RecordComponent c : self.getRecordComponents()) {
+            parts.add(expr("\"Str\"", tree, Json.tuple("Str", Json.string(before + c.name + "="))));
+            parts.add(expr(type(c.type), tree, Json.node("Field", "obj", self(tree), "class", Json.string(all.name(self)), "name",
+                    Json.string(c.name.toString()))));
+            before = ", ";
+        }
+        parts.add(expr("\"Str\"", tree, Json.tuple("Str", Json.string(parts.isEmpty() ? before + "]" : "]"))));
+        return stmt(tree, Json.tuple("Return", expr("\"Str\"", tree, Json.tuple("Concat", Json.list(parts)))));
+    }
+
+    /** The constructor of the enum that a constant with a body calls. */
+    MethodSymbol superConstructor(JCNewClass n) {
+        for (JCTree def : n.def.defs) {
+            if (def instanceof JCMethodDecl m && m.sym.isConstructor()) {
+                JCExpressionStatement call = (JCExpressionStatement) m.body.stats.head;
+                return (MethodSymbol) TreeInfo.symbol(((JCMethodInvocation) call.expr).meth);
+            }
+        }
+        throw new NoSuchElementException("a constant's constructor");
+    }
+
+    String assignField(String field, String type, String local) {
+        String target = expr(type, tree, Json.node("Field", "obj", self(tree), "class", Json.string(all.name(self)), "name", Json.string(field)));
+        return stmt(tree, Json.tuple("Expr", expr(type, tree, Json.node("Assign", "target", target, "value",
+                expr(type, tree, Json.tuple("Local", Json.string(local)))))));
+    }
+}

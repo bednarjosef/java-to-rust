@@ -1,0 +1,927 @@
+//! Texts: literals, and values written into them with `format!` and its kin.
+
+use super::expr::*;
+use super::ops::is_name;
+use super::*;
+
+/// A part of a text that is put together.
+#[derive(Clone, Debug)]
+pub enum Piece {
+    Text(String),
+    /// A value, and how it is laid out: `>8`, `?`, `x`.
+    Code(String, String),
+    /// A width that another part names, and its value.
+    Named(String, String),
+}
+
+/// A letter of a format, or a number that the program puts into it.
+enum Letter<'e> {
+    Char(char),
+    Number(&'e Expr),
+}
+
+/// What a text is split or searched by.
+pub enum Separator {
+    Text(String),
+    /// Characters that pass a test, a run of them at a time if `many`.
+    Class {
+        test: String,
+        many: bool,
+    },
+    /// A text with any space around it.
+    Around(String),
+}
+
+pub fn escape_char(c: char) -> String {
+    match c {
+        '\'' => "\\'".into(),
+        '\\' => "\\\\".into(),
+        '\n' => "\\n".into(),
+        '\t' => "\\t".into(),
+        '\r' => "\\r".into(),
+        '\0' => "\\0".into(),
+        c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+        c => c.to_string(),
+    }
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\'' => out.push('\''),
+            c => out.push_str(&escape_char(c)),
+        }
+    }
+    out
+}
+
+pub fn literal(s: &str) -> String {
+    format!("\"{}\"", escape(s))
+}
+
+/// Reads the few forms of regular expression that programs split texts by.
+pub fn separator(pattern: &str) -> Option<Separator> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    let mut plain = String::new();
+    let quoted = |c: char| !c.is_alphanumeric();
+    // `\s*,\s*`
+    if let Some(inner) = pattern.strip_prefix("\\s*").and_then(|p| p.strip_suffix("\\s*"))
+        && let Some(Separator::Text(t)) = separator(inner)
+    {
+        return Some(Separator::Around(t));
+    }
+    while i < chars.len() {
+        match chars[i] {
+            '\\' if i + 1 < chars.len() && quoted(chars[i + 1]) => {
+                plain.push(chars[i + 1]);
+                i += 2;
+            }
+            '\\' if i + 1 < chars.len() && matches!(chars[i + 1], 'n' | 't' | 'r') => {
+                plain.push(match chars[i + 1] {
+                    'n' => '\n',
+                    't' => '\t',
+                    _ => '\r',
+                });
+                i += 2;
+            }
+            '\\' | '[' | '(' | ')' | '{' | '}' | '.' | '*' | '+' | '?' | '|' | '^' | '$' => break,
+            c => {
+                plain.push(c);
+                i += 1;
+            }
+        }
+    }
+    if i == chars.len() {
+        return Some(Separator::Text(plain));
+    }
+    // One class of characters, once or more.
+    let (body, many) = match pattern.strip_suffix('+') {
+        Some(p) if !p.ends_with('\\') => (p, true),
+        _ => (pattern, false),
+    };
+    let single = |c: &str| -> Option<(String, bool)> {
+        Some(match c {
+            "\\s" => ("matches!(c, ' ' | '\\t'..='\\r')".into(), false),
+            "\\S" => ("!matches!(c, ' ' | '\\t'..='\\r')".into(), false),
+            "\\d" => ("c.is_ascii_digit()".into(), false),
+            "\\D" => ("!c.is_ascii_digit()".into(), false),
+            "\\w" => ("(c.is_ascii_alphanumeric() || c == '_')".into(), false),
+            "\\W" => ("!(c.is_ascii_alphanumeric() || c == '_')".into(), false),
+            _ => return None,
+        })
+    };
+    if many && let Some(Separator::Text(t)) = separator(body).filter(|_| !body.is_empty()) {
+        let mut letters = t.chars();
+        let (Some(c), None) = (letters.next(), letters.next()) else { return None };
+        return Some(Separator::Class { test: format!("|c: char| c == '{}'", escape_char(c)), many });
+    }
+    if let Some((test, _)) = single(body) {
+        let test = test.trim_start_matches('(').to_string();
+        let test = if test.ends_with("'_')") && !test.starts_with('!') {
+            test.trim_end_matches(')').to_string()
+        } else {
+            test
+        };
+        return Some(Separator::Class { test: format!("|c: char| {test}"), many });
+    }
+    let inner = body.strip_prefix('[')?.strip_suffix(']')?;
+    let (inner, not) = match inner.strip_prefix('^') {
+        Some(p) => (p, true),
+        None => (inner, false),
+    };
+    let chars: Vec<char> = inner.chars().collect();
+    let mut ranges: Vec<String> = Vec::new();
+    let mut tests: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let mut c = chars[i];
+        if matches!(c, '[' | ']' | '&') {
+            return None;
+        }
+        if c == '\\' {
+            let next = *chars.get(i + 1)?;
+            i += 2;
+            if let Some((test, _)) = single(&format!("\\{next}")) {
+                match next {
+                    's' => ranges.extend(["' '".to_string(), "'\\t'..='\\r'".to_string()]),
+                    'd' => ranges.push("'0'..='9'".into()),
+                    'w' => ranges.extend(["'0'..='9'", "'A'..='Z'", "'a'..='z'", "'_'"].map(String::from)),
+                    _ => tests.push(test),
+                }
+                continue;
+            }
+            if !quoted(next) {
+                return None;
+            }
+            c = next;
+        } else {
+            i += 1;
+        }
+        if chars.get(i) == Some(&'-') && i + 1 < chars.len() {
+            ranges.push(format!("'{}'..='{}'", escape_char(c), escape_char(chars[i + 1])));
+            i += 2;
+        } else {
+            ranges.push(format!("'{}'", escape_char(c)));
+        }
+    }
+    let mut all = Vec::new();
+    if !ranges.is_empty() {
+        all.push(format!("matches!(c, {})", ranges.join(" | ")));
+    }
+    all.extend(tests);
+    let test = all.join(" || ");
+    let test = match (not, all.len()) {
+        (true, 1) => format!("!{test}"),
+        (true, _) => format!("!({test})"),
+        _ => test,
+    };
+    Some(Separator::Class { test: format!("|c: char| {test}"), many })
+}
+
+impl Gen<'_> {
+    /// The parts of `e` as text.
+    fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
+        match &e.kind {
+            ExprKind::Str(s) => out.push(Piece::Text(s.clone())),
+            ExprKind::Char(c) => match char::from_u32(*c) {
+                Some(c) => out.push(Piece::Text(c.to_string())),
+                None => {
+                    self.error("half of a character outside the first 65,536");
+                }
+            },
+            ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
+            ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
+            ExprKind::Null => out.push(Piece::Text("null".into())),
+            ExprKind::Concat(parts) => parts.iter().for_each(|p| self.pieces(p, out)),
+            ExprKind::Op(name, args)
+                if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
+            {
+                self.pieces(&args[0], out)
+            }
+            ExprKind::Op(name, args) if name == "str.format" => match self.format_pieces(args) {
+                Some(more) => out.extend(more),
+                None => {
+                    self.error("a format that is not a literal");
+                }
+            },
+            _ => {
+                // `a.length()` prints the same without the way through `i32`.
+                if let ExprKind::Op(name, args) = &e.kind
+                    && matches!(name.as_str(), "len" | "array.len" | "str.len")
+                {
+                    let code = self.length(name, &args[0]);
+                    out.push(Piece::Code(code, String::new()));
+                    return;
+                }
+                let v = self.val(e, false);
+                out.push(self.piece(v));
+            }
+        }
+    }
+
+    /// A value as part of a text.
+    pub fn piece(&mut self, v: Val) -> Piece {
+        let plain = |code: String| Piece::Code(code, String::new());
+        let shape = self.f.shape(v.ty).clone();
+        if v.null {
+            let there = Val {
+                code: "it".into(),
+                prec: ATOM,
+                mode: if self.is_copy(v.ty) { Mode::Own } else { Mode::Ref },
+                null: false,
+                boxed: false,
+                ty: v.ty,
+            };
+            let lent = if self.is_copy(v.ty) || v.mode == Mode::Ref {
+                v.code.clone()
+            } else {
+                self.adapt_ref(&v, true)
+            };
+            let base = tight(&lent, if lent == v.code { v.prec } else { ATOM }, ATOM);
+            let inner = self.piece(there);
+            if matches!(&inner, Piece::Code(c, s) if c == "it" && s.is_empty()) {
+                self.helpers.insert("or_null");
+                return plain(format!("or_null({lent})"));
+            }
+            let code = self.code_of("format!", "", &[inner]);
+            return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
+        }
+        match &shape {
+            Shape::Prim(Type::F64) => {
+                self.helpers.insert("decimal");
+                plain(format!("decimal({})", v.code))
+            }
+            Shape::Prim(Type::F32) => {
+                self.helpers.insert("decimal_f32");
+                plain(format!("decimal_f32({})", v.code))
+            }
+            Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
+            Shape::Class(c) => {
+                let c = c.clone();
+                if self.is_exception(&c) {
+                    self.helpers.insert("Error");
+                    return plain(v.code);
+                }
+                let base = tight(&v.code, v.prec, ATOM);
+                match self.own_text(&c) {
+                    Some(level) if level > 0 || self.pooled(&c) => {
+                        let call = self.text_call(&c, level);
+                        plain(format!("{base}.{call}"))
+                    }
+                    Some(_) => {
+                        let i = self.family_index(&c);
+                        self.want(Wanted::Display(i));
+                        plain(v.code)
+                    }
+                    None if self.family(&c).form == Form::Constants => {
+                        self.enum_named(v.ty);
+                        plain(format!("{base}.name()"))
+                    }
+                    None => {
+                        plain(self.error(format!("the text of {c}, which says where in memory an object is")))
+                    }
+                }
+            }
+            Shape::List
+            | Shape::Array
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Opt
+            | Shape::Entry => {
+                let v = if self.pooled_node(v.ty) {
+                    let inner = self.container_ty(v.ty);
+                    let pool = self.pool(&inner);
+                    self.world(1);
+                    Val { code: format!("world.{pool}[{}]", v.code), prec: ATOM, mode: Mode::Place, ..v }
+                } else {
+                    v
+                };
+                let heap = self.f.node(v.ty).made.contains(&Made::Heap);
+                if self.debugs(v.ty) && !heap {
+                    return Piece::Code(v.code, "?".into());
+                }
+                if self.shows(v.ty, 0) {
+                    self.helpers.insert("Show");
+                    let code = if self.is_copy(v.ty) {
+                        format!("&{}", tight(&v.code, v.prec, UNARY))
+                    } else {
+                        self.adapt_ref(&v, false)
+                    };
+                    return plain(format!("show({code})"));
+                }
+                plain(self.shown_by_parts(&v))
+            }
+            s => plain(self.error(format!("the text of a {s:?}"))),
+        }
+    }
+
+    /// Whether the classes of the family have a text of their own, and what of the world it needs.
+    fn own_text(&mut self, class: &str) -> Option<u8> {
+        let members = self.family(class).members.clone();
+        let owner = members.iter().find_map(|m| self.p.implementation(m, "toString/0"))?;
+        Some(self.world_of(&(owner, "toString/0".into())))
+    }
+
+    /// The call that gives the text of an object of the family, as a `String`.
+    fn text_call(&mut self, class: &str, level: u8) -> String {
+        let mut owners: Vec<String> =
+            self.p.targets(class, "toString/0").into_iter().map(|(_, o)| o).collect();
+        owners.sort();
+        owners.dedup();
+        let name = if owners.len() == 1 {
+            let key = (owners[0].clone(), "toString/0".to_string());
+            self.want(Wanted::Method(key.clone()));
+            self.method_name(&key)
+        } else {
+            let family = self.family(class).name.clone();
+            self.want(Wanted::Dispatch(family, "toString/0".into()));
+            self.dispatch_name(class, "toString/0")
+        };
+        if level > 0 {
+            self.world(level);
+            return format!("{name}(world)");
+        }
+        format!("{name}()")
+    }
+
+    /// Whether Rust's own `{:?}` writes a list as the program would: `[1, 2, 3]`.
+    fn debugs(&self, t: Ty) -> bool {
+        let n = self.f.node(t);
+        match &n.shape {
+            Shape::List | Shape::Array | Shape::Deque => {
+                let a = n.args[0];
+                !self.f.null(a)
+                    && !self.pooled_node(a)
+                    && (matches!(
+                        self.f.shape(a),
+                        Shape::Prim(Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool)
+                    ) || self.debugs(a))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the support's `Show` can write the value without the world.
+    fn shows(&mut self, t: Ty, depth: u32) -> bool {
+        if depth > 8 || self.pooled_node(t) {
+            return false;
+        }
+        let n = self.f.node(t).clone();
+        match &n.shape {
+            Shape::Prim(_) | Shape::Str | Shape::Builder => true,
+            Shape::Class(c) => {
+                if self.is_exception(c) {
+                    return false;
+                }
+                let i = self.family_index(c);
+                match self.own_text(c) {
+                    Some(0) if !self.pooled(c) => {
+                        self.want(Wanted::Display(i));
+                        self.derives.entry(i).or_default().insert("Show");
+                        true
+                    }
+                    None if self.family(c).form == Form::Constants => {
+                        self.enum_named(t);
+                        self.derives.entry(i).or_default().insert("Show");
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Shape::List
+            | Shape::Array
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Opt
+            | Shape::Entry => n.args.iter().all(|a| self.shows(*a, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// A container whose elements need the world to say what they are.
+    fn shown_by_parts(&mut self, v: &Val) -> String {
+        let base = tight(&v.code, v.prec, ATOM);
+        let shape = self.f.shape(v.ty).clone();
+        let part = |g: &mut Self, name: &str, t: Ty| {
+            let copy = g.is_copy(t);
+            let v = Val {
+                code: if copy { format!("*{name}") } else { name.into() },
+                prec: if copy { UNARY } else { ATOM },
+                mode: if copy { Mode::Own } else { Mode::Ref },
+                null: g.f.null(t),
+                boxed: false,
+                ty: t,
+            };
+            g.piece(v)
+        };
+        match shape {
+            Shape::List | Shape::Array | Shape::Deque | Shape::Set => {
+                let t = self.f.arg(v.ty, 0);
+                let p = part(self, "it", t);
+                let one = self.code_of("format!", "", &[p]);
+                self.helpers.insert("join");
+                format!("format!(\"[{{}}]\", join({base}.iter().map(|it| {one}), \", \"))")
+            }
+            Shape::Map => {
+                let (kt, vt) = (self.f.arg(v.ty, 0), self.f.arg(v.ty, 1));
+                let (k, v) = (part(self, "k", kt), part(self, "v", vt));
+                let one = self.code_of("format!", "", &[k, Piece::Text("=".into()), v]);
+                self.helpers.insert("join");
+                format!("format!(\"{{{{{{}}}}}}\", join({base}.iter().map(|(k, v)| {one}), \", \"))")
+            }
+            _ => self.error("the text of an optional value or an entry that needs the world"),
+        }
+    }
+
+    /// `format!("..", ..)` and its kin over the texts of `parts`.
+    pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
+        let mut pieces = Vec::new();
+        for p in parts {
+            self.pieces(p, &mut pieces);
+        }
+        self.code_of(name, prefix, &pieces)
+    }
+
+    pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for p in parts {
+            self.pieces(p, &mut pieces);
+        }
+        pieces
+    }
+
+    pub fn code_of(&mut self, name: &str, prefix: &str, pieces: &[Piece]) -> String {
+        let mut text = String::new();
+        let mut args = Vec::new();
+        let mut named: Vec<String> = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Named(name, code) => {
+                    let arg = format!("{name} = {code}");
+                    if !named.contains(&arg) {
+                        named.push(arg);
+                    }
+                }
+                Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
+                Piece::Code(code, spec) => {
+                    let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
+                    if is_name(code) || code == "self" {
+                        text.push_str(&format!("{{{code}{spec}}}"));
+                    } else {
+                        text.push_str(&format!("{{{spec}}}"));
+                        args.push(code.strip_prefix('*').filter(|c| is_name(c)).unwrap_or(code).to_string());
+                    }
+                }
+            }
+        }
+        if name == "format!"
+            && let [Piece::Code(code, spec)] = pieces
+            && spec.is_empty()
+            && let bare = code.trim_start_matches(['*', '&'])
+            && (is_name(bare) || bare.ends_with(')') && !bare.contains(' '))
+        {
+            return format!("{bare}.to_string()");
+        }
+        if name == "format!" && args.is_empty() && pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
+            let whole: String =
+                pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect();
+            return format!("{}.to_string()", literal(&whole));
+        }
+
+        args.extend(named);
+        let mut name = name.to_string();
+        if matches!(name.as_str(), "print!" | "eprint!")
+            && let Some(line) = text.strip_suffix("\\n")
+        {
+            name = name.replace("print!", "println!");
+            text = line.to_string();
+        }
+        if name.ends_with("println!") && text.is_empty() {
+            return format!("{name}()");
+        }
+        let more: String = args.iter().map(|a| format!(", {a}")).collect();
+        format!("{name}({prefix}\"{text}\"{more})")
+    }
+
+    /// The same for a format of the program's, if it is written out where it is used.
+    pub fn format_call(&mut self, name: &str, args: &[Expr], prefix: &str) -> Option<String> {
+        let pieces = self.format_pieces(args)?;
+        Some(self.code_of(name, prefix, &pieces))
+    }
+
+    fn format_pieces(&mut self, args: &[Expr]) -> Option<Vec<Piece>> {
+        let (first, rest) = args.split_first()?;
+        // The letters of the format, and between them the numbers that the program computes.
+        let mut letters: Vec<Letter> = Vec::new();
+        let parts =
+            if let ExprKind::Concat(parts) = &first.kind { &parts[..] } else { std::slice::from_ref(first) };
+        for p in parts {
+            match &p.kind {
+                ExprKind::Str(s) => letters.extend(s.chars().map(Letter::Char)),
+                ExprKind::Char(c) => letters.push(Letter::Char(char::from_u32(*c)?)),
+                ExprKind::Int(n) => letters.extend(n.to_string().chars().map(Letter::Char)),
+                _ if p.ty.is_number() && p.ty != Type::Char => letters.push(Letter::Number(p)),
+                _ => return None,
+            }
+        }
+        let list: Vec<&Expr> = match rest {
+            [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
+            _ => rest.iter().collect(),
+        };
+        let mut out = Vec::new();
+        let mut text = String::new();
+        let mut next = 0;
+        let mut chars = letters.into_iter().peekable();
+        fn next_char<'e>(
+            chars: &mut std::iter::Peekable<impl Iterator<Item = Letter<'e>>>,
+            test: impl Fn(char) -> bool,
+        ) -> Option<char> {
+            match chars.next_if(|l| matches!(l, Letter::Char(c) if test(*c)))? {
+                Letter::Char(c) => Some(c),
+                Letter::Number(_) => None,
+            }
+        }
+        while let Some(letter) = chars.next() {
+            let c = match letter {
+                Letter::Char(c) => c,
+                Letter::Number(_) => return None,
+            };
+            if c != '%' {
+                text.push(c);
+                continue;
+            }
+            let mut flags = String::new();
+            while let Some(c) = next_char(&mut chars, |c| "-+ 0,#(".contains(c)) {
+                flags.push(c);
+            }
+            let mut digits = String::new();
+            while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
+                digits.push(c);
+            }
+            if digits.is_empty()
+                && let Some(Letter::Number(n)) = chars.next_if(|l| matches!(l, Letter::Number(_)))
+            {
+                let (code, _) = self.index_code(n);
+                let name = match code.strip_suffix(" as usize") {
+                    Some(name) if is_name(name) => name.to_string(),
+                    _ => "width".to_string(),
+                };
+                digits = format!("{name}$");
+                out.push(Piece::Named(name, code));
+            }
+            let mut places = None;
+            if next_char(&mut chars, |c| c == '.').is_some() {
+                let mut n = String::new();
+                while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
+                    n.push(c);
+                }
+                places = n.parse::<usize>().ok();
+            }
+            let kind = next_char(&mut chars, |_| true)?;
+            match kind {
+                '%' => {
+                    text.push('%');
+                    continue;
+                }
+                'n' => {
+                    text.push('\n');
+                    continue;
+                }
+                _ => {}
+            }
+            let arg = *list.get(next)?;
+            next += 1;
+            if !text.is_empty() {
+                out.push(Piece::Text(std::mem::take(&mut text)));
+            }
+            let left = flags.contains('-');
+            let zero = flags.contains('0');
+            let plus = if flags.contains('+') { "+" } else { "" };
+            if flags.contains([' ', '#', '(']) {
+                self.error(format!("the flags {flags} in a format"));
+            }
+            let width = digits.clone();
+            let number_spec = if width.is_empty() {
+                plus.to_string()
+            } else if left {
+                format!("<{plus}{width}")
+            } else {
+                format!("{plus}{}{width}", if zero { "0" } else { "" })
+            };
+            let text_spec = if width.is_empty() {
+                String::new()
+            } else if left {
+                format!("<{width}")
+            } else {
+                format!(">{width}")
+            };
+            let null = {
+                let t = self.f.of(arg);
+                self.f.null(t)
+            };
+            match kind {
+                'd' if !null => {
+                    let code = match &arg.kind {
+                        ExprKind::Int(n) => n.to_string(),
+                        ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
+                            self.length(name, &a[0])
+                        }
+                        _ => self.prim(arg).0,
+                    };
+                    if flags.contains(',') {
+                        self.helpers.insert("grouped");
+                        out.push(Piece::Code(format!("grouped({code} as i64)"), number_spec));
+                    } else if number_spec.is_empty() && matches!(arg.kind, ExprKind::Int(_)) {
+                        out.push(Piece::Text(code));
+                    } else {
+                        out.push(Piece::Code(code, number_spec));
+                    }
+                }
+                'f' | 'e' if !null => {
+                    let code = self.prim(arg).0;
+                    let code = if matches!(arg.ty, Type::F32)
+                        || matches!(&arg.ty, Type::Boxed(t) if **t == Type::F32)
+                    {
+                        format!("{code} as f64")
+                    } else {
+                        code
+                    };
+                    let helper = match (kind, flags.contains(',')) {
+                        ('e', _) => "scientific",
+                        (_, true) => "fixed_grouped",
+                        _ => "fixed",
+                    };
+                    self.helpers.insert(helper);
+                    out.push(Piece::Code(format!("{helper}({code}, {})", places.unwrap_or(6)), number_spec));
+                }
+                'x' | 'X' | 'o' if !null => {
+                    let code = self.prim(arg).0;
+                    let spec = format!("{number_spec}{kind}");
+                    out.push(Piece::Code(code, spec));
+                }
+                'c' if !null => {
+                    let code = self.prim(arg).0;
+                    let code = if matches!(arg.ty, Type::I32) {
+                        self.helpers.insert("to_char");
+                        format!("to_char({code})")
+                    } else {
+                        code
+                    };
+                    out.push(Piece::Code(code, text_spec));
+                }
+                's' | 'S' | 'b' | 'd' | 'f' | 'c' => {
+                    let mut inner = Vec::new();
+                    self.pieces(arg, &mut inner);
+                    if text_spec.is_empty() && kind != 'S' && places.is_none() {
+                        out.extend(inner);
+                        continue;
+                    }
+                    // A width is for the whole value.
+                    let class = {
+                        let t = self.f.of(arg);
+                        matches!(self.f.shape(t), Shape::Class(_))
+                    };
+                    let mut spec = text_spec;
+                    if let Some(n) = places {
+                        spec.push_str(&format!(".{n}"));
+                    }
+                    let code = match &inner[..] {
+                        [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                            code.clone()
+                        }
+                        [Piece::Text(t)] => literal(t),
+                        _ => self.code_of("format!", "", &inner),
+                    };
+                    let code = if kind == 'S' {
+                        format!(
+                            "{}.to_uppercase()",
+                            tight(&code, if code.starts_with(['&', '*']) { UNARY } else { ATOM }, ATOM)
+                        )
+                    } else {
+                        code
+                    };
+                    out.push(Piece::Code(code, spec));
+                }
+                _ => {
+                    self.error(format!("%{kind} in a format"));
+                }
+            }
+        }
+        if !text.is_empty() {
+            out.push(Piece::Text(text));
+        }
+        Some(out)
+    }
+
+    /// The text of any value, as a `String`.
+    pub fn shown(&mut self, e: &Expr) -> String {
+        let pieces = self.pieces_of(&[e]);
+        self.code_of("format!", "", &pieces)
+    }
+
+    /// The text `e` written to `f`: what `fmt` gives.
+    pub fn write_text(&mut self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Cond { c, t, e: other } => {
+                let c = self.cond(c, t);
+                let a = self.write_text(t);
+                self.leave(c.1);
+                let b = self.write_text(other);
+                format!("if {} {{ {a} }} else {{ {b} }}", c.0)
+            }
+            ExprKind::Str(_) | ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
+            ExprKind::Op(name, _) if name == "str.format" || name == "text" => {
+                self.format_macro("write!", &[e], "f, ")
+            }
+            _ => {
+                let v = self.val(e, false);
+                if v.null {
+                    let p = self.piece(v);
+                    return self.code_of("write!", "f, ", &[p]);
+                }
+                let code = self.text_ref(&v);
+                format!("f.write_str({code})")
+            }
+        }
+    }
+}
+
+/// One step of a pattern that a whole text must match: a test of a character, and how often it holds.
+struct Step {
+    /// What `strip_prefix` and `trim_start_matches` take: a character or a closure.
+    test: String,
+    /// The characters it accepts: each of ASCII, and all others together.
+    set: [bool; 129],
+    least: usize,
+    most: usize,
+}
+
+fn accepts(element: &str) -> Option<[bool; 129]> {
+    let mut set = [false; 129];
+    let mut fill = |from: char, to: char| (from as usize..=to as usize).for_each(|c| set[c.min(128)] = true);
+    let (inner, not) = match element.strip_prefix('[').and_then(|e| e.strip_suffix(']')) {
+        Some(e) => e.strip_prefix('^').map_or((e, false), |e| (e, true)),
+        None => (element, false),
+    };
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if c == '\\' {
+            let next = *chars.get(i)?;
+            i += 1;
+            match next {
+                'd' => fill('0', '9'),
+                's' => {
+                    fill(' ', ' ');
+                    fill('\t', '\r');
+                }
+                'w' => {
+                    [('0', '9'), ('A', 'Z'), ('a', 'z'), ('_', '_')].into_iter().for_each(|(a, b)| fill(a, b))
+                }
+                c if !c.is_alphanumeric() => fill(c, c),
+                _ => return None,
+            }
+        } else if chars.get(i) == Some(&'-') && i + 1 < chars.len() {
+            fill(c, chars[i + 1]);
+            i += 2;
+        } else {
+            fill(c, c);
+        }
+    }
+    if not {
+        set.iter_mut().for_each(|s| *s = !*s);
+    }
+    Some(set)
+}
+
+/// The steps of a pattern without groups or alternatives, if no step has to give characters back.
+fn steps(pattern: &str) -> Option<Vec<Step>> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out: Vec<Step> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let from = i;
+        match chars[i] {
+            '\\' => i += 2,
+            '[' => i += chars[i..].iter().position(|c| *c == ']')? + 1,
+            '(' | ')' | '{' | '}' | '*' | '+' | '?' | '|' | '^' | '$' => return None,
+            _ => i += 1,
+        }
+        let element: String = chars.get(from..i)?.iter().collect();
+        let (test, set) = if element == "." {
+            let mut set = [true; 129];
+            set['\n' as usize] = false;
+            set['\r' as usize] = false;
+            ("|c: char| !matches!(c, '\\n' | '\\r' | '\\u{85}' | '\\u{2028}' | '\\u{2029}')".to_string(), set)
+        } else {
+            let set = accepts(&element)?;
+            match separator(&element)? {
+                Separator::Text(t) => (format!("'{}'", escape_char(t.chars().next()?)), set),
+                Separator::Class { test, .. } => (test, set),
+                Separator::Around(_) => return None,
+            }
+        };
+        let (least, most) = match chars.get(i) {
+            Some('?') => (0, 1),
+            Some('*') => (0, usize::MAX),
+            Some('+') => (1, usize::MAX),
+            Some('{') => {
+                let end = i + chars[i..].iter().position(|c| *c == '}')?;
+                let count: String = chars[i + 1..end].iter().collect();
+                i = end - 1;
+                let (a, b) = count.split_once(',').unwrap_or((&count, &count));
+                (a.parse().ok()?, if b.is_empty() { usize::MAX } else { b.parse().ok()? })
+            }
+            _ => (1, 1),
+        };
+        if (least, most) != (1, 1) || chars.get(i) == Some(&'{') {
+            i += 1;
+        }
+        if matches!(chars.get(i), Some('?' | '+' | '*')) && (least, most) != (1, 1) {
+            return None;
+        }
+        out.push(Step { test, set, least, most });
+    }
+    // What a step takes too much of could have been a later step's.
+    for (i, s) in out.iter().enumerate().filter(|(_, s)| s.least != s.most) {
+        for later in &out[i + 1..] {
+            if s.set.iter().zip(&later.set).any(|(a, b)| *a && *b) {
+                return None;
+            }
+            if later.least > 0 {
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A test whether the whole text `s` matches `pattern`; and whether it asks for `take_run`.
+pub fn whole_match(s: &str, pattern: &str) -> Option<(String, bool)> {
+    let words: Vec<Separator> = pattern.split('|').map(separator).collect::<Option<_>>().unwrap_or_default();
+    let words: Vec<String> = words
+        .iter()
+        .map_while(|w| if let Separator::Text(t) = w { Some(literal(t)) } else { None })
+        .collect();
+    if words.len() == pattern.split('|').count() {
+        return Some((
+            if words.len() == 1 {
+                format!("{s} == {}", words[0])
+            } else {
+                format!("matches!({s}, {})", words.join(" | "))
+            },
+            false,
+        ));
+    }
+    let steps = steps(pattern)?;
+    let run = steps.iter().enumerate().any(|(i, s)| !simple(s, i + 1 == steps.len()));
+    Some((rest(s, &steps), run))
+}
+
+fn simple(s: &Step, last: bool) -> bool {
+    if last {
+        s.most == usize::MAX && s.least < 2
+    } else {
+        matches!((s.least, s.most), (0, usize::MAX) | (0, 1) | (1, 1))
+    }
+}
+
+fn rest(s: &str, steps: &[Step]) -> String {
+    let Some((step, more)) = steps.split_first() else { return format!("{s}.is_empty()") };
+    let test = &step.test;
+    let bound = |code: String| {
+        let after = rest("rest", more);
+        if s == "rest" {
+            format!("let rest = {code};\n{after}")
+        } else {
+            format!("{{\nlet rest = {code};\n{after}\n}}")
+        }
+    };
+    let all = if test.starts_with('\'') {
+        format!("{s}.chars().all(|c| c == {test})")
+    } else {
+        format!("{s}.chars().all({})", test.replacen("|c: char|", "|c|", 1))
+    };
+    match (step.least, step.most) {
+        (0, usize::MAX) if more.is_empty() => all,
+        (1, usize::MAX) if more.is_empty() => format!("!{s}.is_empty() && {all}"),
+        (0, usize::MAX) => bound(format!("{s}.trim_start_matches({test})")),
+        (0, 1) => bound(format!("{s}.strip_prefix({test}).unwrap_or({s})")),
+        (1, 1) => format!("{s}.strip_prefix({test}).is_some_and(|rest| {})", braced(&rest("rest", more))),
+        (a, b) => {
+            let most = if b == usize::MAX { "usize::MAX".to_string() } else { b.to_string() };
+            format!("take_run({s}, {test}, {a}, {most}).is_some_and(|rest| {})", braced(&rest("rest", more)))
+        }
+    }
+}
+
+fn braced(code: &str) -> String {
+    if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
+}
