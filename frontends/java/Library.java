@@ -18,9 +18,12 @@ import java.util.stream.*;
  */
 final class Library {
     static final String PREFIX = "library.";
+    /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
+    private static final String PLAIN = "java.lang.Object";
 
     /** The files, by the name of the class they stand for. */
     private final Map<String, Path> files = new TreeMap<>();
+    private final Path plain;
     private final Pattern names;
     private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
 
@@ -33,6 +36,7 @@ final class Library {
                 throw new UncheckedIOException(e);
             }
         }
+        plain = files.remove(PLAIN);
         names = Pattern.compile("\\b(" + files.keySet().stream().map(Library::simple).collect(Collectors.joining("|")) + ")\\b");
     }
 
@@ -64,6 +68,11 @@ final class Library {
                 work.add(file);
             }
         });
+        for (File f : program) {
+            if (plain != null && Files.readString(f.toPath()).contains("new Object()")) {
+                needed.add(plain);
+            }
+        }
         while (!work.isEmpty()) {
             Path file = work.pop();
             if (needed.add(file)) {
@@ -122,14 +131,23 @@ final class Library {
                 }
             }
         }
+        boolean objects = here.contains(PLAIN);
         Set<String> named = new HashSet<>();
         new com.sun.tools.javac.tree.TreeTranslator() {
             @Override
             public void visitSelect(JCFieldAccess s) {
                 super.visitSelect(s);
-                if (here.contains(s.toString())) {
+                if (here.contains(s.toString()) && !s.toString().equals(PLAIN)) {
                     // `java.util.StringJoiner`, whole: the package goes under `library`.
                     result = qualified(tree, PREFIX + s, s.pos);
+                }
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                super.visitNewClass(n);
+                if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
+                    n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);
                 }
             }
 
@@ -142,7 +160,7 @@ final class Library {
         com.sun.tools.javac.util.ListBuffer<JCTree> more = new com.sun.tools.javac.util.ListBuffer<>();
         for (String name : here) {
             String simple = simple(name);
-            if (named.contains(simple) && !imported.contains(simple) && !declared.contains(own + "." + simple)
+            if (!name.equals(PLAIN) && named.contains(simple) && !imported.contains(simple) && !declared.contains(own + "." + simple)
                     && packages.contains(name.substring(0, name.length() - simple.length() - 1))) {
                 more.add(tree.at(unit.pos).Import((JCFieldAccess) qualified(tree, PREFIX + name, unit.pos), false));
             }

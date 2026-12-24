@@ -358,6 +358,10 @@ final class ClassLowering {
             if (v.getConstValue() != null) {
                 return literal(v.getConstValue(), v.type, at);
             }
+            if (owner.getQualifiedName().contentEquals("java.lang.Boolean") && (v.name.contentEquals("TRUE") || v.name.contentEquals("FALSE"))) {
+                Type truth = JavaFrontend.symbols.booleanType;
+                return convert(expr("\"Bool\"", at, Json.tuple("Bool", v.name.contentEquals("TRUE") ? "true" : "false")), truth, v.type, at);
+            }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
         Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
@@ -586,6 +590,23 @@ final class ClassLowering {
             m.args.forEach(a -> args.add(value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
         }
+        String owner = sym.owner.getQualifiedName().toString();
+        if (owner.equals("java.util.Map") && sym.name.contentEquals("ofEntries") && m.args.stream().allMatch(ClassLowering::isEntry)) {
+            List<String> args = new ArrayList<>();
+            for (JCExpression a : m.args) {
+                JCMethodInvocation entry = (JCMethodInvocation) TreeInfo.skipParens(a);
+                args.addAll(arguments(entry.args, entry.meth.type, null, entry));
+            }
+            return op(m.type, m, "map.of", args);
+        }
+        if (owner.equals("java.util.Collections") && sym.name.contentEquals("newSetFromMap")) {
+            String made = TreeInfo.skipParens(m.args.head) instanceof JCNewClass n && n.def == null ? value(n) : "";
+            for (String kind : List.of("hash", "linked", "tree")) {
+                if (made.contains(",\"k\":{\"Op\":[\"map.new_" + kind + "\",[]]}")) {
+                    return op(m.type, m, "set.new_" + kind, List.of());
+                }
+            }
+        }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : value(site);
@@ -600,6 +621,9 @@ final class ClassLowering {
         String name = sym.name.toString();
         if (receiver != null && name.equals("getClass") && args.isEmpty()) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
+        }
+        if (name.equals("clone") && siteType != null && siteType.hasTag(TypeTag.ARRAY)) {
+            return op(siteType, at, "array.clone", List.of(receiver));
         }
         if (name.equals("getDeclaringClass") && owner.getQualifiedName().contentEquals("java.lang.Enum")) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
@@ -663,6 +687,24 @@ final class ClassLowering {
         }
         with.addAll(args);
         return op(result, at, operation, with);
+    }
+
+    /** {@code Map.entry(key, value)}. */
+    static boolean isEntry(JCExpression e) {
+        return TreeInfo.skipParens(e) instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol s
+                && s.name.contentEquals("entry") && s.owner.getQualifiedName().contentEquals("java.util.Map");
+    }
+
+    /**
+     * Whether equal objects of the type are the same object: none that the program makes has an
+     * {@code equals} of its own.
+     */
+    boolean comparesIdentity(Type t) {
+        return all.classes.containsKey(t.tsym) && all.reached.created.stream()
+                .filter(c -> c.isSubClass(t.tsym, JavaFrontend.types))
+                .allMatch(c -> c.isEnum() || !c.isRecord() && JavaFrontend.types.closure(c.type).stream()
+                        .flatMap(s -> StreamSupport.stream(s.tsym.members().getSymbolsByName(JavaFrontend.table.equals).spliterator(), false))
+                        .noneMatch(m -> m instanceof MethodSymbol e && all.classes.containsKey(e.owner) && e.params().size() == 1));
     }
 
     /** Whether the method is one that javac makes up: a record's accessor, an enum's {@code values}. */
@@ -729,6 +771,9 @@ final class ClassLowering {
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";
             case "java.util.HashMap", "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.IdentityHashMap" -> n.type.getTypeArguments().isEmpty()
+                    || !comparesIdentity(n.type.getTypeArguments().head) ? null
+                    : first == null || sized ? "map.new_hash" : "map.copy_hash";
             case "java.util.LinkedHashMap" -> first == null || sized && args.size() < 3 ? "map.new_linked"
                     : sized ? null : "map.copy_linked";
             case "java.util.TreeMap" -> first == null ? "map.new_tree" : compared ? "map.new_tree_by" : "map.copy_tree";
@@ -745,7 +790,8 @@ final class ClassLowering {
             default -> null;
         };
         if (operation == null) {
-            return unsupported(n, "new " + name + "/" + n.args.size());
+            return unsupported(n, "new " + name + "/" + n.args.size()
+                    + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
         if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
                 || operation.endsWith("new_tree") || operation.equals("list.sized")) {
@@ -1079,7 +1125,9 @@ final class ClassLowering {
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.name(m.meth) != null) {
             boolean isThis = TreeInfo.name(m.meth).contentEquals("this");
             if (isThis || TreeInfo.name(m.meth).contentEquals("super")) {
-                MethodSymbol ctor = (MethodSymbol) TreeInfo.symbol(m.meth);
+                if (!(TreeInfo.symbol(m.meth) instanceof MethodSymbol ctor)) {
+                    return stmt(s, Json.tuple("Expr", unsupported(m, "a class that is missing")));
+                }
                 ClassSymbol c = (ClassSymbol) ctor.owner;
                 List<String> args = new ArrayList<>();
                 if (all.classes.containsKey(c)) {

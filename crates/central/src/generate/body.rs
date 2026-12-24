@@ -29,6 +29,8 @@ pub enum Ret {
     Ordering,
     /// The text, written to `f`.
     Display,
+    /// The object that a constructor made, named `this`.
+    Made,
 }
 
 /// What a condition added to what is known, to take back after its scope.
@@ -632,7 +634,7 @@ impl Gen<'_> {
 
     pub fn ret_value(&mut self, e: &Expr) -> String {
         match self.ret.clone() {
-            Ret::Nothing => {
+            Ret::Nothing | Ret::Made => {
                 let code = self.effect(e);
                 format!("{{ {code}; }}")
             }
@@ -691,6 +693,7 @@ impl Gen<'_> {
                     name
                 }
             }
+            None if matches!(self.ret, Ret::Made) => "this".to_string(),
             None => String::new(),
         };
         let saved = std::mem::take(&mut self.around);
@@ -713,7 +716,7 @@ impl Gen<'_> {
     pub fn fails_here(&self) -> bool {
         !self.around.iter().any(|a| matches!(a, Around::Function))
             && self.failures.fails.contains(&self.group)
-            && matches!(self.ret, Ret::Nothing | Ret::Value(_) | Ret::Lent(_))
+            && matches!(self.ret, Ret::Nothing | Ret::Value(_) | Ret::Lent(_) | Ret::Made)
     }
 
     /// What every way out of a fallible function without a value ends with.
