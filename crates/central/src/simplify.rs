@@ -15,6 +15,7 @@ pub fn simplify(p: &mut Closed) {
         Casts { p, known: Vec::new(), checks: Vec::new() }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
+    crate::tidy::tidy(p);
     let mut next = p.exprs;
     for m in p.methods.values_mut() {
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {

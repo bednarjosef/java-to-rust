@@ -989,8 +989,17 @@ impl Gen<'_> {
                 ty,
             );
         }
-        let a = self.prim(l);
-        let b = self.prim(r);
+        let mut a = self.prim(l);
+        let mut b = self.prim(r);
+        // `s.as_bytes()[i] as char == 'x'` is `s.as_bytes()[i] == b'x'`.
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+            && l.ty == Type::Char
+            && r.ty == Type::Char
+            && let (Some(x), Some(y)) = (byte_of(&a.0), byte_of(&b.0))
+            && (x.contains('[') || y.contains('['))
+        {
+            (a, b) = ((x, ATOM), (y, ATOM));
+        }
         self.arithmetic(op, a, b, &l.ty, r, l, ty)
     }
 
@@ -2015,6 +2024,16 @@ impl Gen<'_> {
         };
         format!("{place} = {code}")
     }
+}
+
+/// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.
+pub fn byte_of(code: &str) -> Option<String> {
+    if let Some(byte) = code.strip_suffix(" as char") {
+        return (byte.contains(".as_bytes()[") && byte.ends_with(']')).then(|| byte.to_string());
+    }
+    let inside = code.strip_prefix('\'')?.strip_suffix('\'')?;
+    (inside.is_ascii() && (inside.len() == 1 || inside.len() == 2 && inside.starts_with('\\')))
+        .then(|| format!("b{code}"))
 }
 
 pub fn box_it(code: String, null: bool) -> String {
