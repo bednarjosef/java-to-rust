@@ -675,18 +675,8 @@ impl Gen<'_> {
                     let boxed = self.plan.boxed.contains(&(c.clone(), f.clone()));
                     let rust = self.free_name(&snake(f));
                     let copy = self.is_copy(t);
-                    // A loan of what is in a box: `*x` is the box.
-                    let (code, mode) = if copy {
-                        (rust.clone(), Mode::Own)
-                    } else if boxed || null {
-                        (format!("(*{rust})"), Mode::Place)
-                    } else {
-                        (rust.clone(), Mode::Ref)
-                    };
-                    self.built.insert(
-                        f.clone(),
-                        Local { null, boxed, declared: true, ..Local::new(&code, mode, t) },
-                    );
+                    let l = self.field_local(&rust, t, null, boxed);
+                    self.built.insert(f.clone(), l);
                 }
             }
             let mut code = self.body_text(&body);
