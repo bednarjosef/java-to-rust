@@ -623,6 +623,12 @@ impl Gen<'_> {
             return args[0].clone();
         }
         let ty = self.f.of(f);
+        if let ExprKind::Op(name, functions) = &f.kind
+            && args.iter().all(|a| crate_simple(&a.code))
+            && let Some((code, prec)) = self.composed(f, name, functions, args)
+        {
+            return self.own_val(code, prec, *self.f.node(ty).args.last().expect("a function has a result"));
+        }
         let callee = match &f.kind {
             ExprKind::Lambda { .. } => format!("({})", self.closure_value(f)),
             _ => {
@@ -663,14 +669,32 @@ impl Gen<'_> {
         self.closure(e, true)
     }
 
+    /// The copies that a function takes with it of the locals it reads, and whether it reads any.
+    fn kept(&mut self, reads: BTreeSet<String>) -> (String, bool) {
+        let (mut lets, mut moved) = (String::new(), false);
+        for n in reads {
+            let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
+            moved = true;
+            if self.is_copy(l.ty) {
+                continue;
+            }
+            let v = self.local_val(&l);
+            let own = self.to_own(v, None, l.null, self.f.dynamic(l.ty)).0;
+            let name = snake(n.split('#').next().unwrap_or(&n));
+            lets.push_str(&format!("let {name} = {own};\n"));
+            self.narrow.remove(&n);
+            self.locals.insert(n.clone(), Local { mode: Mode::Own, rust: name, param: None, ..l });
+        }
+        (lets, moved)
+    }
+
     fn closure(&mut self, e: &Expr, keeps: bool) -> String {
         let ExprKind::Lambda { params, body, .. } = &e.kind else { unreachable!("asked with a function") };
         let ty = self.f.of(e);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
-        let mut lets = String::new();
-        let mut moved = false;
+        let (mut lets, mut moved) = (String::new(), false);
         if keeps {
             let mut seen = BTreeSet::new();
             let mut this = false;
@@ -685,19 +709,7 @@ impl Gen<'_> {
                 },
                 &mut |_| {},
             );
-            for n in seen {
-                let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
-                moved = true;
-                if self.is_copy(l.ty) {
-                    continue;
-                }
-                let v = self.local_val(&l);
-                let own = self.to_own(v, None, l.null, self.f.dynamic(l.ty)).0;
-                let name = snake(n.split('#').next().unwrap_or(&n));
-                lets.push_str(&format!("let {name} = {own};\n"));
-                self.narrow.remove(&n);
-                self.locals.insert(n.clone(), Local { mode: Mode::Own, rust: name, param: None, ..l });
-            }
+            (lets, moved) = self.kept(seen);
             if this {
                 moved = true;
                 match self.this {
@@ -1717,7 +1729,10 @@ impl Gen<'_> {
                 {
                     let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if n.starts_with("map.") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
                         && matches!(self.f.shape(self.f.of(&args[0])), Shape::List | Shape::Array);
-                    if simple && self.f.null(self.f.arg(self.f.of(&args[0]), 0)) == self.f.null(elem) {
+                    let source = self.f.arg(self.f.of(&args[0]), 0);
+                    let same = self.f.null(source) == self.f.null(elem)
+                        && (!self.is_text(elem) || self.f.dynamic(source) == self.f.dynamic(elem));
+                    if simple && same {
                         if !self.is_value(elem) {
                             if let Some(r) = self.sharing(elem) {
                                 self.d.repair(r);
@@ -3512,6 +3527,11 @@ impl Gen<'_> {
             // ---- functions
             "call" => {
                 let vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                if let ExprKind::Op(made, _) = &args[0].kind
+                    && (made.starts_with("fn.") || made.starts_with("cmp."))
+                {
+                    return self.applied(&args[0], &vals);
+                }
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
                 let callee =
@@ -3676,50 +3696,76 @@ impl Gen<'_> {
             .collect();
         let shown: Vec<String> =
             names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect();
-        let body = if name.starts_with("cmp.") {
-            let v = self.order(e, vals[0].clone(), vals[1].clone());
-            format!("{} as i32", tight(&v.0, v.1, AS))
-        } else {
-            match name {
-                "fn.identity" => {
-                    self.to_own(vals[0].clone(), None, self.f.null(*ret), self.f.dynamic(*ret)).0
-                }
-                "fn.and_then" | "fn.compose" => {
-                    let (first, second) = if name == "fn.compose" { (1, 0) } else { (0, 1) };
-                    let middle = self.applied(&args[first], &vals);
-                    let last = self.applied(&args[second], &[middle]);
-                    let (null, dynamic) = (self.f.null(*ret), self.f.dynamic(*ret));
-                    self.to_own(last, None, null, dynamic).0
-                }
-                "fn.max_by" | "fn.min_by" => {
-                    let v = self.order(&args[0], vals[0].clone(), vals[1].clone());
-                    let test = if name == "fn.max_by" { "is_ge" } else { "is_le" };
-                    format!(
-                        "if {}.{test}() {{ {} }} else {{ {} }}",
-                        tight(&v.0, v.1, ATOM),
-                        names[0],
-                        names[1]
-                    )
-                }
-                "fn.both" => {
-                    let a = self.applied(&args[0], &vals).code;
-                    let b = self.applied(&args[1], &vals).code;
-                    format!("{{ {a}; {b}; }}")
-                }
-                "fn.not" => {
-                    let a = self.applied(&args[0], &vals);
-                    format!("!{}", tight(&a.code, a.prec, UNARY))
-                }
-                "fn.and" | "fn.or" => {
-                    let a = self.applied(&args[0], &vals);
-                    let b = self.applied(&args[1], &vals);
-                    let (level, sign) = if name == "fn.and" { (45, "&&") } else { (40, "||") };
-                    format!("{} {sign} {}", tight(&a.code, a.prec, level), tight(&b.code, b.prec, level + 1))
-                }
-                _ => self.error(format!("the operation {name}")),
-            }
+        let saved = (self.locals.clone(), self.narrow.clone());
+        let mut reads = BTreeSet::new();
+        for a in args {
+            walk_expr(
+                a,
+                &mut |x| {
+                    if let ExprKind::Local(n) = &x.kind {
+                        reads.insert(n.clone());
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        let (lets, moved) = self.kept(reads);
+        let body = match self.composed(e, name, args, &vals) {
+            Some((body, _)) => body,
+            None => self.error(format!("the operation {name}")),
         };
-        self.own_val(format!("Rc::new(move |{}| {body})", shown.join(", ")), ATOM, ty)
+        (self.locals, self.narrow) = saved;
+        let closure = format!("Rc::new({}|{}| {body})", if moved { "move " } else { "" }, shown.join(", "));
+        if lets.is_empty() {
+            self.own_val(closure, ATOM, ty)
+        } else {
+            self.own_val(format!("{{\n{lets}{closure}\n}}"), BLOCK, ty)
+        }
+    }
+
+    /// What a function that is put together from others gives for `vals`: an expression of its own.
+    fn composed(&mut self, e: &Expr, name: &str, args: &[Expr], vals: &[Val]) -> Option<(String, u8)> {
+        let ty = self.f.of(e);
+        let ret = *self.f.node(ty).args.last()?;
+        let (null, dynamic) = (self.f.null(ret), self.f.dynamic(ret));
+        if name.starts_with("cmp.") {
+            let v = self.order(e, vals[0].clone(), vals[1].clone());
+            return Some((format!("{} as i32", tight(&v.0, v.1, AS)), AS));
+        }
+        Some(match name {
+            "fn.identity" => self.to_own(vals[0].clone(), None, null, dynamic),
+            "fn.and_then" | "fn.compose" => {
+                let (first, second) = if name == "fn.compose" { (1, 0) } else { (0, 1) };
+                let middle = self.applied(&args[first], vals);
+                let last = self.applied(&args[second], &[middle]);
+                self.to_own(last, None, null, dynamic)
+            }
+            "fn.max_by" | "fn.min_by" => {
+                let v = self.order(&args[0], vals[0].clone(), vals[1].clone());
+                let test = if name == "fn.max_by" { "is_ge" } else { "is_le" };
+                let (a, b) = (vals[0].code.clone(), vals[1].code.clone());
+                (format!("if {}.{test}() {{ {a} }} else {{ {b} }}", tight(&v.0, v.1, ATOM)), BLOCK)
+            }
+            "fn.both" => {
+                let a = self.applied(&args[0], vals).code;
+                let b = self.applied(&args[1], vals).code;
+                (format!("{{ {a}; {b}; }}"), BLOCK)
+            }
+            "fn.not" => {
+                let a = self.applied(&args[0], vals);
+                (format!("!{}", tight(&a.code, a.prec, UNARY)), UNARY)
+            }
+            "fn.and" | "fn.or" => {
+                let a = self.applied(&args[0], vals);
+                let b = self.applied(&args[1], vals);
+                let (level, sign) = if name == "fn.and" { (45, "&&") } else { (40, "||") };
+                (
+                    format!("{} {sign} {}", tight(&a.code, a.prec, level), tight(&b.code, b.prec, level + 1)),
+                    level,
+                )
+            }
+            _ => return None,
+        })
     }
 }
 

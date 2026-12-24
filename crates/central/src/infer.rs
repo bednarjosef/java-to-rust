@@ -472,6 +472,14 @@ impl Infer<'_> {
         self.edge(from.open, to.open);
     }
 
+    /// The elements of a container go into another one. Of one that is made only for that, they are
+    /// made as the other wants them.
+    fn copied(&mut self, source: &Expr, from: Ty, to: Ty) {
+        let only = matches!(&source.kind, ExprKind::Items(_))
+            || matches!(&source.kind, ExprKind::Op(n, _) if matches!(n.as_str(), "list.of" | "set.of" | "array.to_list" | "map.of"));
+        if only { self.same(from, to) } else { self.flow(from, to) }
+    }
+
     /// A read of a place.
     fn view(&mut self, t: Ty) -> Ty {
         let out = self.ty(t.node);
@@ -1207,7 +1215,7 @@ impl Infer<'_> {
             "list.copy" | "deque.copy" | "heap.copy" | "list.frozen_copy" | "set.frozen_copy" => {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
-                self.flow(from, to);
+                self.copied(&args[0], from, to);
                 if name != "set.frozen_copy" {
                     self.node(t[0]).ordered = true;
                     self.order_of_views(&args[0]);
@@ -1395,7 +1403,7 @@ impl Infer<'_> {
                 let r = out(self);
                 for i in 0..self.node(r).args.len() {
                     let (from, to) = (self.arg(t[0], i), self.arg(r, i));
-                    self.flow(from, to);
+                    self.copied(&args[0], from, to);
                 }
                 if name.ends_with("linked") {
                     self.node(t[0]).ordered = true;
