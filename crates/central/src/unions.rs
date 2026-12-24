@@ -557,8 +557,8 @@ impl Unions<'_> {
         if e.ty == *want {
             return;
         }
-        if matches!(e.kind, ExprKind::Null) {
-            e.ty = want.clone();
+        if matches!(e.kind, ExprKind::Null) || e.ty == Type::Null && plain(e) {
+            *e = expr(want.clone(), e.line, ExprKind::Null);
             return;
         }
         if let Some(other) = self.union(&e.ty) {
@@ -914,10 +914,29 @@ impl Tests<'_> {
         let line = e.line;
         match &mut e.kind {
             ExprKind::Is { e: of, class } => {
+                let mut named = None;
+                if let ExprKind::Assign { target, value } = &mut of.kind
+                    && self.u.union(&value.ty).is_some()
+                {
+                    // `x instanceof Integer n`, where something else gives `n` another value.
+                    named = Some(std::mem::replace(&mut **target, nothing()));
+                    **of = std::mem::replace(&mut **value, nothing());
+                }
                 let Some(u) = self.u.union(&of.ty) else { return };
                 let class = class.clone();
                 let of = std::mem::replace(&mut **of, nothing());
+                let value = named.is_some().then(|| of.clone());
                 e.kind = self.is(of, u, &class, line);
+                if let (Some(target), Some(value)) = (named, value) {
+                    let ty = target.ty.clone();
+                    let mut there = expr(ty.clone(), line, ExprKind::Null);
+                    self.cast(&mut there, value, u, false);
+                    let set = ExprKind::Assign { target: Box::new(target), value: Box::new(there) };
+                    let done = ExprKind::Op("done".into(), vec![expr(ty, line, set)]);
+                    let test = expr(Type::Bool, line, std::mem::replace(&mut e.kind, ExprKind::Null));
+                    let done = expr(Type::Bool, line, done);
+                    e.kind = ExprKind::Logic { and: true, l: Box::new(test), r: Box::new(done) };
+                }
             }
             // `(int) value`: what is missing fails here.
             ExprKind::Cast(of)
