@@ -854,13 +854,15 @@ impl Gen<'_> {
 
     // ---- loops
 
-    /// Writes a loop's body with its label where a jump needs it.
+    /// Writes a loop's body with its label where a jump needs it. What comes first is all that goes
+    /// before the loop: the label is the last of it.
     fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
         };
-        let steps = !update.is_empty() && continues(body, true);
+        let (before, after) = self.released(body, update);
+        let steps = (!update.is_empty() || !after.is_empty()) && continues(body, true);
         let next = steps.then(|| (self.fresh_label("next"), false));
         self.around.push(Around::Loop {
             label: label.map(str::to_string),
@@ -877,7 +879,10 @@ impl Gen<'_> {
             let step = self.stmts(update, &Tail::None);
             code.push_str(&step);
         }
-        (if used { format!("'{rust}: ") } else { String::new() }, code)
+        if !super::body::diverges(body) || steps {
+            code.push_str(&after);
+        }
+        (if used { format!("{before}'{rust}: ") } else { before }, code)
     }
 
     fn loop_(

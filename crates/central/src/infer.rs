@@ -207,6 +207,11 @@ impl Facts {
         &self.nodes[self.root(t.node) as usize]
     }
 
+    /// The type of what the node is, for one that nothing is asked of but its node.
+    pub fn whole(&self, node: u32) -> Ty {
+        Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
+    }
+
     pub fn shape(&self, t: Ty) -> &Shape {
         &self.node(t).shape
     }

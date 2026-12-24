@@ -5,9 +5,23 @@ pub struct Pool<T>(Vec<T>);
 /// The place of an object in its pool, in 4 bytes.
 pub struct Id<T>(NonZeroU32, PhantomData<fn() -> T>);
 
+#[allow(dead_code)]
 impl<T> Pool<T> {
     pub fn new() -> Pool<T> {
         Pool(Vec::new())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Drops all but the first `len` objects: nothing refers to the others any more.
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 
     pub fn add(&mut self, object: T) -> Id<T> {
