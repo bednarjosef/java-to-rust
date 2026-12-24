@@ -28,9 +28,12 @@ import javax.tools.*;
  * code. What has no counterpart is reported with its file and line, all of it in one run.
  *
  * <p>Only what {@code main} can reach is lowered ({@link Reachability}), so what the rest of a
- * program or a library uses does no harm.
+ * program or a library uses does no harm, not even a class that is missing.
  *
- * <p>Usage: {@code java JavaFrontend [--main CLASS] [--classpath PATH] [--processorpath PATH]
+ * <p>The directory {@code library} has Java of our own for library classes that are neither a type
+ * of Core nor operations, such as {@code StringJoiner} ({@link Library}).
+ *
+ * <p>Usage: {@code java JavaFrontend [--library DIR] [--main CLASS] [--classpath PATH] [--processorpath PATH]
  * [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
  * run as in the program's own build, and what they generate or add is part of the program.
  * {@code --survey} counts the constructs that stand in the way, the most common first, each with
@@ -41,7 +44,10 @@ public class JavaFrontend {
     static Types types;
     static com.sun.tools.javac.code.Symtab symbols;
     static com.sun.tools.javac.model.JavacElements elements;
+    static com.sun.tools.javac.tree.TreeMaker maker;
+    static com.sun.tools.javac.util.Names table;
     static final Map<String, Problem> problems = new LinkedHashMap<>();
+    static Library library = new Library(null);
     static boolean survey;
     static boolean everything;
 
@@ -69,6 +75,7 @@ public class JavaFrontend {
             switch (args[i]) {
                 case "--main" -> mainClass = args[++i];
                 case "--classpath" -> classpath = args[++i];
+                case "--library" -> library = new Library(Path.of(args[++i]));
                 case "--processorpath" -> processors = args[++i];
                 case "--survey" -> survey = true;
                 case "--everything" -> everything = true;
@@ -110,6 +117,58 @@ public class JavaFrontend {
         out.flush();
     }
 
+    /**
+     * The member of a class that an error is in, the class where it is in none, or its file where
+     * that does not matter: an import, or an annotation. Null where nothing is known of its place.
+     */
+    static JCTree member(Collection<JCCompilationUnit> units, Diagnostic<? extends JavaFileObject> d) {
+        for (JCCompilationUnit unit : units) {
+            if (!unit.sourcefile.equals(d.getSource())) {
+                continue;
+            }
+            JCTree at = unit;
+            List<JCTree> defs = unit.defs;
+            while (true) {
+                JCTree next = null;
+                for (JCTree def : defs) {
+                    int start = TreeInfo.getStartPos(def);
+                    if (start <= d.getPosition() && (next == null || start >= TreeInfo.getStartPos(next))) {
+                        next = def;
+                    }
+                }
+                if (next == null || next instanceof JCImport || next instanceof JCPackageDecl) {
+                    return at;
+                }
+                if (inAnnotation(next, d.getPosition())) {
+                    return unit;
+                }
+                at = next;
+                if (!(next instanceof JCClassDecl c)) {
+                    return at;
+                }
+                defs = c.defs;
+            }
+        }
+        return null;
+    }
+
+    static boolean inAnnotation(JCTree tree, long position) {
+        boolean[] found = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            boolean inside;
+
+            @Override
+            public void scan(JCTree t) {
+                boolean outer = inside;
+                inside |= t instanceof JCAnnotation;
+                found[0] |= inside && t != null && (t.pos == position || t.getStartPosition() == position);
+                super.scan(t);
+                inside = outer;
+            }
+        }.scan(tree);
+        return found[0];
+    }
+
     /** The program that the files make up, or null and why not. */
     static String lower(List<File> files, String mainClass, String classpath, String processors, StringBuilder errors)
             throws Exception {
@@ -128,16 +187,22 @@ public class JavaFrontend {
         if (classpath != null) {
             options.addAll(List.of("-classpath", classpath));
         }
+        List<File> sources = new ArrayList<>(files);
+        sources.addAll(library.needed(files));
         JavacTask task = (JavacTask) compiler.getTask(null, manager, diagnostics, options, null,
-                manager.getJavaFileObjectsFromFiles(files));
+                manager.getJavaFileObjectsFromFiles(sources));
         types = Types.instance(((JavacTaskImpl) task).getContext());
         symbols = com.sun.tools.javac.code.Symtab.instance(((JavacTaskImpl) task).getContext());
         elements = (com.sun.tools.javac.model.JavacElements) task.getElements();
+        maker = com.sun.tools.javac.tree.TreeMaker.instance(((JavacTaskImpl) task).getContext());
+        table = com.sun.tools.javac.util.Names.instance(((JavacTaskImpl) task).getContext());
         // The files given, in their order, then those that annotation processors generated.
         Set<JCCompilationUnit> units = new LinkedHashSet<>();
         for (CompilationUnitTree unit : task.parse()) {
             units.add((JCCompilationUnit) unit);
         }
+        boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
+        library.use(units);
         task.addTaskListener(new TaskListener() {
             @Override
             public void finished(TaskEvent e) {
@@ -146,17 +211,28 @@ public class JavaFrontend {
                 }
             }
         });
-        task.analyze();
+        if (parsed) {
+            task.analyze();
+        }
+        // What javac says of code that can run stands in the way; the rest of the program may name
+        // classes that are not there.
+        Map<JCTree, List<String>> broken = new IdentityHashMap<>();
         for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
             if (d.getKind() == Diagnostic.Kind.ERROR) {
-                errors.append(d.getSource() == null ? "" : d.getSource().getName()).append(':').append(d.getLineNumber()).append(':')
-                        .append(d.getColumnNumber()).append(": ").append(d.getMessage(Locale.ROOT)).append('\n');
+                String text = (d.getSource() == null ? "" : d.getSource().getName()) + ":" + d.getLineNumber() + ": "
+                        + d.getMessage(Locale.ROOT).replace(Library.PREFIX, "");
+                JCTree member = parsed && d.getSource() != null ? member(units, d) : null;
+                if (member == null) {
+                    errors.append(text).append('\n');
+                } else {
+                    broken.computeIfAbsent(member, k -> new ArrayList<>()).add(text);
+                }
             }
         }
         if (!errors.isEmpty()) {
             return null;
         }
-        String program = new Lowering(List.copyOf(units)).program(mainClass);
+        String program = new Lowering(List.copyOf(units), broken).program(mainClass);
         if (problems.isEmpty()) {
             return program;
         }
@@ -234,8 +310,12 @@ final class Lowering {
     /** The class with the program's {@code main}: its static code runs first. */
     ClassSymbol start;
 
-    Lowering(List<JCCompilationUnit> units) {
+    /** What javac refuses, by the member or class it is in. */
+    final Map<JCTree, List<String>> broken;
+
+    Lowering(List<JCCompilationUnit> units, Map<JCTree, List<String>> broken) {
         this.units = units;
+        this.broken = broken;
         for (JCCompilationUnit unit : units) {
             new com.sun.tools.javac.tree.TreeScanner() {
                 @Override
@@ -248,7 +328,7 @@ final class Lowering {
                 }
             }.scan(unit);
         }
-        reached = new Reachability(classes);
+        reached = new Reachability(classes, broken.keySet());
     }
 
     /** The library's interfaces that the classes of the program implement which objects are made of. */
@@ -285,7 +365,7 @@ final class Lowering {
                     && s.owner.kind != com.sun.tools.javac.code.Kinds.Kind.TYP) {
                 return s.flatName().toString();
             }
-            return s.getQualifiedName().toString();
+            return Library.original(s.getQualifiedName().toString());
         });
     }
 

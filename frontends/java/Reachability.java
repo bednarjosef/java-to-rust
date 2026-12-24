@@ -33,8 +33,12 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     /** Everything counts as reached: a survey of code that has no main method. */
     private boolean everything;
 
-    Reachability(Map<ClassSymbol, JCClassDecl> classes) {
+    /** Members that javac refuses. */
+    private final Set<JCTree> broken;
+
+    Reachability(Map<ClassSymbol, JCClassDecl> classes, Set<JCTree> broken) {
         this.classes = classes;
+        this.broken = broken;
         for (JCClassDecl c : classes.values()) {
             for (JCTree def : c.defs) {
                 if (def instanceof JCMethodDecl m) {
@@ -95,7 +99,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             return;
         }
         JCMethodDecl tree = declarations.get(m);
-        if (tree.body != null) {
+        if (tree.body != null && !broken.contains(tree)) {
             work.add(tree.body);
             if (m.isConstructor() && tree.body.stats.stream().noneMatch(Reachability::constructs)
                     && JavaFrontend.types.supertype(m.owner.type).tsym instanceof ClassSymbol s) {
@@ -138,9 +142,27 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
     }
 
+    /** The version of the method that objects of the class have, or null. */
+    static MethodSymbol version(MethodSymbol m, ClassSymbol c) {
+        MethodSymbol found = m.implementation(c, JavaFrontend.types, false);
+        if (found != null && !found.owner.isInterface()) {
+            return found;
+        }
+        // Of the interfaces' versions, the one of the interface that extends the others.
+        for (Type t : JavaFrontend.types.closure(c.type)) {
+            for (Symbol s : t.tsym.members().getSymbolsByName(m.name)) {
+                if (s instanceof MethodSymbol o && o.owner.isInterface() && (o.flags() & Flags.DEFAULT) != 0
+                        && (o == m || o.overrides(m, c, JavaFrontend.types, false))
+                        && (found == null || o.owner.isSubClass(found.owner, JavaFrontend.types))) {
+                    found = o;
+                }
+            }
+        }
+        return found;
+    }
+
     private void dispatch(MethodSymbol m, ClassSymbol c) {
-        if (c.isSubClass(m.owner, JavaFrontend.types)
-                && m.implementation(c, JavaFrontend.types, false) instanceof MethodSymbol found) {
+        if (c.isSubClass(m.owner, JavaFrontend.types) && version(m, c) instanceof MethodSymbol found) {
             reach(found);
         }
     }
@@ -161,7 +183,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             }
             for (Symbol m : s.members().getSymbols()) {
                 if (m instanceof MethodSymbol o && !o.isStatic() && !o.isConstructor()
-                        && o.implementation(c, JavaFrontend.types, false) instanceof MethodSymbol found) {
+                        && version(o, c) instanceof MethodSymbol found) {
                     reach(found);
                 }
             }
@@ -177,9 +199,9 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             return;
         }
         for (JCTree def : classes.get(c).defs) {
-            if (def instanceof JCVariableDecl v && !v.sym.isStatic() && v.init != null) {
+            if (def instanceof JCVariableDecl v && !v.sym.isStatic() && v.init != null && !broken.contains(v)) {
                 work.add(v.init);
-            } else if (def instanceof JCBlock b && !b.isStatic()) {
+            } else if (def instanceof JCBlock b && !b.isStatic() && !broken.contains(b)) {
                 work.add(b);
             }
         }
@@ -193,7 +215,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             initialize(s);
         }
         for (JCTree def : classes.get(c).defs) {
-            if (def instanceof JCBlock b && b.isStatic() || def instanceof JCVariableDecl v && (v.sym.flags() & Flags.ENUM) != 0) {
+            if (def instanceof JCBlock b && b.isStatic() && !broken.contains(b) || def instanceof JCVariableDecl v && (v.sym.flags() & Flags.ENUM) != 0) {
                 work.add(def);
             }
         }
@@ -206,7 +228,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         if (v.isStatic() && v.getConstValue() == null) {
             initialize((ClassSymbol) v.owner);
         }
-        if (fields.add(v) && v.isStatic() && variables.get(v) != null && variables.get(v).init != null) {
+        if (fields.add(v) && v.isStatic() && variables.get(v) != null && variables.get(v).init != null
+                && !broken.contains(variables.get(v))) {
             work.add(variables.get(v).init);
         }
     }

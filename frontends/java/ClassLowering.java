@@ -50,6 +50,16 @@ final class ClassLowering {
         return expr("\"Null\"", at, "\"Null\"");
     }
 
+    /** Whether javac refuses the member, which is then said. */
+    boolean broken(JCTree member) {
+        List<String> errors = all.broken.getOrDefault(member, List.of());
+        for (String e : errors) {
+            int at = e.indexOf(": ");
+            JavaFrontend.problem(e.substring(0, at), e.substring(at + 2));
+        }
+        return !errors.isEmpty();
+    }
+
     // ---- types
 
     /** The type variables of a class: its own, those of the classes around it, and those of the method it is in. */
@@ -282,6 +292,9 @@ final class ClassLowering {
     }
 
     String value(JCExpression e) {
+        if (e.type != null && e.type.isErroneous()) {
+            return unsupported(e, "a class that is missing");
+        }
         Object constant = e.type == null ? null : e.type.constValue();
         if (constant != null && !(e instanceof JCLiteral) && !namesConstant(e)) {
             return literal(constant, e.type, e);
@@ -558,7 +571,9 @@ final class ClassLowering {
 
     String call(JCMethodInvocation m) {
         JCExpression meth = TreeInfo.skipParens(m.meth);
-        MethodSymbol sym = (MethodSymbol) TreeInfo.symbol(meth);
+        if (!(TreeInfo.symbol(meth) instanceof MethodSymbol sym)) {
+            return unsupported(m, "a class that is missing");
+        }
         JCExpression site = meth instanceof JCFieldAccess s ? s.selected : null;
         if (site != null && printer(site)) {
             String stream = ((JCFieldAccess) site).name.toString();
@@ -1364,7 +1379,8 @@ final class ClassLowering {
      * at its place: a static of no type.
      */
     void statics(List<String> fields, List<String> methods) {
-        if (self != all.start && all.start != null && all.statics.seen(self) != null) {
+        boolean runs = all.reached.initialized.contains(self);
+        if (runs && self != all.start && all.start != null && all.statics.seen(self) != null) {
             unsupported(tree, "the static code of " + self + ", which " + all.statics.seen(self) + ": when it runs can be seen");
         }
         // The statics that have no value yet, and those among them that some code has named.
@@ -1376,7 +1392,7 @@ final class ClassLowering {
             here = def;
             if (def instanceof JCVariableDecl v && v.sym.isStatic() && (v.sym.flags() & Flags.ENUM) == 0) {
                 boolean seen = v.init != null && self == all.start && all.statics.seen(self, v) != null;
-                if (!seen && !all.reached.uses(v.sym)) {
+                if (!seen && !all.reached.uses(v.sym) || broken(v)) {
                     continue;
                 }
                 if (v.init == null) {
@@ -1396,7 +1412,7 @@ final class ClassLowering {
                 }
                 passed.add(v.init);
                 fields.add(fieldOf(v, whole(v.init, v.type, methods), (v.sym.flags() & Flags.FINAL) != 0));
-            } else if (def instanceof JCBlock b && b.isStatic()) {
+            } else if (def instanceof JCBlock b && b.isStatic() && runs && !broken(b)) {
                 if (code == null && self == all.start && all.statics.seen(self, b) != null) {
                     code = new ArrayList<>();
                 }
@@ -1488,6 +1504,7 @@ final class ClassLowering {
     String lower() {
         List<String> fields = new ArrayList<>();
         List<String> methods = new ArrayList<>();
+        broken(tree);
         List<String> constants = new ArrayList<>();
         List<String> instanceCode = new ArrayList<>();
         boolean isEnum = self.isEnum();
@@ -1506,27 +1523,28 @@ final class ClassLowering {
                         n.def == null ? "null" : Json.string(all.name(n.def.sym)), "ctor",
                         Json.string(all.methodName((MethodSymbol) (n.def == null ? n.constructor : superConstructor(n)))), "args",
                         Json.list(arguments(n.args, n.def == null ? n.constructorType : superConstructor(n).type, n.varargsElement, n))));
-            } else if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym)) {
+            } else if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym) && !broken(v)) {
                 reset();
                 String init = v.init == null ? null : value(v.init, v.type);
                 if (!before.isEmpty()) {
                     unsupported(v, "a pattern in the initializer of a field");
                 }
                 fields.add(fieldOf(v, init, (v.sym.flags() & Flags.FINAL) != 0));
-            } else if (def instanceof JCBlock b && !b.isStatic() && all.reached.constructed.contains(self)) {
+            } else if (def instanceof JCBlock b && !b.isStatic() && all.reached.constructed.contains(self) && !broken(b)) {
                 reset();
                 instanceCode.addAll(statements(b.stats));
             }
         }
-        if (all.reached.initialized.contains(self)) {
-            statics(fields, methods);
-        }
+        statics(fields, methods);
         boolean constructed = false;
         for (JCTree def : tree.defs) {
             if (!(def instanceof JCMethodDecl m) || !all.reached.runs(m.sym) && (m.sym.isStatic() || !all.reached.named(m.sym))) {
                 continue;
             }
             here = m;
+            if (broken(m)) {
+                continue;
+            }
             reset();
             boolean compact = (m.mods.flags & Flags.COMPACT_RECORD_CONSTRUCTOR) != 0;
             boolean generated = (m.mods.flags & (Flags.GENERATEDCONSTR | Flags.GENERATED_MEMBER)) != 0;

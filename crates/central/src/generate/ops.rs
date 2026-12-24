@@ -2819,7 +2819,8 @@ impl Gen<'_> {
                         return out!("std::mem::take(&mut {})", v.code);
                     }
                     let v = self.solid(v, false);
-                    return Val { ty, ..v };
+                    // One of the program's literals stays one, whatever else the result can be.
+                    return Val { ty: if self.is_copy(v.ty) { v.ty } else { ty }, ..v };
                 }
                 if *self.f.shape(v.ty) == Shape::Array && name == "text" {
                     return out!("{}.iter().collect::<String>()", tight(&v.code, v.prec, ATOM));
