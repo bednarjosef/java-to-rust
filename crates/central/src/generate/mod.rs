@@ -6,6 +6,7 @@ mod exceptions;
 mod expr;
 mod items;
 mod ops;
+mod scopes;
 mod streams;
 mod text;
 

@@ -59,9 +59,9 @@ impl Touches {
         let f = look(p, body);
         f.unknown
             || f.places.contains(place)
-            || f.calls.iter().any(|c| {
-                self.0.get(c).is_some_and(|t| t.as_ref().is_none_or(|t| t.contains(place)))
-            })
+            || f.calls
+                .iter()
+                .any(|c| self.0.get(c).is_some_and(|t| t.as_ref().is_none_or(|t| t.contains(place))))
     }
 }
 
@@ -87,9 +87,8 @@ fn look(p: &Closed, body: &[Stmt]) -> Found {
             }
             ExprKind::Concat(_) => unsaid(p, &mut out.calls),
             ExprKind::Op(name, args) => {
-                let function = |a: &Expr| {
-                    matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. })
-                };
+                let function =
+                    |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
                 out.unknown |= name == "call" || args.iter().any(function);
                 if !silent(name) && args.iter().any(|a| holds_objects(&a.ty)) {
                     unsaid(p, &mut out.calls);
@@ -110,12 +109,39 @@ fn unsaid(p: &Closed, calls: &mut HashSet<MethodKey>) {
 fn silent(op: &str) -> bool {
     matches!(
         op,
-        "len" | "is_empty" | "clear" | "list.push" | "list.push_first" | "list.get" | "list.set"
-            | "list.insert" | "list.remove_at" | "list.first" | "list.last" | "list.remove_first"
-            | "list.remove_last" | "list.shuffle" | "list.reverse" | "array.len" | "iter" | "iter.next"
-            | "iter.has_next" | "iter.remove" | "entry.key" | "entry.value" | "deque.push_front"
-            | "deque.pop_front" | "deque.pop_back" | "deque.poll_back" | "deque.first" | "deque.last"
-            | "same_value" | "non_null" | "is_null" | "map.values" | "map.entries"
+        "len"
+            | "is_empty"
+            | "clear"
+            | "list.push"
+            | "list.push_first"
+            | "list.get"
+            | "list.set"
+            | "list.insert"
+            | "list.remove_at"
+            | "list.first"
+            | "list.last"
+            | "list.remove_first"
+            | "list.remove_last"
+            | "list.shuffle"
+            | "list.reverse"
+            | "array.len"
+            | "iter"
+            | "iter.next"
+            | "iter.has_next"
+            | "iter.remove"
+            | "entry.key"
+            | "entry.value"
+            | "deque.push_front"
+            | "deque.pop_front"
+            | "deque.pop_back"
+            | "deque.poll_back"
+            | "deque.first"
+            | "deque.last"
+            | "same_value"
+            | "non_null"
+            | "is_null"
+            | "map.values"
+            | "map.entries"
     )
 }
 
