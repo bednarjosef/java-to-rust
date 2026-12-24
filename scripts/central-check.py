@@ -22,7 +22,8 @@ CACHE = pathlib.Path(os.environ.get("CENTRAL_CACHE", pathlib.Path.home() / ".cac
 EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
-        "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects"}
+        "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
+        "benchmarks": ROOT / "corpus/benchmarks"}
 
 
 def run(command, **more):

@@ -44,12 +44,18 @@ pub struct Known {
 pub enum Then<'a> {
     Expr(&'a Expr),
     Body(&'a [Stmt]),
+    /// The body of a loop, and what runs after it each time.
+    Loop(&'a [Stmt], &'a [Stmt]),
 }
 
 fn walk_then<'a>(then: &Then<'a>, f: &mut dyn FnMut(&'a Expr)) {
     match then {
         Then::Expr(e) => walk_expr(e, f, &mut |_| {}),
         Then::Body(b) => walk(b, f, &mut |_| {}),
+        Then::Loop(b, update) => {
+            walk(b, f, &mut |_| {});
+            walk(update, f, &mut |_| {});
+        }
     }
 }
 
@@ -353,6 +359,9 @@ impl Gen<'_> {
                 }
                 let assigned = match then {
                     Then::Body(b) => crate::specialize::assigns(b, n),
+                    Then::Loop(b, update) => {
+                        crate::specialize::assigns(b, n) || crate::specialize::assigns(update, n)
+                    }
                     Then::Expr(_) => false,
                 };
                 let l = self.locals[n].clone();
@@ -977,13 +986,21 @@ impl Gen<'_> {
 
     // ---- loops
 
-    /// Writes a loop's body with its label where a jump needs it.
-    fn looped(&mut self, label: Option<&str>, body: &[Stmt], update: &[Stmt]) -> (String, String) {
+    /// Writes a loop's body with its label where a jump needs it. What comes first is all that goes
+    /// before the loop: the label is the last of it. The header is what the loop walks or tests.
+    fn looped(
+        &mut self,
+        label: Option<&str>,
+        header: &[&Expr],
+        body: &[Stmt],
+        update: &[Stmt],
+    ) -> (String, String) {
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
         };
-        let steps = !update.is_empty() && continues(body, true);
+        let (before, after) = self.released(header, body, update);
+        let steps = (!update.is_empty() || !after.is_empty()) && continues(body, true);
         let next = steps.then(|| (self.fresh_label("next"), false));
         self.around.push(Around::Loop {
             label: label.map(str::to_string),
@@ -1000,7 +1017,10 @@ impl Gen<'_> {
             let step = self.stmts(update, &Tail::None);
             code.push_str(&step);
         }
-        (if used { format!("'{rust}: ") } else { String::new() }, code)
+        if !super::body::diverges(body) || steps {
+            code.push_str(&after);
+        }
+        (if used { format!("{before}'{rust}: ") } else { before }, code)
     }
 
     fn loop_(
@@ -1022,7 +1042,7 @@ impl Gen<'_> {
         }
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         let code = if endless(cond) {
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[], body, update);
             format!("{name}loop {{\n{code}}}")
         } else if after {
             let cond = cond.expect("an endless loop has none");
@@ -1030,7 +1050,7 @@ impl Gen<'_> {
             let steps = continues(body, true);
             let marker =
                 if steps { vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }] } else { Vec::new() };
-            let (name, code) = self.looped(label, body, &marker);
+            let (name, code) = self.looped(label, &[cond], body, &marker);
             let test = self.negated(cond).0;
             format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
         } else {
@@ -1042,9 +1062,9 @@ impl Gen<'_> {
                 return code;
             }
             let outer = std::mem::take(&mut self.pre);
-            let test = self.condition(cond, Then::Body(body));
+            let test = self.condition(cond, Then::Loop(body, update));
             self.pre = outer;
-            let (name, code) = self.looped(label, body, update);
+            let (name, code) = self.looped(label, &[cond], body, update);
             self.leave(test.1);
             format!("{name}while {} {{\n{code}}}", test.0)
         };
@@ -1085,7 +1105,7 @@ impl Gen<'_> {
         let locals = self.locals.clone();
         let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(x);
-        let (mark, code) = (self.looped(label, rest, &[]), code);
+        let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
         Some(format!("{}while let Some({word}{name}) = {code} {{\n{}}}", mark.0, mark.1))
     }
@@ -1145,7 +1165,7 @@ impl Gen<'_> {
         let natural = up && self.natural(start);
         let rust =
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
-        let (mark, code) = self.looped(label, body, &[]);
+        let (mark, code) = self.looped(label, &[r], body, &[]);
         self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
@@ -1244,7 +1264,7 @@ impl Gen<'_> {
         } else {
             (body, "")
         };
-        let (mark, code) = self.looped(label, body, &[]);
+        let (mark, code) = self.looped(label, &[start, bound], body, &[]);
         self.chars.pop();
         self.names_used.remove(&c);
         let from = tight(&v.code, v.prec, ATOM);
@@ -1374,7 +1394,7 @@ impl Gen<'_> {
                 .declare(name, Local { null: self.f.null(elem), declared: true, ..Local::new("", mode, ty) });
             self.names_used.insert(at.clone());
             let mark = if own { String::new() } else { self.local_mark(name, elem) };
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.names_used.remove(&at);
             self.locals = locals;
             self.leave(known);
@@ -1386,6 +1406,9 @@ impl Gen<'_> {
                 _ => format!("{mark}&{base}[{at}]"),
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
+        }
+        if list && self.d.has(&Repair::Lift(over.id)) {
+            return self.each_lifted(label, name, over, body);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
@@ -1406,7 +1429,7 @@ impl Gen<'_> {
             );
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
-            let (tag, code) = self.looped(label, body, &[]);
+            let (tag, code) = self.looped(label, &[over], body, &[]);
             self.locals = locals;
             self.leave(known);
             return format!("{tag}for {word}{rust} in {mark}{} {{\n{code}}}", v.code);
@@ -1439,10 +1462,16 @@ impl Gen<'_> {
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
         self.leave(known);
-        let inner_mark = if mode == Mode::Own { String::new() } else { self.local_mark(name, items.elem) };
+        let inner_mark = if mode == Mode::Own {
+            String::new()
+        } else if self.liftable(over, body) {
+            self.mark(Repair::Lift(over.id))
+        } else {
+            self.local_mark(name, items.elem)
+        };
         let used = uses(body, name);
         let shown = if !used {
             "_".to_string()
@@ -1453,6 +1482,62 @@ impl Gen<'_> {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
         format!("{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", items.code)
+    }
+
+    /// Whether the loop can take the list that it walks out of the field that holds it: running its
+    /// body never comes back to that field, and always comes back to the loop.
+    fn liftable(&self, over: &Expr, body: &[Stmt]) -> bool {
+        let (place, holder) = match &over.kind {
+            ExprKind::Field { obj, class, name } => ((class.clone(), name.clone()), Some(obj)),
+            ExprKind::Static { class, name } => ((class.clone(), name.clone()), None),
+            _ => return false,
+        };
+        let t = self.f.of(over);
+        matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
+            && !self.is_copy(t)
+            && holder.is_none_or(|o| matches!(o.kind, ExprKind::This) || self.steady(o, body))
+            && !self.built.contains_key(&place.1)
+            && !self.plan.touches.touched(self.p, body, &place)
+            && !leaves(body)
+            && self.unseen_failures(body)
+    }
+
+    /// Whether no failure that something catches leaves the statements.
+    fn unseen_failures(&self, body: &[Stmt]) -> bool {
+        let (values, panics) = self.leaving(body, &BTreeSet::new());
+        values.is_empty() && panics.is_empty()
+    }
+
+    /// The loop over a field's list with the list out of the field meanwhile.
+    fn each_lifted(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
+        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        let v = self.container(over, true);
+        let (ExprKind::Field { name: field, .. } | ExprKind::Static { name: field, .. }) = &over.kind else {
+            unreachable!("checked")
+        };
+        let lifted = self.free_name(&snake(field));
+        self.names_used.insert(lifted.clone());
+        let elem = self.f.arg(v.ty, 0);
+        let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        let mode = match (owned, write) {
+            (true, _) => Mode::Own,
+            (_, true) => Mode::Mut,
+            _ => Mode::Ref,
+        };
+        let null = self.f.null(elem);
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let locals = self.locals.clone();
+        let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
+        let mark = if owned { String::new() } else { self.local_mark(name, elem) };
+        let word = self.mut_word(name);
+        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let (tag, code) = self.looped(label, &[over], body, &[]);
+        self.locals = locals;
+        let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
+        format!(
+            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {rust} in {mark}{lend}{lifted} {{\n{again}{code}}}\n{} = {lifted};",
+            v.code, v.code
+        )
     }
 
     /// A loop over a map's entries that uses only their keys and values.
@@ -1537,7 +1622,7 @@ impl Gen<'_> {
         let entry = Local { entry: Some((Box::new(k), Box::new(v))), ..Local::new("", Mode::Own, m.ty) };
         self.locals.insert(name.to_string(), entry);
         let mark = self.mark(Repair::ByIndex(over.id));
-        let (tag, code) = self.looped(label, body, &[]);
+        let (tag, code) = self.looped(label, &[over], body, &[]);
         self.names_used.remove(&kn);
         self.names_used.remove(&vn);
         let by_copy = self.d.has(&Repair::ByIndex(over.id));
