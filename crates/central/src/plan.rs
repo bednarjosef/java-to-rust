@@ -337,7 +337,8 @@ impl Plan {
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
             }
-            Shape::Builder | Shape::Random | Shape::Input | Shape::Iter | Shape::Stream => false,
+            Shape::Random | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
+            Shape::Builder | Shape::Iter | Shape::Stream => false,
             _ => true,
         }
     }
@@ -352,9 +353,13 @@ impl Plan {
                 family.copy || family.storage == Storage::Pooled
             }
             Shape::Opt | Shape::Entry => n.args.iter().all(|a| self.is_copy(f, d, *a)),
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
-                d.has(&Repair::PoolNode(f.root(t.node)))
-            }
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
             _ => false,
         }
     }

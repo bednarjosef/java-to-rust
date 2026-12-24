@@ -432,7 +432,8 @@ impl<'a> Gen<'a> {
         "unreachable!()".to_string()
     }
 
-    /// Writes the marks that lead rustc's complaints back to a decision.
+    /// Writes the marks that lead rustc's complaints back to a decision. A `!` after its number
+    /// says that the decision only answers complaints about just what follows the mark.
     pub fn mark(&mut self, r: Repair) -> String {
         if self.d.has(&r) {
             return String::new();
@@ -491,8 +492,10 @@ impl<'a> Gen<'a> {
         matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
     }
 
+    /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        self.is_container(t) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input))
+            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -552,6 +555,11 @@ impl<'a> Gen<'a> {
         let n = self.f.node(t).clone();
         let args: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
         match n.shape {
+            Shape::Random | Shape::Input => {
+                let name = if n.shape == Shape::Random { "Random" } else { "Input" };
+                self.helpers.insert(name);
+                name.to_string()
+            }
             Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
@@ -625,7 +633,13 @@ impl<'a> Gen<'a> {
                     name
                 }
             }
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input => {
                 let inner = self.container_ty(t);
                 if self.pooled_node(t) {
                     self.pool(&inner);
@@ -638,14 +652,6 @@ impl<'a> Gen<'a> {
             Shape::Entry => format!("({}, {})", self.ty(n.args[0]), self.ty(n.args[1])),
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
-            Shape::Random => {
-                self.helpers.insert("Random");
-                "Random".to_string()
-            }
-            Shape::Input => {
-                self.helpers.insert("Input");
-                "Input".to_string()
-            }
             Shape::Iter => "usize".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
         }
