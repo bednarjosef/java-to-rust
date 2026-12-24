@@ -3136,6 +3136,19 @@ impl Gen<'_> {
                 let mut parts = Vec::new();
                 let root = chain(e, &mut parts);
                 if matches!(root.kind, ExprKind::Op(..)) {
+                    let mut made = root;
+                    while let ExprKind::Op(name, args) = &made.kind
+                        && name.starts_with("sb.")
+                        && !matches!(name.as_str(), "sb.new" | "sb.from")
+                    {
+                        made = &args[0];
+                    }
+                    if matches!(
+                        made.kind,
+                        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. }
+                    ) {
+                        self.error("a chain of changes to a text inside of an expression");
+                    }
                     // A builder made here: the text itself.
                     let first = self.val(root, false).code;
                     let text = self.free_name("text");
@@ -3584,6 +3597,31 @@ impl Gen<'_> {
                     format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code)
                 };
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
+            }
+            // Runs what it is given, and is true.
+            "done" => {
+                let code = self.effect(&args[0]);
+                self.own_val(format!("{{ {}; true }}", code.trim_end_matches(';')), BLOCK, ty)
+            }
+            "null.map" => {
+                let v = self.val(&args[0], false);
+                if !v.null {
+                    return self.applied(&args[1], &[v]);
+                }
+                let t = v.ty;
+                let (code, mode) = self.opt_ref(&v, t, false);
+                let there = self.f.arg(self.f.of(&args[1]), 0);
+                let (p, made) = self.inline(&args[1], &[(there, mode)], false, Inline::Value);
+                let how = if made.null { "and_then" } else { "map" };
+                let f = match made.code.strip_suffix(&format!("({p})")) {
+                    Some(f)
+                        if f.contains("::") && f.chars().all(|c| c.is_alphanumeric() || "_:".contains(c)) =>
+                    {
+                        f.to_string()
+                    }
+                    _ => format!("|{p}| {}", made.code),
+                };
+                Val { mode: made.mode, ty, null: true, ..out!("{code}.{how}({f})") }
             }
             "opt.map" | "opt.flat_map" | "opt.filter" => {
                 let v = self.val(&args[0], false);

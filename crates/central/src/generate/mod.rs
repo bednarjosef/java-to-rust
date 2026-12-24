@@ -149,6 +149,8 @@ pub struct Gen<'a> {
     pub failures: Failures,
     pub language: String,
     pub errors: BTreeSet<String>,
+    /// The tests an arm still needs, for what its pattern cannot look at.
+    pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     pub helpers: BTreeSet<&'static str>,
@@ -335,6 +337,7 @@ impl<'a> Gen<'a> {
             failures,
             language: language.to_string(),
             errors: BTreeSet::new(),
+            deeper: Vec::new(),
             marks: Vec::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),

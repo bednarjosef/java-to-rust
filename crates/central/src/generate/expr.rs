@@ -397,8 +397,13 @@ impl Gen<'_> {
             return self.local_val(&l);
         }
         if let ExprKind::Local(n) = &obj.kind
-            && let Some(l) =
-                self.locals.get(n).and_then(|l| l.fields.as_ref()).and_then(|f| f.get(name)).cloned()
+            && let Some(l) = self
+                .narrow
+                .get(n)
+                .or(self.locals.get(n))
+                .and_then(|l| l.fields.as_ref())
+                .and_then(|f| f.get(name))
+                .cloned()
         {
             return self.local_val(&l);
         }
@@ -451,7 +456,10 @@ impl Gen<'_> {
     pub fn accessor_name(&mut self, class: &str, name: &str) -> String {
         let scope = self.type_name(class);
         let more = snake(&self.p.classes[class].short.clone());
-        self.function_name(&scope, &format!("field {class} {name}"), &snake(name), &more)
+        // The value of a member of a union: `thing.text()`.
+        let alone = self.p.classes[class].source.is_some();
+        let base = if alone { more.clone() } else { snake(name) };
+        self.function_name(&scope, &format!("field {class} {name}"), &base, &more)
     }
 
     /// The name of a field in its struct; two classes of a flat family can both have an `x`.
@@ -764,6 +772,9 @@ impl Gen<'_> {
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
+                if v.boxed && !v.null {
+                    return self.wrap_null(format!("(**{base}).clone()"), ATOM, false, null);
+                }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",
                     (true, _, true) => ".map(<[_]>::to_vec)",
@@ -1156,7 +1167,8 @@ impl Gen<'_> {
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
-            if !all {
+            // Reading the value of a member of a union fails if it is another.
+            if !all && self.p.classes[b].source.is_none() {
                 if self.p.failures.get("Cast").is_some_and(|c| {
                     self.failures.observed.values().any(|o| crate::failures::observes(self.p, c, o))
                 }) {
@@ -1293,11 +1305,28 @@ impl Gen<'_> {
                 Form::Struct => out.push("_".into()),
                 _ => {
                     let empty = self.p.classes[m].fields.is_empty();
-                    out.push(format!("{name}::{}{}", self.variant(m), if empty { "" } else { " { .. }" }));
+                    let head = format!("{name}::{}", self.variant(m));
+                    out.push(if empty { head } else { self.braced(m, &head, &["..".to_string()]) });
                 }
             }
         }
         out.join(" | ")
+    }
+
+    /// An object of the class written out, or the pattern for one: `Circle { radius: 1 }`. The one
+    /// value of a member of a union has no name: `Thing::Int(1)`.
+    pub fn braced(&self, class: &str, head: &str, parts: &[String]) -> String {
+        if parts.is_empty() {
+            return head.to_string();
+        }
+        if self.p.classes[class].source.is_none() {
+            return format!("{head} {{ {} }}", parts.join(", "));
+        }
+        let bare = |p: &String| {
+            let (by, p) = p.strip_prefix("ref ").map_or(("", p.as_str()), |p| ("ref ", p));
+            format!("{by}{}", p.strip_prefix("value: ").unwrap_or(p))
+        };
+        format!("{head}({})", parts.iter().map(bare).collect::<Vec<_>>().join(", "))
     }
 
     /// The constants of an enum whose class is `member`.
@@ -1604,7 +1633,7 @@ impl Gen<'_> {
             }
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
-            let code = if parts.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) };
+            let code = self.braced(class, &head, &parts);
             if !pooled {
                 return self.own_val(code, ATOM, ty);
             }
