@@ -686,7 +686,10 @@ impl<'a> Gen<'a> {
                     inner
                 }
             }
-            Shape::Entry => format!("({}, {})", self.ty(n.args[0]), self.ty(n.args[1])),
+            Shape::Entry => {
+                let parts: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
+                if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
+            }
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
             Shape::Iter => "usize".to_string(),

@@ -17,6 +17,10 @@ pub struct Closed {
     /// Classes that some `new` makes.
     pub created: BTreeSet<String>,
     pub failures: BTreeMap<String, String>,
+    pub messages: BTreeMap<String, String>,
+    pub manner: Manner,
+    /// Whether arithmetic past the end of its type's range stops the program.
+    pub traps: bool,
     pub names: BTreeMap<String, String>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
@@ -134,7 +138,14 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     let source = program.classes.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut s = Specializer {
         source,
-        out: Closed { failures: program.failures.clone(), names: program.names.clone(), ..Closed::default() },
+        out: Closed {
+            failures: program.failures.clone(),
+            messages: program.messages.clone(),
+            names: program.names.clone(),
+            manner: program.manner,
+            traps: program.overflow == Overflow::Trap,
+            ..Closed::default()
+        },
         origin: HashMap::new(),
         virtual_calls: BTreeSet::new(),
         work: Vec::new(),
