@@ -569,9 +569,14 @@ impl<'a> Gen<'a> {
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
                     kind => {
-                        self.helpers.insert(if map { "OrderedMap" } else { "OrderedSet" });
-                        let kind = if kind == "Linked" { "Linked" } else { "Chained" };
-                        format!("{kind}{}<{args}>", if map { "Map" } else { "Set" })
+                        let name = match (kind, map) {
+                            ("Linked", true) => "LinkedMap",
+                            ("Linked", false) => "LinkedSet",
+                            (_, true) => "ChainedMap",
+                            (_, false) => "ChainedSet",
+                        };
+                        self.helpers.insert(name);
+                        format!("{name}<{args}>")
                     }
                 }
             }
@@ -601,6 +606,9 @@ impl<'a> Gen<'a> {
                 );
             }
             return "Linked";
+        }
+        if n.made.contains(&Made::Concurrent) {
+            self.error("the order of a ConcurrentHashMap, which the program shows");
         }
         "Chained"
     }

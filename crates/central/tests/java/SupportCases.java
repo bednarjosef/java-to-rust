@@ -1,4 +1,3 @@
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.stream.*;
@@ -417,6 +416,126 @@ public class SupportCases {
         }
     }
 
+    /** Keys of one kind; many of their hashes end alike, so that chains get long. */
+    interface Keys {
+        Object key(int n);
+    }
+
+    static final Map<String, Keys> KEYS = new LinkedHashMap<>();
+
+    static {
+        KEYS.put("int", n -> n % 50 - 10);
+        KEYS.put("wide", n -> n * 7919);
+        KEYS.put("steps", n -> n % 40 * 64);
+        KEYS.put("steep", n -> n % 90 * 4096);
+        KEYS.put("powers", n -> 1 << n % 31);
+        KEYS.put("long", n -> (long) (n % 60) << 32 | n % 60 ^ n % 3);
+        KEYS.put("char", n -> (char) ('a' + n % 40));
+        KEYS.put("text", n -> "key" + n % 200);
+        KEYS.put("twins", n -> {
+            // `Aa` and `BB` have the same hash.
+            StringBuilder s = new StringBuilder();
+            for (int i = 0; i < 5; i++) {
+                s.append((n >> i & 1) == 0 ? "Aa" : "BB");
+            }
+            return n % 3 == 0 ? s.append(n % 7).toString() : s.toString();
+        });
+    }
+
+    static String shown(Object key) {
+        return key instanceof Character c ? "" + (int) c : key.toString();
+    }
+
+    static String shown(Collection<?> keys) {
+        return keys.stream().map(SupportCases::shown).collect(Collectors.joining(","));
+    }
+
+    /**
+     * Maps and sets that get the same calls. After each {@code o} in the calls comes the order of
+     * the keys then.
+     */
     static void maps() {
+        for (int i = 0; i < cases * 2; i++) {
+            String kind = List.copyOf(KEYS.keySet()).get(i % KEYS.size());
+            Keys keys = KEYS.get(kind);
+            int size = random.nextInt(3) == 0 ? random.nextInt(200) : -1;
+            Map<Object, Integer> map = i % 4 == 3 ? new LinkedHashMap<>() : size < 0 ? new HashMap<>() : new HashMap<>(size);
+            Set<Object> set = i % 4 == 3 ? new LinkedHashSet<>() : size < 0 ? new HashSet<>() : new HashSet<>(size);
+            StringJoiner calls = new StringJoiner(" ");
+            StringJoiner orders = new StringJoiner(" ");
+            int range = random.nextInt(3) == 0 ? 12 : random.nextInt(2) == 0 ? 100 : 2000;
+            int often = random.nextInt(8);
+            for (int n = random.nextInt(i % 5 == 0 ? 800 : 80); n >= 0; n--) {
+                Object k = keys.key(random.nextInt(range));
+                int which = random.nextInt(4) == 0 ? often : random.nextInt(300);
+                String call = shown(k);
+                switch (which) {
+                    case 0 -> {
+                        map.computeIfAbsent(k, x -> 1);
+                        call = "c" + call;
+                    }
+                    case 1 -> {
+                        map.merge(k, 1, Integer::sum);
+                        call = "m" + call;
+                    }
+                    case 2, 4 -> {
+                        map.remove(k);
+                        set.remove(k);
+                        call = "r" + call;
+                    }
+                    case 3 -> {
+                        map.putIfAbsent(k, 1);
+                        call = "a" + call;
+                    }
+                    case 5 -> {
+                        map.compute(k, (x, old) -> old == null ? Integer.valueOf(1) : old % 3 == 0 ? null : Integer.valueOf(old + 1));
+                        call = "u" + call;
+                    }
+                    case 6 -> {
+                        if (random.nextInt(4) != 0) {
+                            continue;
+                        }
+                        int m = 2 + random.nextInt(4);
+                        map.keySet().removeIf(x -> x.hashCode() % m == 0);
+                        set.removeIf(x -> x.hashCode() % m == 0);
+                        call = "f" + m;
+                    }
+                    case 20, 21, 22 -> {
+                        Set<Object> more = new LinkedHashSet<>();
+                        for (int j = random.nextInt(40); j > 0; j--) {
+                            more.add(keys.key(random.nextInt(range)));
+                        }
+                        Map<Object, Integer> entries = new LinkedHashMap<>();
+                        more.forEach(x -> entries.put(x, 1));
+                        map.putAll(entries);
+                        set.addAll(more);
+                        call = "P" + shown(more);
+                    }
+                    case 23 -> {
+                        map = i % 4 == 3 ? new LinkedHashMap<>(map) : new HashMap<>(map);
+                        set = i % 4 == 3 ? new LinkedHashSet<>(set) : new HashSet<>(set);
+                        call = "K";
+                    }
+                    case 24 -> {
+                        if (random.nextInt(3) == 0) {
+                            map.clear();
+                            set.clear();
+                            call = "C";
+                        } else {
+                            call = "o";
+                            orders.add(shown(map.keySet())).add(shown(set));
+                        }
+                    }
+                    default -> {
+                        map.put(k, 1);
+                        set.add(k);
+                        call = "p" + call;
+                    }
+                }
+                calls.add(call);
+            }
+            orders.add(shown(map.keySet())).add(shown(set));
+            line(i % 4 == 3 ? "linked" : "chained", kind, size, calls, orders);
+        }
     }
 }

@@ -38,9 +38,13 @@ const PARTS: &[Part] = &[
     part("Error", &[], &[], ""),
     part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
-    part("OrderedMap", &["LinkedMap", "ChainedMap"], &["HashCode", "Fast"], file!("ordered_map")),
-    part("OrderedSet", &["LinkedSet", "ChainedSet"], &["OrderedMap"], file!("ordered_set")),
+    part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
+    part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
+    part("ChainedMap", &["ChainedMap"], &["HashCode", "long_chain"], file!("chained_map")),
+    part("ChainedSet", &["ChainedSet"], &["ChainedMap"], file!("chained_set")),
+    part("long_chain", &[], &[], file!("long_chain")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
+    part("hash_places", &[], &["HashCode", "Pool"], file!("hash_places")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
@@ -48,8 +52,10 @@ const PARTS: &[Part] = &[
     part("Input", &["Input"], &[], file!("input")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
-    part("show_ordered_map", &[], &["Show", "OrderedMap"], file!("show_ordered_map")),
-    part("show_ordered_set", &[], &["Show", "OrderedSet"], file!("show_ordered_set")),
+    part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
+    part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
+    part("show_chained_map", &[], &["Show", "ChainedMap"], file!("show_chained_map")),
+    part("show_chained_set", &[], &["Show", "ChainedSet"], file!("show_chained_set")),
     part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
@@ -147,12 +153,19 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
-    for (shown, of) in
-        [("show_ordered_map", "OrderedMap"), ("show_ordered_set", "OrderedSet"), ("show_heap", "Heap")]
-    {
+    for (shown, of) in [
+        ("show_linked_map", "LinkedMap"),
+        ("show_linked_set", "LinkedSet"),
+        ("show_chained_map", "ChainedMap"),
+        ("show_chained_set", "ChainedSet"),
+        ("show_heap", "Heap"),
+    ] {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
+    }
+    if keys.contains("ChainedMap") && keys.contains("Pool") {
+        keys.insert("hash_places");
     }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
