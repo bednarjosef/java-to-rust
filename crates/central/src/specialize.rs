@@ -72,7 +72,9 @@ pub fn open(program: &mut Program) {
             if m.name == "equals/1" && m.params[0].ty == Type::Any {
                 m.params[0].ty = own.clone();
             }
-            if m.kind == MethodKind::Ctor || m.kind == MethodKind::Instance && !once.contains(&m.name) {
+            // A method that others override stays one, and one without code is there for functions.
+            let shared = !once.contains(&m.name) || m.body.is_none();
+            if m.kind == MethodKind::Ctor || m.kind == MethodKind::Instance && shared {
                 continue;
             }
             for p in &mut m.params {

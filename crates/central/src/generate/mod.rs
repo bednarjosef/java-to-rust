@@ -457,7 +457,8 @@ impl<'a> Gen<'a> {
         if self.is_exception(class) {
             return "Error".to_string();
         }
-        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| panic!("{class} is never made"))
+        // No object of the class is ever made: a type that has no values.
+        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| "Infallible".to_string())
     }
 
     pub fn is_exception(&self, class: &str) -> bool {

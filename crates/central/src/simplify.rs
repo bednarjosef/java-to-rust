@@ -272,7 +272,15 @@ fn expr(p: &Closed, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => is(p, &of.ty, class).map(ExprKind::Bool),
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => {
+            // Nothing but null has the type of a class that no object is made of.
+            let never = |x: &Expr| {
+                matches!(&x.ty, Type::Class(c, _) if p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
+                    && !p.created.iter().any(|m| p.extends(m, c)))
+                    && pure(x)
+            };
             let same = match (&l.kind, &r.kind) {
+                (ExprKind::Null, _) if never(r) => Some(true),
+                (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
                 (ExprKind::This, ExprKind::Local(_)) | (ExprKind::Local(_), ExprKind::This) if equals => {
                     Some(false)

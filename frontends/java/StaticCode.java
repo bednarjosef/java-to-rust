@@ -56,15 +56,6 @@ final class StaticCode {
             return known.get(c);
         }
         known.put(c, null);
-        if (changed == null) {
-            changed = new HashSet<>();
-            for (MethodSymbol m : all.reached.methods) {
-                JCMethodDecl tree = all.reached.declaration(m);
-                if (tree != null && tree.body != null) {
-                    changed.addAll(info(tree.body).writes);
-                }
-            }
-        }
         String found = null;
         for (JCTree def : statics(all.classes.get(c))) {
             if (def instanceof JCBlock || (((JCVariableDecl) def).sym.flags() & Flags.ENUM) != 0 || all.reached.uses(((JCVariableDecl) def).sym)) {
@@ -80,6 +71,15 @@ final class StaticCode {
 
     /** The same for one initializer or static block of the class. */
     String seen(ClassSymbol c, JCTree code) {
+        if (changed == null) {
+            changed = new HashSet<>();
+            for (MethodSymbol m : all.reached.methods) {
+                JCMethodDecl tree = all.reached.declaration(m);
+                if (tree != null && tree.body != null) {
+                    changed.addAll(info(tree.body).writes);
+                }
+            }
+        }
         Set<Object> done = new HashSet<>();
         Deque<JCTree> work = new ArrayDeque<>(List.of(code));
         while (!work.isEmpty()) {
@@ -123,7 +123,7 @@ final class StaticCode {
                 if (!m.isStatic() && !m.isConstructor()) {
                     for (ClassSymbol k : all.reached.created) {
                         if (k.isSubClass(m.owner, JavaFrontend.types)
-                                && m.implementation(k, JavaFrontend.types, false) instanceof MethodSymbol o && done.add(o)
+                                && Reachability.version(m, k) instanceof MethodSymbol o && done.add(o)
                                 && all.reached.declaration(o) != null && all.reached.declaration(o).body != null) {
                             work.add(all.reached.declaration(o).body);
                         }

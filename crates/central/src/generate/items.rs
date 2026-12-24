@@ -1354,6 +1354,9 @@ impl Gen<'_> {
             let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
         }
+        if mentions(code, "Infallible") {
+            out.push_str("use std::convert::Infallible;\n");
+        }
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));
         }
