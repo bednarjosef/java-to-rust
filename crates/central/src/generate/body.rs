@@ -40,12 +40,18 @@ pub struct Known {
 pub enum Then<'a> {
     Expr(&'a Expr),
     Body(&'a [Stmt]),
+    /// The body of a loop, and what runs after it each time.
+    Loop(&'a [Stmt], &'a [Stmt]),
 }
 
 fn walk_then<'a>(then: &Then<'a>, f: &mut dyn FnMut(&'a Expr)) {
     match then {
         Then::Expr(e) => walk_expr(e, f, &mut |_| {}),
         Then::Body(b) => walk(b, f, &mut |_| {}),
+        Then::Loop(b, update) => {
+            walk(b, f, &mut |_| {});
+            walk(update, f, &mut |_| {});
+        }
     }
 }
 
@@ -260,6 +266,9 @@ impl Gen<'_> {
                 }
                 let assigned = match then {
                     Then::Body(b) => crate::specialize::assigns(b, n),
+                    Then::Loop(b, update) => {
+                        crate::specialize::assigns(b, n) || crate::specialize::assigns(update, n)
+                    }
                     Then::Expr(_) => false,
                 };
                 let l = self.locals[n].clone();
@@ -910,7 +919,7 @@ impl Gen<'_> {
                 return code;
             }
             let outer = std::mem::take(&mut self.pre);
-            let test = self.condition(cond, Then::Body(body));
+            let test = self.condition(cond, Then::Loop(body, update));
             self.pre = outer;
             let (name, code) = self.looped(label, body, update);
             self.leave(test.1);

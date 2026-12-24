@@ -387,6 +387,10 @@ impl Gen<'_> {
         if matches!(obj.kind, ExprKind::This)
             && let Some(l) = self.built.get(name).cloned()
         {
+            if write && l.mode == Mode::Own && !self.is_copy(l.ty) {
+                let key = (self.method.clone(), format!("this.{name}"));
+                self.d.changed |= self.d.mutable_locals.insert(key);
+            }
             return self.local_val(&l);
         }
         if let Some(l) = self.alias(e) {
@@ -1894,7 +1898,13 @@ impl Gen<'_> {
     }
 
     fn assign_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
+        let code = self.assigned_local(n, value, to);
+        // The value can still read what the local held; what follows cannot.
         self.narrow.remove(n);
+        code
+    }
+
+    fn assigned_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
         let Some(l) = self.locals.get(n).cloned() else {
             return self.error(format!("the local {n} is not known here"));
         };
