@@ -17,6 +17,7 @@ mod plan;
 mod simplify;
 mod specialize;
 mod support;
+mod touches;
 
 use std::path::Path;
 

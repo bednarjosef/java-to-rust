@@ -1329,6 +1329,9 @@ impl Gen<'_> {
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
         }
+        if list && self.d.has(&Repair::Lift(over.id)) {
+            return self.each_lifted(label, name, over, body);
+        }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
             && let ExprKind::Local(l) = &over.kind
@@ -1384,7 +1387,13 @@ impl Gen<'_> {
         let (tag, code) = self.looped(label, body, &[]);
         self.locals = locals;
         self.leave(known);
-        let inner_mark = if mode == Mode::Own { String::new() } else { self.local_mark(name, items.elem) };
+        let inner_mark = if mode == Mode::Own {
+            String::new()
+        } else if self.liftable(over, body) {
+            self.mark(Repair::Lift(over.id))
+        } else {
+            self.local_mark(name, items.elem)
+        };
         let used = uses(body, name);
         let shown = if !used {
             "_".to_string()
@@ -1395,6 +1404,66 @@ impl Gen<'_> {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
         format!("{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", items.code)
+    }
+
+    /// Whether the loop can take the list that it walks out of the field that holds it: running its
+    /// body never comes back to that field, and always comes back to the loop.
+    fn liftable(&self, over: &Expr, body: &[Stmt]) -> bool {
+        let (place, holder) = match &over.kind {
+            ExprKind::Field { obj, class, name } => ((class.clone(), name.clone()), Some(obj)),
+            ExprKind::Static { class, name } => ((class.clone(), name.clone()), None),
+            _ => return false,
+        };
+        let t = self.f.of(over);
+        matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
+            && !self.is_copy(t)
+            && holder.is_none_or(|o| matches!(o.kind, ExprKind::This) || self.steady(o, body))
+            && !self.built.contains_key(&place.1)
+            && !self.plan.touches.touched(self.p, body, &place)
+            && !leaves(body)
+            && self.raised(body).is_empty()
+            && !self.catches_machine()
+    }
+
+    /// Whether the program catches a failure of the machine anywhere: an index, a division.
+    fn catches_machine(&self) -> bool {
+        self.failures.observed.values().any(|around| {
+            ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
+                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))
+            })
+        })
+    }
+
+    /// The loop over a field's list with the list out of the field meanwhile.
+    fn each_lifted(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
+        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        let v = self.container(over, true);
+        let (ExprKind::Field { name: field, .. } | ExprKind::Static { name: field, .. }) = &over.kind else {
+            unreachable!("checked")
+        };
+        let lifted = self.free_name(&snake(field));
+        self.names_used.insert(lifted.clone());
+        let elem = self.f.arg(v.ty, 0);
+        let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        let mode = match (owned, write) {
+            (true, _) => Mode::Own,
+            (_, true) => Mode::Mut,
+            _ => Mode::Ref,
+        };
+        let null = self.f.null(elem);
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let locals = self.locals.clone();
+        let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
+        let mark = if owned { String::new() } else { self.local_mark(name, elem) };
+        let word = self.mut_word(name);
+        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let (tag, code) = self.looped(label, body, &[]);
+        self.locals = locals;
+        let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
+        format!(
+            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {rust} in {mark}{lend}{lifted} {{\n{again}{code}}}\n{} = {lifted};",
+            v.code, v.code
+        )
     }
 
     /// A loop over a map's entries that uses only their keys and values.

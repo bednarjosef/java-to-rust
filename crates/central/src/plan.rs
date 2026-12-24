@@ -16,6 +16,7 @@
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub enum Repair {
     Own(MethodKey, String),
     /// The loop over a list takes its elements out: the list is not used again.
     Take(MethodKey, String),
+    /// Take the field's list out of it for the loop, which does not touch the field.
+    Lift(ExprId),
     /// Walk the list by index instead of borrowing it for the loop.
     ByIndex(ExprId),
     /// Work the arguments out before borrowing the receiver.
@@ -116,6 +119,7 @@ pub struct Plan {
     pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
     /// The containers that each method, and what it calls, changes.
     pub resizes: HashMap<MethodKey, HashSet<u32>>,
+    pub touches: Touches,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -198,6 +202,7 @@ impl Plan {
             optional: HashSet::new(),
             assigns: HashMap::new(),
             resizes: HashMap::new(),
+            touches: Touches::find(p),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {

@@ -48,8 +48,10 @@ pub fn settle(
             return Ok(output(format(&without_marks(&main)), support));
         }
         let mut moved = false;
+        // Two complaints about one place want one remedy: each is led to what this text can move.
+        let before = repairs.clone();
         for e in &errors {
-            if let Some(r) = remedy(&written, e, &repairs) {
+            if let Some(r) = remedy(&written, e, &before) {
                 if options.explain {
                     eprintln!("  {} -> {r:?}", e.message.lines().next().unwrap_or(""));
                 }
@@ -217,7 +219,7 @@ fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) => 0,
         Repair::Clone(_) => 1,
-        Repair::ByIndex(_) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) => 4,
         Repair::Hoist(_) => 5,
