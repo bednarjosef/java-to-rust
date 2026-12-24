@@ -1257,12 +1257,7 @@ impl Gen<'_> {
                 let v = self.own(&args[2], elem);
                 let l = self.container(&args[0], true);
                 let place = tight(&l.code, l.prec, ATOM);
-                let i = self.index(&args[1]);
-                if conflicts(&place, &i) {
-                    let name = self.free_name("at");
-                    return format!("{{ let {name} = {i}; {place}[{name}] = {v}; }}");
-                }
-                format!("{place}[{i}] = {v}")
+                self.store_at(&args[0], &place, &args[1], v, &args[2])
             }
             "set.add"
             | "list.push"
@@ -1351,6 +1346,13 @@ impl Gen<'_> {
 
     /// A place in a pool whose index is worked out with the world: the index goes first, in a local.
     fn indexed_first(&mut self, place: String, top: bool) -> (String, String) {
+        if let Some((first, place)) = super::expr::first_apart(&place) {
+            if top {
+                self.pre.push_str(&first);
+                return (place, String::new());
+            }
+            return (place, first);
+        }
         let Some((pool, rest)) = place.split_once('[').filter(|(p, _)| p.starts_with("world.")) else {
             return (place, String::new());
         };
@@ -1377,9 +1379,10 @@ impl Gen<'_> {
         let k = self.own(&args[1], kt);
         let v = self.own(&args[2], vt);
         let m = self.container(&args[0], true);
-        let (place, first) = self.indexed_first(tight(&m.code, m.prec, ATOM), top);
+        let (mut place, first) = self.indexed_first(tight(&m.code, m.prec, ATOM), top);
         let mut list = vec![("key".to_string(), k), ("value".to_string(), v)];
-        let lets = first + &self.ahead(top, &place, &mut list).unwrap_or_default();
+        let parts = [&args[1], &args[2]];
+        let lets = first + &self.ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
         let code = format!("{place}.{method}({}, {})", list[0].1, list[1].1);
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
     }
@@ -1433,7 +1436,7 @@ impl Gen<'_> {
         let elem = self.f.arg(t, 0);
         let x = self.own(&args[1], elem);
         let l = self.container(&args[0], true);
-        let (place, first) = self.indexed_first(tight(&l.code, l.prec, ATOM), top);
+        let (mut place, first) = self.indexed_first(tight(&l.code, l.prec, ATOM), top);
         let base = snake(match &args[1].kind {
             ExprKind::New { .. } | ExprKind::Call { .. } => match &args[1].ty {
                 Type::Class(c, _) => &self.p.classes[c].short,
@@ -1442,7 +1445,8 @@ impl Gen<'_> {
             _ => "item",
         });
         let mut list = vec![(base, x)];
-        let lets = first + &self.ahead(top, &place, &mut list).unwrap_or_default();
+        let parts = [&args[1]];
+        let lets = first + &self.ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
         let x = &list[0].1;
         let node = self.f.node(t).clone();
         let front = matches!(name, "deque.push_front" | "deque.offer_front" | "list.push_first");
@@ -1491,6 +1495,9 @@ impl Gen<'_> {
 
     /// The loan of a key that a map or set is asked about.
     fn look(&mut self, k: &Expr, key: Ty) -> String {
+        if self.f.null(key) {
+            return format!("&{}", self.own(k, key));
+        }
         let v = self.val(k, false);
         let v = self.solid(v, false);
         if *self.f.shape(key) == Shape::Str {
@@ -1858,9 +1865,10 @@ impl Gen<'_> {
                 let elem = self.f.arg(t, 0);
                 let i = self.index(&args[1]);
                 let x = self.own(&args[2], elem);
-                let (b, _) = base!(&args[0], true);
+                let (mut b, _) = base!(&args[0], true);
                 let mut list = vec![("at".to_string(), i), ("item".to_string(), x)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let parts = [&args[1], &args[2]];
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &parts).unwrap_or_default();
                 let (fate, class) = self.index_fate("Index", false);
                 let code = if fate == Fate::End {
                     format!("{b}.insert({}, {})", list[0].1, list[1].1)
@@ -1935,11 +1943,11 @@ impl Gen<'_> {
             "list.remove_at" => {
                 let i = self.index(&args[1]);
                 let v = self.container(&args[0], true);
-                let b = tight(&v.code, v.prec, ATOM);
+                let mut b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
                 let deque = *self.f.shape(v.ty) == Shape::Deque;
                 let mut list = vec![("at".to_string(), i)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let (fate, class) = self.index_fate("Index", false);
                 let at = if fate == Fate::End {
                     list[0].1.clone()
@@ -2053,9 +2061,10 @@ impl Gen<'_> {
             }
             "list.swap" => {
                 let (i, j) = (self.index(&args[1]), self.index(&args[2]));
-                let (b, _) = base!(&args[0], true);
+                let (mut b, _) = base!(&args[0], true);
                 let mut list = vec![("i".to_string(), i), ("j".to_string(), j)];
-                let lets = self.ahead(top, &b, &mut list).unwrap_or_default();
+                let parts = [&args[1], &args[2]];
+                let lets = self.ahead(top, &mut b, &mut list, &args[0], &parts).unwrap_or_default();
                 let code = format!("{b}.swap({}, {})", list[0].1, list[1].1);
                 if lets.is_empty() {
                     self.own_val(code, ATOM, ty)
@@ -2064,7 +2073,7 @@ impl Gen<'_> {
                 }
             }
             "list.shuffle" => {
-                let v = self.val(&args[1], true);
+                let v = self.container(&args[1], true);
                 let random = self.adapt_mut(v, false);
                 let (b, _) = base!(&args[0], true);
                 self.helpers.insert("Random");
@@ -2924,17 +2933,23 @@ impl Gen<'_> {
                 }
                 out!("{}.{find}({x}).map_or(-1, |i| i as i32)", text!(0))
             }
-            "str.index_of_from" => {
-                self.helpers.insert("index_of_from");
+            "str.index_of_from" | "str.last_index_of_from" => {
+                let find = if name == "str.index_of_from" { "index_of_from" } else { "last_index_of_from" };
+                self.helpers.insert(find);
                 let s = self.text_of(&args[0]);
                 let x = self.needle(&args[1]);
                 let i = self.prim(&args[2]).0;
-                let x = if x.starts_with('\'') || matches!(args[1].ty, Type::Char | Type::I32) {
-                    format!("&{}.to_string()", tight(&x, ATOM, ATOM))
-                } else {
-                    x
+                let x = match x.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                    // A character that the program names, as a text of its own.
+                    Some("\"") => "\"\\\"\"".to_string(),
+                    Some("\\'") => "\"'\"".to_string(),
+                    Some(c) => format!("\"{c}\""),
+                    None if matches!(args[1].ty, Type::Char | Type::I32) => {
+                        format!("{}.encode_utf8(&mut [0; 4])", tight(&x, ATOM, ATOM))
+                    }
+                    None => x,
                 };
-                out!("index_of_from({s}, {x}, {i})")
+                out!("{find}({s}, {x}, {i})")
             }
             "str.contains" | "str.starts_with" | "str.ends_with" => {
                 let x = self.needle(&args[1]);
@@ -3646,24 +3661,22 @@ impl Gen<'_> {
                 self.helpers.insert("Random");
                 if name == "rand.new" {
                     self.helpers.insert("clock");
-                    return out!("Random::new(nanos())");
+                    return self.made("Random::new(nanos())".into(), ty);
                 }
                 let v = self.prim(&args[0]);
-                out!("Random::new({})", v.0)
+                self.made(format!("Random::new({})", v.0), ty)
             }
             _ if name.starts_with("rand.") => {
-                let v = self.val(&args[0], true);
-                let v = self.solid(v, true);
+                let v = self.container(&args[0], true);
                 let list: Vec<String> = args[1..].iter().map(|a| self.prim(a).0).collect();
                 out!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "))
             }
             "input.new" => {
                 self.helpers.insert("Input");
-                out!("Input::new()")
+                self.made("Input::new()".into(), ty)
             }
             _ if name.starts_with("input.") => {
-                let v = self.val(&args[0], true);
-                let v = self.solid(v, true);
+                let v = self.container(&args[0], true);
                 let code = format!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[6..]);
                 if name.starts_with("input.next") {
                     let kind = crate::failures::raised_by(name).unwrap_or("Missing");

@@ -49,6 +49,13 @@ fn root_name(code: &str) -> &str {
     &code[..end]
 }
 
+/// Takes apart what `in_pool` writes: the statements that go first, and the place after them.
+pub fn first_apart(code: &str) -> Option<(String, String)> {
+    let (first, place) = code.strip_prefix("({ ")?.rsplit_once("; &")?;
+    let (object, rest) = place.strip_prefix("mut ").unwrap_or(place).split_once(" })")?;
+    object.starts_with("world.").then(|| (format!("{first}; "), format!("{object}{rest}")))
+}
+
 /// Whether working `arg` out while `place` is borrowed to be changed cannot be.
 pub fn conflicts(place: &str, arg: &str) -> bool {
     let root = root_name(place);
@@ -150,7 +157,16 @@ impl Gen<'_> {
             ExprKind::Str(s) => self.own_val(super::text::literal(s), ATOM, ty),
             ExprKind::Local(n) => self.local(n, write),
             ExprKind::This => self.this_val(ty, write),
-            ExprKind::Field { obj, class, name } => self.field(e, obj, class, name, write),
+            ExprKind::Field { obj, class, name } => {
+                let v = self.field(e, obj, class, name, write);
+                match first_apart(&v.code).filter(|_| top) {
+                    Some((first, code)) => {
+                        self.pre.push_str(&first);
+                        Val { code, ..v }
+                    }
+                    None => v,
+                }
+            }
             ExprKind::Static { class, name } => self.static_place(class, name, write),
             ExprKind::Enum { class, name } => {
                 let code = format!("{}::{}", self.type_name(class), camel(name));
@@ -493,17 +509,66 @@ impl Gen<'_> {
             let name = self.type_name(class);
             let pool = self.pool(&name);
             self.helpers.insert("Pool");
-            return format!("world.{pool}[{}]", v.code);
+            return self.in_pool(&pool, v.code, e, write);
         }
         let v = self.val(e, write);
         let v = self.solid(v, write);
         tight(&v.code, v.prec, ATOM)
     }
 
+    /// The object in a pool that `e`, written as `index`, says the place of. Where working that out
+    /// changes the world, it goes before the loan of the pool.
+    pub fn in_pool(&mut self, pool: &str, index: String, e: &Expr, write: bool) -> String {
+        if !mentions(&index, "world") || !index.contains('(') || !self.changes_world(e) {
+            return format!("world.{pool}[{index}]");
+        }
+        let (first, index) = first_apart(&index).unwrap_or((String::new(), index));
+        let name = self.free_name("found");
+        self.names_used.insert(name.clone());
+        let loan = if write { "&mut " } else { "&" };
+        format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}] }})")
+    }
+
+    /// Whether working out `e` runs something that takes the world to change it.
+    fn changes_world(&self, e: &Expr) -> bool {
+        let mut found = false;
+        walk_expr(
+            e,
+            &mut |e| {
+                found |= match &e.kind {
+                    ExprKind::Call { class, method, direct: true, .. } => {
+                        self.world_of(&(class.clone(), method.clone())) == 2
+                    }
+                    ExprKind::Call { class, method, .. } => self
+                        .p
+                        .targets(class, method)
+                        .into_iter()
+                        .any(|(_, o)| self.world_of(&(o, method.clone())) == 2),
+                    ExprKind::New { ctor, .. } => matches!(&e.ty, Type::Class(c, _)
+                        if !self.is_exception(c)
+                            && (self.pooled(c) || self.world_of(&(c.clone(), ctor.clone())) == 2)),
+                    ExprKind::Op(name, _) => {
+                        name == "call" || self.f.exprs[e.id as usize].is_some_and(|t| self.pooled_node(t))
+                    }
+                    ExprKind::NewArray(_) | ExprKind::Items(_) => {
+                        self.f.exprs[e.id as usize].is_some_and(|t| self.pooled_node(t))
+                    }
+                    _ => false,
+                }
+            },
+            &mut |_| {},
+        );
+        found
+    }
+
     fn field(&mut self, e: &Expr, obj: &Expr, class: &str, name: &str, write: bool) -> Val {
         if matches!(obj.kind, ExprKind::This)
             && let Some(l) = self.built.get(name).cloned()
         {
+            if write && l.mode == Mode::Own && !self.is_copy(l.ty) {
+                let key = (self.method.clone(), format!("this.{name}"));
+                self.d.changed |= self.d.mutable_locals.insert(key);
+            }
             return self.local_val(&l);
         }
         if let Some(l) = self.alias(e) {
@@ -843,6 +908,7 @@ impl Gen<'_> {
             Mode::Place if self.movable(e, &v) => {
                 let id = e.map_or(0, |e| e.id);
                 if self.d.has(&Repair::Clone(id)) && self.is_value(v.ty) {
+                    self.note_copy(v.ty);
                     (format!("{base}.clone()"), ATOM)
                 } else {
                     let r = if self.is_value(v.ty) { Some(Repair::Clone(id)) } else { self.sharing(v.ty) };
@@ -881,13 +947,22 @@ impl Gen<'_> {
                 }
                 (v.code.clone(), v.prec)
             }
-            Mode::Place => (format!("{base}.clone()"), ATOM),
+            Mode::Place => {
+                self.note_copy(v.ty);
+                match (v.boxed, v.null) {
+                    (true, true) => (format!("{base}.as_deref().cloned()"), ATOM),
+                    (true, false) => (format!("(*{base}).clone()"), ATOM),
+                    _ => (format!("{base}.clone()"), ATOM),
+                }
+            }
             Mode::Ref | Mode::Mut => {
                 if let Some(ExprKind::Local(n)) = e.map(|e| &e.kind)
                     && self.locals.get(n).is_some_and(|l| l.param.is_some() && !l.owned)
                     && !self.narrow.contains_key(n)
                 {
                     self.own_param(n);
+                } else {
+                    self.note_copy(v.ty);
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
@@ -906,6 +981,23 @@ impl Gen<'_> {
             }
         };
         self.wrap_null(code, prec, v.null, null)
+    }
+
+    /// The program copies a value of the type: what it leads to must not be copied with it.
+    fn note_copy(&mut self, t: Ty) {
+        let t = self.inner(t);
+        if let Shape::Class(c) = self.f.shape(t)
+            && !self.is_exception(c)
+            && self.plan.recursive(c)
+        {
+            let name = self.family(c).name.clone();
+            self.d.changed |= self.d.counted.insert(name);
+        }
+    }
+
+    /// What the class's objects hold others of their family behind.
+    pub fn pointer(&self, class: &str) -> &'static str {
+        if self.d.counted.contains(&self.family(class).name) { "Rc" } else { "Box" }
     }
 
     /// The parameter is kept: its callers give it away instead of lending it.
@@ -931,6 +1023,7 @@ impl Gen<'_> {
                         .find_map(|a| if self.is_value(*a) { None } else { self.sharing(*a) })
                 }
             }
+            Shape::Random | Shape::Input => Some(Repair::PoolNode(self.f.root(t.node))),
             Shape::Opt | Shape::Entry => self.f.node(t).args.iter().find_map(|a| self.sharing(*a)),
             _ => None,
         }
@@ -968,7 +1061,9 @@ impl Gen<'_> {
         }
         if exclusive {
             let v = self.val(e, true);
-            return self.adapt_mut(v, null);
+            // Lent to be changed while something else reaches it: it has to be shared.
+            let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
+            return format!("{mark}{}", self.adapt_mut(v, null));
         }
         let v = self.val(e, false);
         self.adapt_ref(&v, null)
@@ -1437,7 +1532,7 @@ impl Gen<'_> {
             let name = self.type_name(class);
             let pool = self.pool(&name);
             self.world(1);
-            format!("world.{pool}[{}]", v.code)
+            self.in_pool(&pool, v.code, e, false)
         } else if v.null {
             // Never one of a class where it is missing.
             let name = if self.pooled(class) || self.is_copy(v.ty) {
@@ -1482,11 +1577,25 @@ impl Gen<'_> {
 
     // ---- calls
 
-    /// Runs `code` with the arguments worked out first where they would conflict with the loan of
-    /// `place` that it takes: in statements before this one, or in a block.
-    pub fn ahead(&mut self, top: bool, place: &str, args: &mut [(String, String)]) -> Option<String> {
+    /// The arguments are worked out first where they would conflict with the loan of `place`, which
+    /// is what `at` says: in statements before this one, or in a block. Where the program can tell
+    /// the order, the loan is taken first, and rustc says whether it can be.
+    pub fn ahead(
+        &mut self,
+        top: bool,
+        place: &mut String,
+        args: &mut [(String, String)],
+        at: &Expr,
+        parts: &[&Expr],
+    ) -> Option<String> {
         let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
         let mut lets = String::new();
+        if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
+            let name = self.free_name("place");
+            self.names_used.insert(name.clone());
+            lets.push_str(&format!("let {name} = &mut {place};\n"));
+            *place = name;
+        }
         for (name, code) in &mut args[..=last] {
             if code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'' || c == '"') {
                 continue;
@@ -1584,12 +1693,11 @@ impl Gen<'_> {
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
                 let v = self.val(r, write);
                 let v = self.solid(v, write);
-                let place = tight(&v.code, v.prec, ATOM);
-                if write || mentions(&place, "world") && level == 2 {
-                    prefix = self.ahead(top, &place, &mut codes).unwrap_or_default();
-                }
-                if mentions(&place, "world") && level == 2 && !write {
-                    // The object is a copy of its place in the pool: read before the world is lent.
+                let mut place = tight(&v.code, v.prec, ATOM);
+                // The place of an object in a pool goes by value: it is read before the arguments.
+                if !self.pooled(class) && (write || mentions(&place, "world") && level == 2) {
+                    let parts: Vec<&Expr> = args.iter().collect();
+                    prefix = self.ahead(top, &mut place, &mut codes, r, &parts).unwrap_or_default();
                 }
                 format!("{place}.{name}")
             }
@@ -1927,7 +2035,15 @@ impl Gen<'_> {
                     .collect();
                 format!("{}::{}", self.type_name(c), camel(&constants[0]))
             }
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map if self.is_copy(t) => {
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input
+                if self.is_copy(t) =>
+            {
                 self.helpers.insert("Pool");
                 "Id::NONE".into()
             }
@@ -1959,8 +2075,10 @@ impl Gen<'_> {
             _ => (self.f.null(to), false),
         };
         let mut code = self.own_as(value, null, self.f.dynamic(to)).0;
-        if boxed {
-            code = box_it(code, null);
+        if let ExprKind::Field { class, .. } = &target.kind
+            && boxed
+        {
+            code = box_it(code, null, self.pointer(class));
         }
         if let ExprKind::Index { array, index } = &target.kind {
             return self.store(array, index, code, value);
@@ -1987,8 +2105,27 @@ impl Gen<'_> {
             let step = self.update(target, *op, by, at);
             return format!("{place}[{i}] = {code}; {step}");
         }
+        self.store_at(array, &place, index, code, value)
+    }
+
+    /// `place[index] = code`: Rust works out the value first, the program the index.
+    pub fn store_at(
+        &mut self,
+        array: &Expr,
+        place: &str,
+        index: &Expr,
+        code: String,
+        value: &Expr,
+    ) -> String {
+        if self.plan.touches.replaces(self.p, value, array) {
+            return self.error("a value stored in a list or an array that working the value out replaces");
+        }
         let i = self.index(index);
-        if conflicts(&place, &i) || !crate::infer::pure(value) && !crate::infer::pure(index) {
+        if conflicts(place, &i)
+            || i.contains(&format!("{place}."))
+            || !crate::infer::pure(value) && !crate::infer::pure(index)
+            || self.plan.touches.ordered(self.p, index, value)
+        {
             let name = self.free_name("at");
             return format!("{{ let {name} = {i}; {place}[{name}] = {code}; }}");
         }
@@ -1996,7 +2133,13 @@ impl Gen<'_> {
     }
 
     fn assign_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
+        let code = self.assigned_local(n, value, to);
+        // The value can still read what the local held; what follows cannot.
         self.narrow.remove(n);
+        code
+    }
+
+    fn assigned_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
         let Some(l) = self.locals.get(n).cloned() else {
             return self.error(format!("the local {n} is not known here"));
         };
@@ -2175,20 +2318,32 @@ pub fn byte_of(code: &str) -> Option<String> {
         .then(|| format!("b{code}"))
 }
 
-pub fn box_it(code: String, null: bool) -> String {
+/// The value behind a pointer: `Box` or `Rc`.
+pub fn box_it(code: String, null: bool, pointer: &str) -> String {
+    // A copy of what is behind such a pointer already: the pointer's own copy.
+    let copied = if null { code.strip_suffix(".as_deref().cloned()") } else { behind(&code) };
+    if let Some(place) = copied {
+        return format!("{place}.clone()");
+    }
     match (null, code.strip_prefix("Some(").and_then(|c| c.strip_suffix(')'))) {
         _ if code == "None" => code,
-        (true, Some(inner)) => format!("Some(Box::new({inner}))"),
+        (true, Some(inner)) => format!("Some({pointer}::new({inner}))"),
         (true, None) => format!(
-            "{}.map(Box::new)",
+            "{}.map({pointer}::new)",
             tight(
                 &code,
                 if code.starts_with("if ") || code.starts_with("match ") { BLOCK } else { ATOM },
                 ATOM
             )
         ),
-        _ => format!("Box::new({code})"),
+        _ => format!("{pointer}::new({code})"),
     }
+}
+
+/// `x` where the code is `(*x).clone()`.
+fn behind(code: &str) -> Option<&str> {
+    let place = code.strip_prefix("(*")?.strip_suffix(").clone()")?;
+    place.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.').then_some(place)
 }
 
 fn text_is_block(code: &str) -> bool {

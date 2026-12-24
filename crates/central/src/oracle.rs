@@ -121,11 +121,12 @@ impl Oracle<'_> {
             if checked.errors.is_empty() {
                 return Ok(Ok((draft, checked)));
             }
+            // Two complaints about one place want one remedy: each is led to what this text can move.
             repairs = draft.repairs.clone();
             let mut moved = false;
             for e in &checked.errors {
                 let first = e.message.lines().next().unwrap_or("");
-                match remedy(&draft.written, e, &repairs, banned) {
+                match remedy(&draft.written, e, &draft.repairs, banned) {
                     Some(r) => {
                         self.say(|| format!("  {first} -> {r:?}"));
                         moved |= repairs.insert(r);
@@ -447,7 +448,7 @@ fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) => 0,
         Repair::Clone(_) => 1,
-        Repair::ByIndex(_) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) => 4,
         Repair::Hoist(_) => 5,
@@ -457,15 +458,20 @@ fn cost(r: &Repair) -> u32 {
     }
 }
 
-/// The marks in `text`, as where each starts and ends and its number.
-fn marks(text: &str) -> Vec<(usize, usize, usize)> {
+/// A mark in the text: where it starts and ends, the number of its decision, and whether that
+/// only answers complaints about just what follows it.
+type Mark = (usize, usize, usize, bool);
+
+fn marks(text: &str) -> Vec<Mark> {
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = text[from..].find("/*~") {
         let start = from + i;
         let Some(len) = text[start..].find("~*/") else { break };
-        if let Ok(n) = text[start + 3..start + len].parse() {
-            out.push((start, start + len + 3, n));
+        let number = &text[start + 3..start + len];
+        let exact = number.ends_with('!');
+        if let Ok(n) = number.trim_end_matches('!').parse() {
+            out.push((start, start + len + 3, n, exact));
         }
         from = start + len + 3;
     }
@@ -485,7 +491,10 @@ fn remedy(
     let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r) && !banned.contains(*r));
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
-        for (from, to, n) in &marks {
+        for (from, to, n, exact) in &marks {
+            if *exact && to != start {
+                continue;
+            }
             let before = to <= start && start - to <= 40 && {
                 let between = &text[*to..*start];
                 // Only what the marked expression starts with, or the name that a `let` gives it.
@@ -508,8 +517,7 @@ fn remedy(
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
         let (from, to) = function_around(text, start);
-        found =
-            marks.iter().filter(|(s, _, _)| *s >= from && *s < to).filter_map(|(_, _, n)| new(*n)).collect();
+        found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
     }
     found.into_iter().min_by_key(|r| cost(r)).cloned()
 }
@@ -536,7 +544,7 @@ fn apply(text: &str, mut fixes: Vec<Fix>) -> String {
 fn without_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (start, end, _) in marks(text) {
+    for (start, end, ..) in marks(text) {
         out.push_str(&text[at..start]);
         at = end;
     }
