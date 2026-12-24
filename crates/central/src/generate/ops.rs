@@ -3512,6 +3512,11 @@ impl Gen<'_> {
                 };
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
             }
+            // Runs what it is given, and is true.
+            "done" => {
+                let code = self.effect(&args[0]);
+                self.own_val(format!("{{ {}; true }}", code.trim_end_matches(';')), BLOCK, ty)
+            }
             "null.map" => {
                 let v = self.val(&args[0], false);
                 if !v.null {

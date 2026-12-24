@@ -300,8 +300,10 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
             let some = p.created.iter().any(|c| p.extends(c, a) && p.extends(c, b));
             if some { None } else { Some(false) }
         }
-        (Type::Class(a, _), _) if known(a) && solid(class) => Some(false),
-        (_, Type::Class(b, _)) if known(b) && solid(t) => Some(false),
+        (Type::Class(a, _), _) if known(a) && (solid(class) || matches!(class, Type::Array(_))) => {
+            Some(false)
+        }
+        (_, Type::Class(b, _)) if known(b) && (solid(t) || matches!(t, Type::Array(_))) => Some(false),
         (a, b) if solid(a) && solid(b) && bare(a) != bare(b) => Some(false),
         _ => None,
     }
@@ -321,7 +323,8 @@ fn solid(t: &Type) -> bool {
 
 fn pure(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Local(_) | ExprKind::This | ExprKind::Null => true,
+        ExprKind::Local(_) | ExprKind::This | ExprKind::Null | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary { op: UnOp::Not, e } => pure(e),
         ExprKind::Field { obj, .. } => pure(obj),
         ExprKind::Assign { target, value } => matches!(target.kind, ExprKind::Local(_)) && pure(value),
         ExprKind::Cast(e) => pure(e),
@@ -340,6 +343,13 @@ fn only<'a>(p: &'a Closed, t: &Type) -> Option<&'a String> {
 fn expr(p: &Closed, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => is(p, &of.ty, class).map(ExprKind::Bool),
+        // Values of different kinds are never equal.
+        ExprKind::Op(name, args)
+            if name == "equals"
+                && matches!(&args[..], [a, b] if a.ty != Type::Null && pure(a) && pure(b) && is(p, &a.ty, &b.ty) == Some(false)) =>
+        {
+            Some(ExprKind::Bool(false))
+        }
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => {
             let same = match (&l.kind, &r.kind) {
                 // `if (this == other) return true;`, before a comparison that finds the same.
@@ -365,6 +375,7 @@ fn expr(p: &Closed, equals: bool, e: &mut Expr) {
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
+            (_, ExprKind::Bool(b)) if b != and && pure(l) => Some(ExprKind::Bool(*b)),
             (_, ExprKind::Bool(b)) if b == and => Some(std::mem::replace(&mut l.kind, ExprKind::Null)),
             _ => None,
         },
