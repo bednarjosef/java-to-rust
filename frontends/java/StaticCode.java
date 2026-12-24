@@ -1,0 +1,277 @@
+import com.sun.tools.javac.code.Flags;
+import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.tree.JCTree;
+import com.sun.tools.javac.tree.JCTree.*;
+import com.sun.tools.javac.tree.TreeInfo;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/**
+ * Whether it can be seen when a class's static code runs. Java runs it at the class's first use;
+ * Core gives the statics their first values when the program starts. That is the same as long as the
+ * code prints and reads nothing, and neither changes nor reads what other code changes.
+ */
+final class StaticCode {
+    /** What a piece of code does itself, and what it calls. */
+    private static final class Info {
+        String seen;
+        boolean fails;
+        final Set<MethodSymbol> calls = new LinkedHashSet<>();
+        final Set<ClassSymbol> starts = new LinkedHashSet<>();
+        final Set<ClassSymbol> creates = new LinkedHashSet<>();
+        final Set<VarSymbol> reads = new LinkedHashSet<>();
+        final Set<VarSymbol> writes = new LinkedHashSet<>();
+        boolean writesOwn;
+    }
+
+    /** The operations that change what they are called on, or an argument. */
+    private static final Pattern CHANGES = Pattern.compile("(list\\.(push|insert|set|remove|sort|reverse$|swap|shuffle|replace)"
+            + "|deque\\.(push|pop|offer|poll|remove)|set\\.(add|remove|poll)|map\\.(put|remove|compute|merge|poll|replace)"
+            + "|clear|add_all|remove_|retain_all|sb\\.|array\\.(fill|sort|copy$)|rand\\.|iter\\.|entry\\.set).*");
+
+    private final Lowering all;
+    private final Map<JCTree, Info> infos = new IdentityHashMap<>();
+    private final Map<ClassSymbol, String> known = new HashMap<>();
+    /** The statics that code other than their own class's static code changes. */
+    private Set<VarSymbol> changed;
+
+    StaticCode(Lowering all) {
+        this.all = all;
+    }
+
+    private static List<JCTree> statics(JCClassDecl c) {
+        List<JCTree> out = new ArrayList<>();
+        for (JCTree def : c.defs) {
+            if (def instanceof JCBlock b && b.isStatic() || def instanceof JCVariableDecl v && v.sym.isStatic() && v.init != null) {
+                out.add(def);
+            }
+        }
+        return out;
+    }
+
+    /** What of the class's static code can be seen from outside, in words, or null. */
+    String seen(ClassSymbol c) {
+        if (known.containsKey(c)) {
+            return known.get(c);
+        }
+        known.put(c, null);
+        String found = null;
+        for (JCTree def : statics(all.classes.get(c))) {
+            if (def instanceof JCBlock || (((JCVariableDecl) def).sym.flags() & Flags.ENUM) != 0 || all.reached.uses(((JCVariableDecl) def).sym)) {
+                if (def instanceof JCBlock && info(def).fails) {
+                    found = "throws";
+                }
+                found = found == null ? seen(c, def) : found;
+            }
+        }
+        known.put(c, found);
+        return found;
+    }
+
+    /** The same for one initializer or static block of the class. */
+    String seen(ClassSymbol c, JCTree code) {
+        if (changed == null) {
+            changed = new HashSet<>();
+            for (MethodSymbol m : all.reached.methods) {
+                JCMethodDecl tree = all.reached.declaration(m);
+                if (tree != null && tree.body != null) {
+                    changed.addAll(info(tree.body).writes);
+                }
+            }
+        }
+        Set<Object> done = new HashSet<>();
+        Deque<JCTree> work = new ArrayDeque<>(List.of(code));
+        while (!work.isEmpty()) {
+            Info info = info(work.pop());
+            if (info.seen != null) {
+                return info.seen;
+            }
+            for (VarSymbol v : info.writes) {
+                if (v.owner != c) {
+                    return "changes " + v.owner.name + "." + v.name;
+                }
+            }
+            for (VarSymbol v : info.reads) {
+                if (v.owner != c && changed.contains(v)) {
+                    return "reads " + v.owner.name + "." + v.name + ", which changes";
+                }
+            }
+            for (ClassSymbol k : info.starts) {
+                if (k != c && done.add(k) && all.classes.containsKey(k) && seen(k) != null) {
+                    return "uses " + k.name + ", whose static code " + seen(k);
+                }
+            }
+            for (ClassSymbol k : info.creates) {
+                for (ClassSymbol at = k; at != null && all.classes.containsKey(at) && done.add("new " + at);
+                        at = JavaFrontend.types.supertype(at.type).tsym instanceof ClassSymbol s ? s : null) {
+                    for (JCTree def : all.classes.get(at).defs) {
+                        if (def instanceof JCBlock b && !b.isStatic() || def instanceof JCVariableDecl v && !v.sym.isStatic() && v.init != null) {
+                            work.add(def);
+                        }
+                    }
+                }
+            }
+            for (MethodSymbol m : info.calls) {
+                if (!done.add(m)) {
+                    continue;
+                }
+                JCMethodDecl own = all.reached.declaration(m);
+                if (own != null && own.body != null) {
+                    work.add(own.body);
+                }
+                if (!m.isStatic() && !m.isConstructor()) {
+                    for (ClassSymbol k : all.reached.created) {
+                        if (k.isSubClass(m.owner, JavaFrontend.types)
+                                && Reachability.version(m, k) instanceof MethodSymbol o && done.add(o)
+                                && all.reached.declaration(o) != null && all.reached.declaration(o).body != null) {
+                            work.add(all.reached.declaration(o).body);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The static field that a place is in: {@code TABLE} for {@code TABLE[i].size}. */
+    private static VarSymbol root(JCTree place) {
+        JCTree at = place instanceof JCExpression e ? TreeInfo.skipParens(e) : place;
+        return switch (at) {
+            case JCIdent id -> id.sym instanceof VarSymbol v && v.isStatic() ? v : null;
+            case JCFieldAccess s -> s.sym instanceof VarSymbol v && v.isStatic() ? v : root(s.selected);
+            case JCArrayAccess a -> root(a.indexed);
+            case null, default -> null;
+        };
+    }
+
+    private Info info(JCTree code) {
+        Info known = infos.get(code);
+        if (known != null) {
+            return known;
+        }
+        Info info = new Info();
+        infos.put(code, info);
+        new com.sun.tools.javac.tree.TreeScanner() {
+            void write(JCTree place) {
+                VarSymbol v = root(place);
+                if (v != null && all.classes.containsKey(v.owner)) {
+                    info.writes.add(v);
+                } else if (!(place instanceof JCIdent id && id.sym.owner.kind != com.sun.tools.javac.code.Kinds.Kind.TYP)) {
+                    info.writesOwn = true;
+                }
+            }
+
+            void name(Symbol s) {
+                if (s instanceof VarSymbol v && v.isStatic() && v.getConstValue() == null) {
+                    if (v.owner.getQualifiedName().contentEquals("java.lang.System")) {
+                        info.seen = "uses System." + v.name;
+                    } else if (all.classes.containsKey(v.owner)) {
+                        info.reads.add(v);
+                        info.starts.add((ClassSymbol) v.owner);
+                    }
+                }
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl c) {
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                name(id.sym);
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                super.visitSelect(s);
+                name(s.sym);
+            }
+
+            @Override
+            public void visitThrow(JCThrow t) {
+                super.visitThrow(t);
+                info.fails = true;
+            }
+
+            @Override
+            public void visitAssign(JCAssign a) {
+                super.visitAssign(a);
+                write(a.lhs);
+            }
+
+            @Override
+            public void visitAssignop(JCAssignOp a) {
+                super.visitAssignop(a);
+                write(a.lhs);
+            }
+
+            @Override
+            public void visitUnary(JCUnary u) {
+                super.visitUnary(u);
+                if (u.getTag().isIncOrDecUnaryOp()) {
+                    write(u.arg);
+                }
+            }
+
+            void call(MethodSymbol m, JCTree on, List<? extends JCTree> args) {
+                if (all.classes.containsKey(m.owner)) {
+                    info.calls.add(m);
+                    if (m.isStatic() || m.isConstructor()) {
+                        info.starts.add((ClassSymbol) m.owner);
+                    }
+                    JCMethodDecl tree = all.reached.declaration(m);
+                    if (!m.isStatic() && on != null && root(on) != null && tree != null && tree.body != null && info(tree.body).writesOwn) {
+                        write(on);
+                    }
+                    return;
+                }
+                String op = JavaOps.operation(m);
+                if (op == null) {
+                    return;
+                }
+                if (op.startsWith("input.") || op.equals("sys.exit")) {
+                    info.seen = "calls " + m.owner.name + "." + m.name;
+                }
+                if (CHANGES.matcher(op).matches()) {
+                    if (on != null) {
+                        write(on);
+                    }
+                    args.forEach(a -> {
+                        if (root(a) != null) {
+                            write(a);
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void visitApply(JCMethodInvocation t) {
+                super.visitApply(t);
+                if (TreeInfo.symbol(t.meth) instanceof MethodSymbol m) {
+                    call((MethodSymbol) m.baseSymbol(), t.meth instanceof JCFieldAccess s ? s.selected : null, t.args);
+                }
+            }
+
+            @Override
+            public void visitReference(JCMemberReference r) {
+                super.visitReference(r);
+                if (r.sym instanceof MethodSymbol m) {
+                    call((MethodSymbol) m.baseSymbol(), r.expr, List.of());
+                }
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                super.visitNewClass(n);
+                ClassSymbol c = n.def != null ? n.def.sym : (ClassSymbol) n.type.tsym;
+                info.starts.add(c);
+                info.creates.add(c);
+                if (n.constructor instanceof MethodSymbol m && all.classes.containsKey(m.owner)) {
+                    info.calls.add((MethodSymbol) m.baseSymbol());
+                }
+            }
+        }.scan(code);
+        return info;
+    }
+}

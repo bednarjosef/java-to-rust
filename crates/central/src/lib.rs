@@ -19,6 +19,9 @@ mod positions;
 mod simplify;
 mod specialize;
 mod support;
+mod tidy;
+mod touches;
+mod trim;
 mod unions;
 
 use std::path::Path;

@@ -263,7 +263,12 @@ impl Gen<'_> {
         let more = matches!(&e.kind, ExprKind::Op(name, _) if matches!(name.as_str(),
             "array.copy" | "array.copy_range" | "array.fill_range" | "str.repeat" | "sb.insert"
                 | "sb.delete" | "sb.delete_at" | "sb.replace" | "sb.set_char" | "list.swap"));
-        if self.panics || !more && crate::failures::panics(e).is_none() {
+        let found = if self.panics { Vec::new() } else { crate::failures::panics(self.p, self.f, e) };
+        if found.is_empty() && !more {
+            return;
+        }
+        if found.contains(&"Null") {
+            self.panics = true;
             return;
         }
         let (array, index) = match &e.kind {

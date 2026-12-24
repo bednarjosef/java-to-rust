@@ -16,6 +16,7 @@
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub enum Repair {
     Own(MethodKey, String),
     /// The loop over a list takes its elements out: the list is not used again.
     Take(MethodKey, String),
+    /// Take the field's list out of it for the loop, which does not touch the field.
+    Lift(ExprId),
     /// Walk the list by index instead of borrowing it for the loop.
     ByIndex(ExprId),
     /// Work the arguments out before borrowing the receiver.
@@ -87,6 +90,9 @@ pub struct Decisions {
     pub world: HashMap<MethodKey, u8>,
     /// The same for the functions kept in values of one kind.
     pub fn_world: HashMap<u32, u8>,
+    /// Recursive families whose objects are copied somewhere: they hold one another by counted
+    /// references, so that a copy takes one object with it and not all that it leads to.
+    pub counted: HashSet<String>,
     /// Some failure has no message.
     pub bare_errors: bool,
     pub changed: bool,
@@ -115,6 +121,7 @@ pub struct Plan {
     pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
     /// The containers that each method, and what it calls, changes.
     pub resizes: HashMap<MethodKey, HashSet<u32>>,
+    pub touches: Touches,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -197,6 +204,7 @@ impl Plan {
             optional: HashSet::new(),
             assigns: HashMap::new(),
             resizes: HashMap::new(),
+            touches: Touches::find(p),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {
@@ -251,6 +259,11 @@ impl Plan {
         plan.boxes(p, f);
         plan.optional(p, f);
         plan
+    }
+
+    /// Whether objects of the class's family hold others of it by value.
+    pub fn recursive(&self, class: &str) -> bool {
+        self.family(class).classes.iter().any(|c| self.boxed.iter().any(|(b, _)| b == c))
     }
 
     pub fn family(&self, class: &str) -> &Family {
@@ -339,7 +352,8 @@ impl Plan {
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
             }
-            Shape::Builder | Shape::Random | Shape::Input | Shape::Iter | Shape::Stream => false,
+            Shape::Random | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
+            Shape::Builder | Shape::Iter | Shape::Stream => false,
             _ => true,
         }
     }
@@ -354,9 +368,13 @@ impl Plan {
                 family.copy || family.storage == Storage::Pooled
             }
             Shape::Opt | Shape::Entry => n.args.iter().all(|a| self.is_copy(f, d, *a)),
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
-                d.has(&Repair::PoolNode(f.root(t.node)))
-            }
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
             _ => false,
         }
     }

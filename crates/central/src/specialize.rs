@@ -23,6 +23,9 @@ pub struct Closed {
     pub exprs: u32,
     /// The class in the source that each class comes from, and what it holds.
     pub kinds: BTreeMap<String, (String, Vec<Type>)>,
+    /// The values that the program needs where they are, and what the failure says if one is
+    /// missing, if it says anything: an empty text where that is not known.
+    pub needed: HashMap<ExprId, Option<String>>,
 }
 
 pub type MethodKey = (String, String);
@@ -73,7 +76,9 @@ pub fn open(program: &mut Program) {
             if m.name == "equals/1" && m.params[0].ty == Type::Any {
                 m.params[0].ty = own.clone();
             }
-            if m.kind == MethodKind::Ctor || m.kind == MethodKind::Instance && !once.contains(&m.name) {
+            // A method that others override stays one, and one without code is there for functions.
+            let shared = !once.contains(&m.name) || m.body.is_none();
+            if m.kind == MethodKind::Ctor || m.kind == MethodKind::Instance && shared {
                 continue;
             }
             for p in &mut m.params {
@@ -168,6 +173,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         }
     }
     s.inline_accessors();
+    s.order_statics();
     s.out.exprs = s.next;
     crate::simplify::simplify(&mut s.out);
     Ok(s.out)
@@ -194,6 +200,16 @@ impl Closed {
             || self.classes.get(class).is_some_and(|c| {
                 c.supers.iter().any(|s| matches!(s, Type::Class(n, _) if self.extends(n, of)))
             })
+    }
+
+    /// Where a line of the class's code is, for messages: with its file where there are several.
+    pub fn place(&self, class: &str, line: u32) -> String {
+        let mut files = self.classes.values().map(|c| &c.file).filter(|f| !f.is_empty());
+        let first = files.next();
+        match self.classes.get(class) {
+            Some(c) if !c.file.is_empty() && files.any(|f| Some(f) != first) => format!("{}:{line}", c.file),
+            _ => format!("line {line}"),
+        }
     }
 
     /// The class that `class` gets `method` from: itself, else its superclass, else an interface.
@@ -285,7 +301,6 @@ impl<'a> Specializer<'a> {
             fields: Vec::new(),
             methods: Vec::new(),
             constants: Vec::new(),
-            static_code: Vec::new(),
             ..c.clone()
         };
         self.out.classes.insert(k.clone(), shell);
@@ -353,35 +368,8 @@ impl<'a> Specializer<'a> {
             return;
         }
         let Some((source, _)) = self.origin.get(class) else { return };
-        let source = self.source[source];
-        for s in &source.static_code {
-            // `static { X = ...; }`: a first value like one at the declaration.
-            if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
-                && let ExprKind::Static { class: c, name } = &target.kind
-                && c == &source.name
-            {
-                let init = self.expr(value, &Subst::new(), class);
-                self.fixed_static(class, name, Some(init));
-            }
-        }
-    }
-
-    fn fixed_static(&mut self, class: &str, name: &str, init: Option<Expr>) {
-        let (source, _) = self.origin[class].clone();
-        if let Some(f) = self.source[source].fields.iter().find(|f| f.is_static && f.name == name) {
-            if let Some(known) = self.out.statics.iter_mut().find(|s| s.class == class && s.name == name) {
-                known.init = init.or(known.init.take());
-                return;
-            }
-            self.statics.insert((class.to_string(), name.to_string()));
-            let ty = self.ty(&f.ty, &Subst::new());
-            self.out.statics.push(Static {
-                class: class.into(),
-                name: name.into(),
-                ty,
-                init,
-                is_final: f.is_final,
-            });
+        for f in self.source[source].fields.iter().filter(|f| f.is_static && f.ty == Type::Void) {
+            self.static_field(class, &f.name);
         }
     }
 
@@ -394,7 +382,6 @@ impl<'a> Specializer<'a> {
         let Some(f) = self.source[source].fields.iter().find(|f| f.is_static && f.name == name) else {
             return;
         };
-        // The statics that the first value reads are made first: they are pushed on the way.
         let init = f.init.as_ref().map(|e| self.expr(e, &Subst::new(), class));
         let ty = self.ty(&f.ty, &Subst::new());
         self.out.statics.push(Static {
@@ -654,6 +641,22 @@ impl<'a> Specializer<'a> {
     }
 
     fn expr(&mut self, e: &Expr, subst: &Subst, class: &str) -> Expr {
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "needed"
+        {
+            let out = self.expr(&args[0], subst, class);
+            let text = match args.get(1).map(|a| &a.kind) {
+                Some(ExprKind::Str(text)) => Some(text.clone()),
+                _ => None,
+            };
+            let mut at = &out;
+            loop {
+                self.out.needed.insert(at.id, text.clone());
+                let ExprKind::Cast(inner) = &at.kind else { break };
+                at = inner;
+            }
+            return out;
+        }
         let mut ty = self.ty(&e.ty, subst);
         let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));
         let kind = match &e.kind {
@@ -907,7 +910,6 @@ impl<'a> Specializer<'a> {
             fields,
             methods: Vec::new(),
             constants: Vec::new(),
-            static_code: Vec::new(),
             file: String::new(),
             place: u32::MAX / 2 + self.lambdas,
         };
@@ -948,6 +950,87 @@ impl<'a> Specializer<'a> {
             at.extend(self.out.supers(&c).map(str::to_string));
         }
         Type::Void
+    }
+
+    /// Puts the statics in the order in which they get their first values: a class's own from top
+    /// to bottom, each after those of the classes that computing it needs.
+    fn order_statics(&mut self) {
+        // The classes whose statics a piece of code mentions, and the methods that it calls.
+        type Uses = (BTreeSet<String>, BTreeSet<MethodKey>);
+        fn uses(p: &Closed, e: &Expr, out: &mut Uses) {
+            match &e.kind {
+                ExprKind::Static { class, .. } => {
+                    out.0.insert(class.clone());
+                }
+                ExprKind::Call { class, method, direct: true, .. } => {
+                    out.0.insert(class.clone());
+                    out.1.insert((class.clone(), method.clone()));
+                }
+                ExprKind::Call { class, method, .. } => {
+                    out.1.extend(p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())));
+                }
+                ExprKind::New { ctor, .. } => {
+                    if let Type::Class(c, _) = &e.ty {
+                        out.0.insert(c.clone());
+                        out.1.insert((c.clone(), ctor.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let p = &self.out;
+        let mut known: HashMap<MethodKey, Uses> = HashMap::new();
+        let mut needs: Vec<BTreeSet<String>> = Vec::new();
+        for s in &p.statics {
+            let mut found = Uses::default();
+            if let Some(e) = &s.init {
+                walk_expr(e, &mut |e| uses(p, e, &mut found), &mut |_| {});
+            }
+            let (mut classes, methods) = found;
+            let mut seen: BTreeSet<MethodKey> = methods.clone();
+            let mut work: Vec<MethodKey> = methods.into_iter().collect();
+            while let Some(k) = work.pop() {
+                let (named, called) = known.entry(k.clone()).or_insert_with(|| {
+                    let mut found = Uses::default();
+                    if let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_ref()) {
+                        walk(body, &mut |e| uses(p, e, &mut found), &mut |_| {});
+                    }
+                    found
+                });
+                classes.extend(named.iter().cloned());
+                work.extend(called.iter().filter(|c| seen.insert((*c).clone())).cloned());
+            }
+            needs.push(classes);
+        }
+        let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, s) in p.statics.iter().enumerate() {
+            of.entry(&s.class).or_default().push(i);
+        }
+        for (class, own) in &mut of {
+            let fields = &self.source[self.origin[*class].0].fields;
+            own.sort_by_key(|i| fields.iter().position(|f| f.is_static && f.name == p.statics[*i].name));
+        }
+        fn visit<'a>(
+            class: &'a str,
+            of: &BTreeMap<&'a str, Vec<usize>>,
+            needs: &'a [BTreeSet<String>],
+            seen: &mut HashSet<&'a str>,
+            order: &mut Vec<usize>,
+        ) {
+            let Some((&class, own)) = of.get_key_value(class) else { return };
+            if !seen.insert(class) {
+                return;
+            }
+            for i in own {
+                needs[*i].iter().for_each(|c| visit(c, of, needs, seen, order));
+                order.push(*i);
+            }
+        }
+        let (mut seen, mut order) = (HashSet::new(), Vec::new());
+        for s in &p.statics {
+            visit(&s.class, &of, &needs, &mut seen, &mut order);
+        }
+        self.out.statics = order.iter().map(|i| p.statics[*i].clone()).collect();
     }
 
     /// A call of a method that only gives a field becomes the read of the field.
