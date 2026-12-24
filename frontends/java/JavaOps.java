@@ -27,6 +27,12 @@ final class JavaOps {
             Map.entry("Mismatch", "java.util.InputMismatchException"),
             Map.entry("Unsupported", "java.lang.UnsupportedOperationException")));
 
+    /** What Java calls the classes of plain values. */
+    static final Map<String, String> NAMES = new TreeMap<>(Map.of(
+            "Bool", "java.lang.Boolean", "Char", "java.lang.Character", "I8", "java.lang.Byte", "I16", "java.lang.Short",
+            "I32", "java.lang.Integer", "I64", "java.lang.Long", "F32", "java.lang.Float", "F64", "java.lang.Double",
+            "Str", "java.lang.String"));
+
     private static final Map<String, String> TYPES = new HashMap<>();
     private static final Map<String, String> OPS = new HashMap<>();
 
