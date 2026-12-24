@@ -422,8 +422,12 @@ impl Gen<'_> {
                     });
                     let changed =
                         later.iter().any(|p| matches!(p, Part::Code(s) if construct::sets_field(s, name)));
-                    let place = self.f.node(t).written
-                        && later.iter().any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
+                    let place =
+                        self.d.mutable_locals.contains(&(self.method.clone(), format!("this.{name}")))
+                            || self.f.node(t).written
+                                && later
+                                    .iter()
+                                    .any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
                     let ordered = later.iter().any(|p| matches!(p, Part::Code(_)))
                         && !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_));
                     if read || ordered {

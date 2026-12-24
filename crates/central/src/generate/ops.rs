@@ -2875,17 +2875,23 @@ impl Gen<'_> {
                 }
                 out!("{}.{find}({x}).map_or(-1, |i| i as i32)", text!(0))
             }
-            "str.index_of_from" => {
-                self.helpers.insert("index_of_from");
+            "str.index_of_from" | "str.last_index_of_from" => {
+                let find = if name == "str.index_of_from" { "index_of_from" } else { "last_index_of_from" };
+                self.helpers.insert(find);
                 let s = self.text_of(&args[0]);
                 let x = self.needle(&args[1]);
                 let i = self.prim(&args[2]).0;
-                let x = if x.starts_with('\'') || matches!(args[1].ty, Type::Char | Type::I32) {
-                    format!("&{}.to_string()", tight(&x, ATOM, ATOM))
-                } else {
-                    x
+                let x = match x.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                    // A character that the program names, as a text of its own.
+                    Some("\"") => "\"\\\"\"".to_string(),
+                    Some("\\'") => "\"'\"".to_string(),
+                    Some(c) => format!("\"{c}\""),
+                    None if matches!(args[1].ty, Type::Char | Type::I32) => {
+                        format!("{}.encode_utf8(&mut [0; 4])", tight(&x, ATOM, ATOM))
+                    }
+                    None => x,
                 };
-                out!("index_of_from({s}, {x}, {i})")
+                out!("{find}({s}, {x}, {i})")
             }
             "str.contains" | "str.starts_with" | "str.ends_with" => {
                 let x = self.needle(&args[1]);

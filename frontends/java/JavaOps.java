@@ -82,7 +82,8 @@ final class JavaOps {
         ops("java.lang.String java.lang.CharSequence", """
             length/0=str.len charAt/1=str.char_at isEmpty/0=str.is_empty isBlank/0=str.is_blank
             substring/2=str.sub substring/1=str.sub_from subSequence/2=str.sub indexOf/1=str.index_of
-            indexOf/2=str.index_of_from lastIndexOf/1=str.last_index_of contains/1=str.contains
+            indexOf/2=str.index_of_from lastIndexOf/1=str.last_index_of
+            lastIndexOf/2=str.last_index_of_from contains/1=str.contains
             startsWith/1=str.starts_with endsWith/1=str.ends_with toUpperCase/0=str.upper toLowerCase/0=str.lower
             toUpperCase/1=str.upper toLowerCase/1=str.lower trim/0=str.trim strip/0=str.strip repeat/1=str.repeat
             replace/2=str.replace split/1=str.split toCharArray/0=str.chars join/v=str.join join/2=str.join
