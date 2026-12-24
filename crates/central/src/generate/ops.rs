@@ -3292,9 +3292,23 @@ impl Gen<'_> {
                 out!("{first}.{which}({second})")
             }
             "math.abs" => out!("{}.abs()", number!(0)),
-            "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.asin"
-            | "math.acos" | "math.atan" | "math.exp" | "math.cbrt" | "math.log10" | "math.to_radians"
-            | "math.to_degrees" => {
+            // The C library that Rust uses rounds these another way than Java does.
+            "math.asin" | "math.acos" | "math.atan" | "math.cbrt" | "math.log10" | "math.atan2"
+            | "math.hypot" => {
+                let helper = &name[5..];
+                self.helpers.insert(match helper {
+                    "acos" | "asin" => "asin",
+                    "atan" => "atan",
+                    "atan2" => "atan2",
+                    "cbrt" => "cbrt",
+                    "hypot" => "hypot",
+                    _ => "log10",
+                });
+                let args: Vec<String> = args.iter().map(|a| self.prim(a).0).collect();
+                out!("{helper}({})", args.join(", "))
+            }
+            "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.exp"
+            | "math.to_radians" | "math.to_degrees" => {
                 let x = number!(0);
                 out!("{x}.{}()", &name[5..])
             }
@@ -3314,7 +3328,6 @@ impl Gen<'_> {
                 let x = number!(0);
                 out!("{x}.powf({})", self.prim(&args[1]).0)
             }
-            "math.atan2" | "math.hypot" => out!("{}.{}({})", number!(0), &name[5..], self.prim(&args[1]).0),
             "math.round" => {
                 if e.ty == Type::I32 {
                     self.helpers.insert("round_f32");
