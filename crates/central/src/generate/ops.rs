@@ -1407,6 +1407,7 @@ impl Gen<'_> {
         if let Shape::Class(c) = self.f.shape(t).clone() {
             let i = self.family_index(&c);
             if self.derives.entry(i).or_default().insert("HashCode") {
+                self.want(Wanted::HashCode(i));
                 for m in self.family(&c).members.clone() {
                     if self.p.classes[&m].kind == ClassKind::Record {
                         for x in self.p.classes[&m].fields.clone() {
@@ -3510,6 +3511,26 @@ impl Gen<'_> {
                     format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code)
                 };
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
+            }
+            "null.map" => {
+                let v = self.val(&args[0], false);
+                if !v.null {
+                    return self.applied(&args[1], &[v]);
+                }
+                let t = v.ty;
+                let (code, mode) = self.opt_ref(&v, t, false);
+                let there = self.f.arg(self.f.of(&args[1]), 0);
+                let (p, made) = self.inline(&args[1], &[(there, mode)], false, Inline::Value);
+                let how = if made.null { "and_then" } else { "map" };
+                let f = match made.code.strip_suffix(&format!("({p})")) {
+                    Some(f)
+                        if f.contains("::") && f.chars().all(|c| c.is_alphanumeric() || "_:".contains(c)) =>
+                    {
+                        f.to_string()
+                    }
+                    _ => format!("|{p}| {}", made.code),
+                };
+                Val { mode: made.mode, ty, null: true, ..out!("{code}.{how}({f})") }
             }
             "opt.map" | "opt.flat_map" | "opt.filter" => {
                 let v = self.val(&args[0], false);

@@ -7,7 +7,7 @@ use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The program, closed: classes and methods under names of their own, `Box<I32>` and `max/2<I32>`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Closed {
     pub entry: MethodKey,
     pub classes: BTreeMap<String, Class>,
@@ -17,6 +17,7 @@ pub struct Closed {
     /// Classes that some `new` makes.
     pub created: BTreeSet<String>,
     pub failures: BTreeMap<String, String>,
+    pub names: BTreeMap<String, String>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
     pub exprs: u32,
@@ -128,7 +129,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     let source = program.classes.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut s = Specializer {
         source,
-        out: Closed { failures: program.failures.clone(), ..Closed::default() },
+        out: Closed { failures: program.failures.clone(), names: program.names.clone(), ..Closed::default() },
         origin: HashMap::new(),
         virtual_calls: BTreeSet::new(),
         work: Vec::new(),
@@ -896,6 +897,7 @@ impl<'a> Specializer<'a> {
         let ret = self.returned(interface, method, subst);
         let ctor_params = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
         let closed = Class {
+            source: None,
             name: name.clone(),
             short: format!("{short}{}", self.lambdas),
             kind: ClassKind::Class,
