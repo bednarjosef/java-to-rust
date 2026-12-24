@@ -26,8 +26,12 @@ struct Piece {
 /// A text of items, and which of them are needed.
 pub struct Library {
     pieces: Vec<Piece>,
+    /// The implementations that rustc asked for.
     impls: HashSet<usize>,
 }
+
+/// What a type of the library is for: where the type is, these are too.
+const GIVEN: [&str; 6] = ["Default", "Order", "Index", "IndexMut", "Hasher", "Display"];
 
 fn is_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -98,7 +102,9 @@ impl Library {
                             && [format!(".{n}("), format!("::{n}")].iter().any(|c| live.contains(c))
                     }
                     Kind::Block(on) => mentions(&live, on),
-                    Kind::Impl(..) => self.impls.contains(&i),
+                    Kind::Impl(of, on) => {
+                        self.impls.contains(&i) || GIVEN.contains(&&of[..]) && mentions(&live, on)
+                    }
                 };
                 if needed && kept.insert(i) && !matches!(p.kind, Kind::Bare | Kind::Block(_)) {
                     live.push_str(&p.text);
@@ -242,6 +248,19 @@ pub fn item(text: &str, place: usize) -> (usize, usize) {
         start = above;
     }
     (start, end)
+}
+
+/// What to take out for a name that is imported and not used: the whole line, or the name in a list.
+pub fn import(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    if !text[line..start].contains('{') {
+        return (line, text[end..].find('\n').map_or(text.len(), |i| end + i + 1));
+    }
+    if text[end..].starts_with(", ") {
+        (start, end + 2)
+    } else {
+        (start - text[..start].ends_with(", ") as usize * 2, end)
+    }
 }
 
 /// The text without the blocks for a type's functions that have none.

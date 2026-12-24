@@ -234,7 +234,7 @@ impl Oracle<'_> {
         }
         // Taking something out can leave more that nothing uses.
         for _ in 0..4 {
-            if checked.fixes.is_empty() && checked.unused.is_empty() {
+            if checked.fixes.is_empty() && checked.unused.is_empty() && checked.imports.is_empty() {
                 break;
             }
             let less = |main: bool, text: &str| {
@@ -242,8 +242,12 @@ impl Oracle<'_> {
                     let (start, end) = trim::item(text, u.1);
                     Fix { main, start, end, text: String::new() }
                 });
+                let imports = checked.imports.iter().filter(|u| u.0 == main).map(|u| {
+                    let (start, end) = trim::import(text, u.1, u.2);
+                    Fix { main, start, end, text: String::new() }
+                });
                 let fixes = checked.fixes.iter().filter(|f| f.main == main).cloned();
-                trim::without_empty(apply(text, fixes.chain(unused).collect()))
+                trim::without_empty(apply(text, fixes.chain(unused).chain(imports).collect()))
             };
             let main = less(true, &draft.written.main);
             let support = draft.support.as_deref().map(|s| less(false, s));
@@ -301,6 +305,8 @@ struct Checked {
     fixes: Vec<Fix>,
     /// Where the names of the functions and types are that nothing uses, and in which file.
     unused: Vec<(bool, usize)>,
+    /// The same for what is imported and not used.
+    imports: Vec<(bool, usize, usize)>,
 }
 
 struct Checker {
@@ -375,7 +381,12 @@ fn read(report: &str) -> Checked {
             }
             let rendered = d["rendered"].as_str().unwrap_or_default().to_string();
             out.errors.push(Complaint { message, borrows, rendered, says, spans });
-        } else if matches!(code, "unused_mut" | "unused_parens" | "unused_braces" | "unused_imports") {
+        } else if code == "unused_imports" {
+            for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
+                let (start, end) = (at(s, "byte_start"), at(s, "byte_end"));
+                out.imports.push((in_main(s), start, end));
+            }
+        } else if matches!(code, "unused_mut" | "unused_parens" | "unused_braces") {
             for child in list(&d["children"]) {
                 for s in list(&child["spans"]) {
                     if s["suggestion_applicability"] == "MachineApplicable" {
