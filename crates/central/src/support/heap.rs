@@ -6,7 +6,6 @@ pub struct Heap<T> {
     less: fn(&T, &T) -> bool,
 }
 
-#[allow(dead_code)]
 impl<T> Heap<T> {
     pub fn new(less: fn(&T, &T) -> bool) -> Heap<T> {
         Heap { items: Vec::new(), less }

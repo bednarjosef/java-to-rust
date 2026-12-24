@@ -4,6 +4,7 @@ use super::body::Then;
 use super::expr::*;
 use super::text::Piece;
 use super::*;
+use crate::positions::Numbers;
 
 /// What a loop can walk over.
 pub struct Items {
@@ -1430,6 +1431,7 @@ impl Gen<'_> {
         }
         if let Shape::Class(c) = self.f.shape(t).clone()
             && !self.pooled(&c)
+            && self.names.contains_key(&self.family_index(&c))
         {
             self.want(Wanted::HashCode(self.family_index(&c)));
         }
@@ -2893,7 +2895,8 @@ impl Gen<'_> {
                         return out!("std::mem::take(&mut {})", v.code);
                     }
                     let v = self.solid(v, false);
-                    return Val { ty, ..v };
+                    // One of the program's literals stays one, whatever else the result can be.
+                    return Val { ty: if self.is_copy(v.ty) { v.ty } else { ty }, ..v };
                 }
                 if *self.f.shape(v.ty) == Shape::Array && name == "text" {
                     return out!("{}.iter().collect::<String>()", tight(&v.code, v.prec, ATOM));
@@ -3276,7 +3279,18 @@ impl Gen<'_> {
                 out!("{b}.replace_range({range}, {with})")
             }
             // ---- characters
-            "char.is_digit" => out!("{}.is_ascii_digit()", number!(0)),
+            "char.is_digit" | "char.in_digits" | "char.in_lower" | "char.in_upper" => {
+                let kind = match name {
+                    "char.in_lower" => "lowercase",
+                    "char.in_upper" => "uppercase",
+                    _ => "digit",
+                };
+                let v = self.prim(&args[0]);
+                match super::expr::byte_of(&v.0) {
+                    Some(byte) => out!("{byte}.is_ascii_{kind}()"),
+                    None => out!("{}.is_ascii_{kind}()", tight(&v.0, v.1, ATOM)),
+                }
+            }
             "char.is_letter" => out!("{}.is_alphabetic()", number!(0)),
             "char.is_letter_or_digit" => out!("{}.is_alphanumeric()", number!(0)),
             "char.is_space" if self.f.wide(self.f.of(&args[0])) => {

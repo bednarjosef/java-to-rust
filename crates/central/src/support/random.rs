@@ -8,7 +8,6 @@ pub struct Random {
     gaussian: Option<f64>,
 }
 
-#[allow(dead_code)]
 impl Random {
     pub fn new(seed: i64) -> Random {
         Random { state: (seed ^ 0x5_DEEC_E66D) & ((1 << 48) - 1), gaussian: None }

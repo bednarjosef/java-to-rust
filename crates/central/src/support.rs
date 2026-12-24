@@ -174,7 +174,10 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let code = parts.join("\n");
+    let mut code = parts.join("\n");
+    if !crate::generate::mentions(main, "shown") {
+        code = code.replace("pub(crate) use shown;\n", "");
+    }
     let mut uses = String::new();
     for (word, path) in [
         ("Borrow", "std::borrow::Borrow"),

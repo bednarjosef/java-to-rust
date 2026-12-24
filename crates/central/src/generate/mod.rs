@@ -5,6 +5,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod numbers;
 mod ops;
 mod streams;
 mod text;
@@ -198,6 +199,8 @@ pub struct Gen<'a> {
     yields: Vec<(String, bool, Ty)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
+    /// What the counters of the loops around keep to.
+    limits: Vec<numbers::Limit>,
     line: u32,
     temps: u32,
     /// Fields of the object under construction that have their value, as locals.
@@ -368,6 +371,7 @@ impl<'a> Gen<'a> {
             around: Vec::new(),
             yields: Vec::new(),
             chars: Vec::new(),
+            limits: Vec::new(),
             line: 0,
             temps: 0,
             built: HashMap::new(),
@@ -430,7 +434,11 @@ impl<'a> Gen<'a> {
     }
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
-        let place = if self.line > 0 { format!("line {}: ", self.line) } else { String::new() };
+        let place = if self.line > 0 {
+            format!("{}: ", self.p.place(&self.method.0, self.line))
+        } else {
+            String::new()
+        };
         self.errors.insert(format!("{place}{}", what.into()));
         "unreachable!()".to_string()
     }
@@ -460,7 +468,8 @@ impl<'a> Gen<'a> {
         if self.is_exception(class) {
             return "Error".to_string();
         }
-        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| panic!("{class} is never made"))
+        // No object of the class is ever made: a type that has no values.
+        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| "Infallible".to_string())
     }
 
     pub fn is_exception(&self, class: &str) -> bool {

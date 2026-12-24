@@ -23,7 +23,6 @@ impl<K, V> Default for LinkedMap<K, V> {
     }
 }
 
-#[allow(dead_code)]
 impl<K: Hash + Eq, V> LinkedMap<K, V> {
     pub fn len(&self) -> usize {
         self.entries.len() - self.holes
@@ -238,7 +237,6 @@ pub struct LinkedEntry<'a, K, V> {
     at: Option<usize>,
 }
 
-#[allow(dead_code)]
 impl<'a, K: Hash + Eq, V> LinkedEntry<'a, K, V> {
     pub fn or_insert_with_key(self, value: impl FnOnce(&K) -> V) -> &'a mut V {
         let LinkedEntry { map, key, at } = self;

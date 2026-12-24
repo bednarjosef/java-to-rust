@@ -28,7 +28,6 @@ impl<K, V> Default for ChainedMap<K, V> {
     }
 }
 
-#[allow(dead_code)]
 impl<K: HashCode + Eq, V> ChainedMap<K, V> {
     /// A map whose table starts with `n` places or more.
     pub fn with_capacity(n: usize) -> ChainedMap<K, V> {
@@ -397,7 +396,6 @@ pub struct Entry<'a, K, V> {
     front: bool,
 }
 
-#[allow(dead_code)]
 impl<'a, K: HashCode + Eq, V> Entry<'a, K, V> {
     pub fn or_insert_with_key(self, value: impl FnOnce(&K) -> V) -> &'a mut V {
         let Entry { map, key, at, front } = self;

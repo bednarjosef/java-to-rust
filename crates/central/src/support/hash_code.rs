@@ -9,32 +9,38 @@ pub trait HashCode {
     }
 }
 
-macro_rules! hash_codes {
-    ($($type:ty: |$x:ident| $code:expr;)*) => {$(
-        impl HashCode for $type {
-            #[inline]
-            fn hash_code(&self) -> i32 {
-                let $x = self;
-                $code
-            }
-        }
-    )*};
+impl HashCode for bool {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        if *self { 1231 } else { 1237 }
+    }
 }
 
-hash_codes! {
-    bool: |x| if *x { 1231 } else { 1237 };
-    i8: |x| *x as i32;
-    i16: |x| *x as i32;
-    i32: |x| *x;
-    char: |x| *x as i32;
-    f32: |x| if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() as i32 };
-    f64: |x| (if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() as i64 }).hash_code();
+impl HashCode for i8 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self as i32
+    }
+}
+
+impl HashCode for i16 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self as i32
+    }
+}
+
+impl HashCode for i32 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self
+    }
 }
 
 impl HashCode for i64 {
     #[inline]
     fn hash_code(&self) -> i32 {
-        (self ^ (*self as u64 >> 32) as i64) as i32
+        (*self ^ (*self as u64 >> 32) as i64) as i32
     }
 
     fn order(&self, other: &i64) -> Ordering {
@@ -42,7 +48,29 @@ impl HashCode for i64 {
     }
 }
 
+impl HashCode for char {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self as i32
+    }
+}
+
+impl HashCode for f32 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        if self.is_nan() { 0x7fc0_0000 } else { self.to_bits() as i32 }
+    }
+}
+
+impl HashCode for f64 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        (if self.is_nan() { 0x7ff8_0000_0000_0000 } else { self.to_bits() as i64 }).hash_code()
+    }
+}
+
 impl HashCode for str {
+    #[inline]
     fn hash_code(&self) -> i32 {
         self.encode_utf16().fold(0, |h: i32, c| h.wrapping_mul(31).wrapping_add(c as i32))
     }
@@ -53,6 +81,7 @@ impl HashCode for str {
 }
 
 impl HashCode for String {
+    #[inline]
     fn hash_code(&self) -> i32 {
         self.as_str().hash_code()
     }
@@ -93,5 +122,12 @@ impl<T: HashCode> HashCode for Vec<T> {
 impl<K: HashCode, V: HashCode> HashCode for (K, V) {
     fn hash_code(&self) -> i32 {
         self.0.hash_code() ^ self.1.hash_code()
+    }
+}
+
+/// The type of values that no run of the program has.
+impl HashCode for std::convert::Infallible {
+    fn hash_code(&self) -> i32 {
+        match *self {}
     }
 }

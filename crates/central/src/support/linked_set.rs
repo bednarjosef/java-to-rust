@@ -8,7 +8,6 @@ impl<T> Default for LinkedSet<T> {
     }
 }
 
-#[allow(dead_code)]
 impl<T: Hash + Eq> LinkedSet<T> {
     pub fn len(&self) -> usize {
         self.0.len()

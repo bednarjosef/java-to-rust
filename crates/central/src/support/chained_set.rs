@@ -8,7 +8,6 @@ impl<T> Default for ChainedSet<T> {
     }
 }
 
-#[allow(dead_code)]
 impl<T: HashCode + Eq> ChainedSet<T> {
     /// A set whose table starts with `n` places or more.
     pub fn with_capacity(n: usize) -> ChainedSet<T> {

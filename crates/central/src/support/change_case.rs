@@ -1,5 +1,4 @@
 /// The letter's capital, if that is one letter.
-#[allow(dead_code)]
 pub fn to_upper(c: char) -> char {
     let mut upper = c.to_uppercase();
     match c {
@@ -11,7 +10,6 @@ pub fn to_upper(c: char) -> char {
     }
 }
 
-#[allow(dead_code)]
 pub fn to_lower(c: char) -> char {
     // Only `İ` has more than one: an `i`, and a dot on it.
     c.to_lowercase().next().unwrap_or(c)
