@@ -9,6 +9,7 @@ mod ops;
 mod streams;
 mod text;
 
+pub use body::frozen;
 pub use expr::mentions;
 
 use crate::failures::Failures;
@@ -125,8 +126,11 @@ pub enum Around {
     Finally(Vec<Stmt>),
     /// The body of a function value: nothing outside sees a jump in it.
     Function,
-    /// A closure that also catches what the machine raises.
-    Closure,
+    /// A closure whose panics are caught, too. A jump out of it is what it gives.
+    Closure {
+        catches: BTreeSet<String>,
+        exits: Exits,
+    },
     Labeled {
         label: String,
         rust: String,
@@ -139,6 +143,24 @@ pub enum Around {
         used: bool,
         next: Option<(String, bool)>,
     },
+}
+
+/// How a closure around a part of a function says that the function is left from there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exits {
+    /// Every way through it returns a value: that is what the closure gives.
+    Value,
+    /// Some return a value: the closure gives it as an `Option`.
+    Some,
+    /// The jumps out of it, which it gives by their number.
+    Jumps(Vec<Exit>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Return,
+    /// To the loop of this label, and whether that goes on.
+    Jump(Option<String>, bool),
 }
 
 pub struct Gen<'a> {
@@ -175,6 +197,8 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// Exceptions whose message the program can see: the classes that it asks for theirs.
+    pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
     pub panics: bool,
     /// Whether something catches what the machine raises.
@@ -325,8 +349,7 @@ impl<'a> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
         let group = |k: &MethodKey| group_of(p, &plan, k);
-        let frozen = |e: &Expr| body::frozen(f, e);
-        let failures = crate::failures::find(p, &group, &frozen);
+        let failures = crate::failures::find(&crate::failures::Program { p, f, group: &group });
         let mut g = Gen {
             p,
             f,
@@ -352,6 +375,7 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            told: exceptions::told(p),
             panics: false,
             guards: false,
             method: MethodKey::default(),

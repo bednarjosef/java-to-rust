@@ -1305,8 +1305,9 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
         if self.panics || self.guards {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
@@ -1321,7 +1322,7 @@ impl Gen<'_> {
             start.push_str(&after);
         }
         if fails {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };
             code.push_str(&format!("fn run({param}) -> Result<(), Error> {{\n{main}}}\n\nfn main() {{\n{start}if let Err(error) = run({arg}) {{\npanic!(\"{{error}}\");\n}}\n}}\n"));
@@ -1365,6 +1366,9 @@ impl Gen<'_> {
         }
         if code.contains("Bound::") {
             out.push_str("use std::ops::Bound;\n");
+        }
+        if mentions(code, "panic_any") {
+            out.push_str("use std::panic::panic_any;\n");
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
