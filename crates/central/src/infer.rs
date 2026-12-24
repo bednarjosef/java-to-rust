@@ -1631,7 +1631,7 @@ impl Infer<'_> {
                 self.flow(from, to);
                 r
             }
-            "opt.get" | "opt.or_else_throw" => {
+            "opt.get" | "opt.need" | "opt.or_else_throw" => {
                 if t.len() > 1 {
                     self.call(t[1], &[]);
                 }

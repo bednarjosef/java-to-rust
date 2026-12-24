@@ -3484,11 +3484,13 @@ impl Gen<'_> {
                 let v = self.val(&args[0], false);
                 out!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[4..])
             }
-            "opt.get" => {
+            // `opt.need` is the same for a language whose failure says nothing here.
+            "opt.get" | "opt.need" => {
                 let v = self.val(&args[0], write);
                 let t = self.inner(v.ty);
                 let (code, mode) = self.opt_ref(&v, t, write);
-                let code = self.or_fail(code, "Missing", Some("\"No value present\".to_string()".into()));
+                let message = (name == "opt.get").then(|| "\"No value present\".to_string()".into());
+                let code = self.or_fail(code, "Missing", message);
                 Val { code, prec: ATOM, mode, ty: t, null: false, boxed: false }
             }
             "opt.or_else" => {

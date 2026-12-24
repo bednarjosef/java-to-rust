@@ -634,6 +634,15 @@ final class ClassLowering {
         if (receiver != null && name.equals("getClass") && args.isEmpty()) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
         }
+        String walked = "\"k\":{\"Op\":[\"iter\",[";
+        if (name.equals("next") && args.isEmpty() && receiver != null && receiver.contains(walked)
+                && owner.getQualifiedName().contentEquals("java.util.Iterator") && site instanceof JCMethodInvocation) {
+            // `things.iterator().next()`: the first, which has to be there.
+            String of = receiver.substring(receiver.indexOf(walked) + walked.length(), receiver.length() - "]]}}".length());
+            String first = op(Json.tuple("Opt", type(result)), at, "stream.first",
+                    List.of(op(Json.tuple("Stream", type(result)), at, "stream", List.of(of))));
+            return op(result, at, "opt.need", List.of(first));
+        }
         if (name.equals("clone") && siteType != null && siteType.hasTag(TypeTag.ARRAY)) {
             return op(siteType, at, "array.clone", List.of(receiver));
         }
@@ -1755,6 +1764,7 @@ final class ClassLowering {
             } else if (!i.tsym.getQualifiedName().contentEquals("java.lang.Comparable")
                     && !i.tsym.getQualifiedName().contentEquals("java.io.Serializable")
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
+                    && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
                     && !(self.isAnonymous() && JavaOps.functional(i) != null) && all.reached.created.contains(self)) {
                 unsupported(tree, "a class that implements " + i.tsym.getQualifiedName());
             }
