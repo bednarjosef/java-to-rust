@@ -8,6 +8,7 @@
 //! edges are then followed from their sources.
 
 use crate::ir::*;
+use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -95,6 +96,8 @@ pub struct Facts {
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
     pub errors: Vec<String>,
+    /// Which whole numbers are positions.
+    pub positions: Positions,
 }
 
 struct Infer<'a> {
@@ -121,6 +124,7 @@ pub fn infer(p: &Closed) -> Facts {
         narrowed: HashSet::new(),
         identity: HashSet::new(),
         errors: Vec::new(),
+        positions: Positions::default(),
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
@@ -469,7 +473,8 @@ impl Infer<'_> {
             && !matches!((x, y), (Shape::Class(_), Shape::Class(_)))
         {
             let message = format!("one variable holds both {} and {}", describe(x), describe(y));
-            let at = format!("line {}: {message} (in {} {})", self.line, self.method.0, self.method.1);
+            let place = self.p.place(&self.method.0, self.line);
+            let at = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
             self.f.errors.push(at);
         }
         self.f.nodes[b as usize].parent = a;

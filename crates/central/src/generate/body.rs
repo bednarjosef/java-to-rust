@@ -3,6 +3,7 @@
 
 use super::expr::*;
 use super::*;
+use crate::positions::{Counted, Numbers, counted};
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -29,6 +30,8 @@ pub enum Ret {
     Ordering,
     /// The text, written to `f`.
     Display,
+    /// The object that a constructor made, named `this`.
+    Made,
 }
 
 /// What a condition added to what is known, to take back after its scope.
@@ -236,7 +239,12 @@ impl Gen<'_> {
                 continue;
             }
             let v = self.prim(t);
-            out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            if v.0 != "true" {
+                out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            }
+        }
+        if out.is_empty() {
+            out.push("true".into());
         }
         (out.join(" && "), known)
     }
@@ -475,6 +483,13 @@ impl Gen<'_> {
         {
             otherwise = Some(t);
         }
+        if self.is_position(core) && (self.reads.contains(core) || self.assigned(core)) {
+            let code = self.index(e);
+            let name =
+                self.declare(core, Local { size: true, declared: true, ..Local::new("", Mode::Own, ty) });
+            let word = self.mut_word(core);
+            return (format!("let {word}{name} = {code};"), 0);
+        }
         let copy = self.is_copy(ty);
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
         let owned = self.d.has(&Repair::Own(self.method.clone(), core.to_string()));
@@ -632,7 +647,7 @@ impl Gen<'_> {
 
     pub fn ret_value(&mut self, e: &Expr) -> String {
         match self.ret.clone() {
-            Ret::Nothing => {
+            Ret::Nothing | Ret::Made => {
                 let code = self.effect(e);
                 format!("{{ {code}; }}")
             }
@@ -691,6 +706,7 @@ impl Gen<'_> {
                     name
                 }
             }
+            None if matches!(self.ret, Ret::Made) => "this".to_string(),
             None => String::new(),
         };
         let saved = std::mem::take(&mut self.around);
@@ -713,7 +729,7 @@ impl Gen<'_> {
     pub fn fails_here(&self) -> bool {
         !self.around.iter().any(|a| matches!(a, Around::Function))
             && self.failures.fails.contains(&self.group)
-            && matches!(self.ret, Ret::Nothing | Ret::Value(_) | Ret::Lent(_))
+            && matches!(self.ret, Ret::Nothing | Ret::Value(_) | Ret::Lent(_) | Ret::Made)
     }
 
     /// What every way out of a fallible function without a value ends with.
@@ -879,6 +895,14 @@ impl Gen<'_> {
         let a = self.block(t, tail);
         self.leave(test.1);
         self.pre = outer;
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            let (run, code) = if test.0 == "true" { (t, a) } else { (e, self.block(e, tail)) };
+            let after = if diverges(run) { rest.len() } else { 0 };
+            let names = run.iter().any(|s| matches!(s.kind, StmtKind::Let { .. })) && after == 0;
+            let code = if names && !rest.is_empty() { format!("{{\n{code}}}") } else { code };
+            return (code.trim_end().to_string(), after);
+        }
         if e.is_empty() {
             return (format!("if {} {{\n{a}}}", test.0), 0);
         }
@@ -1007,107 +1031,39 @@ impl Gen<'_> {
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
     fn counted(&mut self, body: &[Stmt]) -> Option<String> {
-        let [
-            Stmt { kind: StmtKind::Let { name, init: Some(start), .. }, .. },
-            Stmt { kind: StmtKind::Loop { label, cond: Some(cond), update, body, after: false }, .. },
-        ] = body
-        else {
-            return None;
-        };
-        let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
-        let ExprKind::Update { target, op, value, .. } = &step.kind else { return None };
-        let ExprKind::Binary { op: test, l, r } = &cond.kind else { return None };
-        let is_i = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-        let ExprKind::Int(by) = value.kind else { return None };
-        if !is_i(target)
-            || !is_i(l)
-            || by <= 0
-            || !start.ty.is_int()
-            || crate::specialize::assigns(body, name)
-            || !self.steady(r, body)
-        {
+        let c = counted(body)?;
+        if !self.steady(c.bound, c.body) {
             return None;
         }
-        let ty = self.f.locals[&(self.method.clone(), name.clone())];
-        let up = match (op, test) {
-            (BinOp::Add, BinOp::Lt | BinOp::Le) => true,
-            (BinOp::Sub, BinOp::Gt | BinOp::Ge) => false,
-            (BinOp::Add, BinOp::Ne) if by == 1 && self.natural(r) => true,
-            _ => return None,
-        };
-        // In `usize` where it counts positions: from a natural number up to a length.
-        let mut positions = 0;
-        let mut others = 0;
-        walk(
-            body,
-            &mut |e| match &e.kind {
-                ExprKind::Index { index, .. } => positions += usize::from(mentions_local(index, name)),
-                ExprKind::Op(op, args)
-                    if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
-                {
-                    positions += usize::from(mentions_local(&args[1], name));
-                }
-                ExprKind::Local(n) if n == name => others += 1,
-                _ => {}
-            },
-            &mut |_| {},
-        );
-        let is_length = |e: &Expr| matches!(&e.kind, ExprKind::Op(op, _) if matches!(op.as_str(), "len" | "array.len" | "str.len"));
-        let from_zero = matches!(start.kind, ExprKind::Int(n) if n >= 0) || self.natural(start);
-        let size = up
-            && ty_is_i32(start)
-            && from_zero
-            && (is_length(r) || self.natural(r) && positions > 0)
-            && positions * 2 >= others
-            && others > 0;
-        let code = if !up && size_down(self, start, r, body, name) {
-            let a = self.index_code(start);
-            let b = self.index_code(r);
-            let range = if *test == BinOp::Ge {
-                format!("({}..{})", tight(&b.0, b.1, 36), plus_one(&a.0))
-            } else {
-                format!("({}..{})", plus_one(&b.0), plus_one(&a.0))
-            };
-            Some((format!("{range}.rev()"), true))
-        } else if size {
-            let a = self.index_code(start);
-            let b = self.index_code(r);
-            Some((
-                format!(
-                    "{}{}{}",
-                    tight(&a.0, a.1, 36),
-                    if *test == BinOp::Le { "..=" } else { ".." },
-                    tight(&b.0, b.1, 36)
-                ),
-                true,
-            ))
+        // Past the bound, `i != b` holds for ever.
+        if c.test == BinOp::Ne && !(matches!(c.start.kind, ExprKind::Int(0)) && self.natural(c.bound)) {
+            return None;
+        }
+        let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let size = self.is_position(name);
+        let range = if size {
+            self.size_range(&c)
         } else {
-            None
-        };
-        let (range, size) = match code {
-            Some(x) => x,
-            None => {
-                let a = self.prim(start);
-                let b = self.prim(r);
-                let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
-                let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
-                    && a.chars().all(|c| c.is_ascii_digit())
-                    && b.chars().all(|c| c.is_ascii_digit())
-                {
-                    format!("{a}{}", prim(&start.ty))
-                } else {
-                    a
-                };
-                let range = match (up, test) {
-                    (true, BinOp::Le) => format!("{a}..={b}"),
-                    (true, _) => format!("{a}..{b}"),
-                    (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
-                    (false, _) => match r.kind {
-                        ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
-                        _ => format!("({b} + 1..={a}).rev()"),
-                    },
-                };
-                (range, false)
+            let a = self.prim(start);
+            let b = self.prim(r);
+            let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
+            let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+            {
+                format!("{a}{}", prim(&start.ty))
+            } else {
+                a
+            };
+            match (up, test) {
+                (true, BinOp::Le) => format!("{a}..={b}"),
+                (true, _) => format!("{a}..{b}"),
+                (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
+                (false, _) => match r.kind {
+                    ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
+                    _ => format!("({b} + 1..={a}).rev()"),
+                },
             }
         };
         let range = if by == 1 {
@@ -1119,14 +1075,17 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        let natural = size || up && from_zero;
-        if size && let Some(code) = self.each_position(label.as_deref(), name, start, r, body, by, up) {
+        if let Some(code) = self.each_position(label, name, start, r, body, by, up) {
             self.locals = locals;
             return Some(code);
         }
+        let limits = self.limits.len();
+        self.limits.extend(self.limit(&c));
+        let natural = up && self.natural(start);
         let rust =
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
-        let (mark, code) = self.looped(label.as_deref(), body, &[]);
+        let (mark, code) = self.looped(label, body, &[]);
+        self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
@@ -1917,6 +1876,8 @@ impl Gen<'_> {
         };
         let mut code = String::new();
         let mut open = true;
+        // Nothing is matched by an arm that came before.
+        let mut missing = false;
         for a in arms {
             let default = a.pats.iter().any(|p| matches!(p, Pat::Default));
             if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
@@ -1935,8 +1896,9 @@ impl Gen<'_> {
                 self.narrow.insert(n.clone(), solid);
             }
             let mut pats = Vec::new();
+            let deeper = std::mem::take(&mut self.deeper);
             for p in &a.pats {
-                let text = self.pattern(
+                let mut text = self.pattern(
                     p,
                     v.ty,
                     &Matched {
@@ -1948,19 +1910,25 @@ impl Gen<'_> {
                     &mut covered,
                     a.guard.is_none(),
                 );
+                if text == "Some(_)" && missing {
+                    text = "_".into();
+                }
+                missing |= text == "None" && a.guard.is_none();
                 pats.push(text);
+            }
+            let mut tests = std::mem::replace(&mut self.deeper, deeper);
+            if !tests.is_empty() && pats.len() > 1 {
+                self.error("several patterns that look behind a pointer");
             }
             if pats.iter().any(|p| p == "_") {
                 pats = vec!["_".to_string()];
                 open = open && a.guard.is_some();
             }
-            let guard = match &a.guard {
-                Some(g) => {
-                    let g = self.prim(g);
-                    format!(" if {}", g.0)
-                }
-                None => String::new(),
-            };
+            if let Some(g) = &a.guard {
+                let (code, prec) = self.prim(g);
+                tests.push(if tests.is_empty() { code } else { tight(&code, prec, 45) });
+            }
+            let guard = if tests.is_empty() { String::new() } else { format!(" if {}", tests.join(" && ")) };
             if value && let Some(y) = self.yields.last_mut() {
                 y.1 = false;
             }
@@ -2031,7 +1999,13 @@ impl Gen<'_> {
                 some(v.code)
             }
             Pat::Type { class, bind } => {
-                let Type::Class(c, _) = class else { return "_".to_string() };
+                let Type::Class(c, _) = class else {
+                    if let (Some(n), Some(l)) = (bind, &m.local) {
+                        let l = if m.null { self.solid_local(n, l) } else { l.clone() };
+                        self.locals.insert(n.clone(), Local { declared: true, ..l });
+                    }
+                    return some("_".to_string());
+                };
                 let members = self.members_of(c);
                 if sure {
                     covered.extend(members.iter().cloned());
@@ -2069,28 +2043,51 @@ impl Gen<'_> {
                 for (name, sub) in fields.iter().zip(subs) {
                     let (t, null) = self.repr_of_field(c, name);
                     let f = self.field_name(c, name);
-                    if self.plan.boxed.contains(&(c.clone(), name.clone()))
-                        && !matches!(sub, Pat::Default | Pat::Type { .. })
-                    {
-                        return self.error("a pattern inside of a pattern on a recursive type");
+                    let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
+                    let behind = boxed || self.shape_of(t).is_some_and(|c| self.pooled(&c));
+                    if behind && !self.always(sub) {
+                        // The object is behind a pointer, which a pattern cannot look through.
+                        let copy = self.is_copy(t);
+                        let rust = self.free_name(&f);
+                        self.names_used.insert(rust.clone());
+                        let by = if copy { "" } else { "ref " };
+                        parts.push(if rust == f { format!("{by}{f}") } else { format!("{f}: {by}{rust}") });
+                        let l = self.field_local(&rust, t, null, boxed);
+                        let v = self.local_val(&l);
+                        let there = match (self.shape_of(t).filter(|c| self.pooled(c)), null) {
+                            (Some(c), false) => {
+                                let name = self.type_name(&c);
+                                let pool = self.pool(&name);
+                                self.world(1);
+                                format!("world.{pool}[{}]", v.code)
+                            }
+                            (Some(_), true) => {
+                                return self
+                                    .error("a pattern on an object that is shared and may be missing");
+                            }
+                            (None, false) if boxed && v.mode == Mode::Ref => format!("**{}", v.code),
+                            (None, _) => self.adapt_ref(&v, null),
+                        };
+                        let inner = Matched { local: Some(l), null, body: m.body, guard: m.guard };
+                        let at = self.deeper.len();
+                        let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
+                        self.deeper.insert(at, format!("let {text} = {there}"));
+                        continue;
                     }
                     match sub {
                         Pat::Default => {}
                         Pat::Type { bind, .. } if self.always(sub) => {
                             let Some(n) = bind else { continue };
-                            let mode = if self.is_copy(t) { Mode::Own } else { Mode::Ref };
-                            let mode = if mode == Mode::Own { Mode::Own } else { Mode::Ref };
-                            let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
-                            let rust = self.declare(
-                                n,
-                                Local { null, declared: true, boxed: false, ..Local::new("", mode, t) },
-                            );
-                            let _ = boxed;
+                            let copy = self.is_copy(t);
+                            let rust =
+                                self.declare(n, Local { declared: true, ..Local::new("", Mode::Ref, t) });
+                            let l = self.field_local(&rust, t, null, boxed);
+                            self.locals.insert(n.clone(), l);
                             if !bound(n, m) {
                                 parts.push(format!("{f}: _"));
                                 continue;
                             }
-                            let by = if mode == Mode::Own { "" } else { "ref " };
+                            let by = if copy { "" } else { "ref " };
                             parts.push(if rust == f {
                                 format!("{by}{f}")
                             } else {
@@ -2147,6 +2144,26 @@ impl Gen<'_> {
         all == fields
     }
 
+    /// The class of the objects of a type, if it has one.
+    fn shape_of(&self, t: Ty) -> Option<String> {
+        match self.f.shape(t) {
+            Shape::Class(c) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    /// The local that a pattern binds to a field: copied, or by reference.
+    pub fn field_local(&self, rust: &str, t: Ty, null: bool, boxed: bool) -> Local {
+        let l = if self.is_copy(t) {
+            Local { null, ..Local::new(rust, Mode::Own, t) }
+        } else if null {
+            Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
+        } else {
+            Local { boxed, ..Local::new(rust, Mode::Ref, t) }
+        };
+        Local { declared: true, ..l }
+    }
+
     /// The pattern that takes an object of `class` apart, and its fields as locals.
     pub fn taken_apart(
         &mut self,
@@ -2173,16 +2190,7 @@ impl Gen<'_> {
             let copy = self.is_copy(t);
             let by = if copy { "" } else { "ref " };
             parts.push(if rust == base { format!("{by}{base}") } else { format!("{base}: {by}{rust}") });
-            // A box, and an `Option`, bound by reference: a place behind it.
-            let l = if copy {
-                Local { null, ..Local::new(&rust, Mode::Own, t) }
-            } else if null {
-                Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
-            } else if boxed {
-                Local::new(&format!("(**{rust})"), Mode::Place, t)
-            } else {
-                Local { null, ..Local::new(&rust, Mode::Ref, t) }
-            };
+            let l = self.field_local(&rust, t, null, boxed);
             out.insert(f.name.clone(), l);
         }
         if parts.len() < fields.len() {
@@ -2249,45 +2257,6 @@ pub fn mentions_local(e: &Expr, n: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(m) if m == n), &mut |_| {});
     found
-}
-
-fn ty_is_i32(e: &Expr) -> bool {
-    e.ty == Type::I32
-}
-
-fn plus_one(code: &str) -> String {
-    if let Ok(n) = code.parse::<i64>() {
-        return (n + 1).to_string();
-    }
-    code.strip_suffix(" - 1").map_or_else(|| format!("{code} + 1"), str::to_string)
-}
-
-/// `for (int i = v.size() - 1; i >= 0; i--)`, whose `i` only reads positions.
-fn size_down(g: &Gen, start: &Expr, bound: &Expr, body: &[Stmt], name: &str) -> bool {
-    let from_length = match &start.kind {
-        ExprKind::Binary { op: BinOp::Sub, l, r } => {
-            matches!(&l.kind, ExprKind::Op(op, _) if matches!(op.as_str(), "len" | "array.len" | "str.len"))
-                && matches!(r.kind, ExprKind::Int(1))
-        }
-        _ => false,
-    };
-    let mut indexed = 0;
-    let mut all = 0;
-    walk(
-        body,
-        &mut |e| match &e.kind {
-            ExprKind::Index { index, .. } => indexed += usize::from(mentions_local(index, name)),
-            ExprKind::Op(op, args)
-                if matches!(op.as_str(), "list.get" | "list.set" | "str.char_at" | "list.remove_at") =>
-            {
-                indexed += usize::from(mentions_local(&args[1], name));
-            }
-            ExprKind::Local(n) if n == name => all += 1,
-            _ => {}
-        },
-        &mut |_| {},
-    );
-    from_length && g.natural(bound) && indexed * 2 >= all && all > 0
 }
 
 fn assigns_it(e: &Expr, n: &str) -> bool {
