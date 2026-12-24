@@ -5,7 +5,190 @@ use super::expr::*;
 use super::text::Piece;
 use super::*;
 
+/// What a failure that happens here becomes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fate {
+    /// An `Err`, on its way to what catches it.
+    Value,
+    /// A panic that carries it to a guard, which makes an `Err` of it again.
+    Carried,
+    /// Left as Rust has it: the guard knows its panic by what it says.
+    Bare,
+    /// The end of the program: nothing sees it.
+    End,
+}
+
+/// The exceptions whose message, or whose name, the program asks for.
+pub fn told(p: &Closed) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let exception = |e: &Expr| match &e.ty {
+        Type::Class(c, _) if p.classes.get(c).is_some_and(|c| c.kind == ClassKind::Exception) => {
+            Some(c.clone())
+        }
+        _ => None,
+    };
+    for m in p.methods.values() {
+        let see = &mut |e: &Expr| match &e.kind {
+            ExprKind::Op(name, args) if name != "exc.print" => out.extend(args.iter().filter_map(exception)),
+            ExprKind::Concat(args) | ExprKind::New { args, .. } => {
+                out.extend(args.iter().filter_map(exception))
+            }
+            _ => {}
+        };
+        walk(m.body.as_deref().unwrap_or_default(), see, &mut |_| {});
+    }
+    out
+}
+
 impl Gen<'_> {
+    // ---- where failures go
+
+    pub fn failure_class(&self, kind: &str) -> String {
+        self.p.failures.get(kind).cloned().unwrap_or_else(|| kind.to_string())
+    }
+
+    /// Whether the program can see what a failure of the class says.
+    pub fn is_told(&self, class: &str) -> bool {
+        self.told.iter().any(|t| self.p.extends(class, t) || self.p.extends(t, class))
+    }
+
+    /// Everything that is caught around here, and whether a jump or a `?` reaches the handler.
+    pub fn catches(&self) -> (BTreeSet<String>, BTreeSet<String>, bool, bool) {
+        let (mut near, mut all) = (BTreeSet::new(), BTreeSet::new());
+        let (mut function, mut handler) = (false, false);
+        for a in self.around.iter().rev() {
+            match a {
+                Around::Block { catches, .. } | Around::Closure { catches, .. } => {
+                    if !function {
+                        handler = true;
+                        near.extend(catches.iter().cloned());
+                    }
+                    all.extend(catches.iter().cloned());
+                }
+                Around::Function => function = true,
+                _ => {}
+            }
+        }
+        all.extend(self.failures.observed.get(&self.group).into_iter().flatten().cloned());
+        if function {
+            let any = self.failures.observed.get(&crate::failures::functions());
+            all.extend(any.into_iter().flatten().cloned());
+        }
+        (near, all, function, handler)
+    }
+
+    /// What a failure of this class becomes here. `machine`: one that Rust has as a panic.
+    pub fn fate(&self, class: &str, machine: bool) -> Fate {
+        let (near, all, function, handler) = self.catches();
+        if !crate::failures::observes(self.p, class, &all) {
+            Fate::End
+        } else if machine && !self.failures.tested.contains(&self.group) {
+            Fate::Bare
+        } else if function {
+            if crate::failures::observes(self.p, class, &near) { Fate::Value } else { Fate::Carried }
+        } else if handler || self.fails_here() {
+            Fate::Value
+        } else {
+            Fate::Carried
+        }
+    }
+
+    /// What becomes of a failure that is one of these.
+    pub fn fate_of(&self, classes: &BTreeSet<String>) -> Fate {
+        let fates: Vec<Fate> = classes.iter().map(|c| self.fate(c, false)).collect();
+        fates.into_iter().find(|f| *f != Fate::End).unwrap_or(Fate::End)
+    }
+
+    /// Whether anything around here catches something.
+    pub fn watched(&self) -> bool {
+        !self.catches().1.is_empty()
+    }
+
+    /// The value of a `Result` that a helper gives.
+    pub fn settle(&mut self, result: String, fate: Fate) -> (String, u8) {
+        self.helpers.insert("Error");
+        match fate {
+            Fate::Value => self.unfold(result),
+            Fate::Carried | Fate::Bare => {
+                (format!("{result}.unwrap_or_else(|error| panic_any(error))"), ATOM)
+            }
+            Fate::End => {
+                self.panics = true;
+                (format!("{result}.unwrap()"), ATOM)
+            }
+        }
+    }
+
+    /// The value of an `Option`, or the failure that its lack is.
+    pub fn or_failure(&mut self, option: String, fate: Fate, class: &str, message: Option<String>) -> String {
+        match fate {
+            Fate::Value => {
+                let error = self.library_error(class, message);
+                self.unfold(format!("{option}.ok_or_else(|| {error})")).0
+            }
+            Fate::Carried | Fate::Bare => {
+                let error = self.library_error(class, message);
+                format!("{option}.unwrap_or_else(|| panic_any({error}))")
+            }
+            Fate::End => {
+                self.panics = true;
+                format!("{option}.unwrap()")
+            }
+        }
+    }
+
+    /// The value that the program needs here, taken out of its `Option`. Only where something sees
+    /// the failure does it say more than `unwrap`.
+    pub fn needed(&mut self, v: Val, e: &Expr, write: bool) -> Val {
+        if !v.null || v.code == "None" || self.f.narrowed.contains(&e.id) {
+            return v;
+        }
+        let Some(text) = self.p.needed.get(&e.id).cloned() else { return v };
+        let class = self.failure_class("Null");
+        let fate = self.fate(&class, true);
+        if fate == Fate::End || fate == Fate::Bare && !self.is_told(&class) {
+            return v;
+        }
+        let message = if !self.is_told(&class) { Some("a missing value".to_string()) } else { text };
+        if message.as_ref().is_some_and(String::is_empty) {
+            self.error("the message of a NullPointerException, which the program reads");
+        }
+        let message = message.map(|m| super::text::literal(&m));
+        let (option, mode) = self.lent_there(&v, write);
+        let code = match &message {
+            Some(message) if fate == Fate::Bare => format!("{option}.expect({message})"),
+            _ => self.or_failure(option, fate, &class, message),
+        };
+        Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
+    }
+
+    /// The one kind of index that is left to Rust where a guard sees it: what its panic says is
+    /// the same for all of them.
+    pub fn bare_index(&self) -> Option<String> {
+        ["ArrayIndex", "Index", "TextIndex"]
+            .iter()
+            .filter_map(|k| self.p.failures.get(*k))
+            .find(|c| self.failures.bare.contains(*c))
+            .cloned()
+    }
+
+    /// The fate of an index into a list, an array or a text. `like_rust`: what Rust does with one
+    /// that is out of bounds is a panic with the index and the length.
+    pub fn index_fate(&mut self, kind: &str, like_rust: bool) -> (Fate, String) {
+        let class = self.failure_class(kind);
+        let fate = match self.fate(&class, true) {
+            Fate::Bare if !like_rust || self.bare_index().as_ref() != Some(&class) => Fate::Carried,
+            fate => fate,
+        };
+        if matches!(fate, Fate::Value | Fate::Carried) {
+            self.kind_variant(&class);
+        }
+        self.panics |= fate == Fate::End;
+        (fate, class)
+    }
+
+    // ---- the errors
+
     pub fn kind_variant(&mut self, class: &str) -> String {
         self.kinds.insert(class.to_string());
         self.helpers.insert("Error");
@@ -369,7 +552,8 @@ impl Gen<'_> {
         out.push_str("}\n\nimpl Error {\n");
         let both = format!("{rest}{}", self.section(items::Section::Error));
         let cause = if causes { ", cause: None" } else { "" };
-        if both.contains("Error::new(") {
+        let helped = crate::support::text(&self.helpers, &both);
+        if both.contains("Error::new(") || helped.is_some_and(|t| t.contains("Error::new(")) {
             let message = if bare { "Some(message.into())" } else { "message.into()" };
             out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{cause} }}\n}}\n\n"));
         }
