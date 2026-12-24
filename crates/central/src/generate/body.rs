@@ -269,10 +269,57 @@ impl Gen<'_> {
                 out.push(code);
                 continue;
             }
+            if let Some(code) = self.apart_there(t, &tests[i + 1..], &then) {
+                out.push(code);
+                continue;
+            }
             let v = self.prim(t);
             out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
         }
         (out.join(" && "), known)
+    }
+
+    /// `let Shape::Circle { radius } = shape`, where all that follows reads the circle's fields.
+    fn apart_there(&mut self, test: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
+        let ExprKind::Is { e: of, class: Type::Class(c, _) } = &test.kind else { return None };
+        let ExprKind::Local(n) = &of.kind else { return None };
+        let [member] = &self.members_of(c)[..] else { return None };
+        if self.family(c).form != Form::Enum || self.pooled(c) || self.locals.get(n)?.fields.is_some() {
+            return None;
+        }
+        let mut all = 0;
+        let mut read = HashSet::new();
+        let mut through = 0;
+        let mut see = |e: &Expr| match &e.kind {
+            ExprKind::Field { obj, name, .. } if matches!(&obj.kind, ExprKind::Local(x) if x == n) => {
+                through += 1;
+                read.insert(name.clone());
+            }
+            ExprKind::Local(x) if x == n => all += 1,
+            _ => {}
+        };
+        for t in later {
+            walk_expr(t, &mut see, &mut |_| {});
+        }
+        walk_then(then, &mut see);
+        let assigned = matches!(then, Then::Body(b) if crate::specialize::assigns(b, n));
+        if through == 0 || all != through || assigned {
+            return None;
+        }
+        let v = self.val(of, false);
+        let base = tight(&v.code, v.prec, ATOM);
+        let (pattern, fields) = self.taken_apart(member, &|name| read.contains(name));
+        let (pattern, subject) = if v.null {
+            let mark = if self.is_copy(v.ty) { "" } else { "&" };
+            (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
+        } else if v.mode == Mode::Ref || v.mode == Mode::Mut {
+            (pattern, format!("*{base}"))
+        } else {
+            (pattern, base)
+        };
+        let l = Local { fields: Some(fields), null: false, ..Local::new("", Mode::Ref, v.ty) };
+        self.narrow.insert(n.clone(), l);
+        Some(format!("let {pattern} = {subject}"))
     }
 
     /// `let Some(x) = x`, if anything after it uses `x`.
@@ -2136,6 +2183,9 @@ impl Gen<'_> {
         sure: bool,
     ) -> String {
         let some = |s: String| if m.null { format!("Some({s})") } else { s };
+        // The object in the `Option` is lent.
+        let lent = m.null && !self.is_copy(on);
+        let object = |s: String| some(if lent && s != "_" { format!("&{s}") } else { s });
         match p {
             Pat::Default => "_".to_string(),
             Pat::Null => "None".to_string(),
@@ -2163,7 +2213,7 @@ impl Gen<'_> {
                         let (pattern, fields) = self.taken_apart(&members[0], &|name| field_used(n, name, m));
                         let l = Local { fields: Some(fields), ..Local::new("", Mode::Ref, on) };
                         self.locals.insert(n.clone(), l);
-                        return some(pattern);
+                        return object(pattern);
                     }
                     if let Some(l) = &m.local {
                         let l = if m.null { self.solid_local(n, l) } else { l.clone() };
@@ -2232,7 +2282,7 @@ impl Gen<'_> {
                 } else {
                     name
                 };
-                some(if fields.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) })
+                object(self.braced(c, &head, &parts))
             }
         }
     }
@@ -2294,8 +2344,10 @@ impl Gen<'_> {
             // A box, and an `Option`, bound by reference: a place behind it.
             let l = if copy {
                 Local { null, ..Local::new(&rust, Mode::Own, t) }
-            } else if boxed || null {
-                Local { null, boxed, ..Local::new(&rust, Mode::Place, t) }
+            } else if null {
+                Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
+            } else if boxed {
+                Local::new(&format!("(**{rust})"), Mode::Place, t)
             } else {
                 Local { null, ..Local::new(&rust, Mode::Ref, t) }
             };
@@ -2304,7 +2356,7 @@ impl Gen<'_> {
         if parts.len() < fields.len() {
             parts.push("..".to_string());
         }
-        (if fields.is_empty() { head } else { format!("{head} {{ {} }}", parts.join(", ")) }, out)
+        (self.braced(class, &head, &parts), out)
     }
 }
 
