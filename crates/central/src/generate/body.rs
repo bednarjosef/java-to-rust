@@ -236,7 +236,12 @@ impl Gen<'_> {
                 continue;
             }
             let v = self.prim(t);
-            out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            if v.0 != "true" {
+                out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
+            }
+        }
+        if out.is_empty() {
+            out.push("true".into());
         }
         (out.join(" && "), known)
     }
@@ -879,6 +884,14 @@ impl Gen<'_> {
         let a = self.block(t, tail);
         self.leave(test.1);
         self.pre = outer;
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            let (run, code) = if test.0 == "true" { (t, a) } else { (e, self.block(e, tail)) };
+            let after = if diverges(run) { rest.len() } else { 0 };
+            let names = run.iter().any(|s| matches!(s.kind, StmtKind::Let { .. })) && after == 0;
+            let code = if names && !rest.is_empty() { format!("{{\n{code}}}") } else { code };
+            return (code.trim_end().to_string(), after);
+        }
         if e.is_empty() {
             return (format!("if {} {{\n{a}}}", test.0), 0);
         }
@@ -2194,7 +2207,7 @@ impl Gen<'_> {
     }
 
     /// The local that a pattern binds to a field: copied, or by reference.
-    fn field_local(&self, rust: &str, t: Ty, null: bool, boxed: bool) -> Local {
+    pub fn field_local(&self, rust: &str, t: Ty, null: bool, boxed: bool) -> Local {
         let l = if self.is_copy(t) {
             Local { null, ..Local::new(rust, Mode::Own, t) }
         } else if null {

@@ -172,6 +172,15 @@ impl Gen<'_> {
                 let (level, sign) = if *and { (45, "&&") } else { (40, "||") };
                 let a = self.prim(l);
                 let b = self.prim(r);
+                let decides = if *and { "false" } else { "true" };
+                let (this, other) = (["true", "false"].contains(&a.0.as_str()), b.0 == *decides);
+                if this {
+                    let (code, prec) = if a.0 == decides { a } else { b };
+                    return self.own_val(code, prec, ty);
+                }
+                if !other && ["true", "false"].contains(&b.0.as_str()) {
+                    return self.own_val(a.0, a.1, ty);
+                }
                 self.own_val(
                     format!("{} {sign} {}", tight(&a.0, a.1, level), tight(&b.0, b.1, level + 1)),
                     level,
@@ -1396,7 +1405,10 @@ impl Gen<'_> {
             };
             let kind = if form == Form::Flat || self.is_exception(class) { ".kind" } else { "" };
             return (
-                format!("{}.is_some_and(|it| matches!({inner}{kind}, {pattern}))", tight(&name, UNARY, ATOM)),
+                format!(
+                    "{}.is_some_and(|it| matches!({inner}{kind}, {pattern}))",
+                    tight(&name, if name.starts_with(['&', '*']) { UNARY } else { ATOM }, ATOM)
+                ),
                 ATOM,
             );
         } else {
