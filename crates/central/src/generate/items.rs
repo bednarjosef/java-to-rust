@@ -239,8 +239,16 @@ impl Gen<'_> {
             } else {
                 Mode::Ref
             };
-            let shown = if copy || owned { self.ty(ty) } else { self.param_ty(ty, exclusive) };
+            let size = self.f.positions.size(key, &p.name);
+            let shown = if size {
+                "usize".to_string()
+            } else if copy || owned {
+                self.ty(ty)
+            } else {
+                self.param_ty(ty, exclusive)
+            };
             let l = Local {
+                size,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -414,7 +422,7 @@ impl Gen<'_> {
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     if boxed {
-                        value = box_it(value, null);
+                        value = box_it(value, null, self.pointer(&owner));
                     }
                     let rust = self.field_name(&owner, name);
                     let later = &plan.parts[i + 1..];
@@ -424,8 +432,12 @@ impl Gen<'_> {
                     });
                     let changed =
                         later.iter().any(|p| matches!(p, Part::Code(s) if construct::sets_field(s, name)));
-                    let place = self.f.node(t).written
-                        && later.iter().any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
+                    let place =
+                        self.d.mutable_locals.contains(&(self.method.clone(), format!("this.{name}")))
+                            || self.f.node(t).written
+                                && later
+                                    .iter()
+                                    .any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
                     let ordered = later.iter().any(|p| matches!(p, Part::Code(_)))
                         && !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_));
                     if read || ordered {
@@ -531,12 +543,9 @@ impl Gen<'_> {
             self.built.clear();
             self.this = if pooled { This::BuiltIndex } else { This::Built };
             self.names_used.insert("this".into());
-            let mut left = false;
-            walk(plan.rest, &mut |_| {}, &mut |s| left |= matches!(s.kind, StmtKind::Return(_)));
-            if left {
-                self.error("a return from inside a constructor");
-            }
+            self.ret = Ret::Made;
             let rest = self.block(plan.rest, &Tail::None);
+            self.ret = Ret::Nothing;
             let word = if self.this_changed && !pooled { "mut " } else { "" };
             code.push_str(&format!("let {word}this = {value};\n{rest}"));
             value = "this".into();
@@ -675,18 +684,8 @@ impl Gen<'_> {
                     let boxed = self.plan.boxed.contains(&(c.clone(), f.clone()));
                     let rust = self.free_name(&snake(f));
                     let copy = self.is_copy(t);
-                    // A loan of what is in a box: `*x` is the box.
-                    let (code, mode) = if copy {
-                        (rust.clone(), Mode::Own)
-                    } else if boxed || null {
-                        (format!("(*{rust})"), Mode::Place)
-                    } else {
-                        (rust.clone(), Mode::Ref)
-                    };
-                    self.built.insert(
-                        f.clone(),
-                        Local { null, boxed, declared: true, ..Local::new(&code, mode, t) },
-                    );
+                    let l = self.field_local(&rust, t, null, boxed);
+                    self.built.insert(f.clone(), l);
                 }
             }
             let mut code = self.body_text(&body);
@@ -1233,7 +1232,7 @@ impl Gen<'_> {
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
             if self.plan.boxed.contains(&(class.to_string(), f.name.clone())) {
-                ty = format!("Box<{ty}>");
+                ty = format!("{}<{ty}>", self.pointer(class));
             }
             let ty = if null { format!("Option<{ty}>") } else { ty };
             out.push(format!("{}: {ty}", self.field_name(class, &f.name)));
@@ -1248,14 +1247,19 @@ impl Gen<'_> {
         let mut after = String::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
-            if !self.statics_used.contains(&key) {
+            if !self.statics_used.contains(&key) && s.ty != Type::Void {
                 continue;
             }
             let ty = self.f.statics[&key];
-            let name = self.static_name(&s.class, &s.name);
             let method = (s.class.clone(), format!("static {}", s.name));
             self.start(&method);
             self.group = method.clone();
+            if s.ty == Type::Void {
+                let run = StmtKind::Expr(s.init.clone().expect("code has a value"));
+                after.push_str(&self.stmts(&[Stmt { line: 0, kind: run }], &Tail::None));
+                continue;
+            }
+            let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 let name = shout(&name);
@@ -1410,6 +1414,9 @@ impl Gen<'_> {
         if mentions(code, "Ordering") || mentions(code, "Reverse") {
             let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
+        }
+        if mentions(code, "Infallible") {
+            out.push_str("use std::convert::Infallible;\n");
         }
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));

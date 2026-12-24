@@ -54,10 +54,16 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
 /// The failures of an operation that Rust has too, as a panic: an index, a division, a size, a
 /// missing value.
 pub fn panics(p: &Closed, f: &Facts, e: &Expr) -> Vec<&'static str> {
-    let mut out = Vec::new();
+    let mut out = apart_from_null(e);
     if absent(p, f, e) {
-        out.push("Null");
+        out.insert(0, "Null");
     }
+    out
+}
+
+/// The same, whatever may be missing: what can be told before anything is known of the values.
+pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
+    let mut out = Vec::new();
     let zero = |r: &Expr| !matches!(r.kind, ExprKind::Int(n) if n != 0);
     match &e.kind {
         ExprKind::Index { .. } => out.push("ArrayIndex"),

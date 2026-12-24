@@ -209,10 +209,7 @@ impl Gen<'_> {
             },
             _ => {
                 // `a.length()` prints the same without the way through `i32`.
-                if let ExprKind::Op(name, args) = &e.kind
-                    && matches!(name.as_str(), "len" | "array.len" | "str.len")
-                {
-                    let code = self.length(name, &args[0]);
+                if let Some((code, _)) = self.plain_size(e) {
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }

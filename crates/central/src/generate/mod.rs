@@ -5,7 +5,9 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod numbers;
 mod ops;
+mod scopes;
 mod streams;
 mod text;
 
@@ -172,6 +174,8 @@ pub struct Gen<'a> {
     pub failures: Failures,
     pub language: String,
     pub errors: BTreeSet<String>,
+    /// The tests an arm still needs, for what its pattern cannot look at.
+    pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     pub helpers: BTreeSet<&'static str>,
@@ -221,6 +225,8 @@ pub struct Gen<'a> {
     yields: Vec<(String, bool, Ty)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
+    /// What the counters of the loops around keep to.
+    limits: Vec<numbers::Limit>,
     line: u32,
     temps: u32,
     /// Fields of the object under construction that have their value, as locals.
@@ -359,6 +365,7 @@ impl<'a> Gen<'a> {
             failures,
             language: language.to_string(),
             errors: BTreeSet::new(),
+            deeper: Vec::new(),
             marks: Vec::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),
@@ -390,6 +397,7 @@ impl<'a> Gen<'a> {
             around: Vec::new(),
             yields: Vec::new(),
             chars: Vec::new(),
+            limits: Vec::new(),
             line: 0,
             temps: 0,
             built: HashMap::new(),
@@ -452,12 +460,17 @@ impl<'a> Gen<'a> {
     }
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
-        let place = if self.line > 0 { format!("line {}: ", self.line) } else { String::new() };
+        let place = if self.line > 0 {
+            format!("{}: ", self.p.place(&self.method.0, self.line))
+        } else {
+            String::new()
+        };
         self.errors.insert(format!("{place}{}", what.into()));
         "unreachable!()".to_string()
     }
 
-    /// Writes the marks that lead rustc's complaints back to a decision.
+    /// Writes the marks that lead rustc's complaints back to a decision. A `!` after its number
+    /// says that the decision only answers complaints about just what follows the mark.
     pub fn mark(&mut self, r: Repair) -> String {
         if self.d.has(&r) {
             return String::new();
@@ -482,7 +495,8 @@ impl<'a> Gen<'a> {
         if self.is_exception(class) {
             return "Error".to_string();
         }
-        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| panic!("{class} is never made"))
+        // No object of the class is ever made: a type that has no values.
+        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| "Infallible".to_string())
     }
 
     pub fn is_exception(&self, class: &str) -> bool {
@@ -516,8 +530,10 @@ impl<'a> Gen<'a> {
         matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
     }
 
+    /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        self.is_container(t) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input))
+            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -577,6 +593,11 @@ impl<'a> Gen<'a> {
         let n = self.f.node(t).clone();
         let args: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
         match n.shape {
+            Shape::Random | Shape::Input => {
+                let name = if n.shape == Shape::Random { "Random" } else { "Input" };
+                self.helpers.insert(name);
+                name.to_string()
+            }
             Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
@@ -650,7 +671,13 @@ impl<'a> Gen<'a> {
                     name
                 }
             }
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input => {
                 let inner = self.container_ty(t);
                 if self.pooled_node(t) {
                     self.pool(&inner);
@@ -663,14 +690,6 @@ impl<'a> Gen<'a> {
             Shape::Entry => format!("({}, {})", self.ty(n.args[0]), self.ty(n.args[1])),
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
-            Shape::Random => {
-                self.helpers.insert("Random");
-                "Random".to_string()
-            }
-            Shape::Input => {
-                self.helpers.insert("Input");
-                "Input".to_string()
-            }
             Shape::Iter => "usize".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
         }

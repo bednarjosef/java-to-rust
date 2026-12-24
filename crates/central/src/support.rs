@@ -78,6 +78,7 @@ const PARTS: &[Part] = &[
     part("substring", &["substring"], &["offset"], file!("substring")),
     part("position", &["position"], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
+    part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
     part("compare_text", &["compare_text"], &["length"], file!("compare_text")),
     part("ends", &[], &[], file!("ends")),
