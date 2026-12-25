@@ -719,7 +719,7 @@ class Lowering(Calls):
             if self.con(e) not in ("opt", None):
                 # A value that is never `None`.
                 return self.bool(name == "Ne")
-            return self.binary(name, e, self.null())
+            return self.binary(name, e, self.core(e["t"], "Null"))
         name = COMPARE[kind]
         if a is None or b is None:
             return self.unknown_bool()

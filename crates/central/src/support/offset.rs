@@ -1,7 +1,7 @@
-/// Where in the text the unit `at` starts.
+/// Where in the text the unit `at` starts; a place beyond the end stays beyond it.
 fn offset(text: &str, at: usize) -> usize {
     if text.is_ascii() {
-        return at.min(text.len());
+        return at;
     }
     let mut units = 0;
     for (i, c) in text.char_indices() {
@@ -10,5 +10,5 @@ fn offset(text: &str, at: usize) -> usize {
         }
         units += c.len_utf16();
     }
-    text.len()
+    text.len() + (at - units)
 }

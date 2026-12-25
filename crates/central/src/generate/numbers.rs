@@ -16,6 +16,10 @@ impl Numbers for Gen<'_> {
             || self.f.positions.natural(&self.method, place)
     }
 
+    fn proven(&self, e: &Expr) -> bool {
+        self.f.positions.proven(e)
+    }
+
     fn is_short(&self, place: &Expr) -> bool {
         self.f.positions.short(&self.method, place)
     }

@@ -5,6 +5,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod moves;
 mod numbers;
 mod ops;
 pub mod parts;
@@ -252,6 +253,9 @@ pub struct Gen<'a> {
     pair: bool,
     /// How the parts of those elements come, if they are tuples that are made on the way.
     parts: Vec<Part>,
+    /// Places that are given their next value before anything looks at them again: what the
+    /// statement at hand reads of them, it can move out.
+    emptied: Vec<Expr>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -418,6 +422,7 @@ impl<'a> Gen<'a> {
             pair: false,
             parts: Vec::new(),
             cursors: HashMap::new(),
+            emptied: Vec::new(),
         };
         g.name_families();
         g
@@ -593,6 +598,9 @@ impl<'a> Gen<'a> {
 
     pub fn ty_with(&mut self, t: Ty, null: bool) -> String {
         let inner = self.ty_there(t);
+        if self.in_box(t, null) {
+            return format!("Option<{}<{inner}>>", self.pointer_to(t));
+        }
         if null { format!("Option<{inner}>") } else { inner }
     }
 
@@ -623,9 +631,14 @@ impl<'a> Gen<'a> {
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
                     kind => {
-                        self.helpers.insert(if map { "OrderedMap" } else { "OrderedSet" });
-                        let kind = if kind == "Linked" { "Linked" } else { "Chained" };
-                        format!("{kind}{}<{args}>", if map { "Map" } else { "Set" })
+                        let name = match (kind, map) {
+                            ("Linked", true) => "LinkedMap",
+                            ("Linked", false) => "LinkedSet",
+                            (_, true) => "ChainedMap",
+                            (_, false) => "ChainedSet",
+                        };
+                        self.helpers.insert(name);
+                        format!("{name}<{args}>")
                     }
                 }
             }
@@ -658,6 +671,8 @@ impl<'a> Gen<'a> {
         }
         if self.p.manner.hashed == Hashed::Open {
             self.error("the order of what a hash table holds, which the language leaves open; sort it");
+        } else if n.made.contains(&Made::Concurrent) {
+            self.error("the order of a ConcurrentHashMap, which the program shows");
         }
         "Chained"
     }

@@ -48,19 +48,26 @@ const PARTS: &[Part] = &[
     part("size", &["size"], &[], file!("size")),
     part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
-    part("OrderedMap", &["LinkedMap", "ChainedMap"], &["HashCode", "Fast"], file!("ordered_map")),
-    part("OrderedSet", &["LinkedSet", "ChainedSet"], &["OrderedMap"], file!("ordered_set")),
+    part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
+    part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
+    part("ChainedMap", &["ChainedMap"], &["HashCode", "long_chain"], file!("chained_map")),
+    part("ChainedSet", &["ChainedSet"], &["ChainedMap"], file!("chained_set")),
+    part("long_chain", &[], &[], file!("long_chain")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
+    part("hash_places", &[], &["HashCode", "Pool"], file!("hash_places")),
+    part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
-    part("Input", &["Input"], &[], file!("input")),
+    part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
+    part("Input", &["Input"], &["is_space"], file!("input")),
+    part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
-    part("show_ordered_map", &[], &["Show", "OrderedMap"], file!("show_ordered_map")),
-    part("show_ordered_set", &[], &["Show", "OrderedSet"], file!("show_ordered_set")),
-    part("Literal", &["literal", "Literal"], &[], file!("literal")),
-    part("literal_ordered_map", &[], &["Literal", "OrderedMap"], file!("literal_ordered_map")),
-    part("or_none", &["or_none"], &[], file!("or_none")),
+    part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
+    part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
+    part("show_chained_map", &[], &["Show", "ChainedMap"], file!("show_chained_map")),
+    part("show_chained_set", &[], &["Show", "ChainedSet"], file!("show_chained_set")),
+    part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
     part("decimal", &["decimal"], &["layout"], file!("decimal")),
@@ -114,6 +121,16 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
+];
+
+/// Those for the operations of languages whose positions count from either end, whose whole numbers
+/// round down and whose values have texts as the program writes them. Only a program that has these
+/// operations gives up their names.
+const SIGNED: &[Part] = &[
+    part("Literal", &["literal", "Literal"], &[], file!("literal")),
+    part("literal_linked_map", &[], &["Literal", "LinkedMap"], file!("literal_linked_map")),
+    part("or_none", &["or_none"], &[], file!("or_none")),
     part("place", &["place"], &[], file!("place")),
     part("pick", &["pick"], &["place"], file!("pick")),
     part("span", &["span"], &[], file!("span")),
@@ -152,28 +169,34 @@ const PARTS: &[Part] = &[
     part("in_base", &["in_base"], &[], file!("in_base")),
 ];
 
+fn parts() -> impl Iterator<Item = &'static Part> {
+    PARTS.iter().chain(SIGNED)
+}
+
 /// The parts that `helpers` name, and those that they need.
 fn closed(helpers: &BTreeSet<&'static str>) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     let mut work: Vec<&str> = helpers.iter().copied().collect();
     while let Some(key) = work.pop() {
         if out.insert(key) {
-            let part = PARTS.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("no helper {key}"));
+            let part = parts().find(|p| p.key == key).unwrap_or_else(|| panic!("no helper {key}"));
             work.extend(part.needs);
         }
     }
     out
 }
 
-/// Whether a function of the program would hide a helper under this name.
-pub fn helper(name: &str) -> bool {
-    PARTS.iter().any(|p| p.names.contains(&name))
+/// Whether a function of the program would hide a helper under this name. `signed`: the program can
+/// have the operations of `SIGNED`.
+pub fn helper(name: &str, signed: bool) -> bool {
+    let more = if signed { SIGNED } else { &[] };
+    PARTS.iter().chain(more).any(|p| p.names.contains(&name))
 }
 
 /// What a program with these helpers can name.
 pub fn names(helpers: &BTreeSet<&'static str>) -> Vec<&'static str> {
     let keys = closed(helpers);
-    PARTS.iter().filter(|p| keys.contains(p.key)).flat_map(|p| p.names).copied().collect()
+    parts().filter(|p| keys.contains(p.key)).flat_map(|p| p.names).copied().collect()
 }
 
 /// The text of `support.rs` for a program whose `main.rs` is `main`.
@@ -182,28 +205,45 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     let named = |p: &Part| {
         p.names.iter().any(|n| crate::generate::mentions(main, n))
             || p.key == "HashCode" && main.contains(".hash_code()")
+            || p.key == "gaussian" && main.contains(".gaussian()")
     };
     let used: BTreeSet<&'static str> = PARTS
         .iter()
         .filter(|p| helpers.contains(p.key) || p.names.len() > 1)
+        .chain(SIGNED.iter().filter(|p| helpers.contains(p.key)))
         .filter(|p| named(p))
         .map(|p| p.key)
         .collect();
     let mut keys = closed(&used);
-    for (shown, of) in [("show_ordered_map", "OrderedMap"), ("show_ordered_set", "OrderedSet")] {
+    if keys.contains("HashCode") && helpers.contains("hash_sets") {
+        keys.insert("hash_sets");
+    }
+    for (shown, of) in [
+        ("show_linked_map", "LinkedMap"),
+        ("show_linked_set", "LinkedSet"),
+        ("show_chained_map", "ChainedMap"),
+        ("show_chained_set", "ChainedSet"),
+        ("show_heap", "Heap"),
+    ] {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
     }
-    if keys.contains("Literal") && keys.contains("OrderedMap") {
-        keys.insert("literal_ordered_map");
+    if keys.contains("ChainedMap") && keys.contains("Pool") {
+        keys.insert("hash_places");
+    }
+    if keys.contains("Literal") && keys.contains("LinkedMap") {
+        keys.insert("literal_linked_map");
     }
     let parts: Vec<&str> =
-        PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
+        parts().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
     if parts.is_empty() {
         return None;
     }
-    let code = parts.join("\n");
+    let mut code = parts.join("\n");
+    if !crate::generate::mentions(main, "shown") {
+        code = code.replace("pub(crate) use shown;\n", "");
+    }
     let mut uses = String::new();
     for (word, path) in [
         ("Borrow", "std::borrow::Borrow"),
@@ -224,7 +264,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("IndexMut", "std::ops::IndexMut"),
         ("Rc", "std::rc::Rc"),
     ] {
-        if crate::generate::mentions(&code, word) {
+        if crate::generate::mentions(&code.replace("::Display", ""), word) {
             uses.push_str(&format!("use {path};\n"));
         }
     }

@@ -8,8 +8,10 @@
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
 
+mod bounds;
 mod construct;
 mod failures;
+mod fill;
 mod generate;
 mod infer;
 pub mod ir;

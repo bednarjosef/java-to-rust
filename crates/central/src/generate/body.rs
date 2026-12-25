@@ -161,7 +161,20 @@ impl Gen<'_> {
                 .and_then(emptied)
                 .filter(|n| matches!(&body[i].kind, StmtKind::Expr(e) if crate::infer::mentions_once(e, n)));
             self.cleared = cleared.map(str::to_string);
+            let known: Vec<(String, String)> =
+                self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
+            let places = self.refilled(&body[i], rest);
+            let emptied = std::mem::replace(&mut self.emptied, places);
             let (code, mut used) = self.stmt(&body[i], rest, if last { tail } else { &Tail::None });
+            self.emptied = emptied;
+            // What the statement assigned, in one of its branches too, can be missing again.
+            for (n, rust) in known {
+                if self.narrow.get(&n).is_some_and(|l| l.rust == rust)
+                    && crate::specialize::assigns(std::slice::from_ref(&body[i]), &n)
+                {
+                    self.narrow.remove(&n);
+                }
+            }
             if cleared.is_some() && self.cleared.take().is_none() {
                 used += 1;
             }
@@ -366,10 +379,13 @@ impl Gen<'_> {
                 };
                 let l = self.locals[n].clone();
                 let name = if assigned { self.other_name(l.ty) } else { l.rust.clone() };
-                let (subject, mode) = self.lent_option(place, &format!("{n}?"));
-                self.narrow
-                    .insert(n.clone(), Local { rust: name.clone(), mode, null: false, fields: None, ..l });
-                Some(format!("let Some({name}) = {subject}"))
+                let key = format!("{n}?");
+                let (subject, mode) = self.lent_option(place, &key);
+                let boxed = mode == Mode::Own && l.boxed;
+                let l = Local { rust: name.clone(), mode, null: false, boxed, fields: None, ..l };
+                self.narrow.insert(n.clone(), l);
+                let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
+                Some(format!("let Some({word}{name}) = {subject}"))
             }
             ExprKind::Field { class, name, .. } if crate::infer::pure(place) => {
                 let v = self.val(place, false);
@@ -397,13 +413,22 @@ impl Gen<'_> {
 
     /// The place as an `Option` of what a pattern can bind, and how the name then holds it.
     fn lent_option(&mut self, place: &Expr, key: &str) -> (String, Mode) {
-        let write = self.d.exclusive_locals.contains(&(self.method.clone(), key.to_string()));
+        let name = (self.method.clone(), key.to_string());
+        let write = self.d.exclusive_locals.contains(&name);
         let v = self.val(place, write);
         if self.is_copy(v.ty) {
             return (v.code, Mode::Own);
         }
+        let lend = Repair::Lend(name.0.clone(), name.1.clone());
+        if self.d.moved_names.contains(&name) && !self.d.has(&lend) {
+            return (format!("{}{}", self.mark(lend), v.code), Mode::Own);
+        }
         let base = tight(&v.code, v.prec, ATOM);
         match v.mode {
+            // The loan itself goes to the new name, as a cursor's does before it takes its next step.
+            Mode::Mut if write && matches!(place.kind, ExprKind::Local(_)) && !self.d.has(&lend) => {
+                (format!("{}{}", self.mark(lend), v.code), Mode::Mut)
+            }
             Mode::Ref | Mode::Mut if write => (format!("{base}.as_deref_mut()"), Mode::Mut),
             Mode::Ref => (v.code, Mode::Ref),
             Mode::Mut => (format!("{base}.as_deref()"), Mode::Ref),
@@ -461,6 +486,7 @@ impl Gen<'_> {
             i += 1;
         }
         l.rust = name.clone();
+        l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name
     }
@@ -519,6 +545,9 @@ impl Gen<'_> {
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
         }
+        if let Some(code) = self.replaced(core, ty, null, e, rest) {
+            return (code, 1);
+        }
         // `T x = m.get(k); if (x == null) { return ..; }`
         let mut otherwise = None;
         if null
@@ -544,8 +573,10 @@ impl Gen<'_> {
         let v = self.val(e, write);
         self.top = false;
         let literal_none = matches!(e.kind, ExprKind::Null);
+        let taken = !copy && self.emptied.iter().any(|p| moves::same_spot(p, e) || moves::goes_on_from(e, p));
         let lent = !copy
             && !owned
+            && !taken
             && (v.mode != Mode::Own || literal_none && self.assigned(core))
             && !matches!(self.f.shape(ty), Shape::Fn)
             && !(self.assigned(core) && *self.f.shape(ty) == Shape::Builder);
@@ -570,7 +601,8 @@ impl Gen<'_> {
             let _ = null_from;
             let other = self.block(t, &Tail::None);
             null = false;
-            let name = self.declare(core, Local { null, declared: true, ..Local::new("", mode, ty) });
+            let boxed = mode == Mode::Own && self.in_box(ty, true);
+            let name = self.declare(core, Local { null, boxed, declared: true, ..Local::new("", mode, ty) });
             let word = if mode == Mode::Own { self.mut_word(core) } else { "" };
             return (format!("let Some({word}{name}) = {code} else {{\n{other}}};"), 1);
         }
@@ -591,6 +623,34 @@ impl Gen<'_> {
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
         (format!("let {word}{name}{annotate} = {code};"), 0)
+    }
+
+    /// `T old = place; place = value;` is `let old = std::mem::replace(&mut place, value);`.
+    fn replaced(&mut self, core: &str, ty: Ty, null: bool, e: &Expr, rest: &[Stmt]) -> Option<String> {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &rest.first()?.kind
+        else {
+            return None;
+        };
+        let place = matches!(e.kind, ExprKind::Field { .. } | ExprKind::Index { .. });
+        // What has an empty value is taken instead.
+        if !place
+            || self.is_copy(ty)
+            || !moves::same_spot(e, target)
+            || !self.emptied.is_empty()
+            || !self.replaceable(e, value)
+            || mentions_local(value, core)
+            || !self.reads.contains(core)
+        {
+            return None;
+        }
+        let v = self.val(e, true);
+        if v.mode != Mode::Place || v.null != null || v.boxed && !null {
+            return None;
+        }
+        let new = self.own_in(value, v.null, v.boxed, self.f.dynamic(v.ty)).0;
+        let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Own, ty) });
+        let word = self.mut_word(core);
+        Some(format!("let {word}{name} = std::mem::replace(&mut {}, {new});", v.code))
     }
 
     /// A loan whose type is exactly the one that a parameter would have.
@@ -936,12 +996,15 @@ impl Gen<'_> {
                 &mut |_| {},
             );
             let l = self.locals[&n].clone();
-            if used && (l.mode != Mode::Own || self.is_copy(l.ty)) {
+            let key = format!("{n}?");
+            if used && (l.mode != Mode::Own || self.is_copy(l.ty) || self.bind_by_move(&n)) {
                 let place = local_of(c, &n);
-                let (subject, mode) = self.lent_option(&place, &format!("{n}?"));
+                let (subject, mode) = self.lent_option(&place, &key);
                 let other = self.block(t, &Tail::None);
-                self.narrow.insert(n.clone(), Local { mode, null: false, ..l.clone() });
-                return (format!("let Some({}) = {subject} else {{\n{other}}};", l.rust), 0);
+                let boxed = mode == Mode::Own && l.boxed;
+                self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
+                let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
+                return (format!("let Some({word}{}) = {subject} else {{\n{other}}};", l.rust), 0);
             }
         }
         // With both branches, the one where the value is there goes first.
@@ -1156,7 +1219,10 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        if let Some(code) = self.each_position(label, name, start, r, body, by, up) {
+        // With `<=` there is a round more than there are characters.
+        if test != BinOp::Le
+            && let Some(code) = self.each_position(label, name, start, r, body, by, up)
+        {
             self.locals = locals;
             return Some(code);
         }
@@ -2301,7 +2367,7 @@ impl Gen<'_> {
                 for (name, sub) in fields.iter().zip(subs) {
                     let (t, null) = self.repr_of_field(c, name);
                     let f = self.field_name(c, name);
-                    let boxed = self.plan.boxed.contains(&(c.clone(), name.clone()));
+                    let boxed = self.field_boxed(c, name);
                     let behind = boxed || self.shape_of(t).is_some_and(|c| self.pooled(&c));
                     if behind && !self.always(sub) {
                         // The object is behind a pointer, which a pattern cannot look through.
@@ -2434,15 +2500,18 @@ impl Gen<'_> {
         } else {
             name
         };
-        let fields = self.p.classes[class].fields.clone();
+        let mut fields = Vec::new();
+        for c in super::items::lineage(self.p, class) {
+            fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.clone())));
+        }
         let mut parts = Vec::new();
         let mut out = HashMap::new();
-        for f in &fields {
+        for (owner, f) in &fields {
             if !used(&f.name) {
                 continue;
             }
-            let (t, null) = self.repr_of_field(class, &f.name);
-            let boxed = self.plan.boxed.contains(&(class.to_string(), f.name.clone()));
+            let (t, null) = self.repr_of_field(owner, &f.name);
+            let boxed = self.field_boxed(owner, &f.name);
             let base = snake(&f.name);
             let rust = self.free_name(&base);
             let copy = self.is_copy(t);
@@ -2585,7 +2654,7 @@ fn assigns_whole(s: &Stmt, n: &str) -> bool {
     }
 }
 
-fn is_null_test(c: &Expr, n: &str) -> bool {
+pub fn is_null_test(c: &Expr, n: &str) -> bool {
     null_local(c).is_some_and(|m| m == n)
 }
 
