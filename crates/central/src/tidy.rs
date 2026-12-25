@@ -117,6 +117,15 @@ fn expr(e: &mut Expr) {
             };
             e.kind = kind;
         }
+        // `x += f(x = 1)`: Java reads `x` first and Rust, for `+=`, last.
+        ExprKind::Update { target, op, value, at, post: false }
+            if target.ty == *at
+                && matches!(&target.kind, ExprKind::Local(n) if crate::specialize::assigns(&[bare(value)], n)) =>
+        {
+            let sum = ExprKind::Binary { op: *op, l: target.clone(), r: value.clone() };
+            let sum = Expr { id: 0, ty: at.clone(), line: value.line, kind: sum };
+            e.kind = ExprKind::Assign { target: target.clone(), value: Box::new(sum) };
+        }
         // `c ? true : d` is `c || d`.
         ExprKind::Cond { c, t, e: other } => {
             let kind = match (&t.kind, &other.kind) {
@@ -141,6 +150,10 @@ fn expr(e: &mut Expr) {
         }
         _ => {}
     }
+}
+
+fn bare(e: &Expr) -> Stmt {
+    Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }
 }
 
 /// Whether `e` reads a field of what is in the place.

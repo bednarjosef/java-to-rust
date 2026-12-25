@@ -181,6 +181,9 @@ impl Gen<'_> {
                 self.own_val(code, ATOM, ty)
             }
             ExprKind::Index { array, index } => {
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
+                }
                 let (fate, _) = self.index_fate("ArrayIndex", true);
                 self.element(array, index, fate, "at", write)
             }
@@ -199,11 +202,7 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
-                let text = if *post
-                    && matches!(op, BinOp::Add | BinOp::Sub)
-                    && matches!(value.kind, ExprKind::Int(1))
-                {
-                    // The value before is one step back from the value after, whatever it wraps to.
+                let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
                     format!("{{ let {name} = {}; {code}; {name} }}", v.code)
@@ -583,12 +582,8 @@ impl Gen<'_> {
             }
             return self.local_val(&l);
         }
-        if let Some(l) = self.alias(e) {
-            if write && l.mode == Mode::Ref {
-                self.d.changed |=
-                    self.d.exclusive_locals.insert((self.method.clone(), format!("{}?", path_key(e))));
-            }
-            return self.local_val(&l);
+        if let Some(v) = self.alias_val(e, write) {
+            return v;
         }
         if let ExprKind::Local(n) = &obj.kind
             && let Some(l) = self
@@ -2435,6 +2430,16 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
+        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
+        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+            && target.ty == *at
+            && value.ty == *at
+            && !crate::infer::pure(value)
+            && self.changes(&super::body::Then::Expr(value), target)
+        {
+            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
+            return self.assign(target, &Expr { kind: sum, ..value.clone() });
+        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2658,6 +2663,10 @@ pub fn path_key(e: &Expr) -> String {
         ExprKind::This => "this".into(),
         ExprKind::Field { obj, name, .. } => format!("{}.{name}", path_key(obj)),
         ExprKind::Static { class, name } => format!("{class}.{name}"),
+        ExprKind::Index { array, index } => format!("{}[{}]", path_key(array), path_key(index)),
+        ExprKind::Op(op, args) if op == "list.get" => {
+            format!("{}[{}]", path_key(&args[0]), path_key(&args[1]))
+        }
         _ => format!("#{}", e.id),
     }
 }

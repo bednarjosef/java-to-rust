@@ -1948,6 +1948,9 @@ impl Gen<'_> {
                 }
             }
             "list.get" => {
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
+                }
                 let fate = self.index_fate("Index", true).0;
                 self.element(&args[0], &args[1], fate, "item", write)
             }
