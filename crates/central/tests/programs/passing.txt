@@ -594,6 +594,7 @@ whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
+whole-program/ValuesThroughFunctions
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists
