@@ -127,10 +127,18 @@ impl Step<'_> {
                 let mut words = HashSet::new();
                 names_in(a.right.to_token_stream(), &mut words);
                 let field = field.to_string();
+                // What it has there first is worked out for nothing else.
+                let first = match &made {
+                    Made::Written(s) => {
+                        s.fields.iter().find(|f| f.member.to_token_stream().to_string() == field)
+                    }
+                    Made::Called(_) => None,
+                };
                 let fits = is_name(&f.base, &word)
                     && !words.contains(&word)
                     && self.types.fields[&of].contains(&field)
                     && given.iter().all(|(g, _)| *g != field)
+                    && first.is_none_or(|f| quiet(&f.expr))
                     && (alone || quiet(&a.right));
                 if !fits {
                     break;
@@ -207,6 +215,12 @@ mod tests {
             "let mut order = Self { of, side: 1, note: None };\norder.side = 3;\norder.check();\norder";
         let expected = "let mut order = Self { of, side: 3, note: None };\norder.check();\norder";
         assert_eq!(new(code), expected);
+    }
+
+    #[test]
+    fn what_a_first_value_does_is_done() {
+        let code = "let mut order = Self { of, side: count(), note: None };\norder.side = 3;\norder";
+        assert_eq!(new(code), code);
     }
 
     #[test]
