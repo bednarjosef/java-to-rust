@@ -35,6 +35,8 @@ mod orders;
 pub mod parts;
 mod present;
 mod queues;
+mod regexes;
+mod renewed;
 pub mod root;
 mod scopes;
 mod shown;
@@ -53,6 +55,7 @@ pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
 pub use ops::{adds, same_value, unwrapped};
+pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
 
 use crate::Refusal;
@@ -256,6 +259,9 @@ pub struct Gen<'a> {
     pub kinds: BTreeSet<String>,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
+    /// The value that the next statement gives all elements of the array that this one makes: the
+    /// expression that makes it, the value, and whether the array has it already.
+    pub even: Option<(u32, Expr, bool)>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
     /// The names that the messages of caught failures have where they were taken out of them, and
@@ -291,6 +297,8 @@ pub struct Gen<'a> {
     narrow: HashMap<String, Local>,
     /// The same for fields.
     aliases: Vec<(Expr, Local)>,
+    /// Sums and the like of a big number and a literal, as they are written.
+    loose: BTreeSet<String>,
     this: This,
     this_class: String,
     ret: body::Ret,
@@ -499,6 +507,7 @@ impl<'a> Gen<'a> {
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             cleared: None,
+            even: None,
             error_names: BTreeSet::new(),
             errors_shown: false,
             messages: HashMap::new(),
@@ -517,6 +526,7 @@ impl<'a> Gen<'a> {
             locals: HashMap::new(),
             narrow: HashMap::new(),
             aliases: Vec::new(),
+            loose: BTreeSet::new(),
             this: This::None,
             this_class: String::new(),
             ret: body::Ret::Nothing,
@@ -957,6 +967,11 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether functions of the type change what they capture.
+    pub fn changing(&self, t: Ty) -> bool {
+        self.d.has(&Repair::Changing(self.f.root(t.node)))
+    }
+
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
@@ -987,6 +1002,9 @@ impl<'a> Gen<'a> {
                 format!("&{exclusive_}{}", kind.map_or("()", |k| if exclusive { k.owned } else { k.lent }))
             }
             Shape::Builder if !exclusive => "&str".to_string(),
+            Shape::Fn if self.changing(t) => {
+                format!("&mut {}", self.function_ty(t).replacen("dyn Fn(", "dyn FnMut(", 1))
+            }
             Shape::Fn => format!("&{}", self.function_ty(t)),
             // An array keeps its length.
             shape

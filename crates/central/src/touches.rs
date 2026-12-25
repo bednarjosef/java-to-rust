@@ -146,6 +146,13 @@ impl Touches {
 
     /// Whether the program can tell in which order the two are worked out.
     pub fn ordered(&self, p: &Closed, one: &Expr, other: &Expr) -> bool {
+        if matches!(one.kind, ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Null) {
+            return false;
+        }
+        if matches!(one.kind, ExprKind::Local(_)) && one.ty.is_prim() {
+            // Nothing else can reach a number that a local has.
+            return assigns_local_of(other, one);
+        }
         let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
         let (a, b) = (of(one), of(other));
         if assigns_local_of(one, other) || assigns_local_of(other, one) {
@@ -410,9 +417,13 @@ fn change(e: &Expr, own: &HashSet<&str>, deeds: &mut Deeds) {
 }
 
 /// Whether it makes a container that nothing else has.
-fn fresh(e: &Expr) -> bool {
+pub fn fresh(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, _) => name.contains(".new") || name.contains(".copy") || name == "sb.from",
+        ExprKind::Op(name, _) => {
+            name.contains(".new")
+                || name.contains(".copy")
+                || matches!(name.as_str(), "sb.from" | "array.empty" | "list.sized")
+        }
         ExprKind::NewArray(_) | ExprKind::Items(_) => true,
         _ => false,
     }
@@ -420,8 +431,9 @@ fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 42] = [
+    const READERS: [&str; 64] = [
         "array.copy",
+        "array.empty",
         "array.len",
         "array.text",
         "array.to_list",
@@ -452,15 +464,36 @@ pub fn reads(op: &str) -> bool {
         "list.of",
         "list.with",
         "list.at",
+        "list.sized",
         "list.slice",
-        "map.contains",
+        "found.",
+        "map.ceiling",
+        "map.entries",
+        "map.first",
+        "map.floor",
         "map.get",
+        "map.has",
+        "map.higher",
+        "map.keys",
         "map.known",
+        "map.last",
+        "map.lower",
         "map.new",
+        "map.of",
+        "map.values",
+        "match.",
         "math.",
         "num.",
         "opt.",
-        "set.contains",
+        "regex.",
+        "set.ceiling",
+        "set.first",
+        "set.floor",
+        "set.higher",
+        "set.last",
+        "set.lower",
+        "set.new",
+        "set.of",
         "str.",
         "stream.",
     ];

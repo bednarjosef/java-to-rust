@@ -51,6 +51,44 @@ fn taken_apart(params: &mut [Parameter], body: &mut String) {
 /// How many statements a method can have and still be written where its call is dispatched.
 const SHORT: usize = 14;
 
+/// Values that only wait in a local for the field that they go into are worked out there: the last
+/// ones in `code`, if nothing else in the struct could tell. `inner`: the fields of its kind.
+fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(String, String)]) {
+    let calm = |v: &str| {
+        let v = v.strip_suffix(".to_string()").or(v.strip_suffix("::new()")).unwrap_or(v);
+        v.chars().all(|c| c.is_alphanumeric() || "_.:".contains(c))
+    };
+    let mut moved: Vec<usize> = Vec::new();
+    loop {
+        let text = code.trim_end();
+        let start = text.rfind('\n').map_or(0, |i| i + 1);
+        let line = &text[start..];
+        let Some((name, value)) = line
+            .strip_prefix("let ")
+            .and_then(|l| l.strip_suffix(';')?.split_once(" = "))
+            .map(|(name, value)| (name.split(':').next().unwrap_or(name), value))
+        else {
+            return;
+        };
+        let whole = value.len() < 90 && !value.contains(';');
+        let named: Vec<usize> = (0..entries.len()).filter(|&i| mentions(&entries[i].1, name)).collect();
+        let [at] = named[..] else { return };
+        if inner.iter().any(|(_, v)| mentions(v, name) || !calm(bare(v))) {
+            return;
+        }
+        let others = (0..entries.len()).filter(|i| *i != at && !moved.contains(i));
+        if !whole
+            || moved.last().is_some_and(|last| at > *last)
+            || bare(&entries[at].1) != name
+            || !others.into_iter().all(|i| calm(bare(&entries[i].1)))
+        {
+            return;
+        }
+        entries[at].1 = value.to_string();
+        moved.push(at);
+        code.truncate(start);
+    }
+}
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
@@ -97,6 +135,7 @@ impl Gen<'_> {
     /// The text, marked as what became of the methods.
     fn here(&mut self, methods: Vec<MethodKey>, text: String) -> String {
         let mark = self.mark(Repair::Here(methods));
+        let text = self.with_kinds(text);
         format!("{mark}\n{text}{mark}\n")
     }
 
@@ -115,8 +154,17 @@ impl Gen<'_> {
             Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
-                let text = super::shown::straight(&text).unwrap_or(text);
-                self.put_impl(i, "display", format!("impl fmt::Display for {} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{text}\n}}\n}}\n", self.names[&i]));
+                let mut text = super::shown::straight(&text).unwrap_or(text);
+                let mut to = "f";
+                let fields = self.plan.families[i].classes.iter().flat_map(|c| &self.p.classes[c].fields);
+                if fields.map(|f| snake(&f.name)).any(|f| f == "f") {
+                    // A field has the name that this usually has.
+                    to = "out";
+                    for call in ["write!(f, ", "f.write_str(", "f.write_char("] {
+                        text = text.replace(call, &call.replacen("f.", "out.", 1).replace("(f,", "(out,"));
+                    }
+                }
+                self.put_impl(i, "display", format!("impl fmt::Display for {} {{\nfn fmt(&self, {to}: &mut fmt::Formatter) -> fmt::Result {{\n{text}\n}}\n}}\n", self.names[&i]));
             }
             Wanted::Order(i) => {
                 let name = self.names[&i].clone();
@@ -536,7 +584,8 @@ impl Gen<'_> {
         self.this = This::Fields;
         self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
-        let plan = construct::plan(&body);
+        let mut plan = construct::plan(&body);
+        let even = plan.even();
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
         // What the variant of the kind holds.
@@ -559,14 +608,26 @@ impl Gen<'_> {
         }
         for (i, part) in plan.parts.iter().enumerate() {
             match part {
-                Part::Code(s) => code.push_str(&self.stmts(std::slice::from_ref(s), &Tail::None)),
+                Part::Code(_) if i > 0 && matches!(plan.parts[i - 1], Part::Code(_)) => {}
+                Part::Code(_) => {
+                    let run = plan.parts[i..].iter().map_while(|p| match p {
+                        Part::Code(s) => Some((*s).clone()),
+                        Part::Field(..) => None,
+                    });
+                    code.push_str(&self.stmts(&run.collect::<Vec<_>>(), &Tail::None));
+                }
                 Part::Field(name, e) => {
                     self.line = e.line;
                     let owner = self.p.declaring(&class, name).expect("a field of the class").to_string();
                     let (t, null) = self.repr_of_field(&owner, name);
                     let boxed = self.field_boxed(&owner, name);
                     self.top = true;
+                    let outer = std::mem::replace(
+                        &mut self.even,
+                        even.iter().find(|(n, _)| n == name).map(|(_, x)| (e.id, (*x).clone(), false)),
+                    );
                     let mut value = self.own_there(e, t, null, boxed).0;
+                    self.even = outer;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     let rust = self.field_name(&owner, name);
@@ -666,6 +727,7 @@ impl Gen<'_> {
             let order = self.fields_of(&family.classes);
             entries.sort_by_key(|(n, _)| order.iter().position(|f| f == n));
         }
+        into_fields(&mut code, &mut entries, &inner);
         // What is moved into a field goes last, so that the others can still read it.
         let moved = |v: &str| v.chars().all(|c| c.is_alphanumeric() || c == '_');
         let read = |v: &str, by: &[(String, String)]| {
@@ -1229,12 +1291,22 @@ impl Gen<'_> {
                     }
                 }
             }
-            let ty = self.ty_with(t, null);
+            let mut ty = self.ty_with(t, null);
+            let mut made = String::new();
+            if matches!(self.f.shape(t), Shape::Lib(of) if of == "Pattern") {
+                // Each is made once.
+                for (p, v) in &mut arms {
+                    let name = shout(p.split(" | ").next().and_then(|p| p.rsplit("::").next()).unwrap_or(p));
+                    let new = std::mem::replace(v, format!("&{name}"));
+                    made.push_str(&format!("static {name}: LazyLock<Regex> = LazyLock::new(|| {new});\n"));
+                }
+                ty = "&'static Regex".into();
+            }
             let text = if let [(_, v)] = &arms[..] {
-                format!("fn {fn_name}(self) -> {ty} {{\n{v}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\n{made}{v}\n}}\n")
             } else {
                 let arms: String = arms.iter().map(|(p, v)| format!("{p} => {v},\n")).collect();
-                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}{others}}}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\n{made}match self {{\n{arms}{others}}}\n}}\n")
             };
             self.put(Section::Type(i), &key, text);
             return;
@@ -1593,7 +1665,7 @@ impl Gen<'_> {
                 });
             } else if self.impls.contains_key(&(i, "order"))
                 && !self.impls.contains_key(&(i, "equal"))
-                && !equal
+                && !(equal || derived.contains("same") || derived.contains("same Hash"))
             {
                 by_hand.push_str(&format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\nself.cmp(other) == Ordering::Equal\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
             }
@@ -1809,6 +1881,14 @@ impl Gen<'_> {
                     self.error("a static that is read before it has its value");
                 }
                 let name = shout(&name);
+                if let ExprKind::Op(_, args) = &init.kind
+                    && matches!(&s.ty, Type::Lib(of) if of == "Pattern")
+                {
+                    let code = self.made_regex(&args[0], self.f.wide(self.f.arg(ty, 0)));
+                    constants
+                        .push_str(&format!("static {name}: LazyLock<Regex> = LazyLock::new(|| {code});\n"));
+                    continue;
+                }
                 if array {
                     let (code, ty) = self.constant_table(init, ty);
                     constants.push_str(&format!("const {name}: {ty} = {code};\n"));
@@ -2035,6 +2115,14 @@ impl Gen<'_> {
         }
         if mentions(code, "BigInt") {
             out = format!("use num_bigint::BigInt;\n{out}");
+        }
+        let patterns: Vec<&str> =
+            ["Captures", "Match", "Regex"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Pattern") && !patterns.is_empty() {
+            out = format!("use regex::{};\n{out}", list(&patterns));
+        }
+        if mentions(code, "LazyLock") {
+            out.push_str("use std::sync::LazyLock;\n");
         }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");

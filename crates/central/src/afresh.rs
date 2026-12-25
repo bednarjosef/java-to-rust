@@ -100,7 +100,7 @@ impl Links {
         for r in moved(&old.repairs, &new.repairs) {
             match r {
                 Repair::Level(c, _) | Repair::Parts(c) | Repair::Pool(c) => objects.push(c),
-                Repair::PoolNode(kind) => kinds.push(*kind),
+                Repair::PoolNode(kind) | Repair::Changing(kind) => kinds.push(*kind),
                 Repair::Clone(id)
                 | Repair::Lift(id)
                 | Repair::ByIndex(id)

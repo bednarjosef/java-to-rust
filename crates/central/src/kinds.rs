@@ -21,9 +21,12 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 3] = [
+const KINDS: [Kind; 6] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
     Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
+    Kind { name: "Pattern", owned: "Regex", lent: "Regex", to_owned: "clone", traits: &[] },
+    Kind { name: "Found", owned: "Match<'_>", lent: "Match<'_>", to_owned: "clone", traits: &[] },
+    Kind { name: "Captures", owned: "Captures<'_>", lent: "Captures<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
 ];
 
@@ -36,6 +39,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     if text.contains("use indexmap::") {
         out.push(("indexmap", "\"2\""));
+    }
+    if text.contains("regex::") {
+        out.push(("regex", "\"1\""));
     }
     if text.contains("use rustc_hash::") {
         out.push(("rustc-hash", "\"2\""));

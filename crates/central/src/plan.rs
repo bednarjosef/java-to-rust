@@ -100,6 +100,8 @@ pub enum Repair {
     /// that the operator overflows. The number is that of the right operand; 0 stands for the marks
     /// around every operation, which tell where the one is that rustc speaks of.
     Wrap(ExprId),
+    /// The function values of this kind change what they capture: they are `FnMut`.
+    Changing(u32),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
 }
@@ -748,6 +750,7 @@ impl Plan {
                         if matches!(e.kind, ExprKind::Assign { .. }) {
                             targets.insert(target.id);
                         }
+                        does.resizes.extend(exchanged(f, e));
                         if let ExprKind::Field { obj, class, name } = &target.kind {
                             if !(makes && matches!(obj.kind, ExprKind::This)) {
                                 does.assigns.insert((class.clone(), name.clone()));
@@ -761,6 +764,7 @@ impl Plan {
                         }
                     }
                     ExprKind::Op(name, args) => {
+                        does.resizes.extend(exchanged(f, e));
                         if resizes(name)
                             && let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize])
                         {
@@ -963,6 +967,18 @@ pub fn opaque(p: &Closed, f: &Facts, op: &str, args: &[Expr]) -> bool {
     !plain && args.iter().any(|a| f.exprs[a.id as usize].is_none_or(|t| runs(p, f, t, 0)))
 }
 
+/// The kind of container of which `e` puts another one in the place of an element.
+pub fn exchanged(f: &Facts, e: &Expr) -> Option<u32> {
+    let to = match &e.kind {
+        ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Index { .. }) => target,
+        ExprKind::Op(name, args) if name == "list.set" => &args[2],
+        _ => return None,
+    };
+    let t = f.exprs[to.id as usize]?;
+    matches!(f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+        .then(|| f.root(t.node))
+}
+
 /// Whether an operation can change how many elements its first operand has.
 pub fn resizes(op: &str) -> bool {
     matches!(
@@ -985,6 +1001,7 @@ pub fn resizes(op: &str) -> bool {
             | "list.push_value"
             | "set.add"
             | "list.insert"
+            | "list.insert_all"
             | "list.remove_at"
             | "list.swap_remove"
             | "list.remove"

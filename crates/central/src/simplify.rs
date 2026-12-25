@@ -3,14 +3,17 @@
 //! Then the methods that nothing calls any more go.
 
 use crate::ir::*;
+use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use crate::unions::VALUE;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
+    crate::counts::counts(p);
     crate::walks::walks(p);
     crate::grown::grown(p);
+    crate::entries::entries(p);
     let caught = caught(p, "Cast");
     let strict = strict(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
@@ -28,7 +31,13 @@ pub fn simplify(p: &mut Closed) {
         let mut types: HashMap<String, Type> =
             p.methods[&k].params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
         one_name(&mut body, &mut types);
-        crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
+        let constructor = p.methods[&k].kind == MethodKind::Ctor;
+        let mut names = crate::tidy::names(&p.methods[&k].params, &body);
+        crate::apart::apart(constructor, &mut names, &mut body);
+        crate::fill::fill(p, constructor, &mut body);
+        if constructor {
+            crate::apart::fields(&mut names, &mut body);
+        }
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     crate::tidy::tidy(p);
@@ -267,7 +276,7 @@ fn first_test(c: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// `text.insert(0, "a").append("b").reverse()` on a text that has a name: each change becomes a
-/// statement of its own. Chains that only append stay whole: they are one `write!`.
+/// statement of its own. Chains that only append are one statement: they are one `write!`.
 fn chains(body: &mut Vec<Stmt>) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
@@ -275,11 +284,11 @@ fn chains(body: &mut Vec<Stmt>) {
         match &mut s.kind {
             StmtKind::Let { init: Some(e), .. }
             | StmtKind::Return(Some(e))
-            | StmtKind::Expr(e)
             | StmtKind::Throw(e)
-            | StmtKind::Yield(e) => first_chain(e, &mut before),
+            | StmtKind::Yield(e) => first_chain(e, &mut before, false),
+            StmtKind::Expr(e) => first_chain(e, &mut before, true),
             StmtKind::If { c, t, e } => {
-                first_chain(c, &mut before);
+                first_chain(c, &mut before, false);
                 chains(t);
                 chains(e);
             }
@@ -304,8 +313,9 @@ fn chains(body: &mut Vec<Stmt>) {
     *body = out;
 }
 
-/// Takes the changes out of the chain that `e` starts with, if there is one.
-fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
+/// Takes the changes out of the chain that `e` starts with, if there is one. `whole`: it is all of
+/// its statement.
+fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>, whole: bool) {
     let changes = |e: &Expr| {
         matches!(&e.kind, ExprKind::Op(name, _) if matches!(name.as_str(),
             "sb.push" | "sb.push_range" | "sb.insert" | "sb.reverse" | "sb.delete" | "sb.delete_at" | "sb.replace"))
@@ -315,7 +325,7 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
         children_mut(e, &mut |x| first = first.or(Some(std::ptr::from_mut(x))), &mut |_| {});
         if let Some(x) = first {
             // SAFETY: a part of `e`, which nothing else looks at.
-            first_chain(unsafe { &mut *x }, before);
+            first_chain(unsafe { &mut *x }, before, false);
         }
         return;
     }
@@ -326,10 +336,16 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
         links += 1;
         root = &args[0];
     }
-    if plain || links < 2 || !pure(root) || matches!(root.kind, ExprKind::Null | ExprKind::Str(_)) {
+    if whole && (plain || links < 2) || !pure(root) || matches!(root.kind, ExprKind::Null | ExprKind::Str(_))
+    {
         return;
     }
     let root = root.clone();
+    if plain {
+        let line = e.line;
+        before.push(Stmt { line, kind: StmtKind::Expr(std::mem::replace(e, root)) });
+        return;
+    }
     let mut steps = Vec::new();
     let mut at = std::mem::replace(e, root.clone());
     while changes(&at) {
@@ -1159,6 +1175,73 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     }
 }
 
+/// The program without the tests that ask whether a position is below zero: one that is a `usize`
+/// never is.
+pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
+    let sized: HashSet<ExprId> = positions.sized.iter().copied().collect();
+    // What ends a loop counts one step further than the positions that its body sees.
+    let mut ends: HashSet<ExprId> = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref()?, &mut |_| {}, &mut |s| {
+            if let StmtKind::Loop { cond: Some(c), .. } = &s.kind {
+                walk_expr(c, &mut |e| _ = ends.insert(e.id), &mut |_| {});
+            }
+        });
+    }
+    let answer = |k: &MethodKey, e: &Expr| {
+        if ends.contains(&e.id) {
+            return None;
+        }
+        let ExprKind::Binary { op, l, r } = &e.kind else { return None };
+        let position = |x: &Expr| match &x.kind {
+            _ if !x.ty.is_int() => false,
+            ExprKind::Local(n) => positions.size(k, n),
+            _ => pure(x) && sized.contains(&x.id),
+        };
+        let (op, n) = match (&l.kind, &r.kind) {
+            (_, ExprKind::Int(n)) if position(l) => (*op, *n),
+            (ExprKind::Int(n), _) if position(r) => (op.turned()?, *n),
+            _ => return None,
+        };
+        match op {
+            BinOp::Lt if n <= 0 => Some(ExprKind::Bool(false)),
+            BinOp::Le | BinOp::Eq if n < 0 => Some(ExprKind::Bool(false)),
+            BinOp::Ge if n <= 0 => Some(ExprKind::Bool(true)),
+            BinOp::Gt | BinOp::Ne if n < 0 => Some(ExprKind::Bool(true)),
+            BinOp::Le if n == 0 => {
+                let (of, zero) = if matches!(r.kind, ExprKind::Int(_)) { (l, r) } else { (r, l) };
+                Some(ExprKind::Binary { op: BinOp::Eq, l: of.clone(), r: zero.clone() })
+            }
+            _ => None,
+        }
+    };
+    let mut some = Vec::new();
+    for (k, m) in &p.methods {
+        let mut found = false;
+        walk(m.body.as_deref()?, &mut |e| found |= answer(k, e).is_some(), &mut |_| {});
+        if found {
+            some.push(k);
+        }
+    }
+    if some.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let strict = strict(p);
+    for k in some {
+        let body = out.methods.get_mut(k)?.body.as_mut()?;
+        rewrite_stmts(body, &mut |e| {
+            if let Some(known) = answer(k, e) {
+                e.kind = known;
+            }
+            expr(p, &strict, k.1 == "equals/1", e);
+        });
+        stmts(body);
+    }
+    prune(&mut out);
+    Some(out)
+}
+
 /// Takes the branches whose condition is known, and drops what follows an end.
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
@@ -1197,34 +1280,6 @@ fn stmts(body: &mut Vec<Stmt>) {
         out.push(s);
         if end {
             break;
-        }
-    }
-    // A value that the next statement replaces.
-    let mut i = 0;
-    while i + 1 < out.len() {
-        let given = |s: &Stmt| match &s.kind {
-            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => match &target.kind {
-                ExprKind::Local(n) => Some((n.clone(), (**value).clone())),
-                _ => None,
-            },
-            _ => None,
-        };
-        let lost = match (given(&out[i]), given(&out[i + 1])) {
-            (Some((a, value)), Some((b, next))) => {
-                let next = [Stmt { line: 0, kind: StmtKind::Expr(next) }];
-                a == b
-                    && matches!(
-                        value.kind,
-                        ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Null | ExprKind::Bool(_)
-                    )
-                    && !uses(&next, &a)
-            }
-            _ => false,
-        };
-        if lost {
-            out.remove(i);
-        } else {
-            i += 1;
         }
     }
     // A local that nothing gives a value or reads: what used it is gone.

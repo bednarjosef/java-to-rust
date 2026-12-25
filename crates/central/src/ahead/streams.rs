@@ -16,7 +16,11 @@ enum Stage<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum End<'a> {
     List,
+    /// A list that is sorted once it is whole, by the function if there is one.
+    Sorted(Option<&'a Expr>),
     Set,
+    /// The lists of those that the function gives the same for.
+    Groups(&'a Expr),
     Count,
     Sum,
     Each(&'a Expr),
@@ -52,14 +56,24 @@ fn parts(f: &Expr) -> Option<(&Param, &[Stmt], Option<&Expr>)> {
     }
 }
 
+/// What is made a list of, and how.
+fn list(from: &Expr) -> (&Expr, End<'_>) {
+    match &from.kind {
+        ExprKind::Op(name, args) if name == "stream.sorted" => (&args[0], End::Sorted(None)),
+        ExprKind::Op(name, args) if name == "stream.sorted_by" => (&args[0], End::Sorted(Some(&args[1]))),
+        _ => (from, End::List),
+    }
+}
+
 fn pipe(e: &Expr) -> Option<Pipe<'_>> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
     let (from, end) = match (name.as_str(), &args[..]) {
-        ("stream.to_list" | "stream.to_frozen_list", [from]) => (from, End::List),
-        ("stream.collect", [from, Expr { kind: ExprKind::Op(into, with), .. }]) if with.is_empty() => {
-            match into.as_str() {
-                "into.list" => (from, End::List),
-                "into.set" => (from, End::Set),
+        ("stream.to_list" | "stream.to_frozen_list", [from]) => list(from),
+        ("stream.collect", [from, Expr { kind: ExprKind::Op(into, with), .. }]) => {
+            match (into.as_str(), &with[..]) {
+                ("into.list", []) => list(from),
+                ("into.set", []) => (from, End::Set),
+                ("into.groups", [key]) => (from, End::Groups(key)),
                 _ => return None,
             }
         }
@@ -71,6 +85,17 @@ fn pipe(e: &Expr) -> Option<Pipe<'_>> {
         ("stream.none", [from, f]) => (from, End::Found(f, false, true)),
         _ => return None,
     };
+    let (over, stages) = chain(from)?;
+    Some(Pipe { over, stages, end })
+}
+
+/// What a stream goes over that a loop can take the place of as a whole.
+pub fn source(e: &Expr) -> Option<&Expr> {
+    pipe(e).map(|p| p.over)
+}
+
+/// What the stream goes over, and what is done with each element.
+fn chain(from: &Expr) -> Option<(&Expr, Vec<Stage<'_>>)> {
     let mut stages = Vec::new();
     let mut at = from;
     loop {
@@ -91,11 +116,36 @@ fn pipe(e: &Expr) -> Option<Pipe<'_>> {
             ("stream.same", [from]) => from,
             ("stream" | "array.stream", [over]) => {
                 stages.reverse();
-                return Some(Pipe { over, stages, end });
+                return Some((over, stages));
+            }
+            ("stream.range" | "stream.range_closed" | "str.units", _) => {
+                stages.reverse();
+                return Some((at, stages));
             }
             _ => return None,
         };
     }
+}
+
+/// A stream of which all is needed for what is made of it: the elements can wait in a list.
+fn waits(e: &Expr) -> Option<Pipe<'_>> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    let all = matches!(
+        name.as_str(),
+        "stream.max"
+            | "stream.min"
+            | "stream.max_by"
+            | "stream.min_by"
+            | "stream.collect"
+            | "stream.to_array"
+            | "stream.reduce"
+            | "stream.sorted"
+            | "stream.sorted_by"
+            | "stream.average"
+            | "stream.sum"
+    );
+    let (over, stages) = chain(args.first().filter(|_| all)?)?;
+    Some(Pipe { over, stages, end: End::List })
 }
 
 impl Pipe<'_> {
@@ -107,7 +157,7 @@ impl Pipe<'_> {
                 Stage::Filter(f) | Stage::Map(f) | Stage::Peek(f) => *f,
             })
             .collect();
-        if let End::Each(f) | End::Found(f, ..) = self.end {
+        if let End::Each(f) | End::Found(f, ..) | End::Groups(f) = self.end {
             out.push(f);
         }
         out
@@ -117,7 +167,7 @@ impl Pipe<'_> {
 impl Ahead<'_> {
     /// Whether it is a stream that has to be a loop.
     pub fn wants_loop(&self, e: &Expr) -> bool {
-        let Some(pipe) = pipe(e) else { return false };
+        let Some(pipe) = pipe(e).or_else(|| waits(e)) else { return false };
         let functions = pipe.functions();
         functions.iter().all(|f| parts(f).is_some_and(|(_, _, v)| v.is_some() || pipe.is_last(f)))
             && functions.iter().any(|f| matches!(&f.kind, ExprKind::Lambda { body, .. } if self.fails(body)))
@@ -125,8 +175,26 @@ impl Ahead<'_> {
 
     /// The loop, and the name of what it makes.
     pub fn looped(&self, e: &Expr, numbers: &mut Numbers) -> Option<(Vec<Stmt>, Option<Expr>)> {
-        let pipe = pipe(e)?;
-        let line = e.line;
+        let Some(pipe) = pipe(e) else {
+            // The rest of the stream goes over the list.
+            let pipe = waits(e)?;
+            let mut rest = e.clone();
+            let ExprKind::Op(_, args) = &mut rest.kind else { return None };
+            let Type::Stream(of) = args[0].ty.clone() else { return None };
+            let (before, out) = self.loop_of(&pipe, &Type::List(of), e.line, numbers)?;
+            args[0].kind = ExprKind::Op("stream".into(), vec![out?]);
+            return Some((before, Some(rest)));
+        };
+        self.loop_of(&pipe, &e.ty, e.line, numbers)
+    }
+
+    fn loop_of(
+        &self,
+        pipe: &Pipe,
+        ty: &Type,
+        line: u32,
+        numbers: &mut Numbers,
+    ) -> Option<(Vec<Stmt>, Option<Expr>)> {
         let stmt = |kind| Stmt { line, kind };
         // What each element is in the loop, and the lists of statements that are open in it: a
         // filter opens another one.
@@ -199,19 +267,48 @@ impl Ahead<'_> {
         };
         let mut start = |name: &str, init: Expr, numbers: &mut Numbers| {
             let name = numbers.name(name);
-            let kind = StmtKind::Let { name: name.clone(), ty: e.ty.clone(), init: Some(init) };
+            let kind = StmtKind::Let { name: name.clone(), ty: ty.clone(), init: Some(init) };
             before.push(stmt(kind));
-            Expr { id: numbers.id(), ty: e.ty.clone(), line, kind: ExprKind::Local(name) }
+            Expr { id: numbers.id(), ty: ty.clone(), line, kind: ExprKind::Local(name) }
         };
         let again = |e: &Expr, numbers: &mut Numbers| Expr { id: numbers.id(), ..e.clone() };
         match pipe.end {
-            End::List | End::Set => {
-                let (new, add) = if pipe.end == End::List {
-                    ("list.new", "list.push")
-                } else {
-                    ("set.new_hash", "set.add")
+            End::Groups(f) => {
+                let Type::Map(kt, vt) = ty else { return None };
+                let init = op("map.new_hash", Vec::new(), ty.clone(), numbers);
+                let out = start("groups", init, numbers);
+                // The function is asked for one, and the list gets it.
+                if let Some(it) = now.take_if(|it| !matches!(it.kind, ExprKind::Local(_))) {
+                    let name = numbers.name(&parts(f)?.0.name);
+                    let kind = ExprKind::Local(name.clone());
+                    now = Some(Expr { id: numbers.id(), ty: it.ty.clone(), line, kind });
+                    body.push(stmt(StmtKind::Let { name, ty: it.ty.clone(), init: Some(it) }));
+                }
+                let key = run(f, &mut now, body, numbers)??;
+                let new = op("list.new", Vec::new(), (**vt).clone(), numbers);
+                let made = Expr {
+                    id: numbers.id(),
+                    ty: Type::Fn(vec![(**kt).clone()], vt.clone()),
+                    line,
+                    kind: ExprKind::Lambda {
+                        params: vec![Param { name: numbers.name("k"), ty: (**kt).clone() }],
+                        body: vec![stmt(StmtKind::Return(Some(new)))],
+                        method: None,
+                    },
                 };
-                let init = op(new, Vec::new(), e.ty.clone(), numbers);
+                let args = vec![again(&out, numbers), key, made];
+                let group = op("map.compute_if_absent", args, (**vt).clone(), numbers);
+                let args = vec![group, again(&now?, numbers)];
+                body.push(stmt(StmtKind::Expr(op("list.push", args, Type::Bool, numbers))));
+                result = Some(out);
+            }
+            End::List | End::Set | End::Sorted(_) => {
+                let (new, add) = if pipe.end == End::Set {
+                    ("set.new_hash", "set.add")
+                } else {
+                    ("list.new", "list.push")
+                };
+                let init = op(new, Vec::new(), ty.clone(), numbers);
                 let out = start("out", init, numbers);
                 let args = vec![again(&out, numbers), now?];
                 body.push(stmt(StmtKind::Expr(op(add, args, Type::Bool, numbers))));
@@ -219,8 +316,8 @@ impl Ahead<'_> {
             }
             End::Count | End::Sum => {
                 let zero = |numbers: &mut Numbers| {
-                    let kind = if e.ty.is_float() { ExprKind::Float("0.0".into()) } else { ExprKind::Int(0) };
-                    Expr { id: numbers.id(), ty: e.ty.clone(), line, kind }
+                    let kind = if ty.is_float() { ExprKind::Float("0.0".into()) } else { ExprKind::Int(0) };
+                    Expr { id: numbers.id(), ty: ty.clone(), line, kind }
                 };
                 let init = zero(numbers);
                 let out = start(if pipe.end == End::Count { "count" } else { "sum" }, init, numbers);
@@ -233,10 +330,10 @@ impl Ahead<'_> {
                     target,
                     op: BinOp::Add,
                     value: Box::new(value),
-                    at: e.ty.clone(),
+                    at: ty.clone(),
                     post: false,
                 };
-                body.push(stmt(StmtKind::Expr(Expr { id: numbers.id(), ty: e.ty.clone(), line, kind })));
+                body.push(stmt(StmtKind::Expr(Expr { id: numbers.id(), ty: ty.clone(), line, kind })));
                 result = Some(out);
             }
             End::Each(f) => {
@@ -281,9 +378,17 @@ impl Ahead<'_> {
                 None => inside,
             };
         }
-        let (name, ty) = first?;
+        let (name, of) = first?;
         let over = pipe.over.clone();
-        before.push(stmt(StmtKind::Each { label: None, name, ty, over, body }));
+        before.push(stmt(StmtKind::Each { label: None, name, ty: of, over, body }));
+        if let (End::Sorted(by), Some(out)) = (pipe.end, &result) {
+            let mut args = vec![again(out, numbers)];
+            args.extend(by.cloned());
+            let sort = if by.is_some() { "list.sort" } else { "list.sort_natural" };
+            let sorted =
+                Expr { id: numbers.id(), ty: Type::Void, line, kind: ExprKind::Op(sort.into(), args) };
+            before.push(stmt(StmtKind::Expr(sorted)));
+        }
         Some((before, result))
     }
 }

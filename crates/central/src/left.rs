@@ -35,6 +35,11 @@ pub fn at(method: &MethodKey) {
     AT.with(|a| *a.borrow_mut() = Some(method.clone()));
 }
 
+/// Whether the place is one that the port leaves open.
+pub fn is_open(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Op(name, _) if name == "todo")
+}
+
 /// Runs a part of the translation, or gives what the panic in it says.
 fn caught<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|fault| {

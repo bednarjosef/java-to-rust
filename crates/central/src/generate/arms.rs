@@ -970,7 +970,7 @@ impl Function<'_> {
                 let Pat::Ident(new) = &l.pat else { continue };
                 let name = new.ident.to_string();
                 let base = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
-                if base == name || !words.contains(base) || syn::parse_str::<syn::Ident>(base).is_err() {
+                if base == name || !words.contains(base) || super::named::is_keyword(base) {
                     continue;
                 }
                 let rest = &block.stmts[i + 1..];

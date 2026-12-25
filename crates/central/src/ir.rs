@@ -300,6 +300,20 @@ pub enum BinOp {
     Ne,
 }
 
+impl BinOp {
+    /// The comparison with its sides the other way round.
+    pub fn turned(self) -> Option<BinOp> {
+        Some(match self {
+            BinOp::Lt => BinOp::Gt,
+            BinOp::Le => BinOp::Ge,
+            BinOp::Gt => BinOp::Lt,
+            BinOp::Ge => BinOp::Le,
+            BinOp::Eq | BinOp::Ne => self,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
@@ -429,6 +443,11 @@ pub enum ExprKind {
     /// | `fs.read_text`, `fs.read_bytes` | what a file holds |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
+    /// | `regex.new` | a pattern of texts, with the sum of its options (`CASE_INSENSITIVE` is 2, `MULTILINE` 8, `DOTALL` 32) if there is a second operand |
+    /// | `matcher.new` | what looks through a text for a pattern, step by step, and knows what it found last |
+    /// | `matcher.matches`, `matcher.begins`, `matcher.find` | whether the whole text matches, its start, or what comes after the last place found |
+    /// | `matcher.group`, `matcher.named`, `matcher.start`, `matcher.end` | a part of what was found, by its number or name, and where it is |
+    /// | `matcher.append`, `matcher.append_rest` | puts the text since the last place into a builder, and what comes in the place; the text after the last |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
     /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
     /// | `int.text_radix`, `int.octal` | the digits of a number in a base |
@@ -439,6 +458,7 @@ pub enum ExprKind {
     /// | `list.binary_search_range`, `array.sort_range_by` | the same for the part between two positions, which are the second and the third operand |
     /// | `opt.stream` | one element or none |
     /// | `big.shl`, `big.shr`, `big.bit` | a big number moved up or down by a number of bits; whether one of its bits is set |
+    /// | `big.quotient`, `big.rest` | the quotient and the rest of a division by a number that is not 0 |
     /// | `big.exact_i32`, `big.exact_i64` | the number, or the failure `Arithmetic` where it does not fit |
     /// | `math.ceil_div` | the quotient, rounded up |
     /// | `math.floor_div`, `math.floor_mod` | the quotient, rounded down, and what is left of it, which has the divisor's sign |
@@ -647,6 +667,24 @@ fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
 }
 
 /// Walks every expression and statement under `body`, outermost first.
+/// The lists of statements that are right in the statement.
+pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
+    match &mut s.kind {
+        StmtKind::If { t, e, .. } => vec![t, e],
+        StmtKind::Loop { body, .. }
+        | StmtKind::Each { body, .. }
+        | StmtKind::Block(body)
+        | StmtKind::Labeled { body, .. } => vec![body],
+        StmtKind::Try { body, catches, last, .. } => {
+            let mut all = vec![body];
+            all.extend(catches.iter_mut().map(|c| &mut c.body));
+            all.push(last);
+            all
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn walk<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     for s in body {
         walk_stmt(s, f, g);

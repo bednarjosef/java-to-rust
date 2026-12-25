@@ -11,6 +11,7 @@ mod sizes;
 use crate::facts::{Env, Fact, Line, Needs, Shared, What, is_length, key, mentions};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::matchers::gives_position;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::{Deeds, Touches};
 use hashbrown::{HashMap, HashSet};
@@ -50,7 +51,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
+                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().any(|a| self.natural(a)),
                 "math.min" => args.iter().all(|a| self.natural(a)),
                 _ => false,
@@ -82,7 +83,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
+                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().all(|a| self.short(a)),
                 "math.min" => self.natural(e) && args.iter().any(|a| self.short(a)),
                 _ => false,
@@ -106,6 +107,13 @@ pub trait Numbers {
         match &e.kind {
             ExprKind::Int(n) => (0..1 << 31).contains(n),
             _ if self.is_size(e) => true,
+            _ if let Some(e) = widened(e) => self.fits(e),
+            // Of two numbers with 32 bits, both have room in 64.
+            ExprKind::Binary { op: BinOp::Add | BinOp::Mul, l, r }
+                if let (Some(l), Some(r)) = (widened(l), widened(r)) =>
+            {
+                self.fits(l) && self.fits(r)
+            }
             ExprKind::Cond { t, e, .. } => self.fits(t) && self.fits(e),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().all(|a| self.fits(a))
@@ -163,6 +171,14 @@ pub trait Numbers {
             _ if self.fits(e) && self.short(e) => Some(Sum { plus: vec![e], ..Sum::default() }),
             _ => None,
         }
+    }
+}
+
+/// The `int` that `(long) i` makes longer.
+pub fn widened(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Cast(int) if e.ty == Type::I64 && int.ty == Type::I32 => Some(int),
+        _ => None,
     }
 }
 
@@ -1220,7 +1236,7 @@ impl<'a> Find<'a> {
                 (e, vec![from(0)])
             }
             "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
-            _ if name.contains(".new") => return,
+            _ if name.contains(".new") || matches!(name, "array.empty" | "list.sized") => return,
             _ => {
                 if let Some((to, ty)) = self.elements(e) {
                     self.flow(to, &ty, Flow::Unknown);
@@ -1232,6 +1248,11 @@ impl<'a> Find<'a> {
             }
         };
         if let Some((to, ty)) = self.elements(to) {
+            // What is copied as a whole has the type that it had.
+            let from = matches!(name, "array.copy" | "array.copy_of" | "array.copy_range" | "array.clone")
+                .then(|| self.elements(&args[0]))
+                .flatten();
+            self.together.extend(from.map(|(from, _)| (to.clone(), from)));
             flows.into_iter().for_each(|f| self.flow(to.clone(), &ty, f));
         }
     }
@@ -1357,7 +1378,7 @@ impl<'a> Find<'a> {
                 "len" | "array.len" | "str.len" | "int.bit_count" | "enum.ordinal" | "stream.count"
                 | "rand.below" | "int.trailing_zeros" | "int.leading_zeros" | "list.frequency"
                 | "opt.past" => true,
-                _ if crate::missing::searches(name) => true,
+                _ if crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().any(of),
                 "math.min" => args.iter().all(of),
                 // Of the least number it is negative, and that is no index of anything.
@@ -1504,8 +1525,8 @@ impl<'a> Find<'a> {
                 | "str.last_index_of_from"
                 | "list.index_of"
                 | "list.last_index_of" => LENGTH,
-                _ if crate::missing::searches(name) => LENGTH,
                 "opt.past" => LENGTH + of(&args[1]),
+                _ if crate::missing::searches(name) || gives_position(name) => LENGTH,
                 "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros" => 1 << 10,
                 "stream.count" => COUNT,
                 "math.max" => args.iter().map(of).max().unwrap_or(ANY),
@@ -2181,8 +2202,8 @@ fn carries(op: &str) -> bool {
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
-        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
-        | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
+        "list.push" | "array.push" | "list.push_first" | "deque.push_front" | "deque.push_back"
+        | "deque.offer" | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
         "list.insert" | "list.set" => Some(2),
         "array.fill_range" => Some(3),
         _ => None,
@@ -2193,8 +2214,9 @@ fn added(op: &str) -> Option<usize> {
 pub fn indexes_of(op: &str) -> &'static [usize] {
     match op {
         "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove" | "str.sub_from"
-        | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat" | "sb.insert" | "sb.set_len"
-        | "array.copy_of" | "list.repeated" | "str.zero_filled" | "stream.limit" | "stream.skip" => &[1],
+        | "sb.set_char" | "sb.delete_at" | "list.insert" | "list.insert_all" | "str.repeat" | "sb.insert"
+        | "sb.set_len" | "array.copy_of" | "list.repeated" | "str.zero_filled" | "stream.limit"
+        | "stream.skip" => &[1],
         "list.copies" | "array.empty" => &[0],
         "str.starts_with_from" => &[2],
         "sb.push_range" => &[2, 3],
@@ -2235,6 +2257,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "list.get"
                     | "list.set"
                     | "list.push"
+                    | "array.push"
                     | "list.insert"
                     | "list.first"
                     | "list.last"

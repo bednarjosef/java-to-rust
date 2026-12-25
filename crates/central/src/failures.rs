@@ -60,6 +60,7 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
+        "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
         | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
@@ -102,16 +103,14 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
         ExprKind::Update { op: BinOp::Div | BinOp::Rem, value, at, .. } if at.is_int() && zero(value) => {
             out.push("Arithmetic")
         }
-        ExprKind::NewArray(dims) if dims.iter().any(|d| !matches!(d.kind, ExprKind::Int(n) if n >= 0)) => {
-            out.push("Size")
-        }
+        ExprKind::NewArray(dims) if dims.iter().any(|d| !counts(d)) => out.push("Size"),
         ExprKind::Op(name, args) => match name.as_str() {
             "int.div_unsigned" | "int.rem_unsigned" if zero(&args[1]) => out.push("Arithmetic"),
-            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" | "list.sub" => {
-                out.push("Index")
-            }
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert"
+            | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")
             }

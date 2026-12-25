@@ -15,7 +15,8 @@ import java.util.stream.*;
  * {@code library/java/util/StringJoiner.java} is the class {@code library.java.util.StringJoiner}.
  * A program that names {@code java.util.StringJoiner} is compiled against that class instead, which
  * is then translated like its own: only what the program uses, in the form that fits it. This is
- * for classes that no other method of the library takes or gives. An abstract class here stands for
+ * for classes that no other method of the library takes or gives, but for the summaries of numbers:
+ * what gives one is a call of theirs. An abstract class here stands for
  * the library's only where a class of the program extends it.
  *
  * <p>The classes of {@code java.io} are the exception: most programs read lines and whole files, for
@@ -35,6 +36,10 @@ final class Library {
     private final Path plain;
     private final Path walk;
     private final Pattern names;
+    /** The summaries of numbers. */
+    private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
+    /** What makes a summary of numbers without naming its class. */
+    private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
     /** Whether the program can have the classes of {@code java.io} here, and whether that is settled. */
     boolean streams = true;
     boolean settled;
@@ -84,9 +89,13 @@ final class Library {
         }
         Set<String> found = new HashSet<>();
         for (File f : program) {
-            Matcher m = names.matcher(Files.readString(f.toPath()));
+            String text = Files.readString(f.toPath());
+            Matcher m = names.matcher(text);
             while (m.find()) {
                 found.add(m.group(1));
+            }
+            if (SUMMARY.matcher(text).find()) {
+                found.addAll(SUMMARIES);
             }
         }
         flowing.clear();
@@ -221,6 +230,37 @@ final class Library {
                     // `java.util.StringJoiner`, whole: the package goes under `library`.
                     result = qualified(tree, PREFIX + s, s.pos);
                 }
+            }
+
+            /** `numbers.summaryStatistics()` and `Collectors.summarizingInt(f)`, by the summaries here. */
+            @Override
+            public void visitApply(JCMethodInvocation m) {
+                super.visitApply(m);
+                String name = m.meth instanceof JCFieldAccess of ? of.name.toString() : m.meth instanceof JCIdent id ? id.name.toString() : "";
+                if (!here.contains("java.util.Summaries")) {
+                    return;
+                }
+                if (name.equals("summaryStatistics") && m.args.isEmpty() && m.meth instanceof JCFieldAccess of) {
+                    JCExpression all = apply(m.pos, tree.at(m.pos).Select(of.selected, JavaFrontend.table.fromString("toArray")));
+                    result = apply(m.pos, qualified(tree, PREFIX + "java.util.Summaries.summaryOf", m.pos), all);
+                }
+                if (name.startsWith("summarizing") && m.args.size() == 1) {
+                    // `collectingAndThen(toList(), all -> Summaries.intSummary(all, f))`
+                    String text = unit.toString();
+                    String free = Stream.iterate("all", n -> n + "Of").filter(n -> !text.contains(n)).findFirst().get();
+                    var all = JavaFrontend.table.fromString(free);
+                    String of = name.substring("summarizing".length()).toLowerCase() + "Summary";
+                    JCExpression made = apply(m.pos, qualified(tree, PREFIX + "java.util.Summaries." + of, m.pos), tree.at(m.pos).Ident(all), m.args.head);
+                    JCVariableDecl param = tree.at(m.pos).VarDef(tree.Modifiers(Flags.PARAMETER), all, null, null);
+                    String collectors = "java.util.stream.Collectors.";
+                    result = apply(m.pos, qualified(tree, collectors + "collectingAndThen", m.pos),
+                            apply(m.pos, qualified(tree, collectors + "toList", m.pos)),
+                            tree.at(m.pos).Lambda(com.sun.tools.javac.util.List.of(param), made));
+                }
+            }
+
+            private JCExpression apply(int pos, JCExpression f, JCExpression... args) {
+                return tree.at(pos).Apply(com.sun.tools.javac.util.List.nil(), f, com.sun.tools.javac.util.List.from(args));
             }
 
             @Override

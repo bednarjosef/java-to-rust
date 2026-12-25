@@ -203,8 +203,9 @@ fn short(class: &str) -> &str {
     class.rsplit(['.', '$']).next().unwrap_or(class)
 }
 
-fn is_keyword(name: &str) -> bool {
-    syn::parse_str::<syn::Ident>(name).is_err()
+/// Whether Rust keeps the word for itself; `gen` is one that syn does not know of.
+pub fn is_keyword(name: &str) -> bool {
+    name == "gen" || syn::parse_str::<syn::Ident>(name).is_err()
 }
 
 fn replaced(tokens: TokenStream, f: &mut impl FnMut(std::ops::Range<usize>, &str)) {

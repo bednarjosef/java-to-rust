@@ -51,7 +51,9 @@ pub fn arguments(body: &str, name: &str, word: &str) -> String {
         rest = &rest[a.end..];
     }
     out.push_str(rest);
-    if !mentions(&kept, name) && !mentions(rest, name) {
+    // `name: value` is a field of something else.
+    let asks = |code: &str| mentions(&code.replace(&format!("{name}: "), ""), name);
+    if !asks(&kept) && !asks(rest) {
         return out;
     }
     format!("let {word}{name}: Vec<String> = std::env::args().skip(1).collect();\n{}", lent(body, name))
@@ -78,7 +80,8 @@ fn lent(body: &str, name: &str) -> String {
         let after = body[i + name.len()..].chars().next();
         let other =
             before.is_some_and(|c| is_name(c) || matches!(c, '.' | '&' | '{')) || after.is_some_and(is_name);
-        if !other && !matches!(after, Some('.' | '[')) {
+        let field = body[i + name.len()..].starts_with(": ");
+        if !other && !field && !matches!(after, Some('.' | '[')) {
             out.push_str(&body[from..i]);
             out.push('&');
             from = i;
@@ -112,6 +115,8 @@ mod tests {
 
     #[test]
     fn the_list() {
+        let body = "let c = Call { args: list };\n";
+        assert_eq!(arguments(body, "args", ""), body);
         let body = "run(args, args.len(), \"args\");\n";
         assert_eq!(
             arguments(body, "args", ""),

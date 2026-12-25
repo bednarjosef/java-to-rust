@@ -1172,6 +1172,14 @@ final class ClassLowering {
         if (operation == null) {
             return unsupported(at, owner.getQualifiedName() + "." + name + "/" + sym.type.getParameterTypes().size());
         }
+        if (operation.equals("array.equals") && owner.getQualifiedName().contentEquals("java.util.Objects")
+                && !given.stream().allMatch(e -> e.type.hasTag(TypeTag.ARRAY))) {
+            return unsupported(at, "Objects.deepEquals of what need not be arrays");
+        }
+        if (operation.startsWith("big.") && self.getQualifiedName().toString().startsWith(Library.PREFIX)) {
+            // The classes of the library here look at what they divide by.
+            operation = operation.equals("big.div") ? "big.quotient" : operation.equals("big.rem") ? "big.rest" : operation;
+        }
         if (operation.equals("for_each") && siteType != null && type(siteType).equals(DOCUMENT)) {
             receiver = op(Json.tuple("List", DOCUMENT), at, "json.array", List.of(receiver));
         }
@@ -1186,6 +1194,11 @@ final class ClassLowering {
             Type part = JavaFrontend.types.elemtype(given.getFirst().type);
             with.set(0, op(Json.tuple("List", type(part)), at, "array.to_list", List.of(with.getFirst())));
             operation = operation.equals("list.of") ? "list.frozen_copy" : "set.frozen_copy";
+        }
+        if ((operation.equals("list.of") || operation.equals("set.of")) && !sym.isVarArgs() && given.size() == 1
+                && given.getFirst().type.hasTag(TypeTag.ARRAY)) {
+            // One element, which is an array: the items of an array alone would be the elements.
+            with.set(0, op(given.getFirst().type, at, "same_value", List.of(with.getFirst())));
         }
         Type character = JavaFrontend.symbols.charType;
         Type code = JavaFrontend.symbols.intType;
@@ -1384,7 +1397,8 @@ final class ClassLowering {
             case "java.lang.String" -> first == null ? null : first.hasTag(TypeTag.ARRAY)
                     ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() < 3 ? "str.from_bytes" : null : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
             case "java.util.Random" -> first == null ? "rand.new" : "rand.seeded";
-            case "java.util.AbstractMap.SimpleEntry" -> "entry.new";
+            case "java.util.AbstractMap.SimpleEntry", "java.util.AbstractMap.SimpleImmutableEntry" ->
+                    args.size() == 2 ? "entry.new" : null;
             case "java.lang.Object" -> null;
             default -> null;
         };
@@ -1404,7 +1418,7 @@ final class ClassLowering {
                 return unsupported(n, "a load factor other than 0.75");
             }
             args = args.subList(0, 1);
-        } else if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
+        } else if (operation.endsWith(".new") && !operation.equals("entry.new") || operation.contains(".new_") && sized
                 || operation.endsWith("new_tree") || operation.equals("list.sized")) {
             args = operation.equals("heap.new_by") ? args.subList(args.size() - 1, args.size()) : List.of();
             operation = operation.equals("list.sized") ? "list.new" : operation;

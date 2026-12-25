@@ -272,7 +272,7 @@ fn written(
     let known = words_in(f);
     let all = snake(&filled.of);
     let last = all.rsplit('_').next().unwrap_or(&all).to_string();
-    let free = |n: &String| !known.contains(n) && syn::parse_str::<syn::Ident>(n).is_ok();
+    let free = |n: &String| !known.contains(n) && !super::named::is_keyword(n);
     let name = [last, all, "made".to_string()].into_iter().find(free)?;
     let start = if fold {
         First::of(text, &f.block.stmts, "self", &changing(f))

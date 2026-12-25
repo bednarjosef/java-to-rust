@@ -17,14 +17,19 @@ mod afresh;
 mod again;
 mod ahead;
 mod among;
+mod apart;
 mod asked;
+mod begun;
 mod bounds;
 mod built;
 mod constants;
 mod construct;
+mod counts;
 mod dissolve;
 mod elements;
 mod endings;
+mod entries;
+mod even;
 mod facts;
 mod failures;
 mod fill;
@@ -40,6 +45,7 @@ mod kinds;
 mod laid;
 mod layout;
 pub mod left;
+mod matchers;
 mod missing;
 mod nobody;
 mod only;
@@ -48,6 +54,7 @@ mod oracle;
 mod other;
 mod parts;
 mod passed;
+mod patterns;
 mod plan;
 mod polish;
 mod positions;
@@ -58,6 +65,7 @@ mod simplify;
 mod specialize;
 mod spread;
 mod still;
+mod stores;
 mod sunk;
 mod support;
 mod there;
@@ -381,6 +389,12 @@ fn accepted(
             facts = infer::infer(&closed);
         }
         facts.positions = positions::find(&closed, &facts);
+        if let Some(with) = simplify::decided(&closed, &facts.positions) {
+            closed = with;
+            if !large {
+                continue;
+            }
+        }
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         passed_step("facts");
@@ -458,9 +472,15 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in
-        [twice::improve, given::improve, passed::improve, layout::improve, asked::improve, parts::improve]
-    {
+    for improve in [
+        twice::improve,
+        given::improve,
+        entries::looked_up,
+        passed::improve,
+        layout::improve,
+        asked::improve,
+        parts::improve,
+    ] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
         {
