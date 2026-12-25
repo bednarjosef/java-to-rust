@@ -708,24 +708,18 @@ impl Gen<'_> {
                     let not = if not { "!" } else { "" };
                     return (format!("{not}Rc::ptr_eq({a}, {b})"), if not.is_empty() { ATOM } else { UNARY });
                 }
-                let (a, b) = (self.object_ref(a, &x), self.object_ref(b, &y));
-                let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
-                let raw = |code: &str, null: bool| match null {
-                    true => format!("{code}.map(ptr::from_ref)"),
-                    false => format!("Some(ptr::from_ref({code}))"),
-                };
-                let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
-                return match x.null || y.null {
-                    false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
-                    false => (format!("ptr::eq({a}, {b})"), ATOM),
-                    true if x.null != y.null && simple(there) => {
-                        let test = if not { "is_none_or" } else { "is_some_and" };
-                        let not = if not { "!" } else { "" };
-                        (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
-                    }
-                    true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
-                };
+                return self.same_place((a, &x), (b, &y), not);
             }
+        }
+        let holds = |t: Ty| {
+            matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+        };
+        // Nor does anything copy a list that is told from another one.
+        if holds(x.ty) && holds(y.ty) && !self.pooled_node(x.ty) && !self.pooled_node(y.ty) {
+            if [a, b].into_iter().any(|e| crate::sentinels::is_one(self.p, e)) {
+                self.error("an empty list that is told from other empty ones by where it is");
+            }
+            return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;
         if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
@@ -750,6 +744,38 @@ impl Gen<'_> {
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
         (format!("{a} {equals} {b}"), 50)
+    }
+
+    /// Whether two references are to the same object, by where it is.
+    fn same_place(&mut self, (a, x): (&Expr, &Val), (b, y): (&Expr, &Val), not: bool) -> (String, u8) {
+        let equals = if not { "!=" } else { "==" };
+        let (mut a, mut b) = (self.object_ref(a, x), self.object_ref(b, y));
+        // A loan of a list is one of its elements.
+        if matches!(self.f.shape(x.ty), Shape::Array | Shape::List)
+            && a.starts_with('&') != b.starts_with('&')
+        {
+            for code in [&mut a, &mut b] {
+                if code.starts_with('&') {
+                    code.push_str("[..]");
+                }
+            }
+        }
+        let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
+        let raw = |code: &str, null: bool| match null {
+            true => format!("{code}.map(ptr::from_ref)"),
+            false => format!("Some(ptr::from_ref({code}))"),
+        };
+        let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
+        match x.null || y.null {
+            false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
+            false => (format!("ptr::eq({a}, {b})"), ATOM),
+            true if x.null != y.null && simple(there) => {
+                let test = if not { "is_none_or" } else { "is_some_and" };
+                let not = if not { "!" } else { "" };
+                (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
+            }
+            true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
+        }
     }
 
     /// A reference to the object, or an `Option` of one where it may be missing.
@@ -2513,6 +2539,16 @@ impl Gen<'_> {
         format!("{before}{code}")
     }
 
+    /// Where the character of a builder starts that has the number.
+    fn start_of(&mut self, builder: &Expr, number: &Expr) -> (String, u8) {
+        let at = self.index_code(number);
+        if at.0 == "0" || !self.f.wide(self.f.of(builder)) {
+            return at;
+        }
+        self.helpers.insert("start_of");
+        (format!("start_of({}, {})", self.text_of(builder), at.0), ATOM)
+    }
+
     /// How many elements or units there are.
     fn count(&mut self, e: &Expr) -> String {
         let t = self.f.of(e);
@@ -2718,7 +2754,7 @@ impl Gen<'_> {
                 if matches!(args[1].kind, ExprKind::Int(0)) {
                     return format!("{base}.clear()");
                 }
-                let n = self.index(&args[1]);
+                let n = self.start_of(&args[0], &args[1]).0;
                 if conflicts(&base, &n) {
                     return format!("{{ let end = {n}; {base}.truncate(end); }}");
                 }
@@ -5339,6 +5375,10 @@ impl Gen<'_> {
                 let v = self.val(&args[0], true);
                 let s = self.text_of(&args[1]);
                 let (a, b) = (self.index_code(&args[2]), self.index_code(&args[3]));
+                if self.f.wide(self.f.of(&args[1])) {
+                    self.helpers.insert("substring");
+                    return out!("{}.push_str(substring({s}, {}, {}))", v.code, a.0, b.0);
+                }
                 let s = tight(&s, if s.starts_with('&') { UNARY } else { ATOM }, ATOM);
                 out!("{}.push_str(&{s}[{}..{}])", v.code, tight(&a.0, a.1, 36), tight(&b.0, b.1, 36))
             }
@@ -5366,7 +5406,7 @@ impl Gen<'_> {
                 Val { mode: Mode::Mut, ..self.own_val(format!("{{ {code}; {back} }}"), BLOCK, ty) }
             }
             "sb.insert" => {
-                let i = self.index(&args[1]);
+                let i = self.start_of(&args[0], &args[1]).0;
                 let v = self.val(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
                 if args[2].ty == Type::Char {
@@ -5401,13 +5441,14 @@ impl Gen<'_> {
             }
             "sb.set_len" => {
                 let v = self.container(&args[0], true);
-                let n = self.index(&args[1]);
+                let n = self.start_of(&args[0], &args[1]).0;
                 out!("{}.truncate({n})", tight(&v.code, v.prec, ATOM))
             }
             "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => {
                 let v = self.container(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
-                let i = self.index_code(&args[1]);
+                let wide = self.f.wide(self.f.of(&args[0]));
+                let i = self.start_of(&args[0], &args[1]);
                 if name == "sb.delete_at" {
                     if conflicts(&b, &i.0) {
                         return self.own_val(format!("{{ let at = {}; {b}.remove(at); }}", i.0), BLOCK, ty);
@@ -5417,9 +5458,17 @@ impl Gen<'_> {
                 let i = tight(&i.0, i.1, 36);
                 if name == "sb.set_char" {
                     let c = number!(2);
+                    if wide {
+                        // The new one can take more bytes than the old one.
+                        let code = match i.as_str() {
+                            "0" => format!("{{ {b}.remove(0); {b}.insert(0, {c}); }}"),
+                            _ => format!("{{ let at = {i}; {b}.remove(at); {b}.insert(at, {c}); }}"),
+                        };
+                        return self.own_val(code, BLOCK, ty);
+                    }
                     return out!("{b}.replace_range({i}..{i} + 1, &{c}.to_string())");
                 }
-                let to = self.index_code(&args[2]);
+                let to = self.start_of(&args[0], &args[2]);
                 let to = if self.index_is_length(&args[2], &args[0]) {
                     String::new()
                 } else {

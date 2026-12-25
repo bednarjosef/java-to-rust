@@ -429,8 +429,14 @@ final class Lowering {
 
     /** The library's interfaces that the classes of the program implement which objects are made of. */
     void implemented() {
+        Symbol list = JavaFrontend.elements.getTypeElement(ClassLowering.LIST) instanceof ClassSymbol c ? c : null;
         for (ClassSymbol c : reached.created) {
+            boolean lists = list != null && c.isSubClass(list, JavaFrontend.types);
             for (Type s : JavaFrontend.types.closure(c.type)) {
+                if (lists && list.isSubClass(s.tsym, JavaFrontend.types)) {
+                    // The library gets what is in it.
+                    continue;
+                }
                 String name = ((ClassSymbol) s.tsym).getQualifiedName().toString();
                 if (JavaOps.USER_IMPLEMENTED.contains(name) && !(c.isAnonymous() && JavaOps.functional(s) != null)) {
                     library.add((ClassSymbol) s.tsym);

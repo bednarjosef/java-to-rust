@@ -38,6 +38,9 @@ final class Library {
     private final Pattern names;
     /** The summaries of numbers. */
     private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
+    /** What most programs name, but few extend. */
+    private static final String LIST = "ArrayList";
+    private static final Pattern LISTS = Pattern.compile("\\bextends\\s+(java\\.util\\.)?ArrayList\\b");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
     /** Whether the program can have the classes of {@code java.io} here. */
@@ -91,7 +94,9 @@ final class Library {
             String text = Files.readString(f.toPath());
             Matcher m = names.matcher(text);
             while (m.find()) {
-                found.add(m.group(1));
+                if (!m.group(1).equals(LIST) || LISTS.matcher(text).find()) {
+                    found.add(m.group(1));
+                }
             }
             if (SUMMARY.matcher(text).find()) {
                 found.addAll(SUMMARIES);

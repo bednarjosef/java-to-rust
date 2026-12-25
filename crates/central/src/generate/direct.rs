@@ -333,6 +333,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         visit::visit_expr_method_call(self, m);
+        // `x.iter()` for `(&x).into_iter()`
+        if m.method == "into_iter"
+            && let Expr::Paren(p) = &*m.receiver
+            && let Expr::Reference(r) = &*p.expr
+            && matches!(&*r.expr, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::MethodCall(_))
+        {
+            let how = if r.mutability.is_some() { "iter_mut" } else { "iter" };
+            self.edits.put(at(&*m.receiver).start..at(&*r.expr).start, "");
+            self.edits.put(at(&*r.expr).end..at(&m.method).end, format!(".{how}"));
+            self.found = true;
+        }
         if m.method == "map_or"
             && m.args.len() == 2
             && is_itself(&m.args[1])
@@ -346,7 +357,9 @@ impl<'a> Visit<'a> for Look<'_, '_> {
                 let step = &self.text[at(&first.args[0])];
                 self.edits.put(at(&first.method).start..at(m).end, format!("map_or({other}, {step})"));
                 self.found = true;
-            } else if self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t)) {
+            } else if lends_text(&m.receiver)
+                || self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t))
+            {
                 self.edits.put(at(&m.method).start..at(m).end, format!("unwrap_or({other})"));
                 self.found = true;
             }
@@ -360,6 +373,13 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// `found.as_deref()`, and `found.and_then(|it| it.as_deref())`
+fn lends_text(e: &Expr) -> bool {
+    let Expr::MethodCall(m) = e else { return false };
+    m.method == "as_deref"
+        || m.method == "and_then" && matches!(m.args.first(), Some(Expr::Closure(c)) if lends_text(&c.body))
 }
 
 /// `Option<&str>`

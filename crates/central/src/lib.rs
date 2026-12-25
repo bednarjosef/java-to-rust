@@ -16,6 +16,8 @@
 mod afresh;
 mod again;
 mod ahead;
+mod aliases;
+mod always;
 mod among;
 mod apart;
 mod asked;
@@ -42,19 +44,23 @@ mod files;
 mod fill;
 mod formats;
 mod functional;
+mod gathered;
 mod generate;
 mod given;
 mod grown;
 mod handed;
 mod infer;
 pub mod ir;
+mod iterators;
 pub mod java;
+mod joined;
 mod keyed;
 mod kinds;
 mod laid;
 mod layout;
 pub mod left;
 mod letters;
+mod loose;
 mod matchers;
 mod missing;
 mod nobody;
@@ -71,6 +77,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod sentinels;
 mod settings;
 mod settled;
 mod shifted;
@@ -83,7 +90,9 @@ mod stores;
 mod subjects;
 mod sunk;
 mod support;
+mod tested;
 mod there;
+mod thrown;
 mod tidy;
 mod titles;
 mod touches;
@@ -182,11 +191,35 @@ pub struct Output {
     pub overflow_checks: bool,
     /// What it leaves open, in the order of the source.
     pub open: Vec<left::Open>,
+    /// Constants whose names also say which class they were of, and their names without that.
+    pub longer: Vec<(String, String)>,
 }
 
 /// How rustfmt has the code.
 const STYLE: [&str; 4] =
     ["--edition", "2024", "--config", "use_small_heuristics=Max,use_field_init_shorthand=true"];
+
+/// The code without the empty lines between constants, or names for types, of one line each.
+fn tightened(text: &str) -> String {
+    let short = |line: &str| {
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        ["const ", "type "].into_iter().find(|w| line.starts_with(w)).filter(|_| line.ends_with(';'))
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        let between = line.is_empty()
+            && i > 0
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| short(next).is_some() && short(next) == short(lines[i - 1]));
+        if !between {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 
 /// Those of the resources that the text of a program includes.
 fn included(resources: &std::collections::BTreeMap<String, String>, main: &str) -> Vec<(String, String)> {
@@ -226,12 +259,18 @@ impl Output {
         let externs = kinds::externs(&self.main);
         if let Ok(externs) = externs
             && write_files(&directory, &self.files).is_ok()
-            && let Some(apart) =
-                files::apart(&directory, &self.main, self.support.as_deref(), &externs, &|what| {
+            && let Some(apart) = files::apart(
+                &directory,
+                &self.main,
+                self.support.as_deref(),
+                &externs,
+                &self.longer,
+                &|what| {
                     if explain {
                         eprintln!("{what}");
                     }
-                })
+                },
+            )
         {
             (self.main, self.support, self.modules) = (apart.main, apart.support, apart.files);
         }
@@ -571,6 +610,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        sentinels::improve,
         turned::improve,
         twice::improve,
         given::improve,

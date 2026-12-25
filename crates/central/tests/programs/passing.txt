@@ -68,6 +68,7 @@ features/CaughtToStringFailures
 features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
+features/CharactersInBoxes
 features/CheckedBoxesInConditions
 features/ChosenThenTested
 features/ClassCastCaught
@@ -259,6 +260,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NodesInArrays
+features/NothingThere
 features/NothingToTell
 features/Null
 features/NullClosureCalls
@@ -298,6 +300,7 @@ features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnedTypeArguments
+features/PartsOfWideTexts
 features/PatternAssignments
 features/PatternConditionUnboxing
 features/PatternInNegatedAndOperand
@@ -420,6 +423,7 @@ features/UnrelatedComparisons
 features/ValuesOfManyKinds
 features/Varargs
 features/WhileNegatedPattern
+features/WideTextInPlace
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
@@ -456,6 +460,7 @@ whole-program/CharacterSteps
 whole-program/CharactersInPairs
 whole-program/ChecksWithMessages
 whole-program/ClassNameOfNoObject
+whole-program/ClosedForNothing
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
@@ -472,6 +477,7 @@ whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
+whole-program/EmptyForAll
 whole-program/EmptyRows
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
@@ -530,12 +536,14 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
 whole-program/LibraryCounters
+whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
+whole-program/ListsLent
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
@@ -587,8 +595,10 @@ whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
+whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
+whole-program/OwnLists
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
@@ -606,6 +616,7 @@ whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
 whole-program/Preferences
+whole-program/PrintsRows
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects
@@ -623,6 +634,7 @@ whole-program/ReversedTrees
 whole-program/RowsGivenAlong
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
+whole-program/RowsOfText
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameFromTheStart
@@ -651,6 +663,7 @@ whole-program/StreamsOfIterators
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
+whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
@@ -663,6 +676,7 @@ whole-program/TextsInMaps
 whole-program/TextsOfObjects
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
+whole-program/ThingsBetween
 whole-program/ThingsToWalk
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
@@ -675,6 +689,7 @@ whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
 whole-program/ValuesThroughFunctions
+whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists

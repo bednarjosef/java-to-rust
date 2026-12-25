@@ -136,9 +136,11 @@ pub fn open(program: &mut Program) {
 }
 
 pub fn close(program: &Program) -> Result<Closed, String> {
-    // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is.
+    // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is,
+    // or that there are objects of.
     let first = close_with(program, HashMap::new())?;
-    let mut kinds: HashMap<&str, (Vec<&String>, Vec<&Vec<Type>>)> = HashMap::new();
+    let made: HashSet<&str> = first.created.iter().flat_map(|c| first.all_supers(c)).collect();
+    let mut kinds: HashMap<&str, (Vec<&String>, Vec<&String>)> = HashMap::new();
     // A class that says it is a `Visitor<Object>` leaves nothing out.
     let whole = first.classes.values().filter(|c| first.kinds.get(&c.name).is_none_or(|k| k.1.is_empty()));
     let said: HashSet<&str> = whole.flat_map(|c| first.supers(&c.name)).collect();
@@ -147,16 +149,47 @@ pub fn close(program: &Program) -> Result<Closed, String> {
             continue;
         }
         let (vague, whole) = kinds.entry(class.as_str()).or_default();
-        if args.iter().any(Type::vague) { vague.push(name) } else { whole.push(args) }
+        if args.iter().any(Type::vague) { vague.push(name) } else { whole.push(name) }
     }
     let mut same = HashMap::new();
     for (vague, whole) in kinds.into_values() {
-        if let [one] = whole[..] {
-            same.extend(vague.into_iter().map(|v| (v.clone(), one.clone())));
-        }
+        let (objects, none): (Vec<_>, Vec<_>) = if whole.len() == 1 {
+            (whole, Vec::new())
+        } else {
+            whole.into_iter().partition(|name| made.contains(name.as_str()))
+        };
+        let [one] = objects[..] else { continue };
+        let one = &first.kinds[one].1;
+        // Nor does one say more that has what the kind has as something wider.
+        let wider = |name: &&String| {
+            first.kinds[*name].1.iter().zip(one).all(|(a, own)| match (a, own) {
+                (Type::Class(a, _), Type::Class(own, _)) => first.extends(own, a),
+                _ => a == own,
+            })
+        };
+        let meant = vague.into_iter().chain(none.into_iter().filter(wider));
+        same.extend(meant.map(|v| (v.clone(), one.clone())));
     }
-    drop(said);
+    drop((said, made));
+    // One that holds others of them holds those that they are then.
+    let known: Vec<(String, Vec<Type>)> = same.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (name, one) in known {
+        let (class, args) = &first.kinds[&name];
+        let args: Vec<Type> = args.iter().map(|a| meant(a, &first, &same)).collect();
+        same.insert(key(class, &args), one);
+    }
     if same.is_empty() { Ok(first) } else { close_with(program, same) }
+}
+
+/// The type with the kinds of classes that are meant by those in it.
+fn meant(t: &Type, p: &Closed, same: &HashMap<String, Vec<Type>>) -> Type {
+    match t {
+        Type::Class(n, _) => match (same.get(n), p.kinds.get(n)) {
+            (Some(args), Some((class, _))) => Type::Class(key(class, args), Vec::new()),
+            _ => t.clone(),
+        },
+        other => other.map(&mut |t| meant(t, p, same)),
+    }
 }
 
 fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Closed, String> {
@@ -228,9 +261,12 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     crate::chosen::choose(&mut s.out);
     crate::formats::formats(&mut s.out);
     crate::views::views(&mut s.out);
+    crate::always::always(&mut s.out);
     dissolved(&mut s.out);
     crate::opened::open(&mut s.out);
     crate::unrelated::apart(&mut s.out);
+    crate::joined::join(&mut s.out);
+    crate::gathered::gather(&mut s.out);
     Ok(s.out)
 }
 
@@ -277,6 +313,14 @@ impl Closed {
             || self.classes.get(class).is_some_and(|c| {
                 c.supers.iter().any(|s| matches!(s, Type::Class(n, _) if self.extends(n, of)))
             })
+    }
+
+    /// Whether something in the program is of the class, for all that is known: an `Origin<?>` can be
+    /// an `Origin<Reader>`.
+    pub fn has_objects(&self, class: &str) -> bool {
+        let made = |of: &str| self.created.iter().any(|m| self.extends(m, of));
+        let Some((source, args)) = self.kinds.get(class).filter(|_| !made(class)) else { return made(class) };
+        !args.is_empty() && self.kinds.iter().any(|(k, (of, _))| of == source && made(k))
     }
 
     /// The class and all that it extends.

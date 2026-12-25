@@ -1540,6 +1540,8 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
+            // What is asked for so that its lack is found.
+            _ if self.p.needed.contains(&e.id) && self.ends_program(e) => self.val_there(e, false).code,
             // Nobody takes it, but the object that it is read from has to be there.
             _ if crate::infer::pure(e) => {
                 let mut first = None;
@@ -2490,6 +2492,7 @@ impl Gen<'_> {
         // A quotient is not pure, since it can fail, but it is the same each time. So is an element.
         fn calm(e: &Expr) -> bool {
             crate::infer::pure(e)
+                || e.ty.is_int() && is_element(e)
                 || match &e.kind {
                     ExprKind::Binary { l, r, .. } => calm(l) && calm(r),
                     // The length of an element.
@@ -2526,6 +2529,7 @@ impl Gen<'_> {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
                     ok &= !self.resized(body, self.f.root(t.node), &args[0]);
                 }
+                _ if x.ty.is_int() && is_element(x) => ok &= !self.plan.touches.changes(self.p, body, x),
                 // `setValue` puts another one there.
                 ExprKind::Op(name, _) if name == "entry.value" => ok = false,
                 ExprKind::Call { .. } => ok = false,

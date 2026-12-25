@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, direct, first, guards, hashes, holders, lookups, maker, methods, named,
-    outright, root, stacks, steady, syntax, tails, unfolded, usual, whole,
+    outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -127,6 +127,7 @@ pub fn settle(
         modules: Vec::new(),
         overflow_checks: program.overflow == Overflow::Trap,
         open,
+        longer: longer(closed),
     };
     let open = |draft: &Draft| {
         let mut open = left::open(program, closed);
@@ -259,11 +260,25 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
-    let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
+    let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
+    let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
-    let steps =
-        [certain, made, made_by_steps, usual, whole, steady, guards, elements, cases, direct, tails, lookups];
+    let steps = [
+        certain,
+        made,
+        made_by_steps,
+        usual,
+        whole,
+        steady,
+        guards,
+        elements,
+        cases,
+        direct,
+        shorter,
+        tails,
+        lookups,
+    ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
@@ -1232,6 +1247,14 @@ impl Checker {
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let mut checked = read(&String::from_utf8_lossy(&run.stderr));
+            // A full disk or memory says nothing about the text.
+            if let Some(e) = checked
+                .errors
+                .iter()
+                .find(|e| ["(os error 28)", "(os error 12)"].iter().any(|n| e.message.contains(n)))
+            {
+                return Err(Refusal::mistake(format!("rustc failed: {}", e.message)));
+            }
             if wide(drafts) {
                 // Which thread is first is another matter each time.
                 checked.errors.sort_by(|a, b| (&a.spans, &a.message).cmp(&(&b.spans, &b.message)));
@@ -1510,8 +1533,16 @@ fn remedy(
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
         let (from, to) = part.unwrap_or_else(|| function_around(text, start));
-        found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
-        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_)));
+        let within = |from: usize, to: usize| -> Vec<&Repair> {
+            let some = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2));
+            some.filter(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_))).collect()
+        };
+        // Rather in the statement itself, which is a line.
+        let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+        found = within(line.max(from), text[start..].find('\n').map_or(to, |n| (start + n).min(to)));
+        if found.is_empty() {
+            found = within(from, to);
+        }
     }
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
@@ -1644,7 +1675,21 @@ pub fn without_marks(text: &str) -> String {
 }
 
 /// The text as rustfmt lays it out, or as it is where rustfmt is not there.
+/// What constants are called where another one has the name, and that name.
+fn longer(p: &Closed) -> Vec<(String, String)> {
+    let names = p.statics.iter().filter_map(|s| {
+        let name = crate::generate::snake(&s.name).to_uppercase();
+        let class = crate::generate::snake(&p.classes.get(&s.class)?.short).to_uppercase();
+        Some((format!("{name}_{class}"), name))
+    });
+    names.collect()
+}
+
 fn format(text: &str) -> String {
+    crate::tightened(&formatted(text))
+}
+
+fn formatted(text: &str) -> String {
     use std::io::Write;
     let run = Command::new("rustfmt")
         .args(crate::STYLE)

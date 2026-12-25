@@ -8,7 +8,7 @@
 
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::snake;
-use crate::generate::syntax::type_name;
+use crate::generate::syntax::{names_in, type_name};
 use crate::generate::typed::element;
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
@@ -42,6 +42,7 @@ pub fn apart(
     main: &str,
     support: Option<&str>,
     externs: &[String],
+    longer: &[(String, String)],
     explain: &dyn Fn(&str),
 ) -> Option<Apart> {
     if main.lines().count() < LARGE {
@@ -82,12 +83,15 @@ pub fn apart(
         edits.rendered(&(0..text.len()))
     });
     std::fs::write(directory.join("support.rs"), support.as_deref().unwrap_or_default()).ok()?;
-    for _ in 0..5 {
+    let mut longer = longer;
+    for _ in 0..6 {
         let (main, files) = program.written(&homes, &names, &unused, &shown);
-        let apart = Apart { main, support: support.clone(), files };
+        let mut apart = Apart { main, support: support.clone(), files };
+        apart.shorten(longer);
         match unneeded(&directory, &apart, externs)? {
             Ok(more) if more.is_empty() => return Some(formatted(&directory, apart)),
             Ok(more) => unused.extend(more),
+            Err(_) if !longer.is_empty() => longer = &[],
             Err(error) => {
                 explain(&format!("not in several files: {error}"));
                 return None;
@@ -95,6 +99,48 @@ pub fn apart(
         }
     }
     None
+}
+
+impl Apart {
+    /// Gives constants their names without the class that they were of, where no file that names one
+    /// has something else with that name.
+    fn shorten(&mut self, longer: &[(String, String)]) {
+        let mut texts: Vec<&mut String> =
+            std::iter::once(&mut self.main).chain(self.files.iter_mut().map(|f| &mut f.1)).collect();
+        let mut known: Vec<HashSet<String>> = Vec::new();
+        for text in &texts {
+            let mut names = HashSet::new();
+            if let Ok(code) = text.parse::<TokenStream>() {
+                names_in(code, &mut names);
+            }
+            known.push(names);
+        }
+        let mut new: Vec<HashMap<&str, &str>> = vec![HashMap::new(); texts.len()];
+        for (long, short) in longer {
+            let mut with = (0..texts.len()).filter(|i| known[*i].contains(long)).peekable();
+            if with.peek().is_none() || with.clone().any(|i| known[i].contains(short)) {
+                continue;
+            }
+            for i in with.collect::<Vec<_>>() {
+                known[i].insert(short.clone());
+                new[i].insert(long, short);
+            }
+        }
+        for (text, new) in texts.iter_mut().zip(new).filter(|(_, new)| !new.is_empty()) {
+            let is_name = |c: char| c.is_alphanumeric() || c == '_';
+            let mut out = String::with_capacity(text.len());
+            let mut rest = text.as_str();
+            while let Some(start) = rest.find(is_name) {
+                let end = rest[start..].find(|c| !is_name(c)).map_or(rest.len(), |n| start + n);
+                let word = &rest[start..end];
+                out.push_str(&rest[..start]);
+                out.push_str(new.get(word).unwrap_or(&word));
+                rest = &rest[end..];
+            }
+            out.push_str(rest);
+            **text = out;
+        }
+    }
 }
 
 /// The files, which are in the directory, as rustfmt has them.
@@ -106,7 +152,7 @@ fn formatted(directory: &Path, mut apart: Apart) -> Apart {
         let files = apart.files.iter_mut().map(|(name, text)| (&**name, text));
         for (name, text) in files.chain(support).chain([("main", &mut apart.main)]) {
             if let Ok(new) = std::fs::read_to_string(directory.join(format!("{name}.rs"))) {
-                *text = new;
+                *text = crate::tightened(&new);
             }
         }
     }
@@ -953,7 +999,7 @@ mod tests {
         let text = program();
         assert!(text.lines().count() > LARGE);
         let told = std::cell::RefCell::new(String::new());
-        let apart = apart(&directory, &text, None, &[], &|what| told.borrow_mut().push_str(what));
+        let apart = apart(&directory, &text, None, &[], &[], &|what| told.borrow_mut().push_str(what));
         let _ = std::fs::remove_dir_all(&directory);
         let Some(apart) = apart else { panic!("{}", told.borrow()) };
         let file = |name: &str| {
@@ -976,6 +1022,23 @@ mod tests {
 
     #[test]
     fn a_small_program_has_one_file() {
-        assert!(apart(Path::new("nowhere"), "fn main() {}\n", None, &[], &|_| ()).is_none());
+        assert!(apart(Path::new("nowhere"), "fn main() {}\n", None, &[], &[], &|_| ()).is_none());
+    }
+
+    #[test]
+    fn a_constant_has_its_short_name_where_no_other_has_it() {
+        let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+        let mut apart = Apart {
+            main: "const STEP: i32 = 1;\n".into(),
+            support: None,
+            files: vec![
+                file("ship", "const STEP_SHIP: i32 = 2;\nfn a() -> i32 {\n    STEP_SHIP\n}\n"),
+                file("crew", "use crate::STEP;\nconst STEP_CREW: i32 = 3;\n"),
+            ],
+        };
+        let longer = ["SHIP", "CREW"].map(|c| (format!("STEP_{c}"), "STEP".to_string()));
+        apart.shorten(&longer);
+        assert_eq!(apart.files[0].1, "const STEP: i32 = 2;\nfn a() -> i32 {\n    STEP\n}\n");
+        assert_eq!(apart.files[1].1, "use crate::STEP;\nconst STEP_CREW: i32 = 3;\n");
     }
 }

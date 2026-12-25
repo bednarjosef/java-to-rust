@@ -4,6 +4,7 @@
 use super::walk::{Part, walk};
 use super::{Function, Item, bound_in};
 use crate::generate::edits::{At, Edits, at};
+use crate::generate::shorter::is_empty;
 use crate::generate::syntax::{arguments, goes_first, is_name, names_in, renamed};
 use hashbrown::HashSet;
 use proc_macro2::TokenStream;
@@ -93,7 +94,13 @@ impl Function<'_> {
                     let mut known = HashSet::new();
                     shown.retain(|c| known.insert(*c));
                     let not = if any { "" } else { "!" };
-                    let code = format!("{not}matches!({}, {})", self.at(what), shown.join(" | "));
+                    let inside: Option<Vec<&str>> =
+                        shown.iter().map(|c| c.strip_prefix("Some(")?.strip_suffix(')')).collect();
+                    let shown = match inside {
+                        Some(all) => format!("Some({})", all.join(" | ")),
+                        None => shown.join(" | "),
+                    };
+                    let code = format!("{not}matches!({}, {shown})", self.at(what));
                     let mut edits = Edits::new(&self.text);
                     let run = at(parts[from]).start..at(parts[from + many - 1]).end;
                     let around = all(item).into_iter().find_map(|e| match e {
@@ -121,6 +128,11 @@ impl Function<'_> {
                 p.path.segments.len() > 1 && last.starts_with(char::is_uppercase)
             }
             _ => false,
+        };
+        // `Some(Kind::Plain)` is one, too.
+        let known = |e: &Expr| match e {
+            Expr::Call(c) if is_name(&c.func, "Some") && c.args.len() == 1 => known(&c.args[0]),
+            e => known(e),
         };
         (fits && known(&b.right) && !known(&b.left) && self.looks(&b.left)).then_some((&b.left, &b.right))
     }
@@ -498,6 +510,10 @@ impl Function<'_> {
                 Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Index(_) => {
                     value.to_string()
                 }
+                Expr::Reference(r) if matches!(&*r.expr, Expr::Path(_) | Expr::Field(_) | Expr::Index(_)) => {
+                    let way = if r.mutability.is_some() { "as_mut" } else { "as_ref" };
+                    format!("{}.{way}()", self.at(&*r.expr))
+                }
                 _ => format!("({value})"),
             };
             let new = format!("{value}.{how}{})", self.at(failure));
@@ -592,7 +608,8 @@ impl Function<'_> {
             for (i, pair) in block.stmts.windows(2).enumerate() {
                 let [Stmt::Local(l), next] = pair else { continue };
                 let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { continue };
-                if name.mutability.is_some() || init.diverge.is_some() || !reads(&init.expr) {
+                let plain = reads(&init.expr) || is_empty(&init.expr);
+                if name.mutability.is_some() || init.diverge.is_some() || !plain {
                     continue;
                 }
                 let value = self.at(&*init.expr);
@@ -616,7 +633,12 @@ impl Function<'_> {
                 }
                 let atom = matches!(
                     bare(&init.expr),
-                    Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Lit(_) | Expr::Index(_)
+                    Expr::Path(_)
+                        | Expr::Field(_)
+                        | Expr::MethodCall(_)
+                        | Expr::Call(_)
+                        | Expr::Lit(_)
+                        | Expr::Index(_)
                 );
                 let around = self.text[..place.start].trim_end().ends_with(['(', '[', ','])
                     && self.text[place.end..].trim_start().starts_with([')', ']', ',']);
