@@ -516,15 +516,11 @@ impl Gen<'_> {
         if !through {
             return v;
         }
-        self.reach(v, write)
-    }
-
-    fn reach(&mut self, v: Val, write: bool) -> Val {
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
         self.world(if write { 2 } else { 1 });
         Val {
-            code: Self::slot(&pool, &v.code, v.prec),
+            code: self.in_pool(&pool, (v.code, v.prec), e, write),
             prec: ATOM,
             mode: Mode::Place,
             null: false,
@@ -674,7 +670,7 @@ impl Gen<'_> {
     /// changes the world, or looks into a pool that is lent to be changed, it goes before the loan.
     pub fn in_pool(&mut self, pool: &str, index: (String, u8), e: &Expr, write: bool) -> String {
         let (index, prec) = index;
-        let within = write && index.contains(&format!("world.{pool}["));
+        let within = write && (index.contains(&format!("world.{pool}[")) || whole(&index, "world"));
         if !within && (!mentions(&index, "world") || !index.contains('(') || !self.changes_world(e)) {
             return Self::slot(pool, &index, prec);
         }

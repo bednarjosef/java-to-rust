@@ -694,6 +694,27 @@ pub fn inner_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     own_exprs(s, &mut |e| of(e, &f));
 }
 
+/// The lists of statements that the statement itself is made of.
+pub fn own_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    match &mut s.kind {
+        StmtKind::If { t, e, .. } => {
+            f(t);
+            f(e);
+        }
+        StmtKind::Loop { update, body, .. } => {
+            f(body);
+            f(update);
+        }
+        StmtKind::Each { body, .. } | StmtKind::Block(body) | StmtKind::Labeled { body, .. } => f(body),
+        StmtKind::Try { body, catches, last, .. } => {
+            f(body);
+            catches.iter_mut().for_each(|c| f(&mut c.body));
+            f(last);
+        }
+        _ => {}
+    }
+}
+
 pub fn rewrite_stmt(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
     match &mut s.kind {
         StmtKind::Let { init, .. } => init.iter_mut().for_each(|e| rewrite(e, f)),

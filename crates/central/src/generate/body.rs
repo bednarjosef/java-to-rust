@@ -4,6 +4,7 @@
 use super::chains::Round;
 use super::exceptions::Fate;
 use super::expr::*;
+use super::ops::Items;
 use super::*;
 use crate::positions::{Counted, Numbers, counted, letters};
 use crate::spread::Places;
@@ -1962,6 +1963,25 @@ impl Gen<'_> {
         Some(format!("{mark}for {pattern} in {} {{\n{code}}}", headed(&items)))
     }
 
+    /// Whether `over` names the same list all through a loop with the body, which can go by its
+    /// indices then.
+    fn stays(&self, over: &Expr, body: &[Stmt]) -> bool {
+        fn named(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } => true,
+                ExprKind::Field { obj, .. } => named(obj),
+                ExprKind::Index { array, index } => named(array) && crate::infer::pure(index),
+                ExprKind::Op(op, args) => op == "list.get" && named(&args[0]) && crate::infer::pure(&args[1]),
+                _ => false,
+            }
+        }
+        let inside = matches!(over.kind, ExprKind::Index { .. } | ExprKind::Op(..));
+        matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
+            && named(over)
+            && !self.changes(&Then::Body(body), over)
+            && !(inside && self.plan.touches.changes(self.p, body, over))
+    }
+
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
         // A quotient is not pure, since it can fail, but it is the same each time.
@@ -2133,7 +2153,8 @@ impl Gen<'_> {
                     | ExprKind::Static { .. }
                     | ExprKind::Index { .. }
             );
-        if self.d.has(&Repair::ByIndex(over.id)) && list && element.is_none() {
+        let apart = self.d.has(&Repair::ByIndex(over.id)) && element.is_none();
+        if apart && self.stays(over, body) {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
             let at = counter.map_or_else(|| self.free_name("i"), str::to_string);
@@ -2197,6 +2218,18 @@ impl Gen<'_> {
             return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
         let mut items = self.items(over, write);
+        // The loop has a copy of its own of what its body changes.
+        if apart && items.mode != Mode::Own && !items.temp {
+            let elem = items.elem;
+            let code = match items.code.strip_prefix('&') {
+                Some(whole) if !whole.starts_with("mut ") && !items.pair => {
+                    self.not_apart(elem);
+                    format!("{whole}.clone()")
+                }
+                _ => format!("{}.collect::<Vec<_>>()", self.owned_items(items, elem)),
+            };
+            items = Items { temp: true, ..Items::own(code, elem) };
+        }
         if let ExprKind::Items(list) = &over.kind
             && self.is_position(name)
         {
@@ -2423,6 +2456,7 @@ impl Gen<'_> {
         let mut parts = 0;
         let mut all = 0;
         let mut names: [Option<String>; 2] = [None, None];
+        let mut values: Vec<String> = vec![format!("{name}.value")];
         let mut sets = false;
         let mut used = [false, false];
         walk(
@@ -2448,6 +2482,7 @@ impl Gen<'_> {
                 {
                     names[usize::from(op == "entry.value")]
                         .get_or_insert(snake(x.split('#').next().unwrap_or(x)));
+                    values.extend((op == "entry.value").then(|| x.clone()));
                 }
             },
         );
@@ -2458,7 +2493,8 @@ impl Gen<'_> {
             }
             used = [true, true];
         }
-        let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
+        let exclusive = |n: String| self.d.exclusive_locals.contains(&(self.method.clone(), n));
+        let write = sets || values.into_iter().any(exclusive);
         let sorted = if write { None } else { self.sorted_loans(map) };
         let mut m = sorted.unwrap_or_else(|| self.container(map, write));
         if let Some(fields) = self.document_items(over) {

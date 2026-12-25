@@ -423,6 +423,7 @@ whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LoopsAsValues
 whole-program/LoopsOverElements
+whole-program/LoopsOverWhatChanges
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
 whole-program/MethodReferenceOnCapturedParameter
