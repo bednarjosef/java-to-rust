@@ -1441,11 +1441,7 @@ fn drop_stmts(body: &mut Vec<Stmt>, f: &dyn Fn(&Stmt) -> Option<Option<Expr>>) {
             }
             _ => {}
         }
-        rewrite_stmt(s, &mut |e| match &mut e.kind {
-            ExprKind::Lambda { body, .. } => drop_stmts(body, f),
-            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| drop_stmts(&mut a.body, f)),
-            _ => {}
-        });
+        inner_bodies(s, &mut |body| drop_stmts(body, f));
     }
 }
 

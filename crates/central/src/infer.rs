@@ -121,6 +121,8 @@ struct Infer<'a> {
     letters: HashSet<ExprId>,
     /// The keys, values and entries of maps, each with its map.
     views: Vec<(Ty, Ty)>,
+    /// Whether what goes into a queue can be missing, and whether its elements can, with the queue.
+    puts: Vec<(u32, u32, Ty)>,
     there: crate::there::There,
 }
 
@@ -153,6 +155,7 @@ pub fn infer(p: &Closed) -> Facts {
         yields: Vec::new(),
         letters: HashSet::new(),
         views: Vec::new(),
+        puts: Vec::new(),
         there: crate::there::find(p),
     };
     for (name, c) in &p.classes {
@@ -226,6 +229,11 @@ pub fn infer(p: &Closed) -> Facts {
         }
     }
     i.keep_views();
+    for (from, to, queue) in std::mem::take(&mut i.puts) {
+        if !i.node(queue).made.contains(&Made::Heap) {
+            i.edge(from, to);
+        }
+    }
     i.solve();
     i.f
 }
@@ -597,6 +605,13 @@ impl Infer<'_> {
         self.edge(from.wide, to.wide);
         self.edge(from.frozen, to.frozen);
         self.edge(from.open, to.open);
+    }
+
+    /// An element goes into a queue, which may turn out to be one that takes no `null`.
+    fn put(&mut self, from: Ty, to: Ty, queue: Ty) {
+        let there = Ty { null: 0, ..from };
+        self.flow(there, to);
+        self.puts.push((from.null, to.null, queue));
     }
 
     /// The elements of a container go into another one. Of one that is made only for that, they are
@@ -1439,7 +1454,11 @@ impl Infer<'_> {
             | "set.add" => {
                 self.write(t[0]);
                 let to = self.arg(t[0], 0);
-                self.flow(t[1], to);
+                if name.starts_with("deque") {
+                    self.put(t[1], to, t[0]);
+                } else {
+                    self.flow(t[1], to);
+                }
                 out(self)
             }
             "list.push_all" => {

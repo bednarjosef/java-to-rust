@@ -130,7 +130,7 @@ impl Gen<'_> {
     /// Loans of what can be copied become copies.
     fn copied(&mut self, s: Items) -> Items {
         if s.mode == Mode::Ref && !s.pair && self.is_copy(s.elem) {
-            return Items { code: format!("{}.copied()", s.code), mode: Mode::Own, ..s };
+            return Items { code: super::queues::copied(&s.code), mode: Mode::Own, ..s };
         }
         s
     }
@@ -151,7 +151,7 @@ impl Gen<'_> {
                 self.d.repair(r);
             }
             code = if self.is_copy(s.elem) {
-                format!("{code}.copied()")
+                super::queues::copied(&code)
             } else if s.strs {
                 format!("{code}.map(str::to_string)")
             } else {
@@ -441,7 +441,7 @@ impl Gen<'_> {
             return whole(match s.mode {
                 Mode::Own => s.code,
                 _ if s.strs => s.code,
-                _ if self.is_copy(s.elem) => format!("{}.copied()", s.code),
+                _ if self.is_copy(s.elem) => super::queues::copied(&s.code),
                 _ => format!("{}.map(String::as_str)", s.code),
             });
         }
@@ -716,12 +716,6 @@ impl Gen<'_> {
                 };
                 let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
                 let keep = if copy { value.clone() } else { format!("{value}.clone()") };
-                if kind == "LinkedMap" {
-                    return format!(
-                        "{{\nlet mut {map}: {whole} = LinkedMap::new();\nfor {p} in {} {{\n{map}.merge({k}, {v}, |{old}, {value}| {{ {lend}*{old} = {code}; }});\n}}\n{map}\n}}",
-                        s.code
-                    );
-                }
                 format!(
                     "{{\nlet mut {map}: {whole} = {kind}::new();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
                     s.code
@@ -749,11 +743,9 @@ impl Gen<'_> {
                 };
                 let halves = name == "into.halves";
                 if let Some(sink) = self.sink(&elem, &item, inner, vt) {
-                    let linked = head == "LinkedMap";
-                    let place = match (sink.empty.as_str(), linked) {
-                        ("Default::default()", false) => format!("{groups}.entry({}).or_default()", k.code),
-                        (empty, false) => format!("{groups}.entry({}).or_insert({empty})", k.code),
-                        (empty, true) => format!("{groups}.or_insert_with({}, |_| {empty})", k.code),
+                    let place = match sink.empty.as_str() {
+                        "Default::default()" => format!("{groups}.entry({}).or_default()", k.code),
+                        empty => format!("{groups}.entry({}).or_insert({empty})", k.code),
                     };
                     let empty = if sink.empty == "Default::default()" {
                         "Vec::new()".to_string()
@@ -795,11 +787,7 @@ impl Gen<'_> {
                     format!("{head}::new()")
                 };
                 let key_ty = self.ty(kt);
-                let place = if head == "LinkedMap" {
-                    format!("or_insert_with({}, |_| Vec::new())", k.code)
-                } else {
-                    format!("entry({}).or_default()", k.code)
-                };
+                let place = format!("entry({}).or_default()", k.code);
                 format!(
                     "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.{place}.push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
                     s.code

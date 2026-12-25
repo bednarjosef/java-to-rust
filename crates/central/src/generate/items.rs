@@ -161,7 +161,7 @@ impl Gen<'_> {
         owner.map_or(Ret::Nothing, |o| Ret::Value(self.f.returns[&(o, method.to_string())]))
     }
 
-    fn put_impl(&mut self, i: usize, what: &'static str, mut text: String) {
+    pub fn put_impl(&mut self, i: usize, what: &'static str, mut text: String) {
         let method = match what {
             "display" => "toString/0",
             "order" => "compareTo/1",
@@ -1558,6 +1558,7 @@ impl Gen<'_> {
                 code.push_str(t);
             }
         }
+        code.push_str(&self.queue_types());
         if self.helpers.contains("Error") || !self.kinds.is_empty() {
             let rest = format!("{code}{free}{main}");
             let error = self.error_types(&rest);
@@ -1613,7 +1614,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }
@@ -1628,6 +1629,10 @@ impl Gen<'_> {
         }
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));
+        }
+        let linked: Vec<&str> = ["IndexMap", "IndexSet"].into_iter().filter(|c| mentions(code, c)).collect();
+        if !linked.is_empty() {
+            out.insert_str(0, &format!("use indexmap::{};\n", list(&linked)));
         }
         let format = code.contains("fmt::");
         let write = code.split("write!(").skip(1).any(|rest| !rest.starts_with("f,"));

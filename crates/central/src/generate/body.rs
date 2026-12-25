@@ -1566,7 +1566,15 @@ impl Gen<'_> {
         let word = self.mut_word(x);
         let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
-        Some(format!("{}while let Some({word}{name}) = {code} {{\n{}}}", mark.0, mark.1))
+        let mut found = format!("{word}{name}");
+        let mut code = code;
+        if self.is_queue(q.ty)
+            && let Some(taken) = code.strip_suffix(".map(|it| it.0)")
+        {
+            code = taken.to_string();
+            found = self.queued(q.ty, &found);
+        }
+        Some(format!("{}while let Some({found}) = {code} {{\n{}}}", mark.0, mark.1))
     }
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
@@ -2255,7 +2263,7 @@ impl Gen<'_> {
         )
     }
 
-    /// A loop over a map's entries that uses only their keys and values.
+    /// A loop over a map's entries, which has names for their keys and values.
     fn each_entry(
         &mut self,
         label: Option<&str>,
@@ -2295,8 +2303,12 @@ impl Gen<'_> {
                 }
             },
         );
+        // The entry as a whole is its key and its value again.
         if parts != all {
-            return None;
+            if sets {
+                return None;
+            }
+            used = [true, true];
         }
         let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
         let mut m = self.container(map, write);
@@ -2344,7 +2356,6 @@ impl Gen<'_> {
         let source = match m.mode {
             Mode::Own => m.code.clone(),
             _ if by_copy => format!("&{base}.clone()"),
-            _ if write && self.map_kind(m.ty) == MapKind::Linked => format!("{base}.iter_mut()"),
             Mode::Place if write => format!("&mut {base}"),
             Mode::Place => format!("&{base}"),
             _ => m.code.clone(),

@@ -656,6 +656,33 @@ pub fn rewrite_stmts(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
+/// Calls `f` on each expression that the statement itself has, and not those of statements in it.
+pub fn own_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
+    match &mut s.kind {
+        StmtKind::Let { init: Some(e), .. }
+        | StmtKind::Expr(e)
+        | StmtKind::Throw(e)
+        | StmtKind::Yield(e)
+        | StmtKind::Return(Some(e))
+        | StmtKind::If { c: e, .. }
+        | StmtKind::Loop { cond: Some(e), .. }
+        | StmtKind::Each { over: e, .. } => f(e),
+        StmtKind::Try { resources, .. } => resources.iter_mut().for_each(|r| f(&mut r.init)),
+        StmtKind::Construct { args, .. } => args.iter_mut().for_each(f),
+        _ => {}
+    }
+}
+
+/// Calls `f` on the bodies of the functions and switches in the statement's own expressions: on each
+/// once, and not on those within them.
+pub fn inner_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    fn of(e: &mut Expr, f: &std::cell::RefCell<&mut dyn FnMut(&mut Vec<Stmt>)>) {
+        children_mut(e, &mut |e| of(e, f), &mut |body| (f.borrow_mut())(body));
+    }
+    let f = std::cell::RefCell::new(f);
+    own_exprs(s, &mut |e| of(e, &f));
+}
+
 pub fn rewrite_stmt(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
     match &mut s.kind {
         StmtKind::Let { init, .. } => init.iter_mut().for_each(|e| rewrite(e, f)),

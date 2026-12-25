@@ -256,11 +256,7 @@ fn without(body: &mut Vec<Stmt>, idle: &HashSet<String>) {
     });
     for s in body {
         inside(s, &mut |b| without(b, idle));
-        rewrite_stmt(s, &mut |e| match &mut e.kind {
-            ExprKind::Lambda { body, .. } => without(body, idle),
-            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| without(&mut a.body, idle)),
-            _ => {}
-        });
+        inner_bodies(s, &mut |body| without(body, idle));
     }
 }
 
@@ -526,11 +522,7 @@ impl Grow<'_> {
         }
         for s in &mut out {
             inside(s, &mut |b| self.block(b, false));
-            rewrite_stmt(s, &mut |e| match &mut e.kind {
-                ExprKind::Lambda { body, .. } => self.block(body, false),
-                ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| self.block(&mut a.body, false)),
-                _ => {}
-            });
+            inner_bodies(s, &mut |body| self.block(body, false));
         }
         *body = out;
     }

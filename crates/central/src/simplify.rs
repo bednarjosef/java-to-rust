@@ -168,11 +168,7 @@ fn subjects_in(body: &mut Vec<Stmt>, again: &[String]) {
             }
             _ => {}
         }
-        rewrite_stmt(&mut s, &mut |e| match &mut e.kind {
-            ExprKind::Lambda { body, .. } => subjects_in(body, again),
-            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| subjects_in(&mut a.body, again)),
-            _ => {}
-        });
+        inner_bodies(&mut s, &mut |body| subjects_in(body, again));
         out.push(s);
     }
     *body = out;
@@ -275,11 +271,7 @@ fn chains(body: &mut Vec<Stmt>) {
             }
             _ => {}
         }
-        rewrite_stmt(&mut s, &mut |e| match &mut e.kind {
-            ExprKind::Lambda { body, .. } => chains(body),
-            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| chains(&mut a.body)),
-            _ => {}
-        });
+        inner_bodies(&mut s, &mut |body| chains(body));
         out.extend(before);
         // What is left of a chain that was all of its statement.
         if !matches!(&s.kind, StmtKind::Expr(e) if pure(e) && !matches!(e.kind, ExprKind::Assign { .. })) {
