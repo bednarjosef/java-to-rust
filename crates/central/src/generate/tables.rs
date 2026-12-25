@@ -69,14 +69,11 @@ impl Gen<'_> {
             return None;
         }
         let code = self.val(e, false).code;
-        let code = match code.strip_suffix(".map(String::from).collect::<Vec<_>>()") {
-            Some(parts) => format!("{parts}.collect::<Vec<_>>()"),
-            None => code.strip_prefix("strings(")?.strip_suffix(')')?.to_string(),
-        };
+        let code = code.strip_suffix(".map(String::from).collect::<Vec<_>>()")?;
         let mark = self.mark(own);
         let local = Local { declared: true, strs: true, ..Local::new("", Mode::Own, ty) };
         let name = self.declare(core, local);
-        Some(format!("let {name} = {mark}{code};"))
+        Some(format!("let {name}: Vec<&str> = {mark}{code}.collect();"))
     }
 
     /// Whether `e` is a local that holds parts of a text.

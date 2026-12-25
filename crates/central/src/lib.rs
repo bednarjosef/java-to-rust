@@ -15,6 +15,7 @@
 
 mod among;
 mod construct;
+mod dissolve;
 mod elements;
 mod failures;
 mod fill;
@@ -23,6 +24,8 @@ mod grown;
 mod handed;
 mod infer;
 pub mod ir;
+pub mod java;
+mod kinds;
 mod layout;
 mod oracle;
 mod other;
@@ -39,8 +42,9 @@ mod tidy;
 mod touches;
 mod trim;
 mod unions;
+mod walks;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Clone)]
 pub struct Options {
@@ -48,6 +52,44 @@ pub struct Options {
     pub explain: bool,
     /// Do not ask rustc: the output may not compile.
     pub unchecked: bool,
+}
+
+/// Why there is no translation.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The places of the program that stand in the way, in order: `FILE:LINE: what is there`.
+    Program(Vec<String>),
+    /// The translator itself fails; the program is not to blame.
+    Mistake(String),
+    /// Something around the translator: a file, a tool that is not there.
+    Around(String),
+}
+
+impl Refusal {
+    fn program(mut places: Vec<String>) -> Refusal {
+        places.sort_by_cached_key(|p| {
+            let (file, rest) = p.split_once(':').unwrap_or(("", p));
+            let line: u32 = rest.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            (file.to_string(), line, p.clone())
+        });
+        places.dedup();
+        Refusal::Program(places)
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(what: String) -> Refusal {
+        Refusal::Around(what)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Refusal::Program(places) => f.write_str(&places.join("\n")),
+            Refusal::Mistake(what) | Refusal::Around(what) => f.write_str(what),
+        }
+    }
 }
 
 /// A finished translation.
@@ -59,10 +101,22 @@ pub struct Output {
     pub overflow_checks: bool,
 }
 
+/// Whether the directory is free for a project, or has one that was written here.
+pub fn can_write(directory: &Path) -> bool {
+    std::fs::read_to_string(directory.join("Cargo.toml")).map_or(true, |m| m.contains(MARK))
+}
+
+/// What the manifests that are written here say, and others do not.
+const MARK: &str = "the program this was written from";
+
 impl Output {
     pub fn write(&self, directory: &Path) -> Result<(), String> {
         let src = directory.join("src");
         let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        let manifest = directory.join("Cargo.toml");
+        if !can_write(directory) {
+            return Err(format!("{} has a Cargo project that was not made here", directory.display()));
+        }
         std::fs::create_dir_all(&src).map_err(fail)?;
         std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
         let support = src.join("support.rs");
@@ -72,20 +126,40 @@ impl Output {
             None => {}
         }
         let checks = self.overflow_checks;
-        let manifest = format!(
+        let text = format!(
             "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             # Whole numbers {} at the end of their range, in every build, as in the program this was written from.\n\
+             {}# Whole numbers {} at the end of their range, in every build, as in {MARK}.\n\
              [profile.dev]\noverflow-checks = {checks}\n\n\
              [profile.release]\noverflow-checks = {checks}\nlto = true\ncodegen-units = 1\n\n[workspace]\n",
             self.name,
+            dependencies(&self.main),
             if checks { "stop the program" } else { "wrap around" },
         );
-        std::fs::write(directory.join("Cargo.toml"), manifest).map_err(fail)
+        std::fs::write(manifest, text).map_err(fail)
     }
 }
 
+/// The user's directory for what can be made again.
+pub fn cache() -> PathBuf {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CACHE_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("java-to-rust")
+}
+
+/// The crates that the program uses, as `Cargo.toml` names them.
+fn dependencies(text: &str) -> String {
+    let crates = kinds::crates(text);
+    if crates.is_empty() {
+        return String::new();
+    }
+    let lines: String = crates.iter().map(|(name, version)| format!("{name} = {version}\n")).collect();
+    format!("[dependencies]\n{lines}\n")
+}
+
 /// Translates a program in Core's JSON form.
-pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
+pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     let mut program: ir::Program =
         serde_json::from_str(json).map_err(|e| format!("not a program in Core: {e}"))?;
     for (i, c) in program.classes.iter_mut().enumerate() {
@@ -117,7 +191,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
 
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
-fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, String> {
+fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}
@@ -147,10 +221,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, String
         }
     }
     if !facts.errors.is_empty() {
-        let mut errors = facts.errors.clone();
-        errors.sort();
-        errors.dedup();
-        return Err(errors.join("\n"));
+        return Err(Refusal::program(facts.errors));
     }
     Ok(closed)
 }

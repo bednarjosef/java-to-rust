@@ -9,3 +9,9 @@ description = "The central layer: turns programs in Core, which any language's f
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
+
+[lints.clippy]
+# The generator's `to_own` and `to_char` write code, for which it changes, and the inference's `new`
+# makes a node for a type.
+wrong_self_convention = "allow"
+new_ret_no_self = "allow"

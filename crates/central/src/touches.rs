@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 type Place = (String, String);
 
 /// What the library calls on the program's objects without the program saying so.
-const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2"];
+pub const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2"];
 
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone, PartialEq)]
@@ -125,16 +125,6 @@ impl Touches {
             &mut |_| {},
         );
         found
-    }
-
-    /// Whether working out `value` changes what `target` reads.
-    pub fn overtakes(&self, p: &Closed, value: &Expr, target: &Expr) -> bool {
-        let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
-        if crate::infer::pure(value) {
-            return false;
-        }
-        let (a, b) = (of(value), of(target));
-        assigns_local_of(value, target) || a.unknown && (b.looks || !b.places.is_empty()) || a.shows_in(&b)
     }
 
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
@@ -252,6 +242,21 @@ fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
         &mut |_| {},
     );
     read
+}
+
+/// Whether the operation changes the container, text or source that it is given first.
+pub fn changes(op: &str) -> bool {
+    const HOW: [&str; 21] = [
+        "add", "clear", "compute", "delete", "fill", "insert", "merge", "next", "offer", "poll", "pop",
+        "push", "put", "remove", "replace", "retain", "rotate", "set", "shuffle", "sort", "swap",
+    ];
+    match op.split_once('.') {
+        None => HOW.iter().any(|h| op.starts_with(h)),
+        Some((of, does)) => {
+            matches!(of, "array" | "deque" | "input" | "iter" | "list" | "map" | "rand" | "sb" | "set")
+                && (HOW.iter().any(|h| does.starts_with(h)) || does == "reverse")
+        }
+    }
 }
 
 /// The locals that working out `e` gives other values.

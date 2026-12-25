@@ -100,6 +100,14 @@ fn changes(value: &Expr, index: &Expr) -> bool {
     found
 }
 
+/// Whether working out `value` changes a local that `at` reads.
+fn changes_local_of(value: &Expr, at: &Expr) -> bool {
+    let given = crate::touches::assigned(value);
+    let mut found = false;
+    walk_expr(at, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if given.contains(n)), &mut |_| {});
+    found
+}
+
 impl Gen<'_> {
     pub fn own_val(&self, code: impl Into<String>, prec: u8, ty: Ty) -> Val {
         Val { code: code.into(), prec, mode: Mode::Own, ty, null: false, boxed: false }
@@ -116,6 +124,15 @@ impl Gen<'_> {
 
     pub fn is_text(&self, t: Ty) -> bool {
         matches!(self.f.shape(t), Shape::Str | Shape::Builder)
+    }
+
+    /// Whether a loan of a value of the type is of something else than what holds it: `&str` of a
+    /// `String`, `&Path` of a `PathBuf`.
+    pub fn is_lent_as(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Lib(name) => crate::kinds::kind(name).is_some_and(|k| k.owned != k.lent),
+            _ => self.is_text(t),
+        }
     }
 
     // ---- values
@@ -229,6 +246,13 @@ impl Gen<'_> {
                 }
                 _ => {
                     let v = self.prim(inner);
+                    if *op == UnOp::Neg && self.d.has(&Repair::Wrap(inner.id)) {
+                        return self.own_val(format!("{}.wrapping_neg()", tight(&v.0, v.1, ATOM)), ATOM, ty);
+                    }
+                    if *op == UnOp::Neg && inner.ty.is_int() {
+                        let code = self.operation(format!("-{}", tight(&v.0, v.1, UNARY)), inner);
+                        return self.own_val(code, UNARY, ty);
+                    }
                     let sign = if *op == UnOp::Neg { "-" } else { "!" };
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
@@ -250,7 +274,7 @@ impl Gen<'_> {
                     let (code, prec) = if a.0 == decides { a } else { b };
                     return self.own_val(code, prec, ty);
                 }
-                if !other && ["true", "false"].contains(&b.0.as_str()) {
+                if !other && ["true", "false"].contains(&b.0.as_str()) || a == b && crate::infer::pure(r) {
                     return self.own_val(a.0, a.1, ty);
                 }
                 self.own_val(
@@ -880,7 +904,7 @@ impl Gen<'_> {
             Mode::Place if write => {
                 (format!("{base}.{}()", if v.boxed { "as_deref_mut" } else { "as_mut" }), Mode::Mut)
             }
-            Mode::Place if v.boxed || self.is_text(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
+            Mode::Place if v.boxed || self.is_lent_as(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
             Mode::Place => (format!("{base}.as_ref()"), Mode::Ref),
             Mode::Ref => (base, Mode::Ref),
             Mode::Mut if fresh(&v.code) => (base, Mode::Mut),
@@ -914,6 +938,7 @@ impl Gen<'_> {
                     v.code.clone()
                 } else if texts
                     || v.boxed
+                    || matches!(self.f.shape(inner), Shape::Lib(_)) && self.is_lent_as(inner)
                     || matches!(self.f.shape(inner), Shape::List | Shape::Array) && !self.pooled_node(inner)
                 {
                     format!("{base}.as_deref()")
@@ -1101,6 +1126,16 @@ impl Gen<'_> {
         {
             return self.wrap_null(v.code, v.prec, (v.null, v.boxed), (null, boxed), v.ty);
         }
+        // A view of a container is the container.
+        let e = e.map(|e| {
+            let mut e = e;
+            while let ExprKind::Op(name, args) = &e.kind
+                && matches!(name.as_str(), "same_value" | "non_null" | "list.view")
+            {
+                e = &args[0];
+            }
+            e
+        });
         let base = tight(&v.code, v.prec, ATOM);
         let inner = self.inner(v.ty);
         let opt = self.is_opt(&v);
@@ -1188,6 +1223,18 @@ impl Gen<'_> {
                     let stars = if boxed { "*" } else { "**" };
                     let code = format!("({stars}{base}).clone()");
                     return self.wrap_null(code, ATOM, (false, boxed), (null, boxed), v.ty);
+                }
+                if let Shape::Lib(name) = self.f.shape(inner)
+                    && let Some(kind) = crate::kinds::kind(name)
+                    && kind.to_owned != "clone"
+                {
+                    let how = kind.to_owned;
+                    let code = if opt {
+                        format!("{base}.map({}::{how})", kind.lent)
+                    } else {
+                        format!("{base}.{how}()")
+                    };
+                    return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
                 }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",
@@ -1444,6 +1491,7 @@ impl Gen<'_> {
         l: &Expr,
         ty: Ty,
     ) -> Val {
+        let b = distance(op, at, r).unwrap_or(b);
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1472,6 +1520,22 @@ impl Gen<'_> {
         };
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
+        if at.is_int()
+            && self.d.has(&Repair::Wrap(r.id))
+            && let Some(name) = wrapping(op)
+        {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) {
+                let n = format!("{} as u32", tight(&b.0, b.1, AS));
+                if op == BinOp::UShr {
+                    let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
+                    let code = format!("({} as {unsigned}).{name}({n}) as {signed}", tight(&a.0, a.1, AS));
+                    return self.own_val(code, AS, ty);
+                }
+                let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
+                return self.own_val(format!("{a}.{name}({n})"), ATOM, ty);
+            }
+            return self.own_val(method(name), ATOM, ty);
+        }
         if at.is_int() {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
@@ -1499,9 +1563,9 @@ impl Gen<'_> {
         }
         if op == BinOp::UShr {
             let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let code =
-                format!("({} as {unsigned} >> {}) as {signed}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
-            return self.own_val(code, AS, ty);
+            let code = format!("{} as {unsigned} >> {}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
+            let code = self.operation(code, r);
+            return self.own_val(format!("({code}) as {signed}"), AS, ty);
         }
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
@@ -1510,11 +1574,19 @@ impl Gen<'_> {
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
         let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
-        self.own_val(
-            format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1)),
-            level,
-            ty,
-        )
+        let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
+        let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
+        self.own_val(code, level, ty)
+    }
+
+    /// Marks where the operation, whose last operand is `r`, starts and ends, if rustc has said of
+    /// one that it overflows.
+    fn operation(&mut self, code: String, r: &Expr) -> String {
+        if r.id == 0 || !self.d.has(&Repair::Wrap(0)) {
+            return code;
+        }
+        let mark = self.mark(Repair::Wrap(r.id));
+        format!("{mark}{code}{mark}")
     }
 
     /// `!e`, without the `!` where there is a way.
@@ -1612,7 +1684,11 @@ impl Gen<'_> {
             if let Some(v) = plain {
                 return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
             }
-            let v = self.prim(inner);
+            let mut v = self.prim(inner);
+            if from.is_float() && matches!(to, Type::I8 | Type::I16 | Type::Char) {
+                // It is cut to an `int` first, and that wraps.
+                v = (format!("{} as i32", tight(&v.0, v.1, AS)), AS);
+            }
             if to == Type::Char {
                 return self.to_char(inner, v, ty);
             }
@@ -1623,8 +1699,12 @@ impl Gen<'_> {
                     ty,
                 );
             }
-            let same = matches!((&from, &to), (Type::I32, Type::I64)) && self.is_literal_like(inner);
-            let _ = same;
+            // A float becomes an `int` first, which is then cut.
+            let v = if from.is_float() && matches!(to, Type::I8 | Type::I16) {
+                (format!("{} as i32", tight(&v.0, v.1, AS)), AS)
+            } else {
+                v
+            };
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
@@ -1665,10 +1745,6 @@ impl Gen<'_> {
             }
         }
         self.val(inner, write)
-    }
-
-    fn is_literal_like(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Int(_))
     }
 
     /// A number as a character. `'a' + n` where the sum stays a byte is common enough to have a
@@ -1918,9 +1994,25 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
+        // `x.set(x.get() + 1)` reads `x` while it is lent only where `get` changes nothing.
+        let mut changing = false;
+        for part in parts {
+            let call = &mut |e: &Expr| {
+                if let ExprKind::Call { class, method, recv: Some(_), .. } = &e.kind {
+                    let group = self.group_of(&(class.clone(), method.clone()));
+                    changing |= !self.pooled(class) && self.d.mutable_self.contains(&group);
+                }
+            };
+            walk_expr(part, call, &mut |_| {});
+        }
+        let twice = |a: &str| changing && a.contains(&format!("{place}."));
+        let last = args.iter().rposition(|(_, a)| conflicts(place, a) || twice(a))?;
         let mut lets = String::new();
-        if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
+        // `self` is what it is, whatever the arguments do.
+        if place != "self"
+            && !args.iter().any(|(_, a)| twice(a))
+            && parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a))
+        {
             let name = self.free_name("place");
             self.names_used.insert(name.clone());
             lets.push_str(&format!("let {name} = &mut {place};\n"));
@@ -2240,8 +2332,8 @@ impl Gen<'_> {
     fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize)>> {
         let class = &self.p.classes[&key.0];
         let form = self.family(&key.0).form;
-        if class.kind != ClassKind::Record && form != Form::Enum && !key.0.contains("$Lambda")
-            || form == Form::Flat
+        if form == Form::Flat
+            || self.family(&key.0).members.len() > 1 && form != Form::Enum
             || self.pooled(&key.0)
         {
             return None;
@@ -2331,7 +2423,7 @@ impl Gen<'_> {
                 }
                 self.function_name(&scope, &key, &base, &more)
             }
-            MethodKind::Static if !self.has_type(&k.0) => {
+            MethodKind::Static if self.is_free(k) => {
                 let mut base = snake(&short);
                 if crate::support::helper(&base) {
                     // A name of the support library's: what it works on tells it apart.
@@ -2360,6 +2452,16 @@ impl Gen<'_> {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
         self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of")
+    }
+
+    /// Whether a method without an object is a function of its own: its class has no type to put it
+    /// in, or it has nothing to do with that type.
+    pub fn is_free(&self, k: &MethodKey) -> bool {
+        fn names(t: &Type, class: &str) -> bool {
+            matches!(t, Type::Class(n, _) if n == class) || t.parts().iter().any(|t| names(t, class))
+        }
+        let m = &self.p.methods[k];
+        !self.has_type(&k.0) || !m.params.iter().map(|p| &p.ty).chain([&m.ret]).any(|t| names(t, &k.0))
     }
 
     /// Whether the class has objects, and so a type that its static methods can be in.
@@ -2393,19 +2495,34 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
-                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
+                return match self.f.length(ty) {
+                    Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {{ {push}{id} }})"),
+                    None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
+                };
             }
             inner
         } else {
             self.empty_value(elem, self.f.null(elem))
         };
-        if dims.len() == 1 && !self.is_copy(elem) && self.f.null(elem) && !self.is_value(elem) {
-            self.helpers.insert("nones");
-            return format!("nones({n})");
-        }
+        // `[x; n]` copies an array's element, and `vec![x; n]` clones a vector's, which objects may not
+        // be able to do.
         match self.f.length(ty) {
-            Some(n) => format!("[{first}; {n}]"),
+            Some(n) if self.is_copy(elem) || self.f.length(elem).is_some() && dims.len() > 1 => {
+                format!("[{first}; {n}]")
+            }
+            Some(n) if first == "None" => format!("[const {{ None }}; {n}]"),
+            Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {first})"),
+            None if self.has_objects(elem, 0) => format!("(0..{n}).map(|_| {first}).collect::<Vec<_>>()"),
             None => format!("vec![{first}; {n}]"),
+        }
+    }
+
+    /// Whether objects are part of a value of the type, ones that are not copied freely.
+    fn has_objects(&self, t: Ty, depth: u32) -> bool {
+        match self.f.shape(t) {
+            Shape::Class(_) => !self.is_value(t),
+            _ if depth > 4 || self.pooled_node(t) => false,
+            _ => self.f.node(t).args.iter().any(|a| self.has_objects(*a, depth + 1)),
         }
     }
 
@@ -2629,16 +2746,6 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
-        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
-        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
-            && target.ty == *at
-            && value.ty == *at
-            && !crate::infer::pure(value)
-            && self.changes(&super::body::Then::Expr(value), target)
-        {
-            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
-            return self.assign(target, &Expr { kind: sum, ..value.clone() });
-        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2647,41 +2754,34 @@ impl Gen<'_> {
             self.narrow.remove(n);
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.clone()));
         }
+        // `x += e` reads `x` after `e` in Rust, and before it here.
+        let impure = !crate::infer::pure(value);
+        let first = impure && self.plan.touches.ordered(self.p, target, value);
         if let ExprKind::Local(n) = &target.kind
             && let Some(l) = self.locals.get(n).filter(|l| l.size)
         {
             let name = l.rust.clone();
-            return format!("{name} {}= {}", sign(op), self.index(value));
+            let by = self.index_code(value);
+            if first {
+                let level = level(op);
+                return format!("{name} = {name} {} {}", sign(op), tight(&by.0, by.1, level + 1));
+            }
+            return format!("{name} {}= {}", sign(op), by.0);
+        }
+        if first
+            && let ExprKind::Field { obj: of, .. } | ExprKind::Index { array: of, .. } = &target.kind
+            && (changes_local_of(value, of) || self.plan.touches.replaces(self.p, value, of))
+        {
+            return self.error("an operation on a part of an object that its right side replaces");
         }
         // Java looks for the place before it works the value out, and Rust after.
         if !crate::infer::pure(value) && ty.is_prim() && crate::failures::reaches(self.p, self.f, target) {
             let v = self.val_as_is(target, true);
             if !v.null && (v.code.contains("attempt!(") || v.code.contains('?')) {
                 let place = self.free_name("place");
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None, first);
                 return format!("{{ let {place} = &mut {}; {rest}; }}", v.code);
             }
-        }
-        // Java has the old value before it works the other one out, and Rust after.
-        if self.plan.touches.overtakes(self.p, value, target) {
-            let (first, v) = match &target.kind {
-                ExprKind::Index { array, index } if !matches!(index.kind, ExprKind::Int(_)) => {
-                    let (name, i) = (self.free_name("at"), self.index(index));
-                    let a = self.container(array, false);
-                    let elem = self.f.arg(a.ty, 0);
-                    let code = format!("{}[{name}]", tight(&a.code, a.prec, ATOM));
-                    let v = self.own_val(code, ATOM, elem);
-                    (format!("let {name} = {i}; "), Val { null: self.f.null(elem), ..v })
-                }
-                _ => (String::new(), self.val_as_is(target, true)),
-            };
-            if v.null || !ty.is_prim() {
-                return self.error("an object changed by a value that changes it while it is worked out");
-            }
-            let before = self.free_name("before");
-            let r = self.prim(value);
-            let code = self.combined(&before, op, r, value, at, &ty);
-            return format!("{{ {first}let {before} = {0}; {0} = {code}; }}", v.code);
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
@@ -2692,7 +2792,7 @@ impl Gen<'_> {
                     let v = Val { code: format!("*{place}"), ..v.clone() };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old, impure);
                 let code = if v.mode == Mode::Mut { v.code } else { v.code.replacen('*', "", 1) };
                 if rest.matches(&place).count() == 1 && crate::infer::pure(value) {
                     return rest.replacen(&place, &code, 1);
@@ -2702,7 +2802,10 @@ impl Gen<'_> {
             let a = self.container(array, true);
             let place = tight(&a.code, a.prec, ATOM);
             let i = self.index(index);
-            if conflicts(&format!("{place}["), &i) || !crate::infer::pure(index) {
+            if conflicts(&format!("{place}["), &i)
+                || !crate::infer::pure(index)
+                || first && self.plan.touches.ordered(self.p, index, value)
+            {
                 let name = self.free_name("at");
                 let elem = self.f.arg(a.ty, 0);
                 let place = format!("{place}[{name}]");
@@ -2710,9 +2813,10 @@ impl Gen<'_> {
                     let v = Val { null: true, mode: Mode::Place, ..self.own_val(&place, ATOM, elem) };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&place, op, value, at, &ty, old);
+                let rest = self.update_place(&place, op, value, at, &ty, old, first);
                 let once = rest.matches(&format!("[{name}]")).count() == 1;
-                if once && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
+                let moves = self.plan.touches.ordered(self.p, index, value);
+                if once && !moves && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
                     return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
                 }
                 return format!("{{ let {name} = {i}; {rest}; }}");
@@ -2720,7 +2824,9 @@ impl Gen<'_> {
         }
         let v = self.val_as_is(target, true);
         let old = v.null.then(|| self.old_value(v.clone(), target));
-        self.update_place(&v.code, op, value, at, &ty, old)
+        // The object is looked for before the right side is worked out.
+        let first = first || impure && v.code.contains('?');
+        self.update_place(&v.code, op, value, at, &ty, old, first)
     }
 
     /// What is in the place `v` before a step that needs it to hold something.
@@ -2729,6 +2835,8 @@ impl Gen<'_> {
         self.solid(v, false).code
     }
 
+    /// `first`: the old value is read before `value` is worked out, which changes it.
+    #[allow(clippy::too_many_arguments)]
     fn update_place(
         &mut self,
         place: &str,
@@ -2737,8 +2845,11 @@ impl Gen<'_> {
         at: &Type,
         ty: &Type,
         old: Option<String>,
+        first: bool,
     ) -> String {
         let r = self.prim(value);
+        let r = distance(op, ty, value).unwrap_or(r);
+        let first = first || at.is_int() && self.d.has(&Repair::Wrap(value.id));
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
             && !matches!(uncast(value).kind, ExprKind::Int(n) if n != 0 && n != -1);
@@ -2748,7 +2859,7 @@ impl Gen<'_> {
             let v = self.arithmetic(op, (before, ATOM), r, at, value, &old, t);
             return format!("{place} = Some({})", v.code);
         }
-        if at == ty && op != BinOp::UShr && !divides {
+        if at == ty && op != BinOp::UShr && !divides && !first {
             let big =
                 matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20) && op == BinOp::Mul;
             if big {
@@ -2756,7 +2867,8 @@ impl Gen<'_> {
                 return format!("{place} = {old}.wrapping_mul({})", r.0);
             }
             if *ty == Type::Bool && matches!(op, BinOp::And | BinOp::Or) || *ty != Type::Char {
-                return format!("{place} {}= {}", sign(op), r.0);
+                let code = format!("{place} {}= {}", sign(op), r.0);
+                return if ty.is_int() { self.operation(code, value) } else { code };
             }
         }
         let code = self.combined(place, op, r, value, at, ty);
@@ -2790,6 +2902,8 @@ impl Gen<'_> {
         } else if *ty == Type::Char {
             self.helpers.insert("to_char");
             format!("to_char({})", v.code)
+        } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
+            format!("{} as i32 as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         }
@@ -2799,6 +2913,30 @@ impl Gen<'_> {
 /// Whether the expression lists the items of an array or a list.
 pub fn is_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
+}
+
+/// The method that does the operation and wraps around.
+fn wrapping(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => "wrapping_add",
+        BinOp::Sub => "wrapping_sub",
+        BinOp::Mul => "wrapping_mul",
+        BinOp::Div => "wrapping_div",
+        BinOp::Rem => "wrapping_rem",
+        BinOp::Shl => "wrapping_shl",
+        BinOp::Shr | BinOp::UShr => "wrapping_shr",
+        _ => return None,
+    })
+}
+
+/// How far a shift by the literal `r` goes: the program counts by its low bits only.
+fn distance(op: BinOp, at: &Type, r: &Expr) -> Option<(String, u8)> {
+    match r.kind {
+        ExprKind::Int(n) if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) => {
+            Some(((n & if *at == Type::I64 { 63 } else { 31 }).to_string(), ATOM))
+        }
+        _ => None,
+    }
 }
 
 /// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.
@@ -2839,16 +2977,12 @@ fn takes_element(op: &str) -> bool {
     )
 }
 
-fn text_is_block(code: &str) -> bool {
-    mentions(code, "world")
-}
-
 /// Digits in groups of three: `1_000_000`.
 pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('_');
         }
         out.push(c);

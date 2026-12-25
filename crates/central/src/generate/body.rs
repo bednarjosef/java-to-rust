@@ -2033,6 +2033,9 @@ impl Gen<'_> {
             let elem = self.f.arg(v.ty, 0);
             let copy = self.is_copy(elem);
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+            if own {
+                self.not_apart(elem);
+            }
             let mode = if own {
                 Mode::Own
             } else if self.f.null(elem) {
@@ -2224,6 +2227,9 @@ impl Gen<'_> {
         self.names_used.insert(lifted.clone());
         let elem = self.f.arg(v.ty, 0);
         let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        if owned {
+            self.not_apart(elem);
+        }
         let mode = match (owned, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
@@ -2291,7 +2297,10 @@ impl Gen<'_> {
             return None;
         }
         let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
-        let m = self.container(map, write);
+        let mut m = self.container(map, write);
+        if let Some(fields) = self.document_items(over) {
+            m.code = fields.code;
+        }
         let base = tight(&m.code, m.prec, ATOM);
         let [kt, vt] = [self.f.arg(m.ty, 0), self.f.arg(m.ty, 1)];
         let part = |g: &mut Self, i: usize, t: Ty, base: &str| -> Local {
@@ -2336,6 +2345,7 @@ impl Gen<'_> {
         let source = match m.mode {
             Mode::Own => m.code.clone(),
             _ if by_copy => format!("&{base}.clone()"),
+            _ if write && self.map_kind(m.ty) == MapKind::Linked => format!("{base}.iter_mut()"),
             Mode::Place if write => format!("&mut {base}"),
             Mode::Place => format!("&{base}"),
             _ => m.code.clone(),
@@ -3575,6 +3585,10 @@ fn first_only(code: &str, label: &str, unit: bool, wrapped: bool) -> Option<(Str
         "_".to_string()
     } else {
         let name = before.strip_prefix("let ")?.strip_suffix(" = ")?;
+        if name.contains(['=', ';']) {
+            // Other statements come before it.
+            return None;
+        }
         name.split(':').next()?.trim().to_string()
     };
     let rest = after[end + 1..].strip_prefix(";\n")?;

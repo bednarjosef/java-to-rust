@@ -385,7 +385,7 @@ impl Gen<'_> {
         let text = format!("fn {short}({}){result} {{\n{body}}}\n", list.join(", "));
         let section = if self.is_exception(&key.0) && m.kind == MethodKind::Instance {
             Section::Error
-        } else if m.kind == MethodKind::Static && !self.has_type(&key.0) {
+        } else if m.kind == MethodKind::Static && self.is_free(key) {
             Section::Free
         } else {
             Section::Type(self.family_index(&key.0))
@@ -1280,7 +1280,8 @@ impl Gen<'_> {
         } else {
             // Objects that change, or are told apart by where they are, are never copied: without
             // `Clone`, rustc makes sure of it.
-            let mut derives = if family.storage == Storage::Value { vec!["Clone"] } else { Vec::new() };
+            let mut derives =
+                if family.storage == Storage::Value || family.copy { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1446,13 +1447,6 @@ impl Gen<'_> {
             out.push_str(text);
             out.push('\n');
         }
-        if derived.contains("Show") {
-            self.helpers.insert("Show");
-            if !self.impls.contains_key(&(i, "display")) && family.form == Form::Constants {
-                out.push_str(&format!("impl fmt::Display for {name} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nf.write_str(self.name())\n}}\n}}\n\n"));
-            }
-            out.push_str(&format!("shown!({name});\n\n"));
-        }
         out
     }
 
@@ -1511,6 +1505,8 @@ impl Gen<'_> {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
+        // The code that runs before the static at hand has its value.
+        let mut earlier: Vec<Stmt> = Vec::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
             if !self.statics_used.contains(&key) && s.ty != Type::Void {
@@ -1521,13 +1517,18 @@ impl Gen<'_> {
             self.start(&method);
             self.group = method.clone();
             if s.ty == Type::Void {
-                let run = StmtKind::Expr(s.init.clone().expect("code has a value"));
-                after.push_str(&self.stmts(&[Stmt { line: 0, kind: run }], &Tail::None));
+                let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
+                after.push_str(&self.stmts(std::slice::from_ref(&run), &Tail::None));
+                earlier.push(run);
                 continue;
             }
+            let touched = !earlier.is_empty() && self.plan.touches.touched(self.p, &earlier, &key);
             let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
+                if touched && !s.is_final {
+                    self.error("a static that is read before it has its value");
+                }
                 let name = shout(&name);
                 if array {
                     let ExprKind::Items(items) = &init.kind else { unreachable!("checked") };
@@ -1557,9 +1558,13 @@ impl Gen<'_> {
             let code = self.own(init, ty);
             self.top = false;
             let pre = std::mem::take(&mut self.pre);
-            if pre.is_empty() && self.d.world.get(&method).is_none_or(|l| *l == 0) {
+            let plain = pre.is_empty() && self.d.world.get(&method).is_none_or(|l| *l == 0);
+            if plain && !touched {
                 fields.push((name, shown, code));
             } else {
+                if !plain {
+                    earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
+                }
                 after.push_str(&format!("{pre}world.{name} = {code};\n"));
                 fields.push((name, shown, empty));
             }
@@ -1688,7 +1693,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }
@@ -1726,6 +1731,16 @@ impl Gen<'_> {
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
+        }
+        if code.contains("fs::") {
+            out.push_str("use std::fs;\n");
+        }
+        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Path") && !paths.is_empty() {
+            out.push_str(&format!("use std::path::{};\n", list(&paths)));
+        }
+        if self.f.uses_library("Json") && mentions(code, "Value") {
+            out = format!("use serde_json::Value;\n{out}");
         }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()

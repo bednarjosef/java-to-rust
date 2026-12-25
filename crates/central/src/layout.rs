@@ -631,7 +631,25 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
     }
     let most = a.most;
     let fits = |node, n| most.get(&node).is_none_or(|m| *m < n as i64);
-    a.lengths.into_iter().filter_map(|(node, n)| n.filter(|n| fits(node, *n)).map(|n| (node, n))).collect()
+    let mut out: HashMap<u32, usize> =
+        a.lengths.into_iter().filter_map(|(node, n)| Some((node, n.filter(|n| fits(node, *n))?))).collect();
+    // One of arrays that are no such arrays themselves is a `Vec` like them.
+    loop {
+        let odd: Vec<u32> = out
+            .keys()
+            .filter(|n| {
+                let row = f.root(f.nodes[**n as usize].args[0].node);
+                matches!(f.nodes[row as usize].shape, Shape::Array) && !out.contains_key(&row)
+            })
+            .copied()
+            .collect();
+        if odd.is_empty() {
+            return out;
+        }
+        odd.iter().for_each(|n| {
+            out.remove(n);
+        });
+    }
 }
 
 /// The length of a new array, if it is a number in the program.
@@ -697,7 +715,7 @@ impl Fixed<'_> {
                 for d in &dims[1..] {
                     row = self.f.arg(row, 0);
                     let n = match d.kind {
-                        ExprKind::Int(n @ 1..=32) => Some(n as usize),
+                        ExprKind::Int(n @ 1..=32) if self.holds(row) => Some(n as usize),
                         _ => None,
                     };
                     let root = self.f.root(row.node);

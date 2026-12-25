@@ -1,14 +1,12 @@
-/// A set in the order in which its items came.
+/// A set that gives its items in the order in which they came.
 #[derive(Clone)]
 pub struct LinkedSet<T>(LinkedMap<T, ()>);
 
-impl<T> Default for LinkedSet<T> {
-    fn default() -> LinkedSet<T> {
-        LinkedSet(LinkedMap::default())
+impl<T: Hash + Eq + Clone> LinkedSet<T> {
+    pub fn new() -> LinkedSet<T> {
+        LinkedSet(LinkedMap::new())
     }
-}
 
-impl<T: Hash + Eq> LinkedSet<T> {
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -40,7 +38,7 @@ impl<T: Hash + Eq> LinkedSet<T> {
         self.0.remove(item).is_some()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.0.keys()
     }
 
@@ -49,7 +47,7 @@ impl<T: Hash + Eq> LinkedSet<T> {
     }
 }
 
-impl<T: Hash + Eq> IntoIterator for LinkedSet<T> {
+impl<T> IntoIterator for LinkedSet<T> {
     type Item = T;
     type IntoIter = std::iter::Map<<LinkedMap<T, ()> as IntoIterator>::IntoIter, fn((T, ())) -> T>;
 
@@ -58,16 +56,16 @@ impl<T: Hash + Eq> IntoIterator for LinkedSet<T> {
     }
 }
 
-impl<'a, T: Hash + Eq> IntoIterator for &'a LinkedSet<T> {
+impl<'a, T> IntoIterator for &'a LinkedSet<T> {
     type Item = &'a T;
     type IntoIter = std::iter::Map<<&'a LinkedMap<T, ()> as IntoIterator>::IntoIter, fn((&'a T, &())) -> &'a T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(item, ())| item)
+        (&self.0).into_iter().map(|(item, ())| item)
     }
 }
 
-impl<T: Hash + Eq> Extend<T> for LinkedSet<T> {
+impl<T: Hash + Eq + Clone> Extend<T> for LinkedSet<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
         for item in items {
             self.insert(item);
@@ -75,15 +73,21 @@ impl<T: Hash + Eq> Extend<T> for LinkedSet<T> {
     }
 }
 
-impl<T: Hash + Eq> FromIterator<T> for LinkedSet<T> {
+impl<T: Hash + Eq + Clone> FromIterator<T> for LinkedSet<T> {
     fn from_iter<I: IntoIterator<Item = T>>(items: I) -> LinkedSet<T> {
-        let mut set = LinkedSet::default();
+        let mut set = LinkedSet::new();
         set.extend(items);
         set
     }
 }
 
-impl<T: Hash + Eq> PartialEq for LinkedSet<T> {
+impl<T: Hash + Eq + Clone> Default for LinkedSet<T> {
+    fn default() -> LinkedSet<T> {
+        LinkedSet::new()
+    }
+}
+
+impl<T: Hash + Eq + Clone> PartialEq for LinkedSet<T> {
     fn eq(&self, other: &LinkedSet<T>) -> bool {
         self.0 == other.0
     }

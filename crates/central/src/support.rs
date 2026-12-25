@@ -51,8 +51,7 @@ const PARTS: &[Part] = &[
     part("list_range", &["list_range"], &[], file!("list_range")),
     part("copy_bounds", &["copy_bounds"], &[], file!("copy_bounds")),
     part("part_bounds", &["part_bounds"], &["copy_bounds"], file!("part_bounds")),
-    part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
-    part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
+    part("LinkedMap", &["LinkedMap"], &[], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
@@ -62,53 +61,34 @@ const PARTS: &[Part] = &[
     part("Input", &["Input"], &["is_space"], file!("input")),
     part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
-    part("Show", &["show", "shown", "Show"], &[], file!("show")),
-    part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
-    part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
-    part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
-    part("join", &["join"], &[], file!("join")),
-    part("or_null", &["or_null"], &[], file!("or_null")),
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
     part("offset", &[], &[], file!("offset")),
     part("char_at", &["char_at"], &["to_char"], file!("char_at")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
+    part("json_text", &["json_text"], &[], file!("json_text")),
+    part("json_kind", &["json_kind"], &[], file!("json_kind")),
+    part("json_len", &["json_len"], &[], file!("json_len")),
     part("position", &["position"], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
-    part("ends", &[], &[], file!("ends")),
-    part("strings", &["strings"], &[], file!("strings")),
-    part("split", &["split"], &["ends"], file!("split")),
-    part("split_runs", &["split_runs"], &["ends"], file!("split_runs")),
-    part("split_around", &["split_around"], &["ends"], file!("split_around")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
-    part("binary_search", &["binary_search"], &[], file!("binary_search")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),
-    part("take_first", &["take_first"], &[], file!("take_first")),
-    part("copy_range", &["copy_range"], &[], file!("copy_range")),
-    part("clone_within", &["clone_within"], &[], file!("clone_within")),
-    part("nones", &["nones"], &[], file!("nones")),
     part("shuffle", &["shuffle"], &["Random"], file!("shuffle")),
-    part("sorted", &["sorted"], &[], file!("sorted")),
-    part("sorted_by", &["sorted_by"], &[], file!("sorted_by")),
-    part("distinct", &["distinct"], &[], file!("distinct")),
-    part("unique", &["unique"], &[], file!("unique")),
-    part("first_max_by", &["first_max_by"], &[], file!("first_max_by")),
     part("average", &["average"], &[], file!("average")),
     part("sign", &["sign"], &[], file!("sign")),
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
+    part("to_radix", &["to_radix"], &[], file!("to_radix")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
-    part("highest_one", &["highest_one"], &[], file!("highest_one")),
     part("output", &["Flush"], &[], file!("output")),
     part("print", &["print!"], &["output"], file!("print")),
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
-    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
 /// The parts that `helpers` name, and those that they need.
@@ -153,13 +133,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
-    for (shown, of) in
-        [("show_linked_map", "LinkedMap"), ("show_linked_set", "LinkedSet"), ("show_heap", "Heap")]
-    {
-        if keys.contains("Show") && keys.contains(of) {
-            keys.insert(shown);
-        }
-    }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
     if parts.is_empty() {
@@ -175,9 +148,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
             None => code.push_str(line),
         }
         code.push('\n');
-    }
-    if !crate::generate::mentions(main, "shown") {
-        code = code.replace("pub(crate) use shown;\n", "");
     }
     let mut uses = String::new();
     for (word, path) in [
@@ -203,6 +173,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {
             uses.push_str(&format!("use {path};\n"));
         }
+    }
+    if code.contains("json_") {
+        uses.insert_str(0, "use serde_json::Value;\n");
     }
     Some(format!("//! What this program uses beyond Rust's own library.\n\n{uses}\n{code}"))
 }
