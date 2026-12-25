@@ -24,11 +24,13 @@ enum Place {
     Result(MethodKey),
 }
 
-/// What is known of the values that a place gets: none yet, always this one, always something, or
-/// nothing.
+/// What is known of the values that a place gets: none yet, always this one, this one if any, always
+/// something, or nothing.
 #[derive(Clone)]
 enum Holds {
     One(Box<Expr>),
+    /// The value, or none.
+    Perhaps(Box<Expr>),
     There,
     Any,
 }
@@ -38,7 +40,7 @@ impl Holds {
         match self {
             Holds::One(e) => !matches!(e.kind, ExprKind::Null),
             Holds::There => true,
-            Holds::Any => false,
+            Holds::Perhaps(_) | Holds::Any => false,
         }
     }
 
@@ -60,6 +62,17 @@ impl Holds {
     fn or(self, other: Holds) -> Holds {
         match (self, other) {
             (Holds::One(a), Holds::One(b)) if same_const(&a, &b) => Holds::One(a),
+            (Holds::One(n), Holds::One(a) | Holds::Perhaps(a))
+            | (Holds::One(a) | Holds::Perhaps(a), Holds::One(n))
+                if matches!(n.kind, ExprKind::Null) =>
+            {
+                Holds::Perhaps(a)
+            }
+            (Holds::Perhaps(a), Holds::One(b) | Holds::Perhaps(b)) | (Holds::One(b), Holds::Perhaps(a))
+                if same_const(&a, &b) =>
+            {
+                Holds::Perhaps(a)
+            }
             (a, b) if a.is_there() && b.is_there() => Holds::There,
             _ => Holds::Any,
         }
@@ -160,8 +173,11 @@ impl Flow<'_> {
                             if *op == (if ne { BinOp::Ne } else { BinOp::Eq })
                                 && matches!(r.kind, ExprKind::Null) && same_place(l, x))
                     };
-                    let part =
-                        |x: &Expr, ne: bool| if tested(x, ne) { Some(Holds::There) } else { self.value(x) };
+                    let part = |x: &Expr, ne: bool| match self.value(x) {
+                        Some(Holds::Perhaps(k)) if tested(x, ne) => Some(Holds::One(k)),
+                        Some(_) if tested(x, ne) => Some(Holds::There),
+                        v => v,
+                    };
                     match (part(t, true), part(e, false)) {
                         (Some(a), Some(b)) => Some(a.or(b)),
                         (a, b) => a.or(b),
@@ -171,6 +187,7 @@ impl Flow<'_> {
             ExprKind::Static { class, name } => of(Place::Field(class.clone(), name.clone())),
             ExprKind::Op(op, args) if op == "non_null" || op == "same_value" => match self.value(&args[0])? {
                 Holds::Any if op == "non_null" => Some(Holds::There),
+                Holds::Perhaps(k) if op == "non_null" => Some(Holds::One(k)),
                 v => Some(v),
             },
             _ if gives(e) => Some(Holds::There),
@@ -433,6 +450,13 @@ fn speaks(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. })
 }
 
+/// Whether the operation makes bytes of a text, or a text of bytes, in the encoding that every text
+/// has here.
+pub fn encoded<'a>(op: &str, args: &'a [Expr], value: impl Fn(&'a Expr) -> &'a Expr) -> bool {
+    matches!(op, "str.bytes" | "str.from_bytes")
+        && matches!(args, [_, encoding] if matches!(&value(encoding).kind, ExprKind::Str(s) if matches!(s.as_str(), "UTF-8" | "US-ASCII")))
+}
+
 fn put(p: &mut Closed, holds: &HashMap<Place, Holds>) -> bool {
     let one = |place: &Place| match holds.get(place) {
         Some(Holds::One(e)) => Some(&**e),
@@ -488,6 +512,14 @@ fn put(p: &mut Closed, holds: &HashMap<Place, Holds>) -> bool {
                 set(e, v);
             }
         };
+        // Texts are UTF-8 as they are.
+        rewrite_stmts(body, &mut |e| {
+            if let ExprKind::Op(op, args) = &mut e.kind
+                && encoded(op, args, |e| known(e).unwrap_or(e))
+            {
+                args.truncate(1);
+            }
+        });
         rewrite_stmts(body, &mut |e| match &mut e.kind {
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => [l, r].into_iter().for_each(|e| gone(e)),
             ExprKind::Call { args, .. } | ExprKind::New { args, .. } => args.iter_mut().for_each(&mut gone),

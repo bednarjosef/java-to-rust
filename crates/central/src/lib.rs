@@ -39,6 +39,7 @@ mod facts;
 mod failures;
 mod files;
 mod fill;
+mod formats;
 mod generate;
 mod given;
 mod grown;
@@ -87,6 +88,7 @@ mod trim;
 mod turned;
 mod twice;
 mod unions;
+mod views;
 mod walks;
 mod whole;
 

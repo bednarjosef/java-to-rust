@@ -11,7 +11,7 @@ import java.util.*;
 final class JavaOps {
     /** Library interfaces that a class of the program may implement; the class is then called like any other. */
     static final Set<String> USER_IMPLEMENTED = Set.of("java.util.Iterator", "java.lang.Iterable",
-            "java.lang.AutoCloseable", "java.io.Closeable", "java.lang.Runnable");
+            "java.lang.AutoCloseable", "java.io.Closeable", "java.io.Flushable", "java.lang.Runnable");
 
     /** Core's names of the failures its operations raise, and Java's exceptions for them. */
     static final Map<String, String> FAILURES = new TreeMap<>(Map.ofEntries(
@@ -117,7 +117,10 @@ final class JavaOps {
         types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
         // Options that the operations do without, and what only leads to an operation.
         types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
-                "java.nio.file.CopyOption", "java.nio.charset.Charset");
+                "java.nio.file.CopyOption");
+        // An encoding is its name.
+        types("Str", "java.nio.charset.Charset");
+        ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.
@@ -160,7 +163,7 @@ final class JavaOps {
             isWhitespace/1=char.is_space isUpperCase/1=char.is_upper isLowerCase/1=char.is_lower
             toUpperCase/1=char.upper toLowerCase/1=char.lower getNumericValue/1=char.number toString/1=text
             valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash
-            toChars/1=char.alone isSpaceChar/1=char.is_space digit/2=char.digit forDigit/2=char.from_digit""");
+            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_space digit/2=char.digit forDigit/2=char.from_digit""");
         ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte java.lang.Double java.lang.Float java.lang.Boolean", """
             compare/2=compare compareTo/1=compare toString/1=text valueOf/1=same_value hashCode/1=hash
             intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32
@@ -292,6 +295,7 @@ final class JavaOps {
             reverse/0=sb.reverse setLength/1=sb.set_len charAt/1=str.char_at setCharAt/2=sb.set_char
             deleteCharAt/1=sb.delete_at delete/2=sb.delete indexOf/1=str.index_of isEmpty/0=str.is_empty
             replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from""");
+        ops("java.lang.Appendable", "append/1=sb.push append/3=sb.push_range");
         ops("java.lang.System", """
             nanoTime/0=time.nanos currentTimeMillis/0=time.millis exit/1=sys.exit arraycopy/5=array.copy
             identityHashCode/1=identity lineSeparator/0=sys.newline getenv/1=sys.env""");

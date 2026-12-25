@@ -5095,6 +5095,12 @@ impl Gen<'_> {
                 let code = format!("{}.to_lowercase().cmp(&{}.to_lowercase()) as i32", text!(0), text!(1));
                 self.own_val(code, AS, ty)
             }
+            "str.bytes" | "str.from_bytes"
+                if args.len() > 1 && !crate::settings::encoded(name, args, |e| e) =>
+            {
+                let code = self.error("a text in another encoding than UTF-8");
+                self.own_val(code, ATOM, ty)
+            }
             "str.bytes" => {
                 let text = text!(0);
                 self.made(format!("{text}.bytes().map(|b| b as i8).collect::<Vec<i8>>()"), ty)
@@ -5213,6 +5219,14 @@ impl Gen<'_> {
                     );
                 }
                 let v = self.val(root, true);
+                if matches!(root.kind, ExprKind::Call { .. }) {
+                    // What a call gives, and only once.
+                    let text = self.free_name("text");
+                    let code = self.append(&text, &parts);
+                    let start = if v.mode == Mode::Mut { "let" } else { "let mut" };
+                    let code = format!("{{ {start} {text} = {}; {code}; {text} }}", v.code);
+                    return Val { mode: v.mode, ..self.own_val(code, BLOCK, ty) };
+                }
                 let code = self.append(&v.code.clone(), &parts);
                 let back = if v.mode == Mode::Mut { v.code.clone() } else { format!("&mut {}", v.code) };
                 Val { mode: Mode::Mut, ..self.own_val(format!("{{ {code}; {back} }}"), BLOCK, ty) }

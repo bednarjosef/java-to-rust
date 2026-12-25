@@ -376,6 +376,9 @@ impl Gen<'_> {
                 if !other && ["true", "false"].contains(&b.0.as_str()) || a == b && crate::infer::pure(r) {
                     return self.own_val(a.0, a.1, ty);
                 }
+                if let Some((code, alone)) = super::matches::either(&a.0, &b.0, *and) {
+                    return self.own_val(code, if alone { UNARY } else { level }, ty);
+                }
                 self.own_val(
                     format!("{} {sign} {}", tight(&a.0, a.1, level), tight(&b.0, b.1, level + 1)),
                     level,

@@ -283,7 +283,19 @@ impl Gen<'_> {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
-            self.emptied = emptied;
+            let places = std::mem::replace(&mut self.emptied, emptied);
+            // `let x = self.x.take();` leaves nothing there already.
+            if used == 0
+                && code.trim_end().ends_with(".take();")
+                && let StmtKind::Let { init: Some(from), .. } = &body[i].kind
+                && let Some(Stmt { kind: StmtKind::Expr(next), .. }) = rest.first()
+                && let ExprKind::Assign { target, value } = &next.kind
+                && matches!(value.kind, ExprKind::Null)
+                && super::moves::same_spot(target, from)
+                && places.iter().any(|p| super::moves::same_spot(p, from))
+            {
+                used = 1;
+            }
             if std::mem::replace(&mut self.even, outer_even).is_some_and(|(_, _, made)| made) {
                 used = used.max(1);
             }
