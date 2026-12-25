@@ -11,6 +11,10 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
 
+/// The library's types whose values start out empty.
+const MAKERS: [&str; 8] =
+    ["Vec", "VecDeque", "String", "FxHashMap", "FxHashSet", "BTreeMap", "BTreeSet", "BinaryHeap"];
+
 pub fn direct(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     let types = Types::new(&file);
@@ -110,6 +114,32 @@ impl Look<'_, '_> {
         if let Some(place) = given.found {
             self.edits.put(at(one).start..at(next).start, "");
             self.edits.put(place, &self.text[at(&*init.expr)]);
+            self.found = true;
+        }
+    }
+
+    /// `Self { rows: vec![0; size] }` for `let rows = vec![0; size]; Self { rows }`.
+    fn literal(&mut self, b: &Block) {
+        let Some((Stmt::Expr(last, None), before)) = b.stmts.split_last() else { return };
+        let made = match last {
+            Expr::Call(c) if c.args.len() == 1 => &c.args[0],
+            _ => last,
+        };
+        let Expr::Struct(made) = made else { return };
+        for s in before.iter().rev() {
+            let Stmt::Local(l) = s else { return };
+            let (name, Some(init)) = (&l.pat, &l.init) else { return };
+            let Pat::Ident(name) = (if let Pat::Type(t) = name { &t.pat } else { name }) else { return };
+            let field = made.fields.iter().find(|f| is_name(&f.expr, &name.ident.to_string()));
+            let value = at(&*init.expr);
+            let fresh = init.diverge.is_none() && is_fresh(&init.expr) && value.len() <= 60;
+            let (Some(field), true, None) = (field, fresh, name.mutability) else { return };
+            if times(last.to_token_stream(), &name.ident) != 1 {
+                return;
+            }
+            self.edits.without(at(s));
+            let label = if field.colon_token.is_none() { format!("{}: ", name.ident) } else { String::new() };
+            self.edits.put(at(&field.expr), label + &self.text[value]);
             self.found = true;
         }
     }
@@ -216,6 +246,22 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
+/// A list, a map or a number that is made of nothing but numbers and names.
+fn is_fresh(e: &Expr) -> bool {
+    match e {
+        Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+            arguments(&m.mac).is_some_and(|args| args.into_iter().all(is_fresh))
+        }
+        Expr::Call(c) => {
+            let makes = |p: &syn::ExprPath| {
+                p.path.segments.first().is_some_and(|s| MAKERS.iter().any(|name| s.ident == name))
+            };
+            matches!(&*c.func, Expr::Path(p) if makes(p)) && c.args.is_empty()
+        }
+        _ => is_simple(e),
+    }
+}
+
 /// Finds where a function is given what has the name, in what runs once and at once.
 struct Given<'a> {
     name: &'a str,
@@ -275,6 +321,7 @@ impl<'a> Visit<'a> for Look<'_, '_> {
             self.leaves(&pair[0], &pair[1]);
             self.passed(&pair[0], &pair[1], &b.stmts[i + 2..]);
         }
+        self.literal(b);
         visit::visit_block(self, b);
     }
 
@@ -379,6 +426,18 @@ mod tests {
         );
         let new = text.replace("check(n)?;\nreturn Ok(());", "return check(n);");
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_an_object_is_made_of_needs_no_name() {
+        let text = |body: &str| format!("fn new(size: usize) -> Grid {{\n{body}\n}}\n");
+        let new = |body: &str| direct(&text(body));
+        assert_eq!(
+            new("let rows = vec![Vec::new(); size];\nlet n = 1;\nGrid { n, rows, size }"),
+            Some(text("Grid { n: 1, rows: vec![Vec::new(); size], size }"))
+        );
+        assert_eq!(new("let rows = read(size);\nGrid { rows }"), None);
+        assert_eq!(new("let rows = vec![0];\nGrid { len: rows.len(), rows }"), None);
     }
 
     #[test]

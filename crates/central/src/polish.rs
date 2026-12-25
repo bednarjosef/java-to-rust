@@ -308,7 +308,9 @@ fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String>
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
     let mut run = Command::new("clippy-driver");
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
-    run.arg(&directory).arg(directory.join("main.rs")).stdin(Stdio::null()).stdout(Stdio::null());
+    // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
+    run.arg(&directory).arg(directory.join("main.rs")).args(["--cap-lints", "warn"]);
+    run.stdin(Stdio::null()).stdout(Stdio::null());
     MORE.iter().for_each(|l| {
         run.args(["-W", &format!("clippy::{l}")]);
     });
@@ -318,7 +320,7 @@ fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String>
     // Checks of the translator look at the same texts again and again.
     let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
         let mut h = std::hash::DefaultHasher::new();
-        (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
+        ("capped", &texts.main, &texts.support, MORE, LESS).hash(&mut h);
         std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
     });
     Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {

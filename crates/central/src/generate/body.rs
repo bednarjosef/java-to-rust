@@ -3570,7 +3570,7 @@ impl Gen<'_> {
     /// The pattern for an object whose fields a pattern cannot take apart, as they are those of all
     /// its family or in a pool: it looks at the kind, and the fields are read from the object.
     fn parts_read(&mut self, class: &str, fields: &[String], subs: &[Pat], m: &Matched) -> String {
-        if fields.iter().any(|f| self.varied(class, f)) {
+        if self.family(class).form == Form::Enum || fields.iter().any(|f| self.varied(class, f)) {
             return self.held_parts(class, fields, subs, m);
         }
         let object = m.local.as_ref().map(|l| {
@@ -3613,13 +3613,14 @@ impl Gen<'_> {
     /// The pattern for what the kind of an object holds: `ActorKind::Season(Season::Spring)`.
     fn held_parts(&mut self, class: &str, fields: &[String], subs: &[Pat], m: &Matched) -> String {
         let mut parts = Vec::new();
+        let kinds = self.family(class).form == Form::Enum;
         for (name, sub) in fields.iter().zip(subs) {
             let (t, null) = self.repr_of_field(class, name);
             let steady = !self.plan.written_fields.contains(&(class.to_string(), name.clone()));
             let f = snake(name);
             match sub {
                 Pat::Default | Pat::Type { bind: None, .. } if self.always(sub) => continue,
-                _ if !steady || null || !self.is_copy(t) || !self.varied(class, name) => {
+                _ if !steady || null || !self.is_copy(t) || !(kinds || self.varied(class, name)) => {
                     return self.error("a pattern that takes apart an object that is shared or changes");
                 }
                 Pat::Type { bind: Some(n), .. } if self.always(sub) => {
@@ -4210,8 +4211,12 @@ fn found_first(code: String) -> String {
     split().unwrap_or(code)
 }
 
-/// `let Some(name) = value else { .. }`. A value that ends with a block is worked out before it.
+/// `let Some(name) = value else { .. }`. A value that ends with a long block is worked out before it.
 fn let_some(name: &str, value: &str, other: &str) -> String {
+    let (marks, choice) = super::chains::marked(value);
+    if choice.starts_with("if ") && choice.len() < 70 && !choice.trim_end().contains('\n') {
+        return format!("{marks}let Some({name}) = ({choice}) else {{\n{other}}};");
+    }
     if value.ends_with('}') {
         let plain = name.trim_start_matches("mut ");
         return format!("let {plain} = {value};\nlet Some({name}) = {plain} else {{\n{other}}};");

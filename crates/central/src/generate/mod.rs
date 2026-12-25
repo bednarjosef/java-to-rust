@@ -25,6 +25,7 @@ mod lasting;
 mod lent;
 mod library;
 mod literal;
+pub mod lookups;
 mod made;
 pub mod maker;
 mod matches;

@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, guards, hashes, holders, maker, methods, named, outright,
-    root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, guards, hashes, holders, lookups, maker, methods, named,
+    outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -263,8 +263,22 @@ pub fn settle(
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
-    let steps =
-        [certain, made, made_by_steps, usual, whole, steady, guards, elements, cases, direct, shorter, tails];
+    let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+    let steps = [
+        certain,
+        made,
+        made_by_steps,
+        usual,
+        whole,
+        steady,
+        guards,
+        elements,
+        cases,
+        direct,
+        shorter,
+        tails,
+        lookups,
+    ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {

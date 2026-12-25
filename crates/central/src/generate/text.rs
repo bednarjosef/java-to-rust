@@ -737,19 +737,19 @@ impl Gen<'_> {
             let from = out.len();
             self.pieces(p, out);
             // An object that a later part changes: a name in the text itself is read last.
-            if let [Piece::Code(code, _)] = &mut out[from..]
+            if let [Piece::Code(code, spec)] = &mut out[from..]
                 && is_name(code)
                 && self.changed_by(p, &parts[i + 1..])
             {
-                code.push_str(".to_string()");
-            } else if let [Piece::Code(code, _)] = &mut out[from..]
+                now(code, spec);
+            } else if let [Piece::Code(code, spec)] = &mut out[from..]
                 && lends_part(p)
                 && !code.ends_with("to_string())")
                 && parts[i + 1..]
                     .iter()
                     .any(|q| !crate::infer::pure(q) && self.plan.touches.ordered(self.p, p, q))
             {
-                code.push_str(".to_string()");
+                now(code, spec);
             }
         }
         self.given_later = outer;
@@ -764,7 +764,13 @@ impl Gen<'_> {
     /// Whether one of the parts `later` changes what the text of the local `e` shows.
     fn changed_by(&self, e: &Expr, later: &[&Expr]) -> bool {
         let ExprKind::Local(n) = &e.kind else { return false };
-        if self.is_value(self.f.of(e)) || self.given_later.contains(n) {
+        let ty = self.f.of(e);
+        if self.is_value(ty) || self.given_later.contains(n) {
+            return false;
+        }
+        // What only this name leads to changes by it alone.
+        let own = !matches!(self.f.shape(ty), Shape::Class(_)) && !self.pooled_node(ty);
+        if own && !self.has_objects(ty, 0) && !later.iter().any(|q| uses(q, n)) {
             return false;
         }
         let text = Expr { kind: ExprKind::Op("text".into(), vec![e.clone()]), ty: Type::Str, ..e.clone() };
@@ -1373,4 +1379,21 @@ fn is_place(code: &str) -> bool {
     }
     code.starts_with(|c: char| c.is_alphabetic())
         && code.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c))
+}
+
+/// Makes the text of a value at once.
+fn now(code: &mut String, spec: &mut String) {
+    if spec.is_empty() {
+        code.push_str(".to_string()");
+    } else {
+        *code = format!("format!(\"{{:{spec}}}\", {code})");
+        spec.clear();
+    }
+}
+
+/// Whether the expression names the local.
+fn uses(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    found
 }

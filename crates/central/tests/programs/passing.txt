@@ -77,6 +77,7 @@ features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
 features/ComparableImpl
+features/ComparedWithItself
 features/CompoundAssignIndexedByLength
 features/CompoundAssignmentsThatThrow
 features/CompoundBoxedIntoSmall
@@ -428,6 +429,7 @@ features/WildcardReferenceMessages
 features/WrapperSizes
 features/WrittenInto
 features/YieldThroughFinally
+projects/library
 projects/protected_accessors
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
@@ -476,6 +478,7 @@ whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
+whole-program/EmptyRows
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
@@ -490,6 +493,7 @@ whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues
 whole-program/FieldInitializedFromANullConstant
 whole-program/FieldNamedKind
+whole-program/FieldsHandedOver
 whole-program/FieldsThatNothingReads
 whole-program/FieldsWithOneValue
 whole-program/FilledByOthers
@@ -679,6 +683,7 @@ whole-program/TwoCastsAtOnce
 whole-program/TwoKindsOfTree
 whole-program/UnboxedMethodReferenceResult
 whole-program/UntilNothingIsLeft
+whole-program/UsedInPlace
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
