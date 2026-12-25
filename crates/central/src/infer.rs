@@ -197,7 +197,8 @@ pub fn infer(p: &Closed) -> Facts {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
         // A number or a truth value without a first value is zero or false.
-        if s.init.is_none() && !s.ty.is_prim() {
+        let empty = i.there.empty.contains(&(s.class.clone(), s.name.clone()));
+        if s.init.is_none() && !s.ty.is_prim() && !empty {
             i.mark(ty.null);
         }
     }
@@ -244,7 +245,8 @@ pub fn infer(p: &Closed) -> Facts {
             let mut at = vec![k.0.clone()];
             while let Some(c) = at.pop() {
                 for f in &p.classes[&c].fields {
-                    if !f.ty.is_prim() && !plan.fields.iter().any(|x| x == &f.name) {
+                    let empty = i.there.empty.contains(&(c.clone(), f.name.clone()));
+                    if !f.ty.is_prim() && !empty && !plan.fields.iter().any(|x| x == &f.name) {
                         let ty = i.f.fields[&(c.clone(), f.name.clone())];
                         i.mark(ty.null);
                     }

@@ -535,7 +535,9 @@ impl<'a> Specializer<'a> {
         let Some(f) = self.source[source].fields.iter().find(|f| f.is_static && f.name == name) else {
             return;
         };
-        let init = f.init.as_ref().map(|e| self.expr(e, &Subst::new(), class));
+        // That it has nothing at first goes without saying.
+        let init = f.init.as_ref().filter(|e| f.ty.is_prim() || !matches!(e.kind, ExprKind::Null));
+        let init = init.map(|e| self.expr(e, &Subst::new(), class));
         let ty = self.ty(&f.ty, &Subst::new());
         self.out.statics.push(Static {
             class: class.into(),

@@ -22,6 +22,7 @@ mod made;
 mod matches;
 pub mod methods;
 mod moves;
+pub mod named;
 mod numbers;
 mod opened;
 mod ops;

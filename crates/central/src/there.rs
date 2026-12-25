@@ -14,6 +14,8 @@ pub struct There {
     pub demanded: HashSet<(MethodKey, usize)>,
     /// The same for locals: they get a value that has to be there.
     pub locals: HashSet<(MethodKey, String)>,
+    /// Fields and variables for which it does as well to be empty at first.
+    pub empty: HashSet<(String, String)>,
 }
 
 type FieldKey = Place;
@@ -27,6 +29,7 @@ pub fn find(p: &Closed) -> There {
     }
     if !crate::tidy::caught(p).contains("Null") {
         out.demanded = demanded(p, &effects);
+        out.empty = only_read_through(p, &out.demanded);
         for (k, m) in &p.methods {
             let body = m.body.as_deref().unwrap_or_default();
             let mut look = |body: &[Stmt]| {
@@ -570,6 +573,95 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
     }
 }
 
+/// Whether an operation fails where its first operand is missing.
+fn reads_through(op: &str) -> bool {
+    matches!(
+        op,
+        "len" | "is_empty" | "array.len" | "enum.name" | "enum.ordinal" | "entry.key" | "entry.value"
+    ) || ["list.", "map.", "set.", "deque.", "str.", "sb."].iter().any(|k| op.starts_with(k))
+        && !matches!(op, "str.concat" | "str.join" | "str.of" | "str.same" | "list.of" | "sb.from")
+}
+
+/// The fields and variables that nothing looks at but to read through them: that they have no value
+/// at first cannot be told from their being empty, unless the program fails.
+fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> HashSet<FieldKey> {
+    let mut out: HashSet<FieldKey> = HashSet::new();
+    let holds = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Str
+                | Type::Builder
+                | Type::Array(_)
+                | Type::List(_)
+                | Type::Deque(_)
+                | Type::Set(_)
+                | Type::Map(..)
+        )
+    };
+    for (class, c) in &p.classes {
+        out.extend(c.fields.iter().filter(|f| holds(&f.ty)).map(|f| (class.clone(), f.name.clone())));
+    }
+    out.extend(p.statics.iter().filter(|s| holds(&s.ty)).map(|s| (s.class.clone(), s.name.clone())));
+    let place = |e: &Expr| match &e.kind {
+        ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+            Some((class.clone(), name.clone()))
+        }
+        _ => None,
+    };
+    let mut looked: HashSet<FieldKey> = HashSet::new();
+    let mut expr = |e: &Expr| {
+        let through: Option<&Expr> = match &e.kind {
+            ExprKind::Index { array, .. } => Some(array),
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => Some(target),
+            ExprKind::Op(op, args) if reads_through(op) || op == "array.fill" => args.first(),
+            _ => None,
+        };
+        let to = targets(p, e);
+        let args: &[Expr] = match &e.kind {
+            ExprKind::Call { args, .. } | ExprKind::New { args, .. } => args,
+            _ => &[],
+        };
+        let needed = |x: &Expr| {
+            let at = args.iter().position(|a| std::ptr::eq(a, x));
+            at.is_some_and(|i| !to.is_empty() && to.iter().all(|t| demanded.contains(&(t.clone(), i))))
+        };
+        children(
+            e,
+            &mut |x| {
+                if !through.is_some_and(|t| std::ptr::eq(t, x)) && !needed(x) {
+                    looked.extend(place(x));
+                }
+            },
+            &mut |_| {},
+        );
+    };
+    let looked_by: std::cell::RefCell<Vec<FieldKey>> = std::cell::RefCell::new(Vec::new());
+    let mut stmt = |s: &Stmt| {
+        let over = matches!(s.kind, StmtKind::Each { .. });
+        stmt_children(
+            s,
+            &mut |x| {
+                if !over {
+                    looked_by.borrow_mut().extend(place(x));
+                }
+            },
+            &mut |_| {},
+        );
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut expr, &mut stmt);
+    }
+    let inits = p.statics.iter().filter_map(|s| s.init.as_ref());
+    let given = p.classes.values().flat_map(|c| c.constants.iter().flat_map(|k| k.args.iter()));
+    for e in inits.chain(given) {
+        looked_by.borrow_mut().extend(place(e));
+        walk_expr(e, &mut expr, &mut stmt);
+    }
+    looked.extend(looked_by.into_inner());
+    out.retain(|k| !looked.contains(k));
+    out
+}
+
 struct Demand<'a> {
     p: &'a Closed,
     effects: &'a Effects,
@@ -641,22 +733,7 @@ impl Demand<'_> {
                 }
             }),
             ExprKind::Op(op, args) => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
-                let through =
-                    matches!(
-                        op.as_str(),
-                        "len"
-                            | "is_empty"
-                            | "array.len"
-                            | "enum.name"
-                            | "enum.ordinal"
-                            | "entry.key"
-                            | "entry.value"
-                    ) || ["list.", "map.", "set.", "deque.", "str.", "sb."].iter().any(|k| op.starts_with(k))
-                        && !matches!(
-                            op.as_str(),
-                            "str.concat" | "str.join" | "str.of" | "str.same" | "list.of" | "sb.from"
-                        );
-                if args.first().is_some_and(|a| self.is(a)) && through {
+                if args.first().is_some_and(|a| self.is(a)) && reads_through(op) {
                     First::Reads
                 } else if is_loud(op) {
                     First::Other

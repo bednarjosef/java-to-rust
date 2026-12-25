@@ -2855,7 +2855,15 @@ impl Gen<'_> {
                 let inner = self.container_ty(t);
                 format!("{}(usize::MAX)", self.id_name(&inner))
             }
-            _ => "Default::default()".into(),
+            _ => {
+                // The type says how, if its own name does.
+                let ty = self.ty(t);
+                match ty.split('<').next() {
+                    Some(of @ ("Vec" | "VecDeque" | "BTreeMap" | "BTreeSet")) => format!("{of}::new()"),
+                    Some(of @ ("FxHashMap" | "FxHashSet" | "IndexMap")) => format!("{of}::default()"),
+                    _ => "Default::default()".into(),
+                }
+            }
         }
     }
 
