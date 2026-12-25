@@ -1,5 +1,6 @@
 //! What a function says in two steps where one does: `check(name)` for `check(name)?; Ok(())` at its
-//! end, and `name.unwrap_or("null")` for `name.map_or("null", |it| it)`.
+//! end, `name.unwrap_or("null")` for `name.map_or("null", |it| it)`, and `name.map_or("null", F)` for
+//! `name.map(F).map_or("null", |it| it)`.
 
 use super::edits::{Edits, at};
 use super::syntax::{all_functions, arguments, is_name};
@@ -87,11 +88,19 @@ impl<'a> Visit<'a> for Look<'_, '_> {
             && m.args.len() == 2
             && is_itself(&m.args[1])
             && matches!(&m.args[0], Expr::Lit(l) if matches!(l.lit, syn::Lit::Str(_)))
-            && self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t))
         {
             let other = &self.text[at(&m.args[0])];
-            self.edits.put(at(&m.method).start..at(m).end, format!("unwrap_or({other})"));
-            self.found = true;
+            if let Expr::MethodCall(first) = &*m.receiver
+                && first.method == "map"
+                && let Some(Expr::Path(_)) = first.args.first()
+            {
+                let step = &self.text[at(&first.args[0])];
+                self.edits.put(at(&first.method).start..at(m).end, format!("map_or({other}, {step})"));
+                self.found = true;
+            } else if self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t)) {
+                self.edits.put(at(&m.method).start..at(m).end, format!("unwrap_or({other})"));
+                self.found = true;
+            }
         }
     }
 

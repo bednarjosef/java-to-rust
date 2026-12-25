@@ -457,6 +457,9 @@ impl Gen<'_> {
                 return plain(format!("{base}.map_or(\"null\", |it| {name})"));
             }
             let code = self.code_of("format!", "", &pieces);
+            // A number is shown where it is.
+            let base =
+                base.strip_suffix(".copied()").filter(|_| matches!(shape, Shape::Prim(_))).unwrap_or(&base);
             return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
         }
         match &shape {

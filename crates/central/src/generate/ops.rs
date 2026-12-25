@@ -2477,10 +2477,14 @@ impl Gen<'_> {
             "sb.push" => {
                 let mut parts = Vec::new();
                 let root = chain(e, &mut parts);
-                if matches!(root.kind, ExprKind::Op(..)) {
+                let made = matches!(&root.kind, ExprKind::Op(name, _) if name.starts_with("sb."));
+                if made {
                     return self.op(e, name, args, false).code;
                 }
                 let v = self.val(root, true);
+                if matches!(root.kind, ExprKind::Op(..)) && v.mode == Mode::Own && !v.null {
+                    return self.op(e, name, args, false).code;
+                }
                 let v = self.solid(v, true);
                 let mut parts_: Vec<&Expr> = Vec::new();
                 for p in parts {

@@ -563,6 +563,7 @@ whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PickedOnce
+whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlansInUse
 whole-program/PoolRounds
@@ -617,6 +618,7 @@ whole-program/SwitchOnBoxes
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
+whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsToWalk
