@@ -1155,6 +1155,11 @@ impl Gen<'_> {
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
             ExprKind::Cast(inner) => self.effect(inner),
+            // Nothing says what it would hold.
+            ExprKind::NewArray(_) => {
+                let code = self.val(e, false).code;
+                format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
+            }
             _ if crate::infer::pure(e) => String::new(),
             _ => self.val(e, false).code,
         }
