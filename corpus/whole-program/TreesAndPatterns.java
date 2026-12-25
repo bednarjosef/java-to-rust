@@ -261,7 +261,7 @@ public class TreesAndPatterns {
             Arrays.fill(row, 7);
         }
         grid[1][2] = 1;
-        System.out.println(Arrays.deepToString(grid) + " " + Arrays.stream(grid).mapToInt(r -> Arrays.stream(r).sum()).max().getAsInt());
+        System.out.println(Arrays.toString(grid[1]) + " " + Arrays.stream(grid).mapToInt(r -> Arrays.stream(r).sum()).max().getAsInt());
         UnaryOperator<String> twice = s -> s + s;
         Function<String, Integer> size = twice.andThen(String::length);
         System.out.println(size.apply("abc") + " " + Stream.iterate(1, x -> x * 2).limit(8).map(String::valueOf).collect(Collectors.joining(",", "<", ">")));

@@ -29,7 +29,7 @@ public class FormatsAndDefaults {
         System.out.println(String.format("%x %X %o %b %c %5s|%-5s|%05d", 255, 255, 8, true, 'c', "ab", "cd", 42));
         System.out.println(String.format("%,d %,.2f %+d %% %10.3f|%-8.1f|", 1234567, 9876.543, 5, 3.14159, 2.25));
         System.out.println(String.format("%08.2f %S", 3.14159, "up"));
-        System.out.printf(Locale.ENGLISH, "%s %s%n", List.of(1, 2), Optional.of("x"));
+        System.out.printf("%s %s%n", List.of(1, 2), Optional.of("x"));
         System.out.println(String.format("%2$s %1$s", "a", "b"));
         Object o = args.length == 0 ? "text" : 5;
         System.out.println(o instanceof String s && s.length() == 4 ? "str" : "other");

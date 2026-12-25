@@ -89,7 +89,7 @@ public class OrderInTexts {
         System.out.println(s + (s += "t") + s);
         List<Integer> list = new ArrayList<>(List.of(1));
         System.out.println(list + " " + list.add(2) + " " + list + " " + list.size());
-        String f = String.format("%d %d %d %s", y, y++, y, s) + String.format("%s|%d|%s", p, p.add(1), p);
+        String f = String.format("%d %d %d %s", y, y++, y, s) + (p + "|" + p.add(1) + "|" + p);
         System.out.println(f);
         one(3);
         one(4);

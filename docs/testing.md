@@ -24,6 +24,10 @@ exactly. The Java run is the expected result, so no expectations are written by 
   skipped. The tests of other JDK modules (`jdk.unsupported`, `jdk.net`, `java.logging`) look
   for their sources next to `java.base`'s, as the JDK's `lib/src.zip` unpacks them, and skip
   without them.
+- `corpus/whole-projects/`, `corpus/benchmarks/` and `corpus/python/` are the porter's
+  ([docs/central-layer.md](central-layer.md)): programs of many files that use the library, laid out
+  as those of `projects`, with the libraries they need as Maven names them in a file `jars` and what
+  is on the class path in `resources/`; larger programs to measure; and programs in Python.
 - `targets/` holds typical Java programs that do not translate yet; `targets/run.sh` runs them
   one by one, or whole with a JDK root as its first argument, and
   [targets/README.md](../targets/README.md) records what rejects each one.

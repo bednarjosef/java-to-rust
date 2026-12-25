@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const WHOLE: [&str; 5] = ["targets", "programs", "projects", "benchmarks", "python"];
+const WHOLE: [&str; 6] = ["targets", "programs", "projects", "whole-projects", "benchmarks", "python"];
 const SOME: [&str; 2] = ["features", "whole-program"];
 const NOT_YET: &str = include_str!("programs/not-yet.txt");
 const PASSING: &str = include_str!("programs/passing.txt");

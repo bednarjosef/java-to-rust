@@ -108,7 +108,9 @@ fn programs(root: &Path) -> Vec<Program> {
     let mut out = Vec::new();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
     dirs.sort();
-    for dir in dirs.into_iter().filter(|d| d.is_dir() && !d.ends_with("whole-program")) {
+    // The programs of these two use the JDK's library.
+    let whole = |d: &Path| d.ends_with("whole-program") || d.ends_with("benchmarks");
+    for dir in dirs.into_iter().filter(|d| d.is_dir() && !whole(d)) {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())

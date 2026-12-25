@@ -41,9 +41,11 @@ public class EnumCounts {
             for (Map.Entry<Suit, Integer> entry : seen.entrySet()) {
                 text.append(entry.getKey()).append('=').append(entry.getValue()).append(' ');
             }
+            long sum = 0;
             for (Suit suit : points.keySet()) {
-                text.append(suit).append(':').append(points.get(suit)).append(' ');
+                sum += points.get(suit) * (suit.ordinal() + 1);
             }
+            text.append(points.size()).append(':').append(sum).append(' ');
             text.append(seen.containsKey(Suit.HEARTS)).append(balance.getOrDefault(Suit.SPADES, 0));
             for (int n : last) {
                 text.append(' ').append(n);

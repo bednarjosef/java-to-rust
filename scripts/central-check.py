@@ -6,7 +6,7 @@ with Python for the programs that are written in it.
     scripts/central-check.py features programs        # those of corpus/features and corpus/programs
     scripts/central-check.py features/Anon*           # some of them
     scripts/central-check.py ShapesAbstract           # one of targets/ by its name
-    scripts/central-check.py projects                 # programs of many files: a directory with the
+    scripts/central-check.py projects whole-projects  # programs of many files: a directory with the
                                                       # name of the main class in `main`, its sources
                                                       # in `src` and `lib`, in `optional` what only
                                                       # Java gets, and in `jars` the libraries that
@@ -35,8 +35,9 @@ EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
         "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
+        "whole-projects": ROOT / "corpus/whole-projects",
         "benchmarks": ROOT / "corpus/benchmarks", "python": ROOT / "corpus/python"}
-ENDINGS = {"projects": "*/main", "python": "*.py"}
+ENDINGS = {"projects": "*/main", "whole-projects": "*/main", "python": "*.py"}
 
 
 def run(command, **more):

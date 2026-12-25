@@ -63,7 +63,7 @@ public class NumbersAndLetters {
         System.out.println(back.length + " " + new String(back, StandardCharsets.UTF_8));
         System.out.println(caesar("Hello, World", 3));
         System.out.println(Character.digit('f', 16) + " " + Character.digit('z', 10) + " " + Character.forDigit(11, 16));
-        System.out.println("Mixed".toUpperCase(Locale.ROOT) + String.format(Locale.US, " %d %.2f", 3, 1.5));
+        System.out.println("Mixed".toUpperCase(Locale.ROOT) + String.format(" %d %.2f", 3, 1.5));
         System.out.println("[" + "  both ".stripLeading() + "][" + "  both ".stripTrailing() + "]");
         System.out.println("a-b-c".replaceFirst("-", "+") + " " + "Apple".compareToIgnoreCase("aPPLE"));
         int digits = "a1b22".codePoints().filter(Character::isDigit).map(c -> c - '0').sum();

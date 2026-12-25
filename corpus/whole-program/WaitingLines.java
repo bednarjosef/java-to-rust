@@ -108,7 +108,7 @@ public class WaitingLines {
 
         PriorityQueue<Double> costs = new PriorityQueue<>(List.of(2.5, 0.25, 9.0));
         costs.addAll(List.of(1.5, 3.5));
-        System.out.println(costs.remove(9.0) + " " + costs.contains(1.5) + " " + costs.contains(7.0));
+        System.out.println(costs.removeIf(cost -> cost > 8) + " " + costs.contains(1.5) + " " + costs.contains(7.0));
         StringBuilder order = new StringBuilder();
         while (costs.size() > 1) {
             order.append(costs.poll()).append(' ');
