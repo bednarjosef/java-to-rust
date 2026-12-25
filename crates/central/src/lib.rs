@@ -83,6 +83,7 @@ mod turned;
 mod twice;
 mod unions;
 mod walks;
+mod whole;
 
 use hashbrown::HashSet;
 use left::Place;
