@@ -989,9 +989,9 @@ impl Costs<'_, '_> {
             }
             ExprKind::Op(name, args) => {
                 let places: &[usize] = match name.as_str() {
-                    "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "str.sub_from"
-                    | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat" | "sb.insert"
-                    | "sb.set_len" => &[1],
+                    "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove"
+                    | "str.sub_from" | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat"
+                    | "sb.insert" | "sb.set_len" => &[1],
                     "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub"
                     | "array.fill_range" | "array.copy_range" => &[1, 2],
                     "array.copy" => &[1, 3, 4],

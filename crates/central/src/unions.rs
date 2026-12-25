@@ -8,7 +8,7 @@ use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeMap, HashMap};
 
 /// The field of a member that holds its value.
-const VALUE: &str = "value";
+pub const VALUE: &str = "value";
 
 /// The class of the family for one kind of value.
 struct Member {

@@ -14,14 +14,15 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
 const ROUNDS: usize = 400;
 /// The checks that run at the same time.
 const WORKERS: usize = 4;
-/// How long to look for decisions that can be taken back.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// How often rustc is asked at most, by all workers at once, whether the program does without some
+/// of its repairs. It is a number and not a time, so that what is written does not depend on how
+/// busy the machine is.
+const TRIES: usize = 16;
 
 /// The program as some repairs make it.
 struct Draft {
@@ -155,7 +156,7 @@ impl Oracle<'_> {
     /// Takes back the repairs that the program does without: those that a later one made needless,
     /// and those that never were the remedy.
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
-        let started = Instant::now();
+        let mut tries = 0;
         let mut open: Vec<Repair> = best.repairs.iter().cloned().collect();
         // The costliest first, and always in the same order.
         open.sort_by_cached_key(|r| (cost(r), format!("{r:?}")));
@@ -166,7 +167,8 @@ impl Oracle<'_> {
         }
         groups.reverse();
         let mut needed: Vec<Repair> = Vec::new();
-        while !groups.is_empty() && started.elapsed() < PATIENCE {
+        while !groups.is_empty() && tries < TRIES {
+            tries += 1;
             let tried = groups.split_off(groups.len().saturating_sub(WORKERS));
             let mut drafts = Vec::new();
             for group in tried.into_iter().rev() {
@@ -206,9 +208,10 @@ impl Oracle<'_> {
         // For the heaviest, other remedies may do.
         needed.retain(|r| cost(r) >= HEAVY);
         for r in needed {
-            if started.elapsed() > PATIENCE || !best.repairs.contains(&r) {
+            if tries >= TRIES || !best.repairs.contains(&r) {
                 continue;
             }
+            tries += 2;
             let mut fewer = best.repairs.clone();
             fewer.remove(&r);
             if let Ok(Ok((draft, checked))) = self.repaired(fewer, &HashSet::from([r.clone()]), 6)
