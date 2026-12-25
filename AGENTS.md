@@ -115,6 +115,8 @@ faithful form of Java's behaviour everywhere else. See [docs/architecture.md](do
 - Files under `crates/runtime` and the Java listed in
   [crates/translator/java/LICENSE.md](crates/translator/java/LICENSE.md) become part of
   translated programs and are MIT OR Apache-2.0; the rest is GPL-3.0-or-later.
+- There is no CI, and none is wanted: checks run locally, with `scripts/check.sh`. Add no GitHub
+  Actions workflows.
 - `scripts/check-no-personal.sh` must pass: no home directory paths and no email addresses in
   committed files.
 - A commit message says what changed and why. It names no tool: no `Co-Authored-By` or session
