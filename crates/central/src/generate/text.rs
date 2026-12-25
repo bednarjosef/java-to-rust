@@ -481,7 +481,7 @@ impl Gen<'_> {
                     let inner = self.container_ty(v.ty);
                     let pool = self.pool(&inner);
                     self.world(1);
-                    Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
+                    Val { code: self.made_slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
                 } else {
                     v
                 };
@@ -511,16 +511,9 @@ impl Gen<'_> {
                 if self.by_loan(c, &self.group_of(&key), None) {
                     self.world(1);
                     let (name, prec) = (self.type_name(c), v.prec);
-                    let object = Self::slot(&self.pool(&name), &v.code, prec);
+                    let pool = self.pool(&name);
                     // One that is made for its text is in the pool before the pool is lent.
-                    let object = match object.rsplit_once(".0]") {
-                        Some((made, "")) if made.ends_with(", world)") => {
-                            let place = made.split_once('[').map_or("", |(pool, _)| pool).to_string();
-                            let name = self.free_name("made");
-                            format!("{{ let {name} = {}; &{place}[{name}.0] }}", &made[place.len() + 1..])
-                        }
-                        _ => object,
-                    };
+                    let object = self.made_slot(&pool, &v.code, prec);
                     if level == 0 {
                         let i = self.family_index(c);
                         self.want(Wanted::Display(i));

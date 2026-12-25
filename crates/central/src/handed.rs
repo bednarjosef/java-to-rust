@@ -37,6 +37,7 @@ fn follow(p: &Closed, f: &Facts, method: &MethodKey, pooled: &HashSet<String>) -
         deeds: AllDeeds::find(p, f),
         next: p.exprs,
         captured: captured(&body),
+        names: names(&p.methods[method].params, &body),
         changed: false,
         into: RefCell::default(),
     };
@@ -70,6 +71,27 @@ fn captured(body: &[Stmt]) -> HashSet<String> {
     out
 }
 
+/// The parameters and the locals.
+fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
+    let mut out: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    let mut see = |s: &Stmt| match &s.kind {
+        StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => _ = out.insert(name.clone()),
+        StmtKind::Try { catches, .. } => out.extend(catches.iter().map(|c| c.name.clone())),
+        _ => {}
+    };
+    walk(body, &mut |_| {}, &mut see);
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Lambda { params, .. } = &e.kind {
+                out.extend(params.iter().map(|p| p.name.clone()));
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
 /// Where something is kept.
 #[derive(Clone)]
 enum Home {
@@ -87,6 +109,8 @@ struct Follower<'a> {
     deeds: AllDeeds,
     next: ExprId,
     captured: HashSet<String>,
+    /// The names that the method has for its locals.
+    names: HashSet<String>,
     changed: bool,
     /// The methods that a call is being followed into.
     into: RefCell<Vec<MethodKey>>,
@@ -99,6 +123,12 @@ impl Follower<'_> {
         let mut rest: Vec<Stmt> = body;
         rest.reverse();
         while let Some(s) = rest.pop() {
+            if !self.changed
+                && let Some(lets) = self.read_before(&s, &mut rest, &own)
+            {
+                self.changed = true;
+                out.extend(lets);
+            }
             let mut later: Vec<Stmt> = Vec::new();
             let mut homes = Vec::new();
             self.stored(&s, &mut homes);
@@ -139,6 +169,91 @@ impl Follower<'_> {
             out.extend(later);
         }
         out
+    }
+
+    /// `queue.add(task); return task.name;`: what is only read of an object after it was given away
+    /// is read before, where nothing changes that meanwhile. `rest`: what follows, the next last.
+    fn read_before(&mut self, s: &Stmt, rest: &mut Vec<Stmt>, own: &[(String, Type)]) -> Option<Vec<Stmt>> {
+        let (p, f) = (self.p, self.f);
+        let mut given = Vec::new();
+        walk_stmt(
+            s,
+            &mut |e| {
+                let values: &[Expr] = match &e.kind {
+                    ExprKind::Op(name, args) if stores(name) => &args[1..],
+                    ExprKind::New { args, .. } | ExprKind::Items(args) => args,
+                    ExprKind::Assign { value, .. } => std::slice::from_ref(value),
+                    _ => return,
+                };
+                given.extend(values.iter().filter_map(|a| match &a.kind {
+                    ExprKind::Local(n) => f.exprs[a.id as usize].map(|t| (n.clone(), t)),
+                    _ => None,
+                }));
+            },
+            &mut |_| {},
+        );
+        for (x, t) in given {
+            let Some((_, ty)) = own.iter().find(|(n, _)| *n == x) else { continue };
+            let after: Vec<Stmt> = rest.iter().rev().cloned().collect();
+            let named = used(&after, &x);
+            if named.is_empty() || f.null(t) || self.captured.contains(&x) || self.is_value(&x, ty, named) {
+                continue;
+            }
+            // Its fields that are read, and how often it is named otherwise.
+            let mut read: Vec<Expr> = Vec::new();
+            let (mut all, mut fields) = (0, 0);
+            walk(
+                named,
+                &mut |e| match &e.kind {
+                    ExprKind::Local(n) => all += usize::from(*n == x),
+                    ExprKind::Field { obj, name, .. }
+                        if matches!(&obj.kind, ExprKind::Local(n) if *n == x)
+                            && (e.ty.is_prim() || e.ty == Type::Str) =>
+                    {
+                        fields += 1;
+                        if !read
+                            .iter()
+                            .any(|r| matches!(&r.kind, ExprKind::Field { name: n, .. } if n == name))
+                        {
+                            read.push(e.clone());
+                        }
+                    }
+                    _ => {}
+                },
+                &mut |_| {},
+            );
+            let changes = |e: &Expr| {
+                let ExprKind::Field { class, name, .. } = &e.kind else { return true };
+                let field = (class.clone(), name.clone());
+                self.deeds.gives(p, f, named, &field)
+                    || self.deeds.gives(p, f, std::slice::from_ref(s), &field)
+            };
+            if all != fields || read.len() > 2 || read.iter().any(changes) {
+                continue;
+            }
+            let mut lets = Vec::new();
+            for e in read {
+                let ExprKind::Field { name, .. } = &e.kind else { unreachable!("a field") };
+                let mut local = name.clone();
+                if !self.names.insert(local.clone()) {
+                    local = format!("{x}{}{}", name[..1].to_uppercase(), &name[1..]);
+                }
+                let mut init = e.clone();
+                rewrite(&mut init, &mut |e| self.number(e));
+                rewrite_stmts(rest, &mut |e| {
+                    if let ExprKind::Field { obj, name: n, .. } = &e.kind
+                        && n == name
+                        && matches!(&obj.kind, ExprKind::Local(n) if *n == x)
+                    {
+                        e.kind = ExprKind::Local(local.clone());
+                    }
+                });
+                let kind = StmtKind::Let { name: local, ty: e.ty.clone(), init: Some(init) };
+                lets.push(Stmt { line: s.line, kind });
+            }
+            return Some(lets);
+        }
+        None
     }
 
     fn number(&mut self, e: &mut Expr) {
@@ -474,6 +589,24 @@ impl Follower<'_> {
         }
         Some(n)
     }
+}
+
+/// Whether the operation keeps what it is given in the container that comes first.
+fn stores(op: &str) -> bool {
+    matches!(
+        op,
+        "list.push"
+            | "list.push_value"
+            | "list.push_first"
+            | "list.insert"
+            | "list.set"
+            | "set.add"
+            | "map.put"
+            | "deque.push_back"
+            | "deque.push_front"
+            | "deque.offer"
+            | "deque.offer_front"
+    )
 }
 
 /// Whether the statement can end its method.

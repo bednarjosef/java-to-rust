@@ -2226,6 +2226,10 @@ impl Gen<'_> {
                     self.not_apart(elem);
                     format!("{whole}.clone()")
                 }
+                None if items.code.ends_with(".unwrap()") && !items.pair => {
+                    self.not_apart(elem);
+                    format!("{}.clone()", items.code)
+                }
                 _ => format!("{}.collect::<Vec<_>>()", self.owned_items(items, elem)),
             };
             items = Items { temp: true, ..Items::own(code, elem) };

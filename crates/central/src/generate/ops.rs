@@ -30,6 +30,19 @@ impl Items {
     }
 }
 
+/// The elements of a list or a set that is written out, if there are some.
+fn listed(e: &Expr) -> Option<&[Expr]> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    match (name.as_str(), &args[..]) {
+        ("list.of" | "set.of" | "array.to_list", [Expr { kind: ExprKind::Items(items), .. }]) => {
+            Some(&items[..])
+        }
+        ("list.of" | "set.of", items) if items.iter().all(|i| !matches!(i.ty, Type::Array(_))) => Some(items),
+        _ => None,
+    }
+    .filter(|items| !items.is_empty())
+}
+
 /// The text of a file of the program, which is in it.
 pub fn included(file: &str) -> String {
     format!("include_str!(\"../resources/{}\")", file.trim_start_matches('/'))
@@ -2838,6 +2851,10 @@ impl Gen<'_> {
             | "array.clone" => {
                 let elem = self.f.arg(ty, 0);
                 if *self.f.shape(ty) == Shape::Deque {
+                    if let Some(items) = listed(&args[0]) {
+                        let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
+                        return self.made(format!("VecDeque::from([{}])", items.join(", ")), ty);
+                    }
                     let from = self.stream_of(&args[0]);
                     let code = self.owned_items(from, elem);
                     return self.made(format!("{code}.collect()"), ty);
@@ -3471,6 +3488,11 @@ impl Gen<'_> {
             "set.copy_hash" | "set.copy_linked" | "set.copy_tree" | "set.frozen_copy" => {
                 self.need_key(ty);
                 let elem = self.f.arg(ty, 0);
+                if let Some(items) = listed(&args[0]) {
+                    let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
+                    let code = self.filled(ty, &items);
+                    return self.made(code, ty);
+                }
                 let from = self.stream_of(&args[0]);
                 let code = self.owned_items(from, elem);
                 self.made(format!("{code}.collect()"), ty)

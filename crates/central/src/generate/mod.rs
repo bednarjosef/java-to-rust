@@ -785,6 +785,16 @@ impl<'a> Gen<'a> {
         format!("world.{pool}[{}.0]", expr::tight(index, prec, ATOM))
     }
 
+    /// The same where the index may be what a function gives that changes the world: that runs
+    /// before the pool is lent.
+    pub fn made_slot(&mut self, pool: &str, index: &str, prec: u8) -> String {
+        if !index.ends_with(", world)") && !index.ends_with("(world)") {
+            return Self::slot(pool, index, prec);
+        }
+        let name = self.free_name("made");
+        format!("{{ let {name} = {index}; &world.{pool}[{name}.0] }}")
+    }
+
     /// What puts an object into the pool of its type, and the place that it has there then.
     pub fn add_to_pool(&mut self, ty: &str, object: &str) -> (String, String) {
         let (pool, id) = (self.pool(ty), self.id_name(ty));
