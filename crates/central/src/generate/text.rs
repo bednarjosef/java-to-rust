@@ -945,8 +945,7 @@ impl Gen<'_> {
                 'c' if !null => {
                     let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::I32) {
-                        self.helpers.insert("to_char");
-                        format!("to_char({code})")
+                        self.char_from(Some(arg), (code, 0)).0
                     } else {
                         code
                     };

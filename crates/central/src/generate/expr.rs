@@ -1774,28 +1774,29 @@ impl Gen<'_> {
         self.val(inner, write)
     }
 
-    /// A number as a character. `'a' + n` where the sum stays a byte is common enough to have a
-    /// form of its own.
+    /// A number as a character. `'a' + n` is a letter or a digit, and so a byte, unless `n` is known
+    /// to be more than that.
     fn to_char(&mut self, e: &Expr, v: (String, u8), ty: Ty) -> Val {
-        if let ExprKind::Binary { op: BinOp::Add, l, r } = &e.kind {
+        if let ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub), l, r } = &e.kind {
             let base = |e: &Expr| match &e.kind {
                 ExprKind::Cast(c) => match c.kind {
-                    ExprKind::Char(c) if c < 128 => Some(c),
+                    ExprKind::Char(c) if c < 128 => char::from_u32(c),
                     _ => None,
                 },
-                ExprKind::Char(c) if *c < 128 => Some(*c),
-                ExprKind::Int(c) if (32..127).contains(c) => Some(*c as u32),
+                ExprKind::Char(c) if *c < 128 => char::from_u32(*c),
+                ExprKind::Int(c) if (32..127).contains(c) => char::from_u32(*c as u32),
                 _ => None,
             };
             for (a, b) in [(l, r), (r, l)] {
                 if let Some(c) = base(a)
-                    && self.most(b).is_some_and(|n| n + i64::from(c) < 256)
+                    && self.most(b).map_or(c.is_ascii_alphanumeric(), |n| n + i64::from(u32::from(c)) < 256)
                     && !matches!(b.kind, ExprKind::Int(_))
+                    && !(*op == BinOp::Sub && std::ptr::eq(a, r))
                 {
                     let n = self.plain_size(b).unwrap_or_else(|| self.prim(b));
-                    let c = char::from_u32(c).unwrap_or('a');
+                    let sign = if *op == BinOp::Add { '+' } else { '-' };
                     let code = format!(
-                        "(b'{}' + {} as u8) as char",
+                        "(b'{}' {sign} {} as u8) as char",
                         super::text::escape_char(c),
                         tight(&n.0, n.1, AS)
                     );
@@ -1803,8 +1804,24 @@ impl Gen<'_> {
                 }
             }
         }
-        self.helpers.insert("to_char");
-        self.own_val(format!("to_char({})", v.0), ATOM, ty)
+        let (code, prec) = self.char_from(Some(e), v);
+        self.own_val(code, prec, ty)
+    }
+
+    /// The character with the number, which `e` works out. Java takes the lowest 16 bits of it.
+    pub fn char_from(&mut self, e: Option<&Expr>, (code, prec): (String, u8)) -> (String, u8) {
+        let is_char = |e: &Expr| matches!(&e.kind, ExprKind::Cast(c) if c.ty == Type::Char);
+        let most = e.and_then(|e| self.most(e));
+        let code = tight(&code, prec, AS);
+        if most.is_some_and(|n| n < 256) {
+            return (format!("{code} as u8 as char"), AS);
+        }
+        let near = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Xor, l, r }
+                if is_char(l) || is_char(r))
+        };
+        let cut = if most.is_some_and(|n| n < 0xd800) || e.is_some_and(near) { "" } else { "u16 as " };
+        (format!("char::from_u32({code} as {cut}u32).unwrap()"), ATOM)
     }
 
     fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
@@ -2997,8 +3014,7 @@ impl Gen<'_> {
         if at == ty {
             v.code
         } else if *ty == Type::Char {
-            self.helpers.insert("to_char");
-            format!("to_char({})", v.code)
+            self.char_from(None, (v.code, v.prec)).0
         } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
             format!("{} as i32 as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         } else {

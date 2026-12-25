@@ -140,8 +140,9 @@ struct Infer<'a> {
 pub fn infer(p: &Closed) -> Facts {
     let facts = Facts {
         nodes: Vec::new(),
-        edges: Vec::new(),
-        on: Vec::new(),
+        // The one at 0 stands for what is never so.
+        edges: vec![Vec::new()],
+        on: vec![false],
         exprs: vec![None; p.exprs as usize + 1],
         locals: HashMap::new(),
         fields: HashMap::new(),

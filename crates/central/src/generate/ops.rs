@@ -117,8 +117,7 @@ impl Gen<'_> {
             (ExprKind::Cast(c), Type::I32) if c.ty == Type::Char => self.prim(c).0,
             (_, Type::I32) => {
                 let v = self.prim(e);
-                self.helpers.insert("to_char");
-                format!("to_char({})", v.0)
+                self.char_from(Some(e), v).0
             }
             (_, Type::Char | Type::Boxed(_)) => self.prim(e).0,
             _ => self.text_of(e),
