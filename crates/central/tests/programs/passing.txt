@@ -505,6 +505,7 @@ whole-program/NestedNamesThatJoin
 whole-program/NobodyListens
 whole-program/NullMessagesOfBoundReferences
 whole-program/NullableToStringInPatternSwitch
+whole-program/NumbersAmong
 whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged

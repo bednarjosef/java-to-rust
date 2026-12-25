@@ -384,7 +384,12 @@ fn hollow(ty: &Type) -> bool {
 fn known(ty: Type, from: &Type) -> Type {
     let base =
         |t: &Type| if let Type::Class(n, _) = t { n.split('<').next().map(str::to_string) } else { None };
-    if matches!(ty, Type::Class(..)) && hollow(&ty) && base(&ty) == base(from) { from.clone() } else { ty }
+    let same = match (&ty, from) {
+        (Type::Class(..), _) => base(&ty) == base(from),
+        (Type::Array(_), Type::Array(_)) | (Type::List(_), Type::List(_)) => true,
+        _ => false,
+    };
+    if same && hollow(&ty) { from.clone() } else { ty }
 }
 
 impl<'a> Specializer<'a> {

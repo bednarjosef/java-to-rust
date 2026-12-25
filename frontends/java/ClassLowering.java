@@ -806,6 +806,7 @@ final class ClassLowering {
 
     String instance(JCInstanceOf i) {
         String e = value(i.expr);
+        String tested = tested(((JCTree) i.pattern).type);
         if (i.pattern instanceof JCBindingPattern p) {
             if (TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v)
                     && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0) {
@@ -816,7 +817,7 @@ final class ClassLowering {
                 e = expr(type(i.expr.type), i, Json.node("Assign", "target",
                         expr(type(p.var.type), i, Json.tuple("Local", Json.string(name))), "value", e));
             }
-            return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", type(p.var.type)));
+            return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", tested));
         }
         if (i.pattern instanceof JCRecordPattern r) {
             String on = e;
@@ -828,7 +829,14 @@ final class ClassLowering {
             }
             return parts(r, e, on, i);
         }
-        return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", type(((JCTree) i.pattern).type)));
+        return expr("\"Bool\"", i, Json.node("Is", "e", e, "class", tested));
+    }
+
+    /** The type that a value is tested for: {@code Number} stands for all numbers, if the program has none of its own. */
+    private String tested(Type t) {
+        return t.tsym.getQualifiedName().contentEquals("java.lang.Number")
+                && all.reached.created.stream().noneMatch(c -> c.isSubClass(t.tsym, JavaFrontend.types) || c.getQualifiedName().contentEquals(Library.PREFIX + "java.math.BigDecimal"))
+                ? Json.tuple("Class", Json.string("Number"), "[]") : type(t);
     }
 
     /** The tests of a record pattern; its variables become other names of the record's fields, which never change. */
@@ -1250,6 +1258,10 @@ final class ClassLowering {
             Type part = JavaFrontend.types.elemtype(given.getFirst().type);
             with.set(0, op(Json.tuple("List", type(part)), at, "array.to_list", List.of(with.getFirst())));
             operation = operation.equals("list.of") ? "list.frozen_copy" : "set.frozen_copy";
+        }
+        if (operation.equals("stream.of_items") && sym.isVarArgs() && given.size() == 1 && given.getFirst().type.hasTag(TypeTag.ARRAY)
+                && !JavaFrontend.types.elemtype(given.getFirst().type).isPrimitive()) {
+            operation = "array.stream";
         }
         if ((operation.equals("list.of") || operation.equals("set.of")) && !sym.isVarArgs() && given.size() == 1
                 && given.getFirst().type.hasTag(TypeTag.ARRAY)) {

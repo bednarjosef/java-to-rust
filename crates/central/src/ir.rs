@@ -178,6 +178,7 @@ pub enum Type {
     Builder,
     Random,
     Input,
+    /// A class with what its type variables stand for. `Number`, which only tests name, is every number.
     Class(String, Vec<Type>),
     /// A value of a library's own type, by the name that `kinds` has for it.
     Lib(String),
@@ -202,6 +203,11 @@ pub enum Type {
 impl Type {
     pub fn is_number(&self) -> bool {
         self.is_int() || self.is_float()
+    }
+
+    /// Whether it is what a test for a `Number` finds.
+    pub fn tests_numbers(&self) -> bool {
+        matches!(self, Type::Class(n, _) if n == "Number")
     }
 
     pub fn is_int(&self) -> bool {
