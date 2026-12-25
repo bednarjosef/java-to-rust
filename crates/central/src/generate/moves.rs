@@ -118,8 +118,10 @@ impl Gen<'_> {
     pub fn replaceable(&self, place: &Expr, value: &Expr) -> bool {
         let seen = self.sees(value, place);
         let field = match &place.kind {
-            ExprKind::Field { class, .. } => {
-                !self.is_exception(class) && matches!(self.family(class).form, Form::Struct | Form::Flat)
+            ExprKind::Field { class, name, .. } => {
+                !self.is_exception(class)
+                    && matches!(self.family(class).form, Form::Struct | Form::Flat)
+                    && !self.varied(class, name)
             }
             _ => true,
         };
@@ -171,7 +173,9 @@ impl Gen<'_> {
         let null = match &place.kind {
             ExprKind::Field { class, name, .. } => {
                 let key = (class.clone(), name.clone());
-                if self.is_exception(class) || matches!(self.family(class).form, Form::Enum | Form::Constants)
+                if self.is_exception(class)
+                    || matches!(self.family(class).form, Form::Enum | Form::Constants)
+                    || self.varied(class, name)
                 {
                     return false;
                 }
@@ -331,6 +335,7 @@ impl Gen<'_> {
         if self.is_exception(class)
             || !matches!(self.family(class).form, Form::Struct | Form::Flat)
             || self.pooled(class)
+            || self.varied(class, name)
             || self.is_copy(self.f.of(e))
         {
             return None;

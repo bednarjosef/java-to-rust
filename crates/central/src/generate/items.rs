@@ -362,7 +362,18 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
+        let code = m.body.as_deref().unwrap_or_default();
+        let apart = m.kind == MethodKind::Instance && self.reads_kind(code) && !self.is_exception(&key.0);
+        let loan = if apart { self.loan(&[(key.clone(), code)]) } else { "" };
+        let fields = if apart { self.bind_fields(&key.0, loan) } else { Vec::new() };
+        let mut body = self.body_text(code);
+        let parts = self.fields_bound(&fields, &body);
+        if !parts.is_empty() {
+            let pattern = self.fields_pattern(&self.members_of(&key.0), &fields, &parts);
+            let pattern = if pattern.contains(" | ") { format!("({pattern})") } else { pattern };
+            let object = self.kind_of_this(self.family_index(&key.0), loan);
+            body = format!("let {pattern} = {object} else {{\nunreachable!()\n}};\n{body}");
+        }
         if self.world_of(key) == 1 {
             let places: Vec<(String, String)> =
                 params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
@@ -420,6 +431,8 @@ impl Gen<'_> {
         let plan = construct::plan(&body);
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
+        // What the variant of the kind holds.
+        let mut inner: Vec<(String, String)> = Vec::new();
         // A value that waits for the struct is worked out after those that get a name before it: it
         // gets one too where the program could tell.
         let mut ahead = vec![false; plan.parts.len()];
@@ -493,7 +506,11 @@ impl Gen<'_> {
                         );
                         value = local;
                     }
-                    entries.push((rust, value));
+                    if self.varied(&owner, name) {
+                        inner.push((rust, value));
+                    } else {
+                        entries.push((rust, value));
+                    }
                 }
             }
         }
@@ -510,13 +527,22 @@ impl Gen<'_> {
         for c in &family.classes {
             for f in self.p.classes[c].fields.clone() {
                 let rust = self.field_name(c, &f.name);
-                if entries.iter().any(|(n, _)| *n == rust) {
+                let varied = self.varied(c, &f.name);
+                if varied && !owners.contains(c) {
+                    continue;
+                }
+                let into = if varied { &mut inner } else { &mut entries };
+                if into.iter().any(|(n, _)| *n == rust) {
                     continue;
                 }
                 if owners.contains(c) {
                     let (t, null) = self.repr_of_field(c, &f.name);
                     let value = self.empty_value(t, null);
-                    entries.push((rust, value));
+                    if varied {
+                        inner.push((rust, value));
+                    } else {
+                        entries.push((rust, value));
+                    }
                 } else if family.form == Form::Flat {
                     missing = true;
                 }
@@ -530,7 +556,10 @@ impl Gen<'_> {
             .partition(|(n, v)| moved(v) && entries.iter().any(|(m, w)| m != n && w != v && mentions(w, v)));
         let mut parts = Vec::new();
         if family.form == Form::Flat {
-            parts.push(format!("kind: {ty_name}Kind::{}", self.variant(&class)));
+            let head = self.head(&class);
+            let inner: Vec<String> =
+                inner.into_iter().map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }).collect();
+            parts.push(format!("kind: {}", self.braced(&class, &head, &inner)));
         }
         parts.extend(
             first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
@@ -540,12 +569,10 @@ impl Gen<'_> {
             parts.push(format!("..{ty_name}::blank({ty_name}Kind::{})", self.variant(&class)));
             parts.remove(0);
         }
-        let head = if family.form == Form::Enum {
-            format!("{ty_name}::{}", self.variant(&class))
-        } else {
-            ty_name.clone()
+        let mut made = match family.form {
+            Form::Flat => format!("{ty_name} {{ {} }}", parts.join(", ")),
+            _ => self.braced(&class, &self.head(&class), &parts),
         };
-        let mut made = self.braced(&class, &head, &parts);
         let result_ty = if pooled { self.id_name(&ty_name) } else { ty_name.clone() };
         if pooled {
             self.world(2);
@@ -651,6 +678,150 @@ impl Gen<'_> {
         self.put(Section::Type(i), &(family.to_string(), format!("~{method}")), text);
     }
 
+    /// What a match on the object of the method looks at.
+    fn kind_of_this(&mut self, i: usize, loan: &str) -> String {
+        let class = self.plan.families[i].name.clone();
+        let mark = if loan.is_empty() { String::new() } else { self.level_mark(&class) };
+        let kind = if self.plan.families[i].form == Form::Flat { ".kind" } else { "" };
+        match self.this {
+            This::Index => {
+                self.world(if loan == "&mut " { 2 } else { 1 });
+                let pool = self.pool(&self.names[&i].clone());
+                format!("{loan}{mark}world.{pool}[self.0]{kind}")
+            }
+            _ if !kind.is_empty() => format!("{loan}{mark}self{kind}"),
+            This::Copied => format!("{mark}self"),
+            _ if loan.is_empty() => "*self".to_string(),
+            _ => format!("{mark}self"),
+        }
+    }
+
+    /// Whether the code reads something of its object that the kind holds.
+    fn reads_kind(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Field { obj, class, name } = &e.kind {
+                    found |= matches!(obj.kind, ExprKind::This) && self.in_variant(class, name);
+                }
+            },
+            &mut |_| {},
+        );
+        found
+    }
+
+    /// Whether a variant of the object, or of its kind, has the field.
+    fn in_variant(&self, class: &str, name: &str) -> bool {
+        self.family(class).form == Form::Enum || self.varied(class, name)
+    }
+
+    /// How a match on the object of these methods lends the fields that they read, if copies of them
+    /// do not do: `&` or `&mut `.
+    fn loan(&self, methods: &[(MethodKey, &[Stmt])]) -> &'static str {
+        let (mut lent, mut changed) = (false, false);
+        for (key, body) in methods {
+            let mut see = |e: &Expr| {
+                if let ExprKind::Field { obj, class, name } = &e.kind
+                    && matches!(obj.kind, ExprKind::This)
+                    && self.in_variant(class, name)
+                {
+                    let field = (class.clone(), name.clone());
+                    changed |= self.d.mutable_locals.contains(&(key.clone(), format!("this.{name}")));
+                    // Not a copy where calls change it, so that rustc tells of a use after that.
+                    lent |= !self.is_copy(self.f.fields[&field]) || self.changed_by_calls(body, &field);
+                }
+            };
+            walk(body, &mut see, &mut |_| {});
+        }
+        if changed {
+            "&mut "
+        } else if lent {
+            "&"
+        } else {
+            ""
+        }
+    }
+
+    /// Whether something that the code calls can give the field another value.
+    fn changed_by_calls(&self, body: &[Stmt], field: &(String, String)) -> bool {
+        let mut found = self.plan.unseen_assigns.contains(field);
+        let mut see = |e: &Expr| {
+            let assigns = |k: MethodKey| self.plan.assigns.get(&k).is_some_and(|a| a.contains(field));
+            found |= match &e.kind {
+                ExprKind::Call { class, method, direct: true, .. } => {
+                    let owner = self.p.implementation(class, method).unwrap_or_else(|| class.clone());
+                    assigns((owner, method.clone()))
+                }
+                ExprKind::Call { class, method, .. } => {
+                    self.p.targets(class, method).into_iter().any(|(_, o)| assigns((o, method.clone())))
+                }
+                ExprKind::New { ctor, .. } => {
+                    matches!(&e.ty, Type::Class(c, _) if assigns((c.clone(), ctor.clone())))
+                }
+                _ => false,
+            }
+        };
+        walk(body, &mut see, &mut |_| {});
+        found
+    }
+
+    /// Gives the fields that a pattern takes from the object names: those of an enum's variant, or
+    /// those that the kind of the object holds. `loan`: how the match lends them.
+    fn bind_fields(&mut self, class: &str, loan: &str) -> Vec<(String, String)> {
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for c in lineage(self.p, class) {
+            fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.name.clone())));
+        }
+        fields.retain(|(c, f)| self.in_variant(c, f));
+        for (c, f) in &fields {
+            let (t, null) = self.repr_of_field(c, f);
+            let boxed = self.field_boxed(c, f);
+            let rust = self.free_name(&snake(f));
+            let l = if loan == "&mut " || loan == "&" && (null || self.is_copy(t)) {
+                Local { null, boxed, declared: true, ..Local::new(&format!("*{rust}"), Mode::Place, t) }
+            } else {
+                self.field_local(&rust, t, null, boxed)
+            };
+            self.built.insert(f.clone(), l);
+        }
+        fields
+    }
+
+    /// Those of the fields that the code reads, as the pattern for them has them.
+    fn fields_bound(&self, fields: &[(String, String)], code: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        for (_, f) in fields {
+            let name = self.built[f].rust.trim_start_matches('*');
+            if mentions(code, name) {
+                let rust = snake(f);
+                parts.push(if rust == name { rust } else { format!("{rust}: {name}") });
+            }
+        }
+        parts
+    }
+
+    /// The pattern for objects of the classes that binds `parts` of the fields that all of them have.
+    fn fields_pattern(&self, classes: &[String], fields: &[(String, String)], parts: &[String]) -> String {
+        let flat = self.family(&classes[0]).form == Form::Flat;
+        let one = |c: &String| {
+            let all = if flat {
+                self.plan.held(self.p, c).len()
+            } else {
+                lineage(self.p, c).iter().map(|c| self.p.classes[c].fields.len()).sum()
+            };
+            let mut parts = parts.to_vec();
+            if parts.len() < fields.len() || all > fields.len() {
+                parts.push("..".into());
+            }
+            if all == 0 {
+                parts.clear();
+            }
+            self.braced(c, &self.head(c), &parts)
+        };
+        classes.iter().map(one).collect::<Vec<_>>().join(" | ")
+    }
+
     /// The `match` that runs each class's own implementation.
     fn arms(
         &mut self,
@@ -666,15 +837,25 @@ impl Gen<'_> {
         let ret = self.ret.clone();
         let ty_name = self.names[&i].clone();
         let mut arms: Vec<(String, String)> = Vec::new();
-        let mut binds = false;
+        // What a variant holds is there only where the object is matched.
+        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+            let mut size = 0;
+            walk(body, &mut |_| {}, &mut |_| size += 1);
+            call && (size > SHORT && !g.reads_kind(body) || g.called_alone(key))
+        };
+        let here: Vec<(MethodKey, &[Stmt])> = owners
+            .iter()
+            .map(|(owner, _)| (owner.clone(), method.to_string()))
+            .map(|key| (key.clone(), self.p.methods[&key].body.as_deref().unwrap_or_default()))
+            .filter(|(key, body)| !alone(self, key, body))
+            .collect();
+        let loan = self.loan(&here);
         for (owner, classes) in owners {
             let key = (owner.clone(), method.to_string());
             let m = &self.p.methods[&key];
             let body = m.body.clone().unwrap_or_default();
-            let mut size = 0;
-            walk(&body, &mut |_| {}, &mut |_| size += 1);
             let mut pattern = self.pattern_of(classes);
-            if call && (size > SHORT || self.called_alone(&key)) {
+            if alone(self, &key, &body) {
                 self.want(Wanted::Method(key.clone()));
                 let name = self.method_name(&key);
                 let mut list = names.to_vec();
@@ -696,59 +877,11 @@ impl Gen<'_> {
             for n in names {
                 self.names_used.insert(n.clone());
             }
-            let mut fields: Vec<(String, String)> = Vec::new();
-            for c in lineage(self.p, owner) {
-                fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.name.clone())));
-            }
-            if family.form == Form::Enum {
-                // Its fields come from the pattern.
-                for (c, f) in &fields {
-                    let (t, null) = self.repr_of_field(c, f);
-                    let boxed = self.field_boxed(c, f);
-                    let rust = self.free_name(&snake(f));
-                    let l = self.field_local(&rust, t, null, boxed);
-                    self.built.insert(f.clone(), l);
-                }
-            }
+            let fields = self.bind_fields(owner, loan);
             let mut code = self.body_text(&body);
-            if family.form == Form::Enum {
-                let mut parts = Vec::new();
-                let mut left = false;
-                for (_, f) in &fields {
-                    let l = self.built[f].clone();
-                    let name = l.rust.trim_start_matches("(*").trim_end_matches(')').to_string();
-                    if !mentions(&code, &name) {
-                        left = true;
-                        continue;
-                    }
-                    let rust = snake(f);
-                    let word = if self.is_copy(l.ty) { "" } else { "ref " };
-                    parts.push(if rust == name {
-                        format!("{word}{name}")
-                    } else {
-                        format!("{rust}: {word}{name}")
-                    });
-                }
-                binds |= !parts.is_empty();
-                if left {
-                    parts.push("..".into());
-                }
-                let patterns: Vec<String> = classes
-                    .iter()
-                    .map(|c| {
-                        let all: usize =
-                            lineage(self.p, c).iter().map(|c| self.p.classes[c].fields.len()).sum();
-                        let mut parts = parts.clone();
-                        if all > fields.len() && !left {
-                            parts.push("..".into());
-                        }
-                        if all == 0 {
-                            parts.clear();
-                        }
-                        self.braced(c, &format!("{ty_name}::{}", self.variant(c)), &parts)
-                    })
-                    .collect();
-                pattern = patterns.join(" | ");
+            if family.form == Form::Enum || !fields.is_empty() {
+                let parts = self.fields_bound(&fields, &code);
+                pattern = self.fields_pattern(classes, &fields, &parts);
             }
             if code.trim().is_empty() {
                 code = "{}".into();
@@ -784,7 +917,11 @@ impl Gen<'_> {
         for (p, c) in arms {
             match shared.iter_mut().find(|(_, d)| *d == c) {
                 Some((q, _))
-                    if !p.contains("ref ") && !p.contains(" { ") && !p.replace("(..)", "").contains('(') =>
+                    if !p
+                        .replace("(..)", "")
+                        .replace(" { .. }", "")
+                        .replace(" | ", "")
+                        .contains([' ', '(']) =>
                 {
                     q.push_str(&format!(" | {p}"))
                 }
@@ -802,22 +939,8 @@ impl Gen<'_> {
                 .trim_end()
                 .to_string();
         }
-        let subject = match (family.form, &this) {
-            (Form::Flat, This::Index) => {
-                self.world(1);
-                let pool = self.pool(&ty_name);
-                format!("world.{pool}[self.0].kind")
-            }
-            (Form::Flat, _) => "self.kind".to_string(),
-            (_, This::Index) => {
-                self.world(1);
-                let pool = self.pool(&ty_name);
-                format!("world.{pool}[self.0]")
-            }
-            (_, This::Copied) => "self".to_string(),
-            _ if binds => "*self".to_string(),
-            _ => "self".to_string(),
-        };
+        self.this = this;
+        let subject = self.kind_of_this(i, loan);
         let arms: String = shared.iter().map(|(p, c)| format!("{p} => {c}\n")).collect();
         format!("match {subject} {{\n{arms}}}")
     }
@@ -929,12 +1052,10 @@ impl Gen<'_> {
             return;
         }
         let members = self.members_of(class);
+        let object = if family.form == Form::Flat { "&self.kind" } else { "self" };
         let value = there(self);
         let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
-        let patterns: Vec<String> = members
-            .iter()
-            .map(|m| self.one_field(m, &format!("{ty_name}::{}", self.variant(m)), &rust))
-            .collect();
+        let patterns: Vec<String> = members.iter().map(|m| self.one_field(m, &self.head(m), &rust)).collect();
         let what = self.p.classes[class].source.clone();
         let rest = match what {
             _ if members.len() == family.members.len() => String::new(),
@@ -946,7 +1067,7 @@ impl Gen<'_> {
             None => "_ => unreachable!(),\n".into(),
         };
         let text = format!(
-            "fn {fn_name}(&self) -> {lent} {{\nmatch self {{\n{} => {value},\n{rest}}}\n}}\n",
+            "fn {fn_name}(&self) -> {lent} {{\nmatch {object} {{\n{} => {value},\n{rest}}}\n}}\n",
             patterns.join(" | ")
         );
         self.put(Section::Type(i), &key, text);
@@ -1215,7 +1336,7 @@ impl Gen<'_> {
                     out.push_str(&format!("{derives}enum {name} {{\n"));
                     for m in &family.members {
                         let fields: Vec<String> =
-                            lineage(self.p, m).iter().flat_map(|c| self.fields_text(c, c)).collect();
+                            lineage(self.p, m).iter().flat_map(|c| self.fields_text(c, None)).collect();
                         let variant = self.variant(m);
                         if fields.is_empty() {
                             out.push_str(&format!("{variant},\n"));
@@ -1236,7 +1357,7 @@ impl Gen<'_> {
                     // A superclass's fields first.
                     classes.sort_by_key(|c| classes_above(self.p, c));
                     for c in &classes {
-                        for f in self.fields_text(c, c) {
+                        for f in self.fields_text(c, Some(false)) {
                             if !fields.contains(&f) {
                                 fields.push(f);
                             }
@@ -1254,10 +1375,23 @@ impl Gen<'_> {
                         } else {
                             ""
                         };
-                        let list: String =
-                            family.members.iter().map(|m| format!("{},\n", self.variant(m))).collect();
+                        let mut list = String::new();
+                        let mut copy = true;
+                        for m in &family.members {
+                            let held: Vec<String> = lineage(self.p, m)
+                                .iter()
+                                .flat_map(|c| self.fields_text(c, Some(true)))
+                                .collect();
+                            copy &= self
+                                .plan
+                                .held(self.p, m)
+                                .iter()
+                                .all(|x| self.is_copy(self.f.fields[x]) && !self.plan.boxed.contains(x));
+                            list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
+                        }
+                        let copy = if copy { ", Copy" } else { "" };
                         out.push_str(&format!(
-                            "#[derive(Clone, Copy{equal})]\nenum {name}Kind {{\n{list}}}\n\n"
+                            "#[derive(Clone{copy}{equal})]\nenum {name}Kind {{\n{list}}}\n\n"
                         ));
                     }
                 }
@@ -1354,9 +1488,13 @@ impl Gen<'_> {
         out
     }
 
-    fn fields_text(&mut self, class: &str, _of: &str) -> Vec<String> {
+    /// The declarations of the class's fields: all, or only those that the kind holds or does not.
+    fn fields_text(&mut self, class: &str, held: Option<bool>) -> Vec<String> {
         let mut out = Vec::new();
         for f in self.p.classes[class].fields.clone() {
+            if held.is_some_and(|held| held != self.varied(class, &f.name)) {
+                continue;
+            }
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
             if self.field_boxed(class, &f.name) {

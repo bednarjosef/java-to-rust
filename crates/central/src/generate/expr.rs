@@ -638,9 +638,15 @@ impl Gen<'_> {
         if matches!(obj.kind, ExprKind::This)
             && let Some(l) = self.built.get(name).cloned()
         {
-            if write && l.mode == Mode::Own && !self.is_copy(l.ty) {
+            let held = !matches!(self.this, This::None | This::Fields)
+                && (self.varied(class, name) || self.family(class).form == Form::Enum);
+            if write && (l.mode == Mode::Own && !self.is_copy(l.ty) || held) {
                 let key = (self.method.clone(), format!("this.{name}"));
                 self.d.changed |= self.d.mutable_locals.insert(key);
+                if held {
+                    // The object is lent to be changed, as for any other of its fields.
+                    self.object(obj, class, true);
+                }
             }
             return self.local_val(&l);
         }
@@ -675,12 +681,29 @@ impl Gen<'_> {
         }
         match form {
             Form::Struct | Form::Flat => {
+                if self.varied(class, name) && !write {
+                    // No pattern has taken the object apart here.
+                    let base = self.object(obj, class, false);
+                    self.want(Wanted::Accessor(class.to_string(), name.to_string()));
+                    let mode = if self.is_copy(ty) { Mode::Own } else { Mode::Ref };
+                    let name = self.accessor_name(class, name);
+                    let code = format!("{base}.{name}()");
+                    return Val { code, prec: ATOM, mode, ty, null, boxed: false };
+                }
+                if self.varied(class, name) {
+                    let family = self.family(class).name.clone();
+                    self.d.repair(Repair::Level(family));
+                }
                 let boxed = self.field_boxed(class, name);
                 let base = self.object(obj, class, write);
                 let code = format!("{base}.{}", self.field_name(class, name));
                 Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed }
             }
             Form::Enum | Form::Constants => {
+                if write && form == Form::Enum && self.is_copy(ty) {
+                    let family = self.family(class).name.clone();
+                    self.d.repair(Repair::Level(family));
+                }
                 if write && form == Form::Enum && !self.is_copy(ty) {
                     let base = self.object(obj, class, true);
                     self.want(Wanted::MutAccessor(class.to_string(), name.to_string()));
@@ -710,6 +733,11 @@ impl Gen<'_> {
         }
     }
 
+    /// Whether a variant of the family's kind holds the field.
+    pub fn varied(&self, class: &str, name: &str) -> bool {
+        self.plan.varied.contains(&(class.to_string(), name.to_string()))
+    }
+
     pub fn accessor_name(&mut self, class: &str, name: &str) -> String {
         let scope = self.type_name(class);
         let more = snake(&self.p.classes[class].short.clone());
@@ -722,7 +750,7 @@ impl Gen<'_> {
     /// The name of a field in its struct; two classes of a flat family can both have an `x`.
     pub fn field_name(&mut self, class: &str, name: &str) -> String {
         let family = self.family(class);
-        if family.form != Form::Flat {
+        if family.form != Form::Flat || self.varied(class, name) {
             return snake(name);
         }
         // What one kind of object holds, among the fields of all: by what it is.
@@ -1001,6 +1029,7 @@ impl Gen<'_> {
                         && !self.is_exception(class)
                         && !self.pooled(class)
                         && matches!(self.family(class).form, Form::Struct | Form::Flat)
+                        && !self.varied(class, name)
                         && self.narrow.get(n).or(self.locals.get(n)).is_some_and(|l| {
                             // Nothing moves out of an object that others may hold too.
                             l.mode == Mode::Own
@@ -1020,9 +1049,10 @@ impl Gen<'_> {
     fn lent_from(&mut self, e: Option<&Expr>) -> bool {
         let n = match e.map(|e| &e.kind) {
             Some(ExprKind::Local(n)) => n,
-            Some(ExprKind::Field { obj, class, .. })
+            Some(ExprKind::Field { obj, class, name })
                 if !self.is_exception(class)
                     && !self.pooled(class)
+                    && !self.varied(class, name)
                     && matches!(self.family(class).form, Form::Struct | Form::Flat) =>
             {
                 let ExprKind::Local(n) = &obj.kind else { return false };
@@ -1742,7 +1772,13 @@ impl Gen<'_> {
                 Form::Constants => {
                     out.extend(self.constants_of(m).into_iter().map(|c| format!("{name}::{}", camel(&c))))
                 }
-                Form::Flat => out.push(format!("{name}Kind::{}", self.variant(m))),
+                Form::Flat if self.plan.held(self.p, m).is_empty() => {
+                    out.push(format!("{name}Kind::{}", self.variant(m)))
+                }
+                Form::Flat => {
+                    let head = format!("{name}Kind::{}", self.variant(m));
+                    out.push(self.braced(m, &head, &["..".to_string()]))
+                }
                 Form::Struct => out.push("_".into()),
                 _ => {
                     let empty =
@@ -1789,7 +1825,8 @@ impl Gen<'_> {
 
     /// Whether the class is a variant that is there to hold one value: `Thing::Int(1)`.
     pub fn holds_one(&self, class: &str) -> bool {
-        self.p.classes[class].source.is_some() && self.family(class).form == Form::Enum
+        self.p.classes[class].source.is_some()
+            && (self.family(class).form == Form::Enum || self.varied(class, VALUE))
     }
 
     pub fn variant(&self, class: &str) -> String {
@@ -1853,7 +1890,7 @@ impl Gen<'_> {
             tight(&v.code, v.prec, ATOM)
         };
         if form == Form::Flat && !self.is_exception(class) {
-            if members.len() == 1 {
+            if members.len() == 1 && all.iter().all(|m| self.plan.held(self.p, m).is_empty()) {
                 self.kind_equal(class);
                 return (format!("{code}.kind == {pattern}"), 50);
             }

@@ -24,6 +24,7 @@ use crate::ir::*;
 use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
 pub use expr::same_place;
+pub use items::lineage;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How a piece of Rust gives its value.
