@@ -276,6 +276,10 @@ impl Gen<'_> {
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);
                 let part = |g: &mut Self, e: &Expr| {
+                    // `(n + 1) & -2` keeps what `!1` keeps.
+                    if let ExprKind::Int(n @ ..0) = e.kind {
+                        return (format!("!{}", !n), UNARY);
+                    }
                     if *op != BinOp::And || g.indexes(e) || g.wraps(e) {
                         return g.in_size(e);
                     }

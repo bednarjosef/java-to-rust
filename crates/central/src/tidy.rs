@@ -548,6 +548,16 @@ impl Steps<'_> {
         {
             return (Vec::new(), vec![step]);
         }
+        // `if (a[i++] != b) return false;`: whoever comes past it sees the step.
+        if let StmtKind::If { t, e, .. } = &s.kind
+            && let Some(Stmt { kind: StmtKind::Return(_) | StmtKind::Throw(_), .. }) = t.last()
+            && let (ExprKind::Local(name), true) = (&target.kind, e.is_empty())
+            && !again
+            && !self.tries
+            && !shows(t, name)
+        {
+            return (Vec::new(), vec![step]);
+        }
         let base = match &target.kind {
             _ if sets.is_some() => sets.unwrap_or_default(),
             ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => name.clone(),
@@ -749,6 +759,15 @@ impl Steps<'_> {
         body.push(Stmt { line, kind: StmtKind::Return(Some(answer)) });
         Self::together(body);
     }
+}
+
+/// Whether the statements read the local, or can jump to what does.
+fn shows(body: &[Stmt], name: &str) -> bool {
+    let (mut read, mut jumps) = (false, false);
+    walk(body, &mut |e| read |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |s| {
+        jumps |= matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_));
+    });
+    read || jumps
 }
 
 fn same_place(a: &ExprKind, b: &ExprKind) -> bool {
