@@ -109,6 +109,8 @@ pub struct Facts {
     pub positions: Positions,
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
+    /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
+    pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
 }
@@ -151,6 +153,7 @@ pub fn infer(p: &Closed) -> Facts {
         errors: Vec::new(),
         positions: Positions::default(),
         fixed: HashMap::new(),
+        growing: Vec::new(),
         paired: false,
     };
     let method = (String::new(), String::new());
@@ -293,6 +296,10 @@ impl Facts {
 
     pub fn arg(&self, t: Ty, i: usize) -> Ty {
         self.node(t).args[i]
+    }
+
+    pub fn grows(&self, array: Ty) -> bool {
+        self.growing.iter().any(|n| self.root(*n) == self.root(array.node))
     }
 
     pub fn null(&self, t: Ty) -> bool {
@@ -736,7 +743,8 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 if let Some(e) = init {
                     let from = self.expr(e);
-                    self.flow(from, to);
+                    let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
+                    self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                 }
                 false
             }
@@ -1487,6 +1495,9 @@ impl Infer<'_> {
             | "deque.offer_front"
             | "deque.push_back_value"
             | "set.add" => {
+                if name == "array.push" {
+                    self.f.growing.push(t[0].node);
+                }
                 self.write(t[0]);
                 let to = self.arg(t[0], 0);
                 if name.starts_with("deque") {

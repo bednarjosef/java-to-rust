@@ -1156,8 +1156,7 @@ impl Gen<'_> {
             _ if members.len() == family.members.len() => String::new(),
             Some(what) => {
                 self.panics = true;
-                let class = self.p.failures.get("Cast").cloned().unwrap_or_default();
-                format!("_ => panic!(\"{class}: not a {what}\"),\n")
+                format!("_ => panic!(\"not a {what}\"),\n")
             }
             None => "_ => unreachable!(),\n".into(),
         };

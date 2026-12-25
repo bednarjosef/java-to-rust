@@ -206,6 +206,8 @@ pub struct Gen<'a> {
     work: Vec<Wanted>,
     seen: HashSet<Wanted>,
     pub pools: BTreeMap<String, String>,
+    /// What the containers in them are called, by their types.
+    pool_words: HashMap<String, String>,
     /// The types that say which object of a pool is meant, by what the pool holds.
     ids: BTreeMap<String, String>,
     pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
@@ -416,6 +418,7 @@ impl<'a> Gen<'a> {
             work: Vec::new(),
             seen: HashSet::new(),
             pools: BTreeMap::new(),
+            pool_words: HashMap::new(),
             ids: BTreeMap::new(),
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
@@ -620,13 +623,59 @@ impl<'a> Gen<'a> {
         self.d.world.get(&self.group_of(k)).copied().unwrap_or(0)
     }
 
+    /// What the containers of a type that are in a pool are called, in small letters.
+    fn words_for(&self, ty: &str) -> String {
+        self.pool_words.get(ty).cloned().unwrap_or_else(|| words_of(ty))
+    }
+
+    /// Names the pools of containers as the program does: by the methods that give them, the fields
+    /// that keep them, and the locals that name them.
+    fn name_pools(&mut self) {
+        let mut places: Vec<(u32, String, Ty)> = Vec::new();
+        let short = |k: &MethodKey| k.1.split(['/', '<']).next().unwrap_or_default().to_string();
+        places.extend(self.f.returns.iter().map(|(k, t)| (5, short(k), *t)));
+        places.extend(self.f.fields.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.extend(self.f.statics.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.extend(self.f.locals.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.retain(|p| self.is_container(p.2) && self.pooled_node(p.2));
+        places.sort_by(|a, b| (&a.1, a.2.node).cmp(&(&b.1, b.2.node)));
+        fn depth(f: &Facts, t: Ty, left: u8) -> u8 {
+            let inner = f.node(t).args.iter().map(|a| if left == 0 { 0 } else { depth(f, *a, left - 1) });
+            1 + inner.max().unwrap_or(0)
+        }
+        // The types of those that hold others name the types of these.
+        for level in 1..=8 {
+            let mut votes: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
+            for (weight, name, t) in places.iter().filter(|p| depth(self.f, p.2, 7) == level) {
+                let name = snake(name.split('#').next().unwrap_or(name));
+                let short = ["get_", "find_", "new_"].iter().find_map(|w| name.strip_prefix(w));
+                let name = short.unwrap_or(&name).trim_end_matches('_');
+                let vague = ["list", "map", "set", "array", "values", "result", "value", "this"];
+                if name.len() > 2 && !vague.contains(&name) {
+                    let ty = self.container_ty(*t);
+                    *votes.entry(ty).or_default().entry(name.to_string()).or_default() += weight;
+                }
+            }
+            for (ty, names) in votes {
+                let best = names.into_iter().max_by_key(|(n, v)| (*v, std::cmp::Reverse(n.clone())));
+                self.pool_words.extend(best.map(|(n, _)| (ty, n)));
+            }
+        }
+        // Only those that the program then uses are in the world.
+        self.pools.clear();
+        self.ids.clear();
+    }
+
     /// The field of the world that holds the objects of a type.
     pub fn pool(&mut self, ty: &str) -> String {
         if let Some(n) = self.pools.get(ty) {
             return n.clone();
         }
-        let words = words_of(ty);
-        let mut name = if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
+        let words = self.words_for(ty);
+        let one = words.ends_with("ss") || words.ends_with("us") || words.ends_with("is");
+        let mut name = if words.ends_with('s') && !one && words != words_of(ty) {
+            words
+        } else if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
             format!("{words}es")
         } else if words.ends_with('y') && !words.ends_with("ay") && !words.ends_with("ey") {
             format!("{}ies", &words[..words.len() - 1])
@@ -650,7 +699,7 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.ids.get(ty) {
             return n.clone();
         }
-        let base = if ty.contains('<') { camel(&words_of(ty)) } else { ty.to_string() };
+        let base = if ty.contains('<') { camel(&self.words_for(ty)) } else { ty.to_string() };
         let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
         let mut name = format!("{base}Id");
         while taken(&name) {
@@ -822,7 +871,10 @@ impl<'a> Gen<'a> {
             Shape::Builder if !exclusive => "&str".to_string(),
             Shape::Fn => format!("&{}", self.function_ty(t)),
             // An array keeps its length.
-            shape if *shape == Shape::Array || *shape == Shape::List && !exclusive => {
+            shape
+                if *shape == Shape::Array && !(exclusive && self.f.grows(t))
+                    || *shape == Shape::List && !exclusive =>
+            {
                 let a = self.f.arg(t, 0);
                 format!("&{exclusive_}[{}]", self.ty(a))
             }
@@ -866,6 +918,7 @@ impl<'a> Gen<'a> {
 
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
+        self.name_pools();
         self.taken
             .entry(String::new())
             .or_default()

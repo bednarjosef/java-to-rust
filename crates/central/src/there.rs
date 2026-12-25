@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 pub struct There {
     pub values: HashSet<ExprId>,
     pub demanded: HashSet<(MethodKey, usize)>,
+    /// The same for locals: they get a value that has to be there.
+    pub locals: HashSet<(MethodKey, String)>,
 }
 
 type FieldKey = Place;
@@ -25,8 +27,56 @@ pub fn find(p: &Closed) -> There {
     }
     if !crate::tidy::caught(p).contains("Null") {
         out.demanded = demanded(p, &effects);
+        for (k, m) in &p.methods {
+            let body = m.body.as_deref().unwrap_or_default();
+            let mut look = |body: &[Stmt]| {
+                for (i, s) in body.iter().enumerate() {
+                    if let StmtKind::Let { name, ty, init: Some(e) } = &s.kind
+                        && !ty.is_prim()
+                        && !matches!(e.kind, ExprKind::Null)
+                        && !crate::specialize::assigns(&body[i + 1..], name)
+                        && (Demand { p, effects: &effects, name, known: &out.demanded }).stmts(&body[i + 1..])
+                            == First::Reads
+                    {
+                        out.locals.insert((k.clone(), name.clone()));
+                    }
+                }
+            };
+            look(body);
+            walk(body, &mut |e| bodies(e, &mut look), &mut |_| {});
+            walk(body, &mut |_| {}, &mut |s| lists(s, &mut look));
+        }
     }
     out
+}
+
+/// The lists of statements directly in an expression.
+fn bodies(e: &Expr, f: &mut impl FnMut(&[Stmt])) {
+    match &e.kind {
+        ExprKind::Lambda { body, .. } => f(body),
+        ExprKind::Match { arms, .. } => arms.iter().for_each(|a| f(&a.body)),
+        _ => {}
+    }
+}
+
+/// The lists of statements directly in a statement.
+fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
+    match &s.kind {
+        StmtKind::If { t, e, .. } => {
+            f(t);
+            f(e);
+        }
+        StmtKind::Loop { body, .. }
+        | StmtKind::Each { body, .. }
+        | StmtKind::Block(body)
+        | StmtKind::Labeled { body, .. } => f(body),
+        StmtKind::Try { body, catches, last, .. } => {
+            f(body);
+            catches.iter().for_each(|c| f(&c.body));
+            f(last);
+        }
+        _ => {}
+    }
 }
 
 /// What running a method, and what it calls, does.
@@ -592,14 +642,20 @@ impl Demand<'_> {
             }),
             ExprKind::Op(op, args) => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
                 let through =
-                    matches!(op.as_str(), "len" | "is_empty" | "array.len" | "enum.name" | "enum.ordinal")
-                        || ["list.", "map.", "set.", "deque.", "str.", "sb."]
-                            .iter()
-                            .any(|k| op.starts_with(k))
-                            && !matches!(
-                                op.as_str(),
-                                "str.concat" | "str.join" | "str.of" | "str.same" | "list.of" | "sb.from"
-                            );
+                    matches!(
+                        op.as_str(),
+                        "len"
+                            | "is_empty"
+                            | "array.len"
+                            | "enum.name"
+                            | "enum.ordinal"
+                            | "entry.key"
+                            | "entry.value"
+                    ) || ["list.", "map.", "set.", "deque.", "str.", "sb."].iter().any(|k| op.starts_with(k))
+                        && !matches!(
+                            op.as_str(),
+                            "str.concat" | "str.join" | "str.of" | "str.same" | "list.of" | "sb.from"
+                        );
                 if args.first().is_some_and(|a| self.is(a)) && through {
                     First::Reads
                 } else if is_loud(op) {

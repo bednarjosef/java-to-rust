@@ -62,7 +62,6 @@ impl Tries {
 
     /// Whether the program is not as it was before; from now on it is.
     pub fn give_up(&mut self) -> bool {
-        self.over = true;
-        !self.named.is_empty() || self.followed
+        !std::mem::replace(&mut self.over, true) && (!self.named.is_empty() || self.followed)
     }
 }

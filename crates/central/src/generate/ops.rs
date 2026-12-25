@@ -1721,7 +1721,7 @@ impl Gen<'_> {
                     return self.raise(error, None, fate, false).trim_end_matches(';').to_string();
                 }
                 self.panics = true;
-                format!("panic!(\"{class}\")")
+                format!("panic!(\"{}\")", self.plainly(&class))
             }
             // One thread needs no lock, but the object has to be there.
             "lock" if crate::failures::absent(self.p, self.f, &args[0]) => self.insisted(&args[0]).code,

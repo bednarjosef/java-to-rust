@@ -50,6 +50,17 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     if maybe.is_empty() { None } else { tried(directory, &texts, externs, &maybe) }.unwrap_or(texts)
 }
 
+/// Whether the expression runs no code of the program's.
+fn settled(code: &str) -> bool {
+    const PURE: [&str; 9] = ["abs", "cos", "exp", "len", "max", "min", "powi", "sin", "sqrt"];
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '!';
+    !code.contains('{')
+        && code.match_indices('(').all(|(i, _)| {
+            let name = code[..i].rsplit(|c| !word(c)).next().unwrap_or_default();
+            name.is_empty() || PURE.contains(&name)
+        })
+}
+
 /// What clippy says of a program.
 struct Seen {
     builds: bool,
@@ -166,10 +177,13 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let text = s["suggested_replacement"].as_str()?.to_string();
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
-            if let Some(parts) = spans.into_iter().map(part).collect() {
-                changes.push(Change(parts));
-                break;
+            let Some(parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
+            // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
+            if lint == "assign_op_pattern" && parts.iter().any(|p| !settled(&p.3)) {
+                continue;
             }
+            changes.push(Change(parts));
+            break;
         }
     }
     Some(out)

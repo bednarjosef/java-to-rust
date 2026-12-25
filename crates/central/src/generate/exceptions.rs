@@ -549,6 +549,13 @@ impl Gen<'_> {
         self.put(items::Section::Error, key, text);
     }
 
+    /// What went wrong where the class alone says it: `unsupported operation`.
+    pub fn plainly(&self, class: &str) -> String {
+        let short = self.p.classes.get(class).map_or(class.rsplit('.').next().unwrap_or(class), |c| &c.short);
+        let short = ["Exception", "Error"].iter().find_map(|w| short.strip_suffix(w)).unwrap_or(short);
+        if short.is_empty() { "failed".into() } else { snake(short).replace('_', " ") }
+    }
+
     /// What a panic for the exception `e` says, as the arguments of `panic!`.
     pub fn panic_text(&mut self, e: &Expr) -> Option<String> {
         let ExprKind::New { ctor, args } = &e.kind else { return None };
@@ -556,16 +563,16 @@ impl Gen<'_> {
         if ctor != "library" && !self.plain_ctor(class, ctor) || args.len() > 1 {
             return None;
         }
-        let name = self.p.classes[class].name.clone();
-        let mut pieces = vec![Piece::Text(name)];
-        if let Some(a) = args.first() {
-            let t = self.f.of(a);
-            if !self.is_text(t) {
-                return None;
+        let pieces = match args.first() {
+            Some(a) => {
+                let t = self.f.of(a);
+                if !self.is_text(t) || self.f.null(t) {
+                    return None;
+                }
+                self.pieces_of(&[a])
             }
-            pieces.push(Piece::Text(": ".into()));
-            pieces.extend(self.pieces_of(&[a]));
-        }
+            None => vec![Piece::Text(self.plainly(class))],
+        };
         let code = self.code_of("panic!", "", &pieces);
         Some(code.strip_prefix("panic!(")?.strip_suffix(')')?.to_string())
     }

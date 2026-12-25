@@ -121,7 +121,7 @@ impl Names<'_> {
         for run in runs {
             let from = statements[run.statements.start].start;
             let to = statements[run.statements.end - 1].end;
-            let Some(name) = self.name_for(&run.object, &text[from..]) else { continue };
+            let Some(name) = self.name_for(&run.object, &text[from..], &text[to..]) else { continue };
             let of = if run.changes { "&mut " } else { "&" };
             let inside = replaced(&text[from..to], &run.object, &name);
             let mark = &self.mark;
@@ -187,15 +187,20 @@ impl Names<'_> {
             .any(|b| statement[b.clone()].matches(object).count() == statement.matches(object).count())
     }
 
-    /// A name that says what the object is. `rest` is what follows in its list.
-    fn name_for(&mut self, object: &str, rest: &str) -> Option<String> {
+    /// A name that says what the object is. `rest` is what follows in its list, and `after` what
+    /// comes once the name is gone.
+    fn name_for(&mut self, object: &str, rest: &str, after: &str) -> Option<String> {
         let place = place_of(object);
-        if place != "self" && !mentions(&rest.replace(object, ""), place) {
+        if place != "self" && !mentions(&rest.replace(object, ""), place) && !after.contains(object) {
             return Some(place.to_string());
         }
         let pool = object.strip_prefix("world.")?.split('[').next()?;
         let of_type = self.types.get(pool).map(|t| snake(t));
-        for name in of_type.into_iter().chain(["this".to_string()]) {
+        let both = of_type
+            .as_ref()
+            .filter(|t| place != "self" && !place.ends_with(&***t))
+            .map(|t| format!("{place}_{t}"));
+        for name in of_type.into_iter().chain(both).chain(["this".to_string()]) {
             if self.given.get(&name).is_some_and(|o| o == object)
                 || !self.given.contains_key(&name) && !mentions(&self.whole, &name)
             {

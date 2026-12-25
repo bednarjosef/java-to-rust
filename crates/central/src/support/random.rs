@@ -25,7 +25,7 @@ impl Random {
 
     /// From 0 up to `end`.
     pub fn below(&mut self, end: i32) -> i32 {
-        assert!(end > 0, "java.lang.IllegalArgumentException: bound must be positive");
+        assert!(end > 0, "bound must be positive");
         let mut bits = self.next(31);
         if end & (end - 1) == 0 {
             return ((end as i64 * bits as i64) >> 31) as i32;
@@ -40,7 +40,7 @@ impl Random {
     }
 
     pub fn between(&mut self, start: i32, end: i32) -> i32 {
-        assert!(start < end, "java.lang.IllegalArgumentException: bound must be greater than origin");
+        assert!(start < end, "bound must be greater than origin");
         let mut value = self.next_i32();
         let n = end.wrapping_sub(start);
         if n & n.wrapping_sub(1) == 0 {
