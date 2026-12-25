@@ -254,6 +254,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NodesInArrays
+features/NothingThere
 features/NothingToTell
 features/Null
 features/NullClosureCalls
@@ -570,6 +571,7 @@ whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
+whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/PartsCopied
@@ -589,6 +591,7 @@ whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
 whole-program/Preferences
+whole-program/PrintsRows
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects
@@ -606,6 +609,7 @@ whole-program/ReversedTrees
 whole-program/RowsGivenAlong
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
+whole-program/RowsOfText
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameFromTheStart
@@ -644,6 +648,7 @@ whole-program/TextLayout
 whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
+whole-program/ThingsBetween
 whole-program/ThingsToWalk
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
