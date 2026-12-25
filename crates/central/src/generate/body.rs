@@ -1180,6 +1180,12 @@ impl Gen<'_> {
                 let b = self.effect(other);
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
+            // A number that can be missing has to be there.
+            ExprKind::Cast(inner)
+                if matches!(inner.ty, Type::Boxed(_)) && e.ty.is_prim() && self.f.null(self.f.of(inner)) =>
+            {
+                self.prim(e).0
+            }
             ExprKind::Cast(inner) => self.effect(inner),
             // Nothing says what it would hold.
             ExprKind::NewArray(_) => {
@@ -1187,6 +1193,10 @@ impl Gen<'_> {
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
             _ if crate::infer::pure(e) => String::new(),
+            // It ends the program where it fails.
+            ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
+                format!("let _ = {}", self.val(e, false).code)
+            }
             _ => self.val(e, false).code,
         }
     }

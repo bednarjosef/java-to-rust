@@ -51,6 +51,7 @@ mod simplify;
 mod specialize;
 mod spread;
 mod still;
+mod stores;
 mod sunk;
 mod support;
 mod there;

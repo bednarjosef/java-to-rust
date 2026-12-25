@@ -145,6 +145,7 @@ features/GenericInnerClassOfGenericClass
 features/GenericVarargs
 features/GenericsReal
 features/GenericsRealInference
+features/GivenForNothing
 features/GrowingArrays
 features/GuardedCasts
 features/HeapArrayBoundsGuards

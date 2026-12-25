@@ -1,7 +1,8 @@
 //! What a program does not need once it is seen as a whole. A function that only reads a field,
 //! hands its arguments on, or works out one short value for its only caller goes into the places
 //! that call it. A parameter that nothing uses or that always gets the same value goes, and so do a
-//! field that nothing reads, a result that nobody takes and a receiver that its method never asks.
+//! field or a local that nothing reads, a result that nobody takes and a receiver that its method
+//! never asks.
 
 use crate::infer::pure;
 use crate::ir::*;
@@ -12,12 +13,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
-    let steps = [applied, inline, in_place, literals, parameters, constants, fields, results, receivers];
+    let steps = [
+        applied, inline, in_place, literals, parameters, constants, fields, results, receivers, unread,
+        stores,
+    ];
     steps.iter().fold(false, |any, step| step(p) | any)
 }
 
 /// What can be told of a value that nothing takes.
-struct Wanted {
+pub struct Wanted {
     /// The values that Java fails without, where the program catches that failure: what one of them
     /// is in stays, though nothing takes what it gives.
     needed: HashSet<ExprId>,
@@ -82,7 +86,10 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
             ExprKind::Cast(made) if matches!(made.kind, ExprKind::NewArray(_) | ExprKind::Items(_)) => {
                 idle(made, wanted)
             }
-            ExprKind::Op(name, args) if made_empty(name) => args.iter().all(|a| idle(a, wanted)),
+            ExprKind::Op(name, args) if made_empty(name) || only_gives(name) => {
+                args.iter().all(|a| idle(a, wanted))
+            }
+            ExprKind::Concat(parts) => parts.iter().all(|x| shows_itself(&x.ty) && idle(x, wanted)),
             _ => {
                 let mut all = pure(e);
                 if all && !wanted.needed.is_empty() {
@@ -110,6 +117,43 @@ fn made_empty(name: &str) -> bool {
             | "set.new_linked"
             | "set.new_tree"
     )
+}
+
+/// Whether the operation gives a new value and can neither fail nor change anything.
+fn only_gives(name: &str) -> bool {
+    matches!(
+        name,
+        "array.clone"
+            | "math.atan2"
+            | "math.cbrt"
+            | "math.ceil"
+            | "math.cos"
+            | "math.exp"
+            | "math.floor"
+            | "math.hypot"
+            | "math.log"
+            | "math.log10"
+            | "math.pow"
+            | "math.rint"
+            | "math.round"
+            | "math.sin"
+            | "math.sqrt"
+            | "math.tan"
+            | "str.concat"
+            | "str.lower"
+            | "str.trim"
+            | "str.upper"
+    )
+}
+
+/// Whether the text of such a value is made without running anything of the program.
+fn shows_itself(ty: &Type) -> bool {
+    match ty {
+        Type::Str | Type::Boxed(_) => true,
+        Type::Array(of) | Type::List(of) | Type::Set(of) | Type::Deque(of) => shows_itself(of),
+        Type::Map(k, v) => shows_itself(k) && shows_itself(v),
+        ty => ty.is_prim(),
+    }
 }
 
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
@@ -1665,6 +1709,94 @@ fn drop_stmts(body: &mut Vec<Stmt>, f: &dyn Fn(&Stmt) -> Option<Option<Expr>>) {
         }
         inner_bodies(s, &mut |body| drop_stmts(body, f));
     }
+}
+
+// ---- locals
+
+/// The part of a value that nobody asks for that does something all the same.
+pub fn what_acts<'e>(e: &'e Expr, wanted: &Wanted) -> Option<&'e Expr> {
+    match &e.kind {
+        _ if idle(e, wanted) => None,
+        ExprKind::Cast(of) | ExprKind::Unary { e: of, .. } if of.ty.is_prim() && !wanted.contains(&e.id) => {
+            what_acts(of, wanted)
+        }
+        ExprKind::Binary { op, l, r } if !matches!(op, BinOp::Div | BinOp::Rem) => {
+            match (what_acts(l, wanted), what_acts(r, wanted)) {
+                (one, None) | (None, one) => one,
+                _ => Some(e),
+            }
+        }
+        _ => Some(e),
+    }
+}
+
+/// Takes away the locals that are only given values, or read for nothing but the next one, as a sum
+/// that nobody asks for is, and the loops that then do nothing.
+fn unread(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
+    let mut any = false;
+    let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
+    for k in keys {
+        let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
+        let mut names: HashSet<String> = HashSet::new();
+        // The places that a value is given to, and those that are read for it.
+        let mut given: HashSet<*const Expr> = HashSet::new();
+        walk(&body, &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Let { name, .. } => _ = names.insert(name.clone()),
+            StmtKind::Expr(Expr {
+                kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
+                ..
+            }) => {
+                if let ExprKind::Local(n) = &target.kind {
+                    given.insert(&raw const **target);
+                    if idle(value, &wanted) {
+                        walk_expr(
+                            value,
+                            &mut |e| _ = is_named(e, n) && given.insert(&raw const *e),
+                            &mut |_| {},
+                        );
+                    }
+                }
+            }
+            _ => {}
+        });
+        walk(
+            &body,
+            &mut |e| {
+                if let ExprKind::Local(n) = &e.kind
+                    && !given.contains(&std::ptr::from_ref(e))
+                {
+                    names.remove(n);
+                }
+            },
+            &mut |_| {},
+        );
+        if !names.is_empty() {
+            let left = |e: &Expr| what_acts(e, &wanted).cloned();
+            drop_stmts(&mut body, &|s| match &s.kind {
+                StmtKind::Let { name, init, .. } if names.contains(name) => {
+                    Some(init.as_ref().and_then(left))
+                }
+                StmtKind::Expr(Expr {
+                    kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
+                    ..
+                }) if matches!(&target.kind, ExprKind::Local(n) if names.contains(n)) => Some(left(value)),
+                _ => None,
+            });
+            drop_stmts(&mut body, &|s| match &s.kind {
+                StmtKind::Each { over, body, .. } if body.is_empty() => idle(over, &wanted).then_some(None),
+                _ => None,
+            });
+            any = true;
+        }
+        p.methods.get_mut(&k).expect("a key").body = Some(body);
+    }
+    any
+}
+
+fn stores(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
+    crate::stores::stores(p, &wanted)
 }
 
 // ---- results

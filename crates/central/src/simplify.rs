@@ -1147,34 +1147,6 @@ fn stmts(body: &mut Vec<Stmt>) {
             break;
         }
     }
-    // A value that the next statement replaces.
-    let mut i = 0;
-    while i + 1 < out.len() {
-        let given = |s: &Stmt| match &s.kind {
-            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => match &target.kind {
-                ExprKind::Local(n) => Some((n.clone(), (**value).clone())),
-                _ => None,
-            },
-            _ => None,
-        };
-        let lost = match (given(&out[i]), given(&out[i + 1])) {
-            (Some((a, value)), Some((b, next))) => {
-                let next = [Stmt { line: 0, kind: StmtKind::Expr(next) }];
-                a == b
-                    && matches!(
-                        value.kind,
-                        ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Null | ExprKind::Bool(_)
-                    )
-                    && !uses(&next, &a)
-            }
-            _ => false,
-        };
-        if lost {
-            out.remove(i);
-        } else {
-            i += 1;
-        }
-    }
     // A local that nothing gives a value or reads: what used it is gone.
     let unused: Vec<String> = out
         .iter()
