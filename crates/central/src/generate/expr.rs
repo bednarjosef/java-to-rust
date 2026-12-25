@@ -1323,6 +1323,9 @@ impl Gen<'_> {
     /// The program copies a value of the type: what it leads to must not be copied with it.
     fn note_copy(&mut self, t: Ty) {
         let t = self.inner(t);
+        if self.is_container(t) && self.f.node(t).written && !self.d.changes(self.f, t) {
+            self.d.changed |= self.d.unsettled.insert(self.f.root(t.node));
+        }
         let Shape::Class(c) = self.f.shape(t) else { return };
         if self.is_exception(c) {
             return;
@@ -1409,7 +1412,7 @@ impl Gen<'_> {
         match self.f.shape(t) {
             Shape::Class(c) if !self.is_exception(c) => Some(Repair::Pool(self.family(c).name.clone())),
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
-                if self.f.changes(t) {
+                if self.d.changes(self.f, t) {
                     Some(Repair::PoolNode(self.f.root(t.node)))
                 } else {
                     self.f
@@ -2337,6 +2340,26 @@ impl Gen<'_> {
                 self.need_place(group.clone(), None);
             }
         }
+        // A field that is read beside a loan of its object: `run(&mut game, game.seed)`.
+        let mut first = String::new();
+        let path = |c: &str| c.contains('.') && c.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
+        for i in 1..codes.len() {
+            let known = &self.d.mutable_params;
+            let given = super::chains::marked(&codes[i].1).1;
+            let beside = (0..i).any(|j| {
+                let lent = super::chains::marked(&codes[j].1).1.trim_start_matches("&mut ");
+                known.contains(&(group.clone(), j.to_string())) && conflicts(lent, given)
+            });
+            if beside && path(given) && args[..i].iter().all(crate::infer::pure) {
+                let name = self.free_name(given.rsplit('.').next().unwrap_or("value"));
+                self.names_used.insert(name.clone());
+                first.push_str(&format!("let {name} = {};\n", codes[i].1));
+                codes[i].1 = name;
+            }
+        }
+        if top {
+            self.pre.push_str(&std::mem::take(&mut first));
+        }
         let mut prefix = String::new();
         let mut code = match recv {
             Some(r) if self.by_loan(class, &group, None) => {
@@ -2377,6 +2400,7 @@ impl Gen<'_> {
         if self.failures.fails.contains(&group) {
             (code, prec) = self.unfold(code);
         }
+        prefix.insert_str(0, &first);
         if !prefix.is_empty() {
             code = format!("{{ {prefix}{code} }}");
             prec = BLOCK;

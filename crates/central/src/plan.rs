@@ -113,6 +113,9 @@ pub struct Decisions {
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
+    /// Containers that were filled before they were given away, but would be copied then: they are
+    /// like those that change.
+    pub unsettled: HashSet<u32>,
     /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
     pub shared: HashSet<String>,
     /// Whether objects may be shared like that.
@@ -139,6 +142,15 @@ pub struct Raised {
 }
 
 impl Decisions {
+    /// Whether something changes the container once more than one place can hold it, or it is not
+    /// to be copied.
+    pub fn changes(&self, f: &Facts, t: Ty) -> bool {
+        f.node(t).written && {
+            let node = f.root(t.node);
+            !f.settled.contains(&node) || self.unsettled.contains(&node)
+        }
+    }
+
     pub fn has(&self, r: &Repair) -> bool {
         self.repairs.contains(r)
     }
@@ -435,7 +447,7 @@ impl Plan {
             }
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
                 d.has(&Repair::PoolNode(f.root(t.node)))
-                    || !f.changes(t)
+                    || !d.changes(f, t)
                         && (depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1)))
             }
             Shape::Entry | Shape::Opt => {

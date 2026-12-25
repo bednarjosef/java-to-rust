@@ -9,6 +9,7 @@ mod chains;
 mod exceptions;
 mod expr;
 mod given;
+pub mod hashes;
 pub mod ids;
 mod items;
 mod lent;

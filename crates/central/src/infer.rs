@@ -278,11 +278,6 @@ impl Facts {
         Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
     }
 
-    /// Whether something changes the container once more than one place can hold it.
-    pub fn changes(&self, t: Ty) -> bool {
-        self.node(t).written && !self.settled.contains(&self.root(t.node))
-    }
-
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()

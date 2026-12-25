@@ -37,6 +37,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     if text.contains("use indexmap::") {
         out.push(("indexmap", "\"2\""));
     }
+    if text.contains("use rustc_hash::") {
+        out.push(("rustc-hash", "\"2\""));
+    }
     if text.contains("serde_json::") {
         // Objects keep the order of their names, as they do where most programs come from.
         out.push(("serde_json", "{ version = \"1\", features = [\"preserve_order\"] }"));
