@@ -668,20 +668,25 @@ impl Gen<'_> {
         }
         // What is moved into a field goes last, so that the others can still read it.
         let moved = |v: &str| v.chars().all(|c| c.is_alphanumeric() || c == '_');
-        let (last, first): (Vec<_>, Vec<_>) = entries.iter().cloned().partition(|(n, v)| {
-            let v = bare(v);
-            moved(v) && entries.iter().any(|(m, w)| m != n && bare(w) != v && mentions(w, v))
-        });
+        let read = |v: &str, by: &[(String, String)]| {
+            moved(bare(v)) && by.iter().any(|(_, w)| bare(w) != bare(v) && mentions(w, bare(v)))
+        };
+        let ordered = |list: Vec<(String, String)>| {
+            let (last, first): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|(_, v)| read(v, &list));
+            first.into_iter().chain(last)
+        };
+        let kind_last = inner.iter().any(|(_, v)| read(v, &entries));
         let mut parts = Vec::new();
+        let mut kind = None;
         if family.form == Form::Flat {
             let head = self.head(&class);
             let inner: Vec<String> =
-                inner.into_iter().map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }).collect();
-            parts.push(format!("kind: {}", self.braced(&class, &head, &inner)));
+                ordered(inner).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }).collect();
+            kind = Some(format!("kind: {}", self.braced(&class, &head, &inner)));
         }
-        parts.extend(
-            first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
-        );
+        parts.extend(kind.take_if(|_| !kind_last));
+        parts.extend(ordered(entries).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }));
+        parts.extend(kind);
         if let Some(rest) = self.rest_of(&class, &plan, &mut parts) {
             parts.push(format!("..{rest}"));
         }
