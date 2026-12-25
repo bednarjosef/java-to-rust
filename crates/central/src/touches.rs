@@ -120,6 +120,9 @@ impl Touches {
 
     /// Whether the program can tell in which order the two are worked out.
     pub fn ordered(&self, p: &Closed, one: &Expr, other: &Expr) -> bool {
+        if matches!(one.kind, ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Null) {
+            return false;
+        }
         let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
         let (a, b) = (of(one), of(other));
         if assigns_local_of(one, other) || assigns_local_of(other, one) {

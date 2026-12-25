@@ -260,7 +260,7 @@ fn first_test(c: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// `text.insert(0, "a").append("b").reverse()` on a text that has a name: each change becomes a
-/// statement of its own. Chains that only append stay whole: they are one `write!`.
+/// statement of its own. Chains that only append are one statement: they are one `write!`.
 fn chains(body: &mut Vec<Stmt>) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
@@ -268,11 +268,11 @@ fn chains(body: &mut Vec<Stmt>) {
         match &mut s.kind {
             StmtKind::Let { init: Some(e), .. }
             | StmtKind::Return(Some(e))
-            | StmtKind::Expr(e)
             | StmtKind::Throw(e)
-            | StmtKind::Yield(e) => first_chain(e, &mut before),
+            | StmtKind::Yield(e) => first_chain(e, &mut before, false),
+            StmtKind::Expr(e) => first_chain(e, &mut before, true),
             StmtKind::If { c, t, e } => {
-                first_chain(c, &mut before);
+                first_chain(c, &mut before, false);
                 chains(t);
                 chains(e);
             }
@@ -297,8 +297,9 @@ fn chains(body: &mut Vec<Stmt>) {
     *body = out;
 }
 
-/// Takes the changes out of the chain that `e` starts with, if there is one.
-fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
+/// Takes the changes out of the chain that `e` starts with, if there is one. `whole`: it is all of
+/// its statement.
+fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>, whole: bool) {
     let changes = |e: &Expr| {
         matches!(&e.kind, ExprKind::Op(name, _) if matches!(name.as_str(),
             "sb.push" | "sb.push_range" | "sb.insert" | "sb.reverse" | "sb.delete" | "sb.delete_at" | "sb.replace"))
@@ -308,7 +309,7 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
         children_mut(e, &mut |x| first = first.or(Some(std::ptr::from_mut(x))), &mut |_| {});
         if let Some(x) = first {
             // SAFETY: a part of `e`, which nothing else looks at.
-            first_chain(unsafe { &mut *x }, before);
+            first_chain(unsafe { &mut *x }, before, false);
         }
         return;
     }
@@ -319,10 +320,16 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
         links += 1;
         root = &args[0];
     }
-    if plain || links < 2 || !pure(root) || matches!(root.kind, ExprKind::Null | ExprKind::Str(_)) {
+    if whole && (plain || links < 2) || !pure(root) || matches!(root.kind, ExprKind::Null | ExprKind::Str(_))
+    {
         return;
     }
     let root = root.clone();
+    if plain {
+        let line = e.line;
+        before.push(Stmt { line, kind: StmtKind::Expr(std::mem::replace(e, root)) });
+        return;
+    }
     let mut steps = Vec::new();
     let mut at = std::mem::replace(e, root.clone());
     while changes(&at) {

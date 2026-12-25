@@ -1519,6 +1519,11 @@ impl Gen<'_> {
         let ty = self.f.of(f);
         let ret = self.f.node(ty).args.last().copied();
         let (pre, top) = (std::mem::take(&mut self.pre), std::mem::take(&mut self.top));
+        // What an effect fails with leaves the loop that it is in.
+        let around = self.around.len();
+        if body_kind != Inline::Effect {
+            self.around.push(Around::Function);
+        }
         let mut out = match body.map(|b| &b[..]) {
             Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) if matches!(body_kind, Inline::Stream) => {
                 let s = self.stream(e);
@@ -1578,6 +1583,7 @@ impl Gen<'_> {
             }
             None => self.applied(f, &args),
         };
+        self.around.truncate(around);
         let made = std::mem::replace(&mut self.pre, pre);
         self.top = top;
         if !made.is_empty() {
@@ -1763,7 +1769,7 @@ impl Gen<'_> {
                 }
                 "stream.collect" | "stream.to_array" | "stream.to_frozen_list" => {}
                 _ if name.starts_with("stream")
-                    || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all") =>
+                    || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all" | "str.units") =>
                 {
                     return self.stream(e);
                 }
@@ -4306,11 +4312,7 @@ impl Gen<'_> {
                 if !v.null {
                     return out!("{}", name == "non_null_test");
                 }
-                out!(
-                    "{}.{}()",
-                    tight(&v.code, v.prec, ATOM),
-                    if name == "is_null" { "is_none" } else { "is_some" }
-                )
+                out!("{}", super::expr::asked_for(&v, name != "is_null"))
             }
             "text" | "sb.text" => {
                 let v = self.val(&args[0], false);

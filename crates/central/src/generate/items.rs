@@ -152,8 +152,17 @@ impl Gen<'_> {
             Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
-                let text = super::shown::straight(&text).unwrap_or(text);
-                self.put_impl(i, "display", format!("impl fmt::Display for {} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{text}\n}}\n}}\n", self.names[&i]));
+                let mut text = super::shown::straight(&text).unwrap_or(text);
+                let mut to = "f";
+                let fields = self.plan.families[i].classes.iter().flat_map(|c| &self.p.classes[c].fields);
+                if fields.map(|f| snake(&f.name)).any(|f| f == "f") {
+                    // A field has the name that this usually has.
+                    to = "out";
+                    for call in ["write!(f, ", "f.write_str(", "f.write_char("] {
+                        text = text.replace(call, &call.replacen("f.", "out.", 1).replace("(f,", "(out,"));
+                    }
+                }
+                self.put_impl(i, "display", format!("impl fmt::Display for {} {{\nfn fmt(&self, {to}: &mut fmt::Formatter) -> fmt::Result {{\n{text}\n}}\n}}\n", self.names[&i]));
             }
             Wanted::Order(i) => {
                 let name = self.names[&i].clone();

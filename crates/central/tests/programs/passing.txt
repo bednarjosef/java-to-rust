@@ -412,6 +412,7 @@ whole-program/EnumConstantSuperCalls
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/ExactMoney
+whole-program/FailingStreams
 whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues
 whole-program/FieldInitializedFromANullConstant
@@ -457,6 +458,7 @@ whole-program/MissingAndEqual
 whole-program/MissingElements
 whole-program/NamesInSets
 whole-program/NarrowedArrayCopyCast
+whole-program/NaturalOrderTrees
 whole-program/NestedNamesThatJoin
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAndLetters

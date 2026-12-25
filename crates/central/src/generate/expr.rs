@@ -1816,14 +1816,7 @@ impl Gen<'_> {
                 if !v.null {
                     return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
                 }
-                let code = match v.code.strip_suffix(".ok()") {
-                    Some(result) => format!("{result}.{}()", if not { "is_ok" } else { "is_err" }),
-                    None => {
-                        let test = if not { "is_some" } else { "is_none" };
-                        format!("{}.{test}()", tight(&v.code, v.prec, ATOM))
-                    }
-                };
-                return self.own_val(code, ATOM, ty);
+                return self.own_val(asked_for(&v, not), ATOM, ty);
             }
             if !l.ty.is_prim() || !r.ty.is_prim() {
                 let (code, prec) = self.same_object(l, r, not);
@@ -2032,14 +2025,7 @@ impl Gen<'_> {
             {
                 let v = self.val(&args[0], false);
                 let some = name == "opt.is_none" || name == "is_null";
-                return (
-                    format!(
-                        "{}.{}()",
-                        tight(&v.code, v.prec, ATOM),
-                        if some { "is_some" } else { "is_none" }
-                    ),
-                    ATOM,
-                );
+                return (asked_for(&v, some), ATOM);
             }
             ExprKind::Op(name, args) if name == "equals" => {
                 return self.equality(&args[0], &args[1], true);
@@ -3862,5 +3848,16 @@ fn owned_texts(option: &str) -> String {
     match option.strip_suffix(".map(|part| part.as_str())") {
         Some(found) => format!("{found}.map(|part| part.as_str().to_string())"),
         None => format!("{option}.map(str::to_string)"),
+    }
+}
+
+/// The test whether the value that can be missing is there, or is not.
+pub fn asked_for(v: &Val, there: bool) -> String {
+    match v.code.strip_suffix(".ok()") {
+        Some(result) => format!("{result}.{}()", if there { "is_ok" } else { "is_err" }),
+        None => {
+            let test = if there { "is_some" } else { "is_none" };
+            format!("{}.{test}()", tight(&v.code, v.prec, ATOM))
+        }
     }
 }
