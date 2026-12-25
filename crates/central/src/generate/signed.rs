@@ -218,8 +218,8 @@ impl Gen<'_> {
                 let elem = self.f.arg(ty, 0);
                 let mut items: Vec<String> = args.iter().map(|a| self.own(a, elem)).collect();
                 // Each closure has a type of its own: the first says what they have in common.
-                if *self.f.shape(elem) == Shape::Fn && items.len() > 1 && items[0].starts_with("Rc::new(") {
-                    items[0] = format!("{} as {}", items[0], self.ty(elem));
+                if *self.f.shape(elem) == Shape::Fn && items.len() > 1 {
+                    items[0] = super::given::as_type(&items[0], &self.ty(elem));
                 }
                 if name == "list.with" {
                     return Some(self.made(format!("vec![{}]", items.join(", ")), ty));

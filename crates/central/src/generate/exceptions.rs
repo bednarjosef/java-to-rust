@@ -533,7 +533,8 @@ impl Gen<'_> {
         // The message can use what the fields then take.
         if let Some(m) = message.clone()
             && list.iter().any(|f| {
-                !f.ends_with(".clone()") && !f.contains('(') && m.contains(f.split(": ").last().unwrap_or(f))
+                let code = super::given::unmarked(f.split_once(": ").map_or(f, |x| x.1));
+                super::ops::is_name(code) && super::expr::mentions(&m, code)
             })
         {
             before.push_str(&format!("let message = {};\n", m.trim_start_matches('?')));

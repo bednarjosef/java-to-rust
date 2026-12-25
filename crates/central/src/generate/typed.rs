@@ -158,7 +158,7 @@ fn part(ty: &Type, n: usize) -> Option<Type> {
 }
 
 /// What a list has, and the values of a map.
-fn element(ty: &Type) -> Option<Type> {
+pub fn element(ty: &Type) -> Option<Type> {
     match ty {
         Type::Array(a) => Some((*a.elem).clone()),
         Type::Slice(s) => Some((*s.elem).clone()),

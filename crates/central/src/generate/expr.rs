@@ -383,6 +383,9 @@ impl Gen<'_> {
             ExprKind::New { ctor, args } => self.create(e, ctor, args),
             ExprKind::Lambda { .. } => {
                 let code = self.closure_value(e);
+                if self.f.is_pointer(ty) {
+                    return self.own_val(code, BLOCK, ty);
+                }
                 self.own_val(format!("Rc::new({code})"), ATOM, ty)
             }
             ExprKind::Op(name, args) => {
@@ -1825,10 +1828,16 @@ impl Gen<'_> {
     // ---- numbers
 
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Ty) -> Val {
+        if let Some(code) = self.sign_test(op, l, r) {
+            return self.own_val(code, ATOM, ty);
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             let not = op == BinOp::Ne;
             if matches!(r.kind, ExprKind::Null) || matches!(l.kind, ExprKind::Null) {
                 let e = if matches!(r.kind, ExprKind::Null) { l } else { r };
+                if let Some(v) = self.has_key(e, not, ty) {
+                    return v;
+                }
                 let v = self.val_there(e, false);
                 if !v.null {
                     return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
@@ -2043,8 +2052,12 @@ impl Gen<'_> {
                     || name == "is_null"
                     || name == "non_null_test" =>
             {
-                let v = self.val(&args[0], false);
                 let some = name == "opt.is_none" || name == "is_null";
+                let ty = self.f.of(e);
+                if let Some(v) = self.has_key(&args[0], some, ty) {
+                    return (v.code, v.prec);
+                }
+                let v = self.val(&args[0], false);
                 return (asked_for(&v, some), ATOM);
             }
             ExprKind::Op(name, args) if name == "equals" => {
@@ -2305,11 +2318,17 @@ impl Gen<'_> {
             }
             // Whichever is there: `x.unwrap_or(y)`.
             if let Some((name, place)) = super::present::found(&test.0)
-                && a.0 == name
                 && b.1 == ATOM
                 && crate::infer::pure(other)
             {
-                return Val { null, ..self.own_val(format!("{place}.unwrap_or({})", b.0), ATOM, ty) };
+                let either = if a.0 == name {
+                    Some("unwrap_or")
+                } else {
+                    (a.0 == format!("Some({name})")).then_some("or")
+                };
+                if let Some(either) = either {
+                    return Val { null, ..self.own_val(format!("{place}.{either}({})", b.0), ATOM, ty) };
+                }
             }
             return Val { null, ..self.own_val(two_ways(&test.0, &a.0, &b.0), BLOCK, ty) };
         }
@@ -2341,7 +2360,7 @@ impl Gen<'_> {
             let b = self.own_as(other, null, dynamic);
             // Each closure is of a type of its own.
             let closures = a.0.starts_with("Rc::new(") && b.0.starts_with("Rc::new(");
-            let function = matches!(self.f.shape(ty), Shape::Fn);
+            let function = matches!(self.f.shape(ty), Shape::Fn) && !self.f.is_pointer(ty);
             let made = a.0.strip_prefix("Some(Rc::new(").and_then(|m| m.strip_suffix("))"));
             let a = if closures && function {
                 format!("{} as {}", a.0, self.ty_there(ty))
@@ -3394,7 +3413,8 @@ impl Gen<'_> {
                 let params = vec!["_"; params.len() + usize::from(world)].join(", ");
                 let void = *self.f.shape(*ret) == Shape::Void;
                 let ret = if void { "{}".to_string() } else { self.empty_value(*ret, self.f.null(*ret)) };
-                format!("Rc::new(|{params}| {ret})")
+                let closure = format!("|{params}| {ret}");
+                if self.f.is_pointer(t) { closure } else { format!("Rc::new({closure})") }
             }
             _ => {
                 // The type says how, if its own name does.

@@ -207,6 +207,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.name_objects();
     s.out.settle();
     s.complete()?;
+    crate::titles::title(&mut s.out);
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
@@ -214,6 +215,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     crate::matchers::matchers(&mut s.out);
     crate::simplify::simplify(&mut s.out);
     crate::begun::begin(&mut s.out);
+    crate::chosen::choose(&mut s.out);
     dissolved(&mut s.out);
     crate::opened::open(&mut s.out);
     Ok(s.out)

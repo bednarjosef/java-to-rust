@@ -436,7 +436,8 @@ impl Gen<'_> {
                 if let Some(found) = base.strip_suffix(".map(|part| part.as_str())") {
                     return plain(format!("{found}.map_or(\"null\", |part| part.as_str())"));
                 }
-                let whole = self.is_copy(v.ty) || base.ends_with(".as_deref()");
+                let whole =
+                    self.is_copy(v.ty) || [".as_deref()", ".message()"].iter().any(|w| base.ends_with(w));
                 return plain(if whole {
                     format!("{base}.unwrap_or(\"null\")")
                 } else {
@@ -1295,13 +1296,19 @@ pub fn told(text: &str, codes: &[&str]) -> String {
     let mut parts = text.split("{}");
     out.push_str(parts.next().unwrap_or_default());
     for (part, code) in parts.zip(codes) {
+        let plain = code.strip_prefix('"').and_then(|c| c.strip_suffix('"')).filter(|c| !c.contains('"'));
         if is_name(code) {
             out.push_str(&format!("{{{code}}}"));
+        } else if let Some(plain) = plain {
+            out.push_str(&plain.replace('{', "{{").replace('}', "}}"));
         } else {
             out.push_str("{}");
             rest.push(*code);
         }
         out.push_str(part);
+    }
+    if !out.contains(['{', '}']) {
+        return format!("\"{out}\".to_string()");
     }
     let rest: String = rest.iter().map(|c| format!(", {c}")).collect();
     format!("format!(\"{out}\"{rest})")

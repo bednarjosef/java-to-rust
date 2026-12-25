@@ -22,10 +22,12 @@ mod asked;
 mod begun;
 mod bounds;
 mod built;
+mod chosen;
 mod constants;
 mod construct;
 mod counts;
 mod dissolve;
+mod early;
 mod elements;
 mod endings;
 mod entries;
@@ -45,6 +47,7 @@ mod kinds;
 mod laid;
 mod layout;
 pub mod left;
+mod letters;
 mod matchers;
 mod missing;
 mod nobody;
@@ -56,11 +59,13 @@ mod parts;
 mod passed;
 mod patterns;
 mod plan;
+mod pointers;
 mod polish;
 mod positions;
 mod printing;
 mod ranges;
 mod settled;
+mod shifted;
 mod simplify;
 mod specialize;
 mod spread;
@@ -70,6 +75,7 @@ mod sunk;
 mod support;
 mod there;
 mod tidy;
+mod titles;
 mod touches;
 mod trim;
 mod twice;
@@ -397,6 +403,7 @@ fn accepted(
         }
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
+        facts.pointers = pointers::find(&closed, &facts);
         passed_step("facts");
         let mut next = None;
         let known_names = OnceCell::new();
@@ -480,6 +487,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         layout::improve,
         asked::improve,
         parts::improve,
+        letters::improve,
     ] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)

@@ -1075,7 +1075,7 @@ fn without_return(code: String) -> String {
 }
 
 /// An arm of a `match`, in braces only if it is more than one expression.
-fn arm(pattern: &str, code: &str) -> String {
+pub fn arm(pattern: &str, code: &str) -> String {
     let code = code.trim_end();
     let bare = code.strip_suffix(';').unwrap_or(code);
     let leaves = ["return", "break", "continue", "panic!"]

@@ -32,11 +32,11 @@ impl Gen<'_> {
         let code = self.table_code(e, t);
         let name = self.declare(core, Local { declared: true, ..Local::new("", Mode::Own, ty) });
         let kind = match self.f.shape(t) {
-            Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32) => {
+            Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32) | Shape::Fn => {
                 let mut kind = self.ty(t);
                 let mut lengths = Vec::new();
                 let mut row = e;
-                while let ExprKind::Items(items) = &row.kind {
+                while let Some(items) = items(row) {
                     lengths.push(items.len());
                     row = &items[0];
                 }

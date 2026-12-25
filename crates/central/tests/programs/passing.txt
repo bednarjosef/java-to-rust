@@ -201,6 +201,7 @@ features/LambdaCaptures
 features/LambdasCapturingNullableStrings
 features/LargeArraysSharingBlocks
 features/LentAndMovedInOneCall
+features/LettersByNumber
 features/ListCursorLoops
 features/LocalClasses
 features/LocalClosures
@@ -406,6 +407,7 @@ whole-program/BigNumberBits
 whole-program/BigNumbersGrow
 whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
+whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuiltFromAnother
 whole-program/CardsBuilt
@@ -465,6 +467,7 @@ whole-program/InferredIntersections
 whole-program/IntStreams
 whole-program/JdkToStrings
 whole-program/KeptByChains
+whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KindsOfTheSameName
 whole-program/LambdaInAnonymousField
@@ -545,6 +548,7 @@ whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/RowsGivenAlong
 whole-program/RowsMadeOnce
+whole-program/RowsOfMaps
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameNamedAnonymousClasses
@@ -552,6 +556,7 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
+whole-program/SignsOfComparisons
 whole-program/SmallResultsAcrossCrates
 whole-program/SortedCopies
 whole-program/SoughtBySame
@@ -575,6 +580,7 @@ whole-program/ThereForCertain
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TwoCastsAtOnce
+whole-program/TwoKindsOfTree
 whole-program/UnboxedMethodReferenceResult
 whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod
