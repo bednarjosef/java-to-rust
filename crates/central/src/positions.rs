@@ -106,6 +106,13 @@ pub trait Numbers {
         match &e.kind {
             ExprKind::Int(n) => (0..1 << 31).contains(n),
             _ if self.is_size(e) => true,
+            _ if let Some(e) = widened(e) => self.fits(e),
+            // Of two numbers with 32 bits, both have room in 64.
+            ExprKind::Binary { op: BinOp::Add | BinOp::Mul, l, r }
+                if let (Some(l), Some(r)) = (widened(l), widened(r)) =>
+            {
+                self.fits(l) && self.fits(r)
+            }
             ExprKind::Cond { t, e, .. } => self.fits(t) && self.fits(e),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().all(|a| self.fits(a))
@@ -163,6 +170,14 @@ pub trait Numbers {
             _ if self.fits(e) && self.short(e) => Some(Sum { plus: vec![e], ..Sum::default() }),
             _ => None,
         }
+    }
+}
+
+/// The `int` that `(long) i` makes longer.
+pub fn widened(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Cast(int) if e.ty == Type::I64 && int.ty == Type::I32 => Some(int),
+        _ => None,
     }
 }
 

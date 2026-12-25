@@ -171,6 +171,10 @@ impl Gen<'_> {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
+            _ if let Some(int) = crate::positions::widened(e) => match self.fits(int) {
+                true => self.leaves(int),
+                false => (0, 1),
+            },
             _ if self.is_size(e) => (1, 0),
             ExprKind::Op(name, _) if is_length(name) => (1, 0),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
@@ -218,6 +222,9 @@ impl Gen<'_> {
     /// `e` in `usize`, where `indexes` says that it can be.
     fn in_size(&mut self, e: &Expr) -> (String, u8) {
         let e = unboxed(e);
+        if let Some(int) = crate::positions::widened(e).filter(|int| self.fits(int)) {
+            return self.in_size(int);
+        }
         if let ExprKind::Int(n) = e.kind {
             return (if n >= 100_000 { expr::grouped(n) } else { n.to_string() }, ATOM);
         }
