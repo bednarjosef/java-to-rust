@@ -11,6 +11,7 @@ use crate::ir::*;
 use crate::plan::{Decisions, Plan, Repair};
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::still::{AllDeeds, mentions, path, used};
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 /// The program with new names for what `method` gives away and uses again, if there is any.
@@ -37,6 +38,7 @@ fn follow(p: &Closed, f: &Facts, method: &MethodKey, pooled: &HashSet<String>) -
         next: p.exprs,
         captured: captured(&body),
         changed: false,
+        into: RefCell::default(),
     };
     let params = p.methods[method].params.iter().map(|x| (x.name.clone(), x.ty.clone())).collect();
     let body = w.block(body, params);
@@ -86,6 +88,8 @@ struct Follower<'a> {
     next: ExprId,
     captured: HashSet<String>,
     changed: bool,
+    /// The methods that a call is being followed into.
+    into: RefCell<Vec<MethodKey>>,
 }
 
 impl Follower<'_> {
@@ -309,7 +313,13 @@ impl Follower<'_> {
             let [owner] = &all[..] else { return };
             owner.clone()
         };
-        let Some(m) = self.p.methods.get(&(owner, method.clone())) else { return };
+        let key = (owner, method.clone());
+        let Some(m) = self.p.methods.get(&key) else { return };
+        // What a method gives itself is told by its other calls.
+        if self.into.borrow().contains(&key) {
+            return;
+        }
+        self.into.borrow_mut().push(key);
         let body = m.body.as_deref().unwrap_or_default();
         let outside = |place: &Expr| {
             let mut place = place.clone();
@@ -354,6 +364,7 @@ impl Follower<'_> {
                 }
             }
         }
+        self.into.borrow_mut().pop();
     }
 
     /// The place to use instead of the name in `named`, and the statement that gives its position a
