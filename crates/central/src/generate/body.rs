@@ -1777,7 +1777,15 @@ impl Gen<'_> {
             match (up, test) {
                 (true, BinOp::Le) => format!("{a}..={b}"),
                 (true, _) => format!("{a}..{b}"),
-                (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
+                (false, BinOp::Ge) => match &start.kind {
+                    ExprKind::Binary { op: BinOp::Sub, l, r }
+                        if matches!(r.kind, ExprKind::Int(1)) && l.ty == start.ty =>
+                    {
+                        let end = self.prim(l);
+                        format!("({b}..{}).rev()", tight(&end.0, end.1, 36))
+                    }
+                    _ => format!("({b}..={a}).rev()"),
+                },
                 (false, _) => match r.kind {
                     ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
                     _ => format!("({b} + 1..={a}).rev()"),

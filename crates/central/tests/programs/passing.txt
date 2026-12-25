@@ -90,6 +90,7 @@ features/ConstructorReturns
 features/ControlFlow
 features/ConversionNamesThatClash
 features/CountedByHand
+features/CountedDown
 features/CountingLoops
 features/CovariantReturns
 features/CubeObjects

@@ -22,6 +22,7 @@ pub fn counts(p: &mut Closed) {
 fn list(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>, whole: bool) {
     let mut at = 0;
     while at < body.len() {
+        at = stepped(body, at, whole, names);
         if let Some(turn) = turn(body, at, whole) {
             at = take_out(body, at, turn, names);
         }
@@ -42,6 +43,153 @@ fn list(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>, whole: bool) {
         own_bodies(s, &mut |b| list(b, names, false));
         inner_bodies(s, &mut |b| list(b, names, false));
     }
+}
+
+/// `while (n-- > 0)`: the step comes out of the test. The loop gets a number of its own if nothing
+/// asks for the last one, and otherwise takes the step first. Says where the loop is now.
+fn stepped(body: &mut Vec<Stmt>, at: usize, whole: bool, names: &mut BTreeSet<String>) -> usize {
+    let line = body[at].line;
+    let StmtKind::Loop { label, cond: Some(cond), update, body: turns, after: false } = &body[at].kind else {
+        return at;
+    };
+    let ExprKind::Binary { op, l, r } = &cond.kind else { return at };
+    let ExprKind::Update { target, op: by, value, at: ty, post } = &l.kind else { return at };
+    let ExprKind::Local(name) = &target.kind else { return at };
+    let down = *by == BinOp::Sub;
+    if !matches!(by, BinOp::Add | BinOp::Sub)
+        || !matches!(value.kind, ExprKind::Int(1))
+        || !update.is_empty()
+        || target.ty != Type::I32
+        || *ty != Type::I32
+        || r.ty != Type::I32
+        || !pure(r)
+        || names_it(r, name)
+        || !stays(r, turns)
+    {
+        return at;
+    }
+    let local = |name: &str| Expr { kind: ExprKind::Local(name.to_string()), ..(**target).clone() };
+    let int = |n: i64| Expr { kind: ExprKind::Int(n), ..(**value).clone() };
+    let binary = |op: BinOp, l: Expr, r: Expr, ty: Type| Expr {
+        ty,
+        kind: ExprKind::Binary { op, l: Box::new(l), r: Box::new(r) },
+        ..cond.clone()
+    };
+    let step = |name: &str| Expr {
+        kind: ExprKind::Update {
+            target: Box::new(local(name)),
+            op: *by,
+            value: value.clone(),
+            at: ty.clone(),
+            post: false,
+        },
+        ..(**l).clone()
+    };
+    let bound = if let ExprKind::Int(n) = r.kind { Some(n) } else { None };
+    // Where the last turn is.
+    let last = match (post, op, down) {
+        (true, BinOp::Gt, true) | (true, BinOp::Lt, false) => Some((**r).clone()),
+        (false, BinOp::Ge, true) | (false, BinOp::Le, false) => Some((**r).clone()),
+        (false, BinOp::Gt, true) => bound.map(|n| int(n + 1)),
+        (false, BinOp::Lt, false) => bound.map(|n| int(n - 1)),
+        _ => None,
+    };
+    let here = body[..at].iter().any(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name));
+    let after = body[at + 1..].iter().find(|s| mentions(s, name));
+    let asked = after.is_some_and(|s| {
+        !matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+            if matches!(&target.kind, ExprKind::Local(n) if n == name) && !names_it(value, name))
+    });
+    let used = turns.iter().any(|s| mentions(s, name));
+    if let Some(last) = last
+        && (here || whole)
+        && !asked
+        && !assigns(turns, name)
+    {
+        // `int i = n;` right before it is a part of the loop.
+        let begins = body[..at].iter().rposition(|s| mentions(s, name)).filter(|i| {
+            after.is_none()
+                && matches!(&body[*i].kind, StmtKind::Let { init: Some(e), .. }
+                    if pure(e) && stays(e, &body[*i + 1..=at]))
+        });
+        let start = match begins.map(|i| &body[i].kind) {
+            Some(StmtKind::Let { init: Some(e), .. }) => e.clone(),
+            _ => local(name),
+        };
+        let base = name.split('#').next().unwrap_or(name);
+        let mut free = (2..).map(|n| format!("{base}#{n}"));
+        let new = if begins.is_some() {
+            name.clone()
+        } else if names.contains("i") {
+            free.find(|n| !names.contains(n)).expect("there is one")
+        } else {
+            "i".to_string()
+        };
+        names.insert(new.clone());
+        let mut turns = turns.clone();
+        rename(&mut turns, &HashMap::from([(name.clone(), ExprKind::Local(new.clone()))]));
+        let (first, cond, by) = if !used && down && matches!(last.kind, ExprKind::Int(0)) {
+            // Nothing in it reads the number: it can as well count up.
+            let up = Expr {
+                kind: ExprKind::Update {
+                    target: Box::new(local(&new)),
+                    op: BinOp::Add,
+                    value: value.clone(),
+                    at: ty.clone(),
+                    post: false,
+                },
+                ..(**l).clone()
+            };
+            (int(0), binary(BinOp::Lt, local(&new), start, Type::Bool), up)
+        } else {
+            let op = if down { BinOp::Ge } else { BinOp::Le };
+            let first = binary(*by, start, int(1), Type::I32);
+            (first, binary(op, local(&new), last, Type::Bool), step(&new))
+        };
+        let update = vec![Stmt { line, kind: StmtKind::Expr(by) }];
+        let label = label.clone();
+        let inner = StmtKind::Loop { label, cond: Some(cond), update, body: turns, after: false };
+        let start = StmtKind::Let { name: new, ty: Type::I32, init: Some(first) };
+        body[at].kind = StmtKind::Block(vec![Stmt { line, kind: start }, Stmt { line, kind: inner }]);
+        if let Some(i) = begins {
+            body.remove(i);
+            return at - 1;
+        }
+        return at;
+    }
+    if !post || asked && breaks(turns, label.as_deref(), false) || asked && !(here || whole) {
+        return at;
+    }
+    let (test, step) = (binary(*op, local(name), (**r).clone(), Type::Bool), step(name));
+    let StmtKind::Loop { cond, body: turns, .. } = &mut body[at].kind else { unreachable!() };
+    *cond = Some(test);
+    turns.insert(0, Stmt { line, kind: StmtKind::Expr(step.clone()) });
+    if asked {
+        body.insert(at + 1, Stmt { line, kind: StmtKind::Expr(step) });
+    }
+    at
+}
+
+/// Whether something in the body ends the loop. `inside`: a loop of its own is around it.
+fn breaks(body: &[Stmt], label: Option<&str>, inside: bool) -> bool {
+    let mut found = false;
+    let mut inner = Vec::new();
+    for s in body {
+        match &s.kind {
+            StmtKind::Break(None) => found |= !inside,
+            StmtKind::Break(Some(to)) => found |= Some(to.as_str()) == label,
+            StmtKind::If { t, e, .. } => inner.extend([(t, inside), (e, inside)]),
+            StmtKind::Loop { body, .. } | StmtKind::Each { body, .. } => inner.push((body, true)),
+            StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => inner.push((b, inside)),
+            StmtKind::Try { body, catches, last, .. } => {
+                inner.extend(catches.iter().map(|c| (&c.body, inside)));
+                inner.extend([(body, inside), (last, inside)]);
+            }
+            StmtKind::Expr(_) | StmtKind::Let { .. } | StmtKind::Return(_) | StmtKind::Continue(_) => {}
+            _ => found = true,
+        }
+    }
+    found || inner.into_iter().any(|(b, inside)| breaks(b, label, inside))
 }
 
 /// A loop that counts, and what comes with it.
