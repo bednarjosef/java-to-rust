@@ -9,7 +9,7 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, hashes, holders, maker, methods, named, outright, root,
+    alike, arms, cases, certain, direct, first, flat, hashes, holders, maker, methods, named, outright, root,
     shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
@@ -259,9 +259,11 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
+    let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
-    let steps = [certain, made, made_by_steps, usual, whole, steady, elements, cases, direct, shorter, tails];
+    let steps =
+        [certain, made, made_by_steps, usual, whole, steady, elements, cases, flat, direct, shorter, tails];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {

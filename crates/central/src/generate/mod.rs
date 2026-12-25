@@ -14,6 +14,7 @@ pub mod edits;
 mod exceptions;
 mod expr;
 pub mod first;
+pub mod flat;
 mod given;
 pub mod hashes;
 pub mod holders;

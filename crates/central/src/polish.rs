@@ -52,6 +52,9 @@ const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 /// What clippy proposes without being sure of it, and what the build settles.
 const MAYBE: &[&str] = &["ptr_arg"];
 
+/// Names stand in the text that they fill in, also where other parts of it are more than names.
+const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
+
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
     let mut maybe = Vec::new();
     for _ in 0..6 {
@@ -306,7 +309,9 @@ fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String>
     std::fs::create_dir_all(&directory).ok()?;
     std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
+    std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
     let mut run = Command::new("clippy-driver");
+    run.env("CLIPPY_CONF_DIR", &directory);
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
     run.arg(&directory).arg(directory.join("main.rs")).stdin(Stdio::null()).stdout(Stdio::null());
     MORE.iter().for_each(|l| {
@@ -318,7 +323,7 @@ fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String>
     // Checks of the translator look at the same texts again and again.
     let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
         let mut h = std::hash::DefaultHasher::new();
-        (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
+        (&texts.main, &texts.support, MORE, LESS, SETTINGS).hash(&mut h);
         std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
     });
     Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
