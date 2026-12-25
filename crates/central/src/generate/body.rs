@@ -508,6 +508,16 @@ impl Gen<'_> {
                 out.push(code);
                 continue;
             }
+            // Nothing is an object of a class: `let Some(x) = x`, and then what `x` is.
+            if let ExprKind::Is { e: place, .. } = &t.kind
+                && let Some(code) = self.name_there(place, &tests[i + 1..], &then)
+            {
+                out.push(code);
+                if let Some(code) = self.apart_there(t, &tests[i + 1..], &then) {
+                    out.push(code);
+                    continue;
+                }
+            }
             let v = self.prim(t);
             if v.0 != "true" {
                 out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
@@ -1130,6 +1140,12 @@ impl Gen<'_> {
             let kind = if kind.is_empty() { "" } else { ": usize" };
             return (format!("{mark}let {word}{name}{kind} = {code};"), 0);
         }
+        if self.reads.contains(core)
+            && !self.assigned(core)
+            && let Some(code) = self.let_closure(core, e, ty)
+        {
+            return (code, 0);
+        }
         let copy = self.is_copy(ty);
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
         let owned = self.d.has(&Repair::Own(self.method.clone(), core.to_string()));
@@ -1429,7 +1445,7 @@ impl Gen<'_> {
             return self.own(value, ty);
         }
         self.top = true;
-        let code = self.effect(e);
+        let code = found_first(self.effect(e));
         self.top = false;
         let code = code.trim_end_matches(';').to_string();
         if code.is_empty()
@@ -1505,7 +1521,23 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
-            _ if crate::infer::pure(e) => String::new(),
+            // Nobody takes it, but the object that it is read from has to be there.
+            _ if crate::infer::pure(e) => {
+                let mut first = None;
+                walk_expr(
+                    e,
+                    &mut |x| {
+                        if first.is_none() && crate::failures::absent(self.p, self.f, x) {
+                            first = Some(x);
+                        }
+                    },
+                    &mut |_| {},
+                );
+                let Some(object) = first else { return String::new() };
+                let v = self.val(object, false);
+                let code = self.solid(v, false).code;
+                if code.contains('(') { code } else { String::new() }
+            }
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
@@ -4131,6 +4163,19 @@ fn or_leave(value: &str, other: &str) -> Option<String> {
     let cheap = !error.contains('(');
     let found = if cheap { format!("ok_or({error})") } else { format!("ok_or_else(|| {error})") };
     (value.len() + found.len() < 70).then(|| format!("{marks}{value}.{found}?"))
+}
+
+/// The object that a statement begins with, `({ let found = x; &mut world.units[found.0] }).hits = 1`,
+/// is found in a statement of its own.
+fn found_first(code: String) -> String {
+    let split = || {
+        let whole = code.strip_prefix('(').filter(|c| c.starts_with("{ let "))?;
+        let end = super::given::closing(&code)?;
+        let (first, place) = whole[2..end - 1].strip_suffix(" }")?.rsplit_once("; ")?;
+        let place = place.strip_prefix("&mut ").or(place.strip_prefix('&'))?;
+        Some(format!("{first};\n{place}{}", &code[end + 1..]))
+    };
+    split().unwrap_or(code)
 }
 
 /// `let Some(name) = value else { .. }`. A value that ends with a block is worked out before it.

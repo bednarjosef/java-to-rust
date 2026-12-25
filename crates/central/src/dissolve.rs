@@ -1563,19 +1563,25 @@ fn parameters(p: &mut Closed) -> bool {
         let m = p.methods.get_mut(&k).expect("a key");
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
             if matches!(&e.kind, ExprKind::Local(n) if *n == name) {
-                let line = e.line;
+                let (from, line) = (e.id, e.line);
                 *e = value.clone();
                 e.line = line;
                 numbers.renew(e);
+                numbers.copy(from, e.id);
             }
         });
         let missing = p.failures.get("Null").filter(|_| matches!(value.kind, ExprKind::Null));
         each_stmt(m.body.get_or_insert_default(), &mut |s| {
-            // A method of an object that is never there.
+            // A method or a field of an object that is never there.
+            let of_nothing = |e: &Expr| match &e.kind {
+                ExprKind::Call { recv: Some(on), args, .. } => {
+                    matches!(on.kind, ExprKind::Null) && args.iter().all(pure)
+                }
+                ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::Null),
+                _ => false,
+            };
             if let (StmtKind::Expr(e), Some(class)) = (&s.kind, missing)
-                && let ExprKind::Call { recv: Some(on), args, .. } = &e.kind
-                && matches!(on.kind, ExprKind::Null)
-                && args.iter().all(pure)
+                && of_nothing(e)
             {
                 let mut error = |ty, kind| {
                     let mut e = Expr { id: 0, line: s.line, ty, kind };
@@ -1738,6 +1744,7 @@ fn constants(p: &mut Closed) -> bool {
     }
     let mut changed = false;
     let mut named: BTreeSet<(String, String)> = BTreeSet::new();
+    let wanted = wanted(p);
     for m in p.methods.values_mut() {
         let mut written = HashSet::new();
         let body = m.body.get_or_insert_default();
@@ -1751,9 +1758,11 @@ fn constants(p: &mut Closed) -> bool {
             &mut |_| {},
         );
         rewrite_stmts(body, &mut |e| {
-            let ExprKind::Field { class, name, .. } = &e.kind else { return };
+            let ExprKind::Field { class, name, obj } = &e.kind else { return };
             let key = (class.clone(), name.clone());
-            let Some(value) = same.get(&key).filter(|_| !written.contains(&e.id)) else { return };
+            // Where nothing asks for the object any more, nothing finds out that it is missing.
+            let free = !written.contains(&e.id) && idle(obj, &wanted);
+            let Some(value) = same.get(&key).filter(|_| free) else { return };
             changed = true;
             if matches!(value.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. }) {
                 (e.ty, e.kind) = (value.ty.clone(), value.kind.clone());
@@ -2200,7 +2209,13 @@ fn receivers(p: &mut Closed) -> bool {
         return false;
     }
     for k in &free {
-        p.methods.get_mut(k).expect("a key").kind = MethodKind::Static;
+        let m = p.methods.get_mut(k).expect("a key");
+        m.kind = MethodKind::Static;
+        // An order that was a class is called what the class was.
+        if k.1 == "compare/2" {
+            let class = &p.classes[&k.0].short;
+            m.short = class.strip_suffix("Comparator").map_or(class.clone(), |of| format!("compare{of}"));
+        }
     }
     let without = |e: &mut Expr| {
         let to = targets.of(e);

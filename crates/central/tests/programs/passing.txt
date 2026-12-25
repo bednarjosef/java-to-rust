@@ -377,6 +377,7 @@ features/SynchronizedInFinally
 features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
+features/TextsOfOneCharacter
 features/ThreeLevelConstructors
 features/ThrowAndCatch
 features/ThrowMaybeNull
@@ -423,6 +424,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+projects/protected_accessors
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
@@ -513,6 +515,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KindsOfTheSameName
+whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
@@ -543,6 +546,7 @@ whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
+whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MovedEntries
 whole-program/NamesInSets
@@ -568,6 +572,7 @@ whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
+whole-program/OrdersWithClasses
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/PartsCopied

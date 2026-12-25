@@ -5,4 +5,3 @@ projects/library: error[E0609]: no field `value` on type `Item`
 projects/local_enums_and_interfaces: a second reference to a builder that changes
 projects/missing_class_unused: error: cannot find symbol
 projects/missing_class_used: a class that is missing
-projects/protected_accessors: exit 0, Java 0; 

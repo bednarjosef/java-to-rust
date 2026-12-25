@@ -247,11 +247,18 @@ impl Gen<'_> {
     }
 
     /// `if (x == null || f(x)) { return; }` is `let Some(x) = x.filter(|x| !f(x)) else { return };`
-    /// where the code after it uses `x`.
+    /// where the code after it uses `x`. `!(x instanceof T)` is such a test of its own.
     pub fn there_or_leaves(&mut self, c: &Expr, t: &[Stmt], rest: &[Stmt]) -> Option<String> {
         let mut tests = Vec::new();
         flatten(c, false, &mut tests);
-        let place = tested(tests[0], false)?;
+        let (place, first) = match (tested(tests[0], false), &tests[0].kind) {
+            (Some(place), _) => (place, 1),
+            (None, ExprKind::Unary { op: UnOp::Not, e }) => match &e.kind {
+                ExprKind::Is { e, .. } => (&**e, 0),
+                _ => return None,
+            },
+            _ => return None,
+        };
         let ExprKind::Local(n) = &place.kind else { return None };
         let l = self.locals.get(n).filter(|l| l.null)?.clone();
         let mut used = false;
@@ -259,9 +266,9 @@ impl Gen<'_> {
             used |= matches!(&x.kind, ExprKind::Local(m) if m == n) && self.f.narrowed.contains(&x.id);
         };
         walk(rest, &mut look, &mut |_| {});
-        if tests.len() < 2
+        if tests.len() <= first
             || !used
-            || !names(tests[1], n)
+            || !names(tests[first], n)
             || self.narrow.contains_key(n)
             || crate::specialize::assigns(rest, n)
         {
@@ -282,7 +289,7 @@ impl Gen<'_> {
         // It looks at the value through one more loan, which only a copy or a comparison notices.
         let seen = Local { mode: if copy { Mode::Own } else { Mode::Ref }, null: false, ..l.clone() };
         self.narrow.insert(n.clone(), seen);
-        let tests: Vec<String> = tests[1..]
+        let tests: Vec<String> = tests[first..]
             .iter()
             .map(|t| {
                 let (code, prec) = self.negated(t);
