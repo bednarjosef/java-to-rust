@@ -8,7 +8,8 @@ use crate::generate::unwrapped;
 use crate::infer::{Facts, Shape, Ty, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 /// A field or a static of a class, or a local of a method.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -644,6 +645,7 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
         listed: HashSet::new(),
         owners: HashSet::new(),
         most: HashMap::new(),
+        compared: Vec::new(),
     };
     if crate::simplify::caught(p, "ArrayIndex") {
         return HashMap::new();
@@ -695,6 +697,10 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
             })
             .copied()
             .collect();
+        // Rust has no `==` for an array in one and a `Vec` in the other.
+        let unlike = a.compared.iter().filter(|(x, y)| out.get(x) != out.get(y));
+        let unlike = unlike.flat_map(|(x, y)| [*x, *y]).filter(|n| out.contains_key(n));
+        let odd: HashSet<u32> = odd.into_iter().chain(unlike).collect();
         if odd.is_empty() {
             return out;
         }
@@ -763,6 +769,8 @@ struct Fixed<'a> {
     most: HashMap<u32, i64>,
     /// The locals that have an array of their own, or are the rows of one.
     owners: HashSet<(MethodKey, String)>,
+    /// The arrays, and those in containers, that are compared with one another by what is in them.
+    compared: Vec<(u32, u32)>,
 }
 
 impl Fixed<'_> {
@@ -847,6 +855,11 @@ impl Fixed<'_> {
                 if op == "array.len" {
                     self.lists(&args[0]);
                 }
+                if matches!(op.as_str(), "array.equals" | "equals")
+                    && let [Some(x), Some(y)] = [&args[0], &args[1]].map(|a| self.f.exprs[a.id as usize])
+                {
+                    self.compare(x, y, 0);
+                }
                 for (i, a) in args.iter().enumerate() {
                     if let Some(t) = self.f.exprs[a.id as usize]
                         && *self.f.shape(t) == Shape::Array
@@ -865,6 +878,20 @@ impl Fixed<'_> {
                 exprs.into_iter().for_each(|e| self.expr(e, false, inner));
                 stmts.into_iter().for_each(|s| self.stmt(s, inner));
             }
+        }
+    }
+
+    fn compare(&mut self, x: crate::infer::Ty, y: crate::infer::Ty, depth: u32) {
+        let (a, b) = (self.f.root(x.node), self.f.root(y.node));
+        let (one, other) = (self.f.node(x), self.f.node(y));
+        if a == b || depth > 8 || one.shape != other.shape || matches!(one.shape, Shape::Class(_)) {
+            return;
+        }
+        if one.shape == Shape::Array {
+            self.compared.push((a, b));
+        }
+        for (x, y) in one.args.iter().zip(&other.args) {
+            self.compare(*x, *y, depth + 1);
         }
     }
 

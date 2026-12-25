@@ -3,7 +3,7 @@
 //! rustc can say: all are taken out, and those that its errors ask for come back.
 
 use crate::generate::mentions;
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 enum Kind {
     /// It has no name: it stays.

@@ -35,20 +35,34 @@ pub fn at(method: &MethodKey) {
     AT.with(|a| *a.borrow_mut() = Some(method.clone()));
 }
 
+/// Runs a part of the translation, or gives what the panic in it says.
+fn caught<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|fault| {
+        let text = fault.downcast_ref::<String>().cloned();
+        text.or_else(|| fault.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+    })
+}
+
+/// Runs the work on one method. What is returned is a panic in it, as a refusal of that method, so
+/// that the work can go on with the others.
+pub fn method(key: &MethodKey, run: impl FnOnce()) -> Option<Place> {
+    let says = caught(run).err()?;
+    let text = format!("{says} (in {} {})", key.0, key.1);
+    Some(Place { text, what: fails(&says), methods: vec![key.clone()], line: 0 })
+}
+
+fn fails(says: &str) -> String {
+    format!("the translator fails here: {says}")
+}
+
 /// Runs a part of the translation. A panic in it is a refusal of the method that it was at.
 pub fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     AT.with(|a| *a.borrow_mut() = None);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|fault| {
-        let says = fault
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| fault.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_default();
+    caught(run).unwrap_or_else(|says| {
         let methods: Vec<MethodKey> = AT.with(|a| a.borrow().iter().cloned().collect());
         let place = methods.first().map(|(c, m)| format!(" (in {c} {m})")).unwrap_or_default();
         let text = format!("{says}{place}");
-        let what = format!("the translator fails here: {says}");
-        Err(Refusal::Mistake(text.clone(), vec![Place { text, what, methods, line: 0 }]))
+        Err(Refusal::Mistake(text.clone(), vec![Place { text, what: fails(&says), methods, line: 0 }]))
     })
 }
 

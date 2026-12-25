@@ -434,6 +434,11 @@ pub enum ExprKind {
     /// | `int.compare_unsigned`, `int.div_unsigned`, `int.rem_unsigned`, `int.text_unsigned`, `int.widen_unsigned` | the same bits taken as a number without a sign |
     /// | `int.lowest_one`, `int.reverse_bits`, `int.swap_bytes` | the lowest bit that is set; the bits, or the bytes, turned around |
     /// | `math.neg_exact`, `math.abs_exact`, `math.narrow_exact` | the number, or the failure `Arithmetic` where it does not fit |
+    /// | `int.parse_unsigned` | the number whose bits, taken without a sign, the text says, in a base if there is a second operand |
+    /// | `list.binary_search_range`, `array.sort_range_by` | the same for the part between two positions, which are the second and the third operand |
+    /// | `opt.stream` | one element or none |
+    /// | `big.shl`, `big.shr`, `big.bit` | a big number moved up or down by a number of bits; whether one of its bits is set |
+    /// | `big.exact_i32`, `big.exact_i64` | the number, or the failure `Arithmetic` where it does not fit |
     /// | `math.ceil_div` | the quotient, rounded up |
     /// | `math.floor_div`, `math.floor_mod` | the quotient, rounded down, and what is left of it, which has the divisor's sign |
     /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
@@ -692,6 +697,27 @@ pub fn inner_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     }
     let f = std::cell::RefCell::new(f);
     own_exprs(s, &mut |e| of(e, &f));
+}
+
+/// The lists of statements that the statement itself is made of.
+pub fn own_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    match &mut s.kind {
+        StmtKind::If { t, e, .. } => {
+            f(t);
+            f(e);
+        }
+        StmtKind::Loop { update, body, .. } => {
+            f(body);
+            f(update);
+        }
+        StmtKind::Each { body, .. } | StmtKind::Block(body) | StmtKind::Labeled { body, .. } => f(body),
+        StmtKind::Try { body, catches, last, .. } => {
+            f(body);
+            catches.iter_mut().for_each(|c| f(&mut c.body));
+            f(last);
+        }
+        _ => {}
+    }
 }
 
 pub fn rewrite_stmt(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {

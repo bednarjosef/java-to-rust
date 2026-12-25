@@ -109,6 +109,7 @@ impl Gen<'_> {
             Wanted::Dispatch(family, method) => self.write_dispatch(&family, &method),
             Wanted::Accessor(class, name) => self.write_accessor(&class, &name),
             Wanted::MutAccessor(class, name) => self.write_mut_accessor(&class, &name),
+            Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
                 let text = super::shown::straight(&text).unwrap_or(text);
@@ -373,7 +374,11 @@ impl Gen<'_> {
             "self"
         } else {
             self.this = This::Borrowed;
-            if self.d.mutable_self.contains(&self.group) { "&mut self" } else { "&self" }
+            match self.d.mutable_self.contains(&self.group) {
+                true => "&mut self",
+                false if self.by_count(class, &self.group) => "self: &Rc<Self>",
+                false => "&self",
+            }
         }
     }
 
@@ -780,6 +785,9 @@ impl Gen<'_> {
             }
             _ if !kind.is_empty() => format!("{loan}{mark}self{kind}"),
             This::Copied => format!("{mark}self"),
+            _ if self.by_count(&class, &self.group) => {
+                format!("{mark}{}**self", if loan.is_empty() { "" } else { "&" })
+            }
             _ if loan.is_empty() => "*self".to_string(),
             _ => format!("{mark}self"),
         }
@@ -802,7 +810,7 @@ impl Gen<'_> {
 
     /// Whether a variant of the object, or of its kind, has the field.
     fn in_variant(&self, class: &str, name: &str) -> bool {
-        self.family(class).form == Form::Enum || self.varied(class, name)
+        !self.family(class).parts && (self.family(class).form == Form::Enum || self.varied(class, name))
     }
 
     /// How a match on the object of these methods lends the fields that they read, if copies of them
@@ -1070,6 +1078,23 @@ impl Gen<'_> {
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
     /// an enum's constants has a value for.
+    /// What the kind of an object has, where the program knows which kind it is.
+    fn write_part(&mut self, class: &str, write: bool) {
+        self.start(&(class.to_string(), "~part".to_string()));
+        let name = self.part_accessor(class, write);
+        let (part, head) = (self.part_name(class), self.head(class));
+        let word = if write { "mut " } else { "" };
+        let kind = if self.family(class).form == Form::Flat { ".kind" } else { "" };
+        let of = if kind.is_empty() { "self".into() } else { format!("&{word}self{kind}") };
+        let others = if self.family(class).members.len() > 1 { "_ => unreachable!(),\n" } else { "" };
+        let it = snake(&self.variant(class));
+        let text = format!(
+            "fn {name}(&{word}self) -> &{word}{part} {{\nmatch {of} {{\n{head}({it}) => {it},\n{others}}}\n}}\n"
+        );
+        let key = (class.to_string(), format!("~part {write}"));
+        self.put(Section::Type(self.family_index(class)), &key, text);
+    }
+
     fn write_accessor(&mut self, class: &str, name: &str) {
         let (t, null) = self.repr_of_field(class, name);
         let rust = snake(name);
@@ -1345,6 +1370,8 @@ impl Gen<'_> {
             if let Shape::Class(c) = &n.shape
                 && !self.is_exception(c)
                 && self.p.classes.contains_key(c)
+                // Of an object in a pool, there is only its place.
+                && !self.pooled(c)
                 && seen.insert(self.family_index(c))
             {
                 for m in &self.family(c).members {
@@ -1479,6 +1506,12 @@ impl Gen<'_> {
                     }
                 }
             }
+            if derived.contains("same") || derived.contains("same Hash") {
+                by_hand.push_str(&format!("impl PartialEq for {name} {{\n/// Each is equal to itself only.\nfn eq(&self, other: &{name}) -> bool {{\nptr::eq(self, other)\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
+            }
+            if derived.contains("same Hash") {
+                by_hand.push_str(&format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nptr::hash(self, state);\n}}\n}}\n\n"));
+            }
             let equal = derives.contains(&"Eq");
             if self.plain_order(i) && (equal || !self.impls.contains_key(&(i, "equal"))) {
                 self.impls.remove(&(i, "order"));
@@ -1497,6 +1530,7 @@ impl Gen<'_> {
                 [] => String::new(),
                 _ => format!("#[derive({})]\n", derives.join(", ")),
             };
+            let mut parts = String::new();
             match family.form {
                 Form::Enum => {
                     out.push_str(&format!("{derives}enum {name} {{\n"));
@@ -1506,11 +1540,16 @@ impl Gen<'_> {
                         let variant = self.variant(m);
                         if fields.is_empty() {
                             out.push_str(&format!("{variant},\n"));
+                        } else if family.parts {
+                            let part = self.part_name(m);
+                            out.push_str(&format!("{variant}({part}),\n"));
+                            parts.push_str(&struct_text(&derives, &part, &fields));
                         } else {
                             out.push_str(&format!("{},\n", self.braced(m, &variant, &fields)));
                         }
                     }
                     out.push_str("}\n\n");
+                    out.push_str(&parts);
                 }
                 _ => {
                     let flat = family.form == Form::Flat;
@@ -1538,6 +1577,7 @@ impl Gen<'_> {
                             ""
                         };
                         let mut list = String::new();
+                        let mut own_parts = Vec::new();
                         let mut copy = true;
                         for m in &family.members {
                             let held: Vec<String> = lineage(self.p, m)
@@ -1549,12 +1589,20 @@ impl Gen<'_> {
                                 .held(self.p, m)
                                 .iter()
                                 .all(|x| self.is_copy(self.f.fields[x]) && !self.plan.boxed.contains(x));
-                            list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
+                            if family.parts && !held.is_empty() {
+                                let part = self.part_name(m);
+                                list.push_str(&format!("{}({part}),\n", self.variant(m)));
+                                own_parts.push((part, held));
+                            } else {
+                                list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
+                            }
                         }
                         let copy = if copy { ", Copy" } else { "" };
-                        out.push_str(&format!(
-                            "#[derive(Clone{copy}{equal})]\nenum {name}Kind {{\n{list}}}\n\n"
-                        ));
+                        let derives = format!("#[derive(Clone{copy}{equal})]\n");
+                        out.push_str(&format!("{derives}enum {name}Kind {{\n{list}}}\n\n"));
+                        for (part, held) in own_parts {
+                            out.push_str(&struct_text(&derives, &part, &held));
+                        }
                     }
                 }
             }
@@ -1645,11 +1693,26 @@ impl Gen<'_> {
         out
     }
 
+    /// A static that another one is made of is used too.
+    fn use_what_statics_need(&mut self) {
+        for s in self.p.statics.iter().rev() {
+            if s.ty == Type::Void || self.statics_used.contains(&(s.class.clone(), s.name.clone())) {
+                let mut see = |e: &Expr| {
+                    if let ExprKind::Static { class, name } = &e.kind {
+                        self.statics_used.insert((class.clone(), name.clone()));
+                    }
+                };
+                s.init.iter().for_each(|e| walk_expr(e, &mut see, &mut |_| {}));
+            }
+        }
+    }
+
     /// The statics that the program changes, or that are not plain constants: `(name, type, value)`.
     fn statics(&mut self) -> (String, Vec<(String, String, String)>, String) {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
+        self.use_what_statics_need();
         // The code that runs before the static at hand has its value.
         let mut earlier: Vec<Stmt> = Vec::new();
         for s in self.p.statics.clone() {
@@ -1785,6 +1848,7 @@ impl Gen<'_> {
             let error = self.error_types(&rest);
             code.push_str(&error);
         }
+        code = self.shown_ids(code);
         code.push_str(&free);
         code.push('\n');
         if self.asks {
@@ -1815,6 +1879,22 @@ impl Gen<'_> {
         }
         let uses = self.uses(&code);
         format!("{uses}{code}")
+    }
+
+    /// The types with a text for the places in pools that others show for themselves.
+    fn shown_ids(&self, mut code: String) -> String {
+        for id in self.ids.values() {
+            let mut items = code.split("\n\n").filter(|item| {
+                item.split_once("#[derive(")
+                    .and_then(|i| i.1.split_once(')'))
+                    .is_some_and(|i| i.0.contains("Debug"))
+            });
+            if items.any(|item| mentions(item, id)) {
+                let plain = format!("({ID_DERIVES})]\nstruct {id}(usize);");
+                code = code.replacen(&plain, &plain.replacen(')', ", Debug)", 1), 1);
+            }
+        }
+        code
     }
 
     /// What the program names from elsewhere.
@@ -1879,7 +1959,7 @@ impl Gen<'_> {
                 out = format!("use num_traits::{named};\n{out}");
             }
         }
-        if code.contains(".mod_floor(") {
+        if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
         if mentions(code, "BigInt") {
@@ -1969,4 +2049,9 @@ pub fn lineage(p: &Closed, class: &str) -> Vec<String> {
 /// The fields that parts of a pattern give names, `age` or `age: age2`.
 fn lent(parts: &[String]) -> Vec<String> {
     parts.iter().map(|p| p.split(':').next().unwrap_or(p).to_string()).collect()
+}
+
+/// A struct with the fields, which has the same `derives` as what it is a part of.
+fn struct_text(derives: &str, name: &str, fields: &[String]) -> String {
+    format!("{derives}struct {name} {{\n{},\n}}\n\n", fields.join(",\n"))
 }

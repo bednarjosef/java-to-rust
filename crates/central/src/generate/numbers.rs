@@ -526,6 +526,7 @@ impl Gen<'_> {
 
 fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {
     // `a as usize < b` reads as a generic type.
-    let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le) { ATOM } else { 51 };
+    let generic = matches!(op, BinOp::Lt | BinOp::Le) && super::expr::ends_as_type(&a.0, a.1);
+    let left = if generic { ATOM } else { 51 };
     format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, 51))
 }

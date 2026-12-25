@@ -11,41 +11,61 @@ use crate::ir::*;
 use crate::plan::{Decisions, Plan, Repair};
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::still::{AllDeeds, mentions, path, used};
-use std::collections::HashSet;
+use hashbrown::HashSet;
+use std::cell::RefCell;
 
-/// The program with new names for what `method` gives away and uses again, if there is any.
-/// `pooled`: the families whose objects are in pools, which any number of names can share.
-pub fn followed(p: &Closed, f: &Facts, method: &MethodKey, pooled: &HashSet<String>) -> Option<Closed> {
-    let mut done = follow(p, f, method, pooled)?;
-    // One name at a time: the next can go by what the last one became.
-    while let Some(more) = follow(&done, &infer(&done), method, pooled) {
-        done = more;
-    }
-    Some(done)
+/// What there is to know of a program before its names are followed.
+pub struct Known<'a> {
+    p: &'a Closed,
+    f: &'a Facts,
+    plan: Plan,
+    decisions: Decisions,
+    deeds: AllDeeds,
 }
 
-fn follow(p: &Closed, f: &Facts, method: &MethodKey, pooled: &HashSet<String>) -> Option<Closed> {
-    let body = p.methods.get(method)?.body.clone()?;
-    let repairs = pooled.iter().cloned().map(Repair::Pool).collect();
-    let decisions = Decisions { repairs, ..Decisions::default() };
-    let mut w = Follower {
-        p,
-        f,
-        plan: Plan::new(p, f, &decisions),
-        decisions,
-        deeds: AllDeeds::find(p, f),
-        next: p.exprs,
-        captured: captured(&body),
-        changed: false,
-    };
-    let params = p.methods[method].params.iter().map(|x| (x.name.clone(), x.ty.clone())).collect();
-    let body = w.block(body, params);
-    w.changed.then(|| {
-        let mut out = p.clone();
-        out.methods.get_mut(method).expect("it is there").body = Some(body);
-        out.exprs = w.next;
-        out
-    })
+impl<'a> Known<'a> {
+    /// `pooled`: the families whose objects are in pools, which any number of names can share.
+    pub fn new(p: &'a Closed, f: &'a Facts, pooled: &HashSet<String>) -> Known<'a> {
+        let repairs = pooled.iter().cloned().map(Repair::Pool).collect();
+        let decisions = Decisions { repairs, ..Decisions::default() };
+        Known { p, f, plan: Plan::new(p, f, &decisions), decisions, deeds: AllDeeds::find(p, f) }
+    }
+
+    /// Gives something that `method` gives away and uses again its new name, if there is any such.
+    /// `out`: the program as it is then, where other methods may have new names already.
+    pub fn follow(&self, out: &mut Option<Closed>, method: &MethodKey) -> bool {
+        let Some(body) = self.p.methods.get(method).and_then(|m| m.body.clone()) else { return false };
+        let captured = captured(&body);
+        let next = out.as_ref().unwrap_or(self.p).exprs;
+        let names = names(&self.p.methods[method].params, &body);
+        let into = RefCell::default();
+        let mut w = Follower { known: self, p: self.p, next, captured, names, changed: false, into };
+        let params = self.p.methods[method].params.iter().map(|x| (x.name.clone(), x.ty.clone())).collect();
+        let body = w.block(body, params);
+        let (changed, next) = (w.changed, w.next);
+        if changed {
+            let out = out.get_or_insert_with(|| self.p.clone());
+            out.methods.get_mut(method).expect("it is there").body = Some(body);
+            out.exprs = next;
+        }
+        changed
+    }
+}
+
+/// The program with new names for what `method` gives away and uses again, if there is any.
+pub fn followed(p: &Closed, f: &Facts, method: &MethodKey, pooled: &HashSet<String>) -> Option<Closed> {
+    let mut done = None;
+    Known::new(p, f, pooled).follow(&mut done, method);
+    // One name at a time: the next can go by what the last one became.
+    while let Some(last) = &done {
+        let mut more = None;
+        Known::new(last, &infer(last), pooled).follow(&mut more, method);
+        if more.is_none() {
+            break;
+        }
+        done = more;
+    }
+    done
 }
 
 /// The locals that function values use, which can run at any time.
@@ -68,6 +88,27 @@ fn captured(body: &[Stmt]) -> HashSet<String> {
     out
 }
 
+/// The parameters and the locals.
+fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
+    let mut out: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    let mut see = |s: &Stmt| match &s.kind {
+        StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => _ = out.insert(name.clone()),
+        StmtKind::Try { catches, .. } => out.extend(catches.iter().map(|c| c.name.clone())),
+        _ => {}
+    };
+    walk(body, &mut |_| {}, &mut see);
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Lambda { params, .. } = &e.kind {
+                out.extend(params.iter().map(|p| p.name.clone()));
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
 /// Where something is kept.
 #[derive(Clone)]
 enum Home {
@@ -78,14 +119,15 @@ enum Home {
 }
 
 struct Follower<'a> {
+    known: &'a Known<'a>,
     p: &'a Closed,
-    f: &'a Facts,
-    plan: Plan,
-    decisions: Decisions,
-    deeds: AllDeeds,
     next: ExprId,
     captured: HashSet<String>,
+    /// The names that the method has for its locals.
+    names: HashSet<String>,
     changed: bool,
+    /// The methods that a call is being followed into.
+    into: RefCell<Vec<MethodKey>>,
 }
 
 impl Follower<'_> {
@@ -95,6 +137,12 @@ impl Follower<'_> {
         let mut rest: Vec<Stmt> = body;
         rest.reverse();
         while let Some(s) = rest.pop() {
+            if !self.changed
+                && let Some(lets) = self.read_before(&s, &mut rest, &own)
+            {
+                self.changed = true;
+                out.extend(lets);
+            }
             let mut later: Vec<Stmt> = Vec::new();
             let mut homes = Vec::new();
             self.stored(&s, &mut homes);
@@ -137,6 +185,91 @@ impl Follower<'_> {
         out
     }
 
+    /// `queue.add(task); return task.name;`: what is only read of an object after it was given away
+    /// is read before, where nothing changes that meanwhile. `rest`: what follows, the next last.
+    fn read_before(&mut self, s: &Stmt, rest: &mut Vec<Stmt>, own: &[(String, Type)]) -> Option<Vec<Stmt>> {
+        let (p, f) = (self.p, self.known.f);
+        let mut given = Vec::new();
+        walk_stmt(
+            s,
+            &mut |e| {
+                let values: &[Expr] = match &e.kind {
+                    ExprKind::Op(name, args) if stores(name) => &args[1..],
+                    ExprKind::New { args, .. } | ExprKind::Items(args) => args,
+                    ExprKind::Assign { value, .. } => std::slice::from_ref(value),
+                    _ => return,
+                };
+                given.extend(values.iter().filter_map(|a| match &a.kind {
+                    ExprKind::Local(n) => f.exprs[a.id as usize].map(|t| (n.clone(), t)),
+                    _ => None,
+                }));
+            },
+            &mut |_| {},
+        );
+        for (x, t) in given {
+            let Some((_, ty)) = own.iter().find(|(n, _)| *n == x) else { continue };
+            let after: Vec<Stmt> = rest.iter().rev().cloned().collect();
+            let named = used(&after, &x);
+            if named.is_empty() || f.null(t) || self.captured.contains(&x) || self.is_value(&x, ty, named) {
+                continue;
+            }
+            // Its fields that are read, and how often it is named otherwise.
+            let mut read: Vec<Expr> = Vec::new();
+            let (mut all, mut fields) = (0, 0);
+            walk(
+                named,
+                &mut |e| match &e.kind {
+                    ExprKind::Local(n) => all += usize::from(*n == x),
+                    ExprKind::Field { obj, name, .. }
+                        if matches!(&obj.kind, ExprKind::Local(n) if *n == x)
+                            && (e.ty.is_prim() || e.ty == Type::Str) =>
+                    {
+                        fields += 1;
+                        if !read
+                            .iter()
+                            .any(|r| matches!(&r.kind, ExprKind::Field { name: n, .. } if n == name))
+                        {
+                            read.push(e.clone());
+                        }
+                    }
+                    _ => {}
+                },
+                &mut |_| {},
+            );
+            let changes = |e: &Expr| {
+                let ExprKind::Field { class, name, .. } = &e.kind else { return true };
+                let field = (class.clone(), name.clone());
+                self.known.deeds.gives(p, f, named, &field)
+                    || self.known.deeds.gives(p, f, std::slice::from_ref(s), &field)
+            };
+            if all != fields || read.len() > 2 || read.iter().any(changes) {
+                continue;
+            }
+            let mut lets = Vec::new();
+            for e in read {
+                let ExprKind::Field { name, .. } = &e.kind else { unreachable!("a field") };
+                let mut local = name.clone();
+                if !self.names.insert(local.clone()) {
+                    local = format!("{x}{}{}", name[..1].to_uppercase(), &name[1..]);
+                }
+                let mut init = e.clone();
+                rewrite(&mut init, &mut |e| self.number(e));
+                rewrite_stmts(rest, &mut |e| {
+                    if let ExprKind::Field { obj, name: n, .. } = &e.kind
+                        && n == name
+                        && matches!(&obj.kind, ExprKind::Local(n) if *n == x)
+                    {
+                        e.kind = ExprKind::Local(local.clone());
+                    }
+                });
+                let kind = StmtKind::Let { name: local, ty: e.ty.clone(), init: Some(init) };
+                lets.push(Stmt { line: s.line, kind });
+            }
+            return Some(lets);
+        }
+        None
+    }
+
     fn number(&mut self, e: &mut Expr) {
         e.id = self.next;
         self.next += 1;
@@ -176,9 +309,9 @@ impl Follower<'_> {
             body,
             &mut |e| {
                 if matches!(&e.kind, ExprKind::Local(n) if n == x)
-                    && let Some(t) = self.f.exprs[e.id as usize]
+                    && let Some(t) = self.known.f.exprs[e.id as usize]
                 {
-                    found |= self.plan.is_value(self.f, &self.decisions, t, 0);
+                    found |= self.known.plan.is_value(self.known.f, &self.known.decisions, t, 0);
                 }
             },
             &mut |_| {},
@@ -269,7 +402,7 @@ impl Follower<'_> {
                         && let ExprKind::Field { obj, class, name } = &target.kind
                         && matches!(obj.kind, ExprKind::This)
                     {
-                        let still = self.deeds.still(self.p, self.f, &body[i + 1..], target);
+                        let still = self.known.deeds.still(self.p, self.known.f, &body[i + 1..], target);
                         return still.then(|| (class.clone(), name.clone(), target.ty.clone()));
                     }
                 }
@@ -288,7 +421,7 @@ impl Follower<'_> {
                             name: field.clone(),
                         };
                         let place = Expr { id: 0, ty: Type::Void, line: s.line, kind };
-                        let still = self.deeds.still(self.p, self.f, &body[i + 1..], &place);
+                        let still = self.known.deeds.still(self.p, self.known.f, &body[i + 1..], &place);
                         return still.then_some((owner, field, ty));
                     }
                 }
@@ -309,7 +442,13 @@ impl Follower<'_> {
             let [owner] = &all[..] else { return };
             owner.clone()
         };
-        let Some(m) = self.p.methods.get(&(owner, method.clone())) else { return };
+        let key = (owner, method.clone());
+        let Some(m) = self.p.methods.get(&key) else { return };
+        // What a method gives itself is told by its other calls.
+        if self.into.borrow().contains(&key) {
+            return;
+        }
+        self.into.borrow_mut().push(key);
         let body = m.body.as_deref().unwrap_or_default();
         let outside = |place: &Expr| {
             let mut place = place.clone();
@@ -340,11 +479,12 @@ impl Follower<'_> {
                 };
                 let (Home::At(place) | Home::Last(place)) = &home;
                 let rest = &body[i + 1..];
-                let again = matches!(home, Home::Last(_)) && self.deeds.grows(self.p, self.f, rest, place);
+                let again = matches!(home, Home::Last(_))
+                    && self.known.deeds.grows(self.p, self.known.f, rest, place);
                 if assigns(body, &x)
                     || again
                     || body[..i].iter().any(leaves)
-                    || !self.deeds.still(self.p, self.f, rest, place)
+                    || !self.known.deeds.still(self.p, self.known.f, rest, place)
                 {
                     continue;
                 }
@@ -354,6 +494,7 @@ impl Follower<'_> {
                 }
             }
         }
+        self.into.borrow_mut().pop();
     }
 
     /// The place to use instead of the name in `named`, and the statement that gives its position a
@@ -380,7 +521,9 @@ impl Follower<'_> {
             Type::List(t) | Type::Array(t) => (**t).clone(),
             _ => return None,
         };
-        if self.f.exprs[list.id as usize].is_none() || !self.deeds.still(self.p, self.f, named, &list) {
+        if self.known.f.exprs[list.id as usize].is_none()
+            || !self.known.deeds.still(self.p, self.known.f, named, &list)
+        {
             return None;
         }
         if let Some(n) = self.length(&list, before) {
@@ -404,7 +547,7 @@ impl Follower<'_> {
         match &e.kind {
             ExprKind::Local(n) => !assigns(named, n) && !self.captured.contains(n),
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
-                !self.deeds.gives(self.p, self.f, named, &(class.clone(), name.clone()))
+                !self.known.deeds.gives(self.p, self.known.f, named, &(class.clone(), name.clone()))
             }
             ExprKind::Index { array: list, .. } => self.keeps(list, named),
             ExprKind::Op(name, args) if name == "list.get" => self.keeps(&args[0], named),
@@ -416,13 +559,17 @@ impl Follower<'_> {
     /// Whether the list, which was just made, keeps its elements in their places.
     fn keeps(&self, list: &Expr, named: &[Stmt]) -> bool {
         let node = match &list.kind {
-            ExprKind::Field { class, name, .. } => self.f.fields.get(&(class.clone(), name.clone())).copied(),
-            ExprKind::Static { class, name } => self.f.statics.get(&(class.clone(), name.clone())).copied(),
+            ExprKind::Field { class, name, .. } => {
+                self.known.f.fields.get(&(class.clone(), name.clone())).copied()
+            }
+            ExprKind::Static { class, name } => {
+                self.known.f.statics.get(&(class.clone(), name.clone())).copied()
+            }
             ExprKind::Local(n) => {
                 let mut found = None;
                 let mut see = |e: &Expr| {
                     if matches!(&e.kind, ExprKind::Local(x) if x == n) {
-                        found = found.or(self.f.exprs[e.id as usize]);
+                        found = found.or(self.known.f.exprs[e.id as usize]);
                     }
                 };
                 walk(named, &mut see, &mut |_| {});
@@ -434,7 +581,7 @@ impl Follower<'_> {
             }
             _ => None,
         };
-        node.is_some_and(|t| !self.deeds.moves(self.p, self.f, named, self.f.root(t.node)))
+        node.is_some_and(|t| !self.known.deeds.moves(self.p, self.known.f, named, self.known.f.root(t.node)))
     }
 
     /// How many elements the list has, if what ran before in the block shows it.
@@ -455,14 +602,32 @@ impl Follower<'_> {
                 && !mentions(&[Stmt { line: 0, kind: StmtKind::Expr(args[1].clone()) }], l)
             {
                 n += 1;
-            } else if self.deeds.grows(self.p, self.f, one, list)
-                || !self.deeds.still(self.p, self.f, one, list)
+            } else if self.known.deeds.grows(self.p, self.known.f, one, list)
+                || !self.known.deeds.still(self.p, self.known.f, one, list)
             {
                 return None;
             }
         }
         Some(n)
     }
+}
+
+/// Whether the operation keeps what it is given in the container that comes first.
+fn stores(op: &str) -> bool {
+    matches!(
+        op,
+        "list.push"
+            | "list.push_value"
+            | "list.push_first"
+            | "list.insert"
+            | "list.set"
+            | "set.add"
+            | "map.put"
+            | "deque.push_back"
+            | "deque.push_front"
+            | "deque.offer"
+            | "deque.offer_front"
+    )
 }
 
 /// Whether the statement can end its method.

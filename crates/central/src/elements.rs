@@ -15,7 +15,8 @@ use crate::infer::Facts;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::still::{AllDeeds, mentions, path, root_local, used};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 /// The classes that share objects with the class: those above and under it.
 pub fn relatives(p: &Closed, class: &str) -> HashSet<String> {

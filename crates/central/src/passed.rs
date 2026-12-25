@@ -5,7 +5,8 @@ use crate::generate::{same_value, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use hashbrown::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of another argument that has the value: the place of that argument, or `None` for the
 /// receiver, and the field's class and name.
@@ -198,7 +199,9 @@ fn can_ask(p: &Closed, k: &MethodKey, i: usize, (j, class, name): &Source) -> bo
         Some(j) => m.params[*j].ty.clone(),
         None => Type::Class(k.0.clone(), Vec::new()),
     };
-    if !matches!(&holder, Type::Class(c, _) if p.declaring(c, name) == Some(class)) {
+    if !matches!(&holder, Type::Class(c, _) if p.declaring(c, name) == Some(class)
+        && (j.is_none() || !crate::opened::is_kind(p, c)))
+    {
         return false;
     }
     let param = &m.params[i].name;

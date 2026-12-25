@@ -29,6 +29,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     final Set<VarSymbol> fields = new HashSet<>();
     /** Classes that objects are made of or that such a class extends. */
     final Set<ClassSymbol> constructed = new HashSet<>();
+    /** Whether something is done with a {@code java.util.Stack}. */
+    boolean stacks;
     private final Deque<JCTree> work = new ArrayDeque<>();
     /** Everything counts as reached: a survey of code that has no main method. */
     private boolean everything;
@@ -120,6 +122,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
 
     private void call(MethodSymbol m, boolean direct) {
         if (!classes.containsKey(m.owner)) {
+            stacks |= m.owner.getQualifiedName().contentEquals("java.util.Stack");
             return;
         }
         ClassSymbol owner = (ClassSymbol) m.owner;
@@ -221,7 +224,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
     }
 
-    private void field(VarSymbol v) {
+    private void field(VarSymbol named) {
+        VarSymbol v = (VarSymbol) named.baseSymbol();
         if (!classes.containsKey(v.owner)) {
             return;
         }

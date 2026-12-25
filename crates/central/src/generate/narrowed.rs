@@ -5,8 +5,9 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, names_in, type_name};
 use super::typed::{Locals, Types};
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 

@@ -3,7 +3,7 @@
 
 use super::edits::at;
 use super::syntax::{all_functions, type_name};
-use std::collections::HashMap;
+use hashbrown::HashMap;
 use syn::Expr;
 
 pub struct Types {

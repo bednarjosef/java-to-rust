@@ -9,7 +9,8 @@ use crate::fill::same;
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeSet, HashSet};
+use hashbrown::HashSet;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
@@ -935,6 +936,10 @@ impl Grow<'_> {
                 "array.sort_range" if part(args) => {
                     *name = "array.sort".into();
                     args.truncate(1);
+                }
+                "array.sort_range_by" if part(args) => {
+                    *name = "array.sort_by".into();
+                    args.drain(1..3);
                 }
                 "array.fill_range" if part(args) => {
                     *name = "array.fill".into();

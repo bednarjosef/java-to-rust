@@ -37,6 +37,7 @@ impl Infer<'_> {
                 self.any_order.insert(e.id);
                 from.push(&args[0]);
             }
+            "stream.there" => self.sources(&args[0], from),
             "stream.filter" | "stream.map" | "stream.flat_map" => {
                 if let ExprKind::Lambda { body, .. } = &args[1].kind
                     && let [Stmt { kind: StmtKind::Return(Some(value)), .. }] = &body[..]

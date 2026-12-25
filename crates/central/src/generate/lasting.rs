@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 
 /// Where something that a method gives can come from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Source {
+pub enum Source {
     This,
     Param(usize),
     World,
 }
 
-type Sources = BTreeSet<Source>;
+pub type Sources = BTreeSet<Source>;
 
 impl Gen<'_> {
     /// Names the loans of `list`, the parameters as the head shows them, that the result of the
@@ -27,7 +27,7 @@ impl Gen<'_> {
         let instance = self.p.methods[&keys[0]].kind == MethodKind::Instance;
         let mut from = Sources::new();
         for key in keys {
-            from.extend(self.sources(key, &mut Vec::new()));
+            from.extend(self.sources(key));
         }
         let first = usize::from(instance);
         let params = self.p.methods[&keys[0]].params.len();
@@ -56,14 +56,53 @@ impl Gen<'_> {
         ("<'a>", named(&result))
     }
 
-    /// Where what the method gives comes from. `within`: the methods that ask.
-    fn sources(&self, key: &MethodKey, within: &mut Vec<MethodKey>) -> Sources {
+    /// Where what the method gives comes from.
+    fn sources(&self, key: &MethodKey) -> Sources {
+        if let Some(known) = self.sources.borrow().get(key) {
+            return known.clone();
+        }
+        // The methods that it gets it from, which can be itself: until nothing new comes of any.
+        let mut found: HashMap<MethodKey, Sources> = HashMap::from([(key.clone(), Sources::new())]);
+        let mut order = vec![key.clone()];
+        loop {
+            let mut changed = false;
+            let mut i = 0;
+            while i < order.len() {
+                let mut asked = Vec::new();
+                let out = self.sources_by(&order[i], &mut |k: &MethodKey| {
+                    let known = self.sources.borrow().get(k).or_else(|| found.get(k)).cloned();
+                    known.unwrap_or_else(|| {
+                        asked.push(k.clone());
+                        Sources::new()
+                    })
+                });
+                for k in asked {
+                    if !found.contains_key(&k) {
+                        found.insert(k.clone(), Sources::new());
+                        order.push(k);
+                        changed = true;
+                    }
+                }
+                let known = found.get_mut(&order[i]).expect("it is in the order");
+                if *known != out {
+                    *known = out;
+                    changed = true;
+                }
+                i += 1;
+            }
+            if !changed {
+                break;
+            }
+        }
+        let out = found[key].clone();
+        self.sources.borrow_mut().extend(found);
+        out
+    }
+
+    /// The same, where `inner` says it of the methods that this one calls.
+    fn sources_by(&self, key: &MethodKey, inner: &mut dyn FnMut(&MethodKey) -> Sources) -> Sources {
         let mut out = Sources::new();
         let Some(body) = self.p.methods[key].body.as_deref() else { return out };
-        if within.contains(key) || within.len() > 12 {
-            return out;
-        }
-        within.push(key.clone());
         let values: RefCell<HashMap<&str, Vec<&Expr>>> = RefCell::new(HashMap::new());
         let given = |name, e| values.borrow_mut().entry(name).or_default().push(e);
         let mut returned = Vec::new();
@@ -92,13 +131,12 @@ impl Gen<'_> {
         let values = values.into_inner();
         let mut seen = HashSet::new();
         while let Some(e) = returned.pop() {
-            self.trace(key, e, within, &mut out, &mut |n: &str| {
+            self.trace(key, e, inner, &mut out, &mut |n: &str| {
                 if seen.insert(n.to_string()) {
                     returned.extend(values.get(n).into_iter().flatten().copied());
                 }
             });
         }
-        within.pop();
         out
     }
 
@@ -106,7 +144,7 @@ impl Gen<'_> {
         &self,
         key: &MethodKey,
         e: &'e Expr,
-        within: &mut Vec<MethodKey>,
+        inner: &mut dyn FnMut(&MethodKey) -> Sources,
         out: &mut Sources,
         local: &mut dyn FnMut(&'e str),
     ) {
@@ -133,7 +171,7 @@ impl Gen<'_> {
             }
             _ if self.pooled_type(self.f.of(e)) => world(out),
             ExprKind::Field { obj: e, .. } | ExprKind::Index { array: e, .. } | ExprKind::Cast(e) => {
-                self.trace(key, e, within, out, local);
+                self.trace(key, e, inner, out, local);
             }
             ExprKind::Static { class, name } => {
                 if !self.constant(class, name).is_some() {
@@ -141,14 +179,14 @@ impl Gen<'_> {
                 }
             }
             ExprKind::Cond { t, e, .. } => {
-                self.trace(key, t, within, out, local);
-                self.trace(key, e, within, out, local);
+                self.trace(key, t, inner, out, local);
+                self.trace(key, e, inner, out, local);
             }
             ExprKind::Match { arms, .. } => {
                 for s in arms.iter().flat_map(|a| &a.body) {
                     walk(std::slice::from_ref(s), &mut |_| {}, &mut |s| {
                         if let StmtKind::Yield(e) = &s.kind {
-                            self.trace(key, e, within, out, local);
+                            self.trace(key, e, inner, out, local);
                         }
                     });
                 }
@@ -158,7 +196,7 @@ impl Gen<'_> {
                 let keyed = op.starts_with("map.");
                 let given = args.iter().enumerate().filter(|(i, _)| !keyed || *i != 1).map(|(_, a)| a);
                 for a in given.filter(|a| !self.is_copy(self.f.of(a))) {
-                    self.trace(key, a, within, out, local);
+                    self.trace(key, a, inner, out, local);
                 }
             }
             ExprKind::Call { class, method, recv, args, direct, .. } => {
@@ -168,21 +206,21 @@ impl Gen<'_> {
                     let found = self.p.targets(class, method);
                     found.into_iter().map(|t| (t.1, method.clone())).collect()
                 };
-                let mut inner = Sources::new();
+                let mut from = Sources::new();
                 for t in targets.iter().filter(|t| self.p.methods.contains_key(*t) && self.lends(t)) {
-                    inner.extend(self.sources(t, within));
+                    from.extend(inner(t));
                 }
-                for s in inner {
+                for s in from {
                     match s {
                         Source::World => world(out),
                         Source::This => {
                             if let Some(recv) = recv {
-                                self.trace(key, recv, within, out, local);
+                                self.trace(key, recv, inner, out, local);
                             }
                         }
                         Source::Param(i) => {
                             if let Some(a) = args.get(i) {
-                                self.trace(key, a, within, out, local);
+                                self.trace(key, a, inner, out, local);
                             }
                         }
                     }

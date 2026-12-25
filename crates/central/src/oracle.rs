@@ -14,9 +14,9 @@ use crate::plan::{Decisions, Found, Repair};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
+use hashbrown::{HashMap, HashSet};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -30,6 +30,8 @@ const WORKERS: usize = 4;
 /// of its repairs. It is a number and not a time, so that what is written does not depend on how
 /// busy the machine is.
 const TRIES: usize = 16;
+/// The same for a large program.
+const FEW: usize = 2;
 
 /// The program as some repairs make it.
 #[derive(Default)]
@@ -55,6 +57,10 @@ struct Oracle<'a> {
     /// Whether objects that never change may be shared instead of copied.
     share: Cell<bool>,
     found: Rc<RefCell<Found>>,
+    /// The decisions of the last draft of a large program, which the next one starts from.
+    last: RefCell<Option<Decisions>>,
+    goes_on: Cell<bool>,
+    large: bool,
 }
 
 /// What the program could be written another way for.
@@ -105,7 +111,10 @@ pub fn settle(
     };
     let checker = Checker::new(closed)?;
     let (share, found) = (Cell::new(true), Rc::default());
-    let oracle = Oracle { closed, facts, explain: options.explain, checker, share, found };
+    let large = closed.methods.len() > crate::MANY;
+    let (explain, last) = (options.explain, RefCell::default());
+    let oracle =
+        Oracle { closed, facts, explain, checker, share, found, last, goes_on: Cell::new(large), large };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         let open = open(&draft);
@@ -130,6 +139,7 @@ pub fn settle(
             return Ok(None);
         }
         Repaired::Refused(draft, errors) => {
+            *known = draft.repairs.clone();
             let kept =
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
             let _ = std::fs::write(&kept, &draft.written.main);
@@ -141,6 +151,7 @@ pub fn settle(
             ));
         }
     };
+    oracle.goes_on.set(false);
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
     let open = open(&draft);
     let rooted = oracle.rooted(&draft);
@@ -198,16 +209,46 @@ impl Oracle<'_> {
     /// Writes the program until writing it changes none of the decisions it is written by.
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let (share, found) = (self.share.get(), self.found.clone());
-        let mut decisions = Decisions { repairs, share, found, ..Decisions::default() };
+        // What a repair needs of the other decisions is found again only where few have to be.
+        // Where other objects are shared than before, what the methods need of them is another matter.
+        let pools = |repairs: &HashSet<Repair>| {
+            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_));
+            repairs.iter().filter(pools).cloned().collect::<HashSet<_>>()
+        };
+        let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
+        let last = self.last.take().filter(goes_on).unwrap_or_default();
+        let mut before = pools(&repairs);
+        let mut decisions = Decisions { repairs, share, found, ..last };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             decisions.spread_world();
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
                 let written = written?;
+                if pools(&decisions.repairs) != before {
+                    // The text asked for more pools itself: what it decided before that is not what
+                    // it needs now.
+                    before = pools(&decisions.repairs);
+                    let (repairs, found) = (decisions.repairs, decisions.found);
+                    decisions = Decisions { repairs, share, found, ..Decisions::default() };
+                    continue;
+                }
+                // A copy that some text asked for can be gone from the last one.
+                let (copied, tried) = (&decisions.copied, &decisions.alone);
+                let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);
+                let alone: Vec<String> = decisions.shared.iter().filter(alone).cloned().collect();
+                if !alone.is_empty() {
+                    decisions.shared.retain(|c| !alone.contains(c));
+                    decisions.alone.extend(alone);
+                    continue;
+                }
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
-                return Ok(Draft { repairs: decisions.repairs, written, support, shares });
+                let repairs = decisions.repairs.clone();
+                if self.goes_on.get() {
+                    self.last.replace(Some(decisions));
+                }
+                return Ok(Draft { repairs, written, support, shares });
             }
         }
         Err(Refusal::mistake("the decisions about the program do not settle"))
@@ -313,6 +354,7 @@ impl Oracle<'_> {
     /// and those that never were the remedy.
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
+        let most = if self.large { FEW } else { TRIES };
         // What wraps around has to stay: only a build can tell.
         let mut open: Vec<Repair> =
             best.repairs.iter().filter(|r| !matches!(r, Repair::Wrap(_))).cloned().collect();
@@ -325,7 +367,7 @@ impl Oracle<'_> {
         }
         groups.reverse();
         let mut needed: Vec<Repair> = Vec::new();
-        while !groups.is_empty() && tries < TRIES {
+        while !groups.is_empty() && tries < most {
             tries += 1;
             let tried = groups.split_off(groups.len().saturating_sub(WORKERS));
             let mut drafts = Vec::new();
@@ -366,7 +408,7 @@ impl Oracle<'_> {
         // For the heaviest, other remedies may do.
         needed.retain(|r| cost(r) >= HEAVY);
         for r in needed {
-            if tries >= TRIES || !best.repairs.contains(&r) {
+            if tries >= most || !best.repairs.contains(&r) {
                 continue;
             }
             tries += 2;
@@ -1044,7 +1086,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
-        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,

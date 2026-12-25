@@ -1,8 +1,8 @@
 //! The parts of a program's text, and what is known of them.
 
 use super::edits::{At, Edits, at};
+use hashbrown::HashSet;
 use proc_macro2::{TokenStream, TokenTree};
-use std::collections::HashSet;
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
 

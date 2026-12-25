@@ -30,7 +30,11 @@ impl Gen<'_> {
                 Shape::Class(c) => {
                     let family = self.family(c);
                     family.form == Form::Constants
-                        || family.members.iter().any(|m| self.p.implementation(m, "compareTo/1").is_some())
+                        || family.storage != Storage::Pooled
+                            && family
+                                .members
+                                .iter()
+                                .any(|m| self.p.implementation(m, "compareTo/1").is_some())
                 }
                 _ => false,
             };
@@ -55,20 +59,102 @@ impl Gen<'_> {
             }
             known.1 = known.0.values().any(|o| Some(o) != known.0.values().next());
         }
+        self.queues_order = true;
         let mut code = self.order(by, a.clone(), b.clone()).0;
+        self.queues_order = false;
+        let mut keys = Vec::new();
         if ordered && code == self.compare_vals(a.clone(), b.clone()).0 {
             code = "Reverse".into();
         } else if ordered && code == self.compare_vals(b, a).0 {
             code = String::new();
         } else if mentions(&code, "world") {
-            code = self.error("a queue in an order that looks at objects which several places share");
+            (code, keys) = self.order_by_keys(&code, elem);
+            if mentions(&code, "world") {
+                code = self.error("a queue in an order that looks at objects which several places share");
+            }
         }
+        let code = QueueOrder { code, keys };
         let root = self.f.root(t.node);
         let known = self.d.queues.entry(root).or_default();
         if known.get(&id) != Some(&code) {
             known.insert(id, code);
             self.d.changed = true;
         }
+    }
+
+    /// The order by fields of objects in a pool, which come along with the elements. That is the
+    /// same as long as the objects keep what they were made with.
+    fn order_by_keys(&mut self, code: &str, elem: Ty) -> (String, Vec<(String, String)>) {
+        let mut code = code.to_string();
+        let mut keys = Vec::new();
+        let Shape::Class(c) = self.f.shape(elem).clone() else { return (code, keys) };
+        if self.f.null(elem) || !self.pooled(&c) {
+            return (code, keys);
+        }
+        for class in super::items::lineage(self.p, &c) {
+            for field in &self.p.classes[&class].fields {
+                let path = |of: &str| -> Option<(String, String)> {
+                    // `world.edges[other.0.0].weight`
+                    let (at, _) = code.match_indices(&format!("[{of}.0.0]")).next()?;
+                    let pool =
+                        code[..at].rsplit(|c: char| !(c.is_alphanumeric() || "._".contains(c))).next()?;
+                    Some((pool.to_string(), format!("{pool}[{of}.0.0]")))
+                };
+                let Some((pool, _)) = path("other").or_else(|| path("self")) else { return (code, keys) };
+                let name = self.field_name(&class, &field.name);
+                let ends =
+                    |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '(');
+                let mut out = String::new();
+                let mut rest = &code[..];
+                let i = keys.len() + 1;
+                let of = |x: &str| format!("{pool}[{x}.0.0].{name}");
+                while let Some((at, x)) =
+                    ["other", "self"].iter().filter_map(|x| Some((rest.find(&of(x))?, *x))).min()
+                {
+                    let (before, after) = (&rest[..at], &rest[at + of(x).len()..]);
+                    out.push_str(before);
+                    out.push_str(&if ends(after) { format!("{x}.{i}") } else { of(x) });
+                    rest = after;
+                }
+                out.push_str(rest);
+                if out == code || !self.keeps(&class, &field.name) {
+                    continue;
+                }
+                code = out;
+                let (t, null) = self.repr_of_field(&class, &field.name);
+                let ty = self.ty_with(t, null);
+                let copy = if self.is_copy(t) { "" } else { ".clone()" };
+                keys.push((format!("{pool}[it.0].{name}{copy}"), ty));
+            }
+        }
+        (code, keys)
+    }
+
+    /// Whether objects keep what a field of theirs got when they were made.
+    fn keeps(&self, class: &str, field: &str) -> bool {
+        self.p.methods.iter().all(|((owner, _), m)| {
+            let own = m.kind == MethodKind::Ctor && owner == class;
+            let mut kept = true;
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                        && let ExprKind::Field { obj, name, .. } = &target.kind
+                    {
+                        kept &= name != field || own && matches!(obj.kind, ExprKind::This);
+                    }
+                },
+                &mut |_| {},
+            );
+            kept
+        })
+    }
+
+    /// What comes along with the elements of a queue.
+    fn queue_keys(&self, t: Ty) -> Vec<String> {
+        let orders = self.d.queues.get(&self.f.root(t.node));
+        let order = orders.and_then(|o| o.values().next());
+        order.map(|o| o.keys.iter().map(|k| k.0.clone()).collect()).unwrap_or_default()
     }
 
     /// What the elements of a queue are wrapped in: `Reverse`, a type of the program that has an
@@ -80,8 +166,8 @@ impl Gen<'_> {
         if orders.any(|o| *o != order) {
             return self.error("one variable for queues of different orders");
         }
-        if order.is_empty() || order == "Reverse" {
-            return order;
+        if order.code.is_empty() || order.code == "Reverse" {
+            return order.code;
         }
         let elem = self.f.arg(t, 0);
         if let Shape::Class(c) = self.f.shape(elem).clone()
@@ -118,9 +204,23 @@ impl Gen<'_> {
 
     /// `x` as an element of the queue.
     pub fn queued(&mut self, t: Ty, x: &str) -> String {
-        match self.queue_of(t).as_str() {
-            "" => x.into(),
-            wrap => format!("{wrap}({x})"),
+        let keys = self.queue_keys(t);
+        let wrap = self.queue_of(t);
+        if keys.is_empty() {
+            return if wrap.is_empty() { x.into() } else { format!("{wrap}({x})") };
+        }
+        self.world(1);
+        let plain = x.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let name = if plain { x.to_string() } else { self.free_name("item") };
+        let keys: Vec<String> = keys.iter().map(|k| k.replace("[it.0]", &format!("[{name}.0]"))).collect();
+        let made = format!("{wrap}({name}, {})", keys.join(", "));
+        match plain {
+            true => made,
+            false if self.top => {
+                self.pre.push_str(&format!("let {name} = {x};\n"));
+                made
+            }
+            false => format!("{{\nlet {name} = {x};\n{made}\n}}"),
         }
     }
 
@@ -128,17 +228,36 @@ impl Gen<'_> {
     pub fn all_queued(&mut self, t: Ty, items: &str) -> String {
         match self.queue_of(t).as_str() {
             "" => items.into(),
-            wrap => format!("{items}.map({wrap})"),
+            wrap => match self.queue_keys(t) {
+                keys if keys.is_empty() => format!("{items}.map({wrap})"),
+                keys => {
+                    self.world(1);
+                    format!("{items}.map(|it| {wrap}(it, {}))", keys.join(", "))
+                }
+            },
         }
     }
 
     /// The parameter `p` of a function that looks at the queue's elements.
     pub fn queued_name(&mut self, t: Ty, p: &str) -> String {
+        let more = if self.queue_keys(t).is_empty() { "" } else { ", .." };
         match (self.queue_of(t).as_str(), p.strip_prefix('&')) {
             ("", _) => p.into(),
-            (wrap, Some(p)) => format!("&{wrap}({p})"),
-            (wrap, None) => format!("{wrap}({p})"),
+            (wrap, Some(p)) => format!("&{wrap}({p}{more})"),
+            (wrap, None) => format!("{wrap}({p}{more})"),
         }
+    }
+
+    /// Takes the first element out of the queue that the test finds: the statements, and the name of
+    /// what says whether there was one.
+    pub fn leave_queue(&mut self, t: Ty, queue: &str, test: &str) -> (String, String) {
+        let gone = self.free_name("gone");
+        let (p, test) = test.strip_prefix('|').and_then(|t| t.split_once("| ")).unwrap_or(("it", "false"));
+        let p = self.queued_name(t, p);
+        let code = format!(
+            "let mut {gone} = false;\n{queue}.retain(|{p}| {gone} || {{ {gone} = {test}; !{gone} }});"
+        );
+        (code, gone)
     }
 
     /// `.iter()` of a queue, which gives loans of what was put into it.
@@ -153,7 +272,9 @@ impl Gen<'_> {
     pub fn queue_types(&self) -> String {
         let mut out = String::new();
         for ((ty, order), name) in &self.queued {
-            let order = bare(order);
+            let mut ty = ty.clone();
+            order.keys.iter().for_each(|k| ty.push_str(&format!(", {}", k.1)));
+            let order = bare(&order.code);
             out.push_str(&format!(
                 "/// What waits in a queue. The greatest is the one that comes out first.\nstruct {name}({ty});\n\n\
                  impl Ord for {name} {{\nfn cmp(&self, other: &{name}) -> Ordering {{\n{order}\n}}\n}}\n\n\

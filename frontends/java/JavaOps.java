@@ -86,9 +86,9 @@ final class JavaOps {
 
     static {
         types("List", "java.util.List", "java.util.ArrayList", "java.util.Collection", "java.util.AbstractList",
-                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess");
+                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector");
         types("Deque", "java.util.Deque", "java.util.ArrayDeque", "java.util.Queue", "java.util.PriorityQueue",
-                "java.util.LinkedList", "java.util.Stack", "java.util.Vector");
+                "java.util.LinkedList");
         types("Map", "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap",
                 "java.util.SortedMap", "java.util.NavigableMap", "java.util.EnumMap", "java.util.AbstractMap",
                 "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
@@ -103,7 +103,7 @@ final class JavaOps {
         types("Str", "java.lang.String", "java.lang.CharSequence");
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
-        types("Random", "java.util.Random");
+        types("Random", "java.util.Random", "java.util.random.RandomGenerator");
         types("Lib:Path", "java.nio.file.Path", "java.io.File");
         types("Lib:Json", "com.fasterxml.jackson.databind.node.TextNode", "com.fasterxml.jackson.databind.node.IntNode",
                 "com.fasterxml.jackson.databind.node.LongNode", "com.fasterxml.jackson.databind.node.DoubleNode",
@@ -166,6 +166,8 @@ final class JavaOps {
             isFinite/1=float.is_finite toOctalString/1=int.octal toString/2=int.text_radix reverse/1=int.reverse_bits
             reverseBytes/1=int.swap_bytes lowestOneBit/1=int.lowest_one compareUnsigned/2=int.compare_unsigned
             divideUnsigned/2=int.div_unsigned remainderUnsigned/2=int.rem_unsigned toUnsignedString/1=int.text_unsigned
+            parseUnsignedInt/1=int.parse_unsigned parseUnsignedLong/1=int.parse_unsigned parseUnsignedInt/2=int.parse_unsigned
+            parseUnsignedLong/2=int.parse_unsigned
             toUnsignedLong/1=int.widen_unsigned toUnsignedInt/1=int.widen_unsigned""");
         ops("java.lang.Number", """
             intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32
@@ -199,14 +201,17 @@ final class JavaOps {
             removeLast/0=list.remove_last reversed/0=list.reversed addFirst/1=list.push_first addLast/1=list.push
             copyOf/1=list.frozen_copy of/v=list.of listIterator/0=iter ensureCapacity/1=list.reserve
             replaceAll/1=list.replace_all trimToSize/0=list.trim""");
-        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.AbstractQueue java.util.SequencedCollection", """
+        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection", """
             push/1=deque.push_front pop/0=deque.pop_front offer/1=deque.offer offerLast/1=deque.offer add/1=deque.offer
             addLast/1=deque.push_back addFirst/1=deque.push_front offerFirst/1=deque.offer_front poll/0=deque.poll_front
             pollFirst/0=deque.poll_front pollLast/0=deque.poll_back peek/0=deque.peek_front peekFirst/0=deque.peek_front
             peekLast/0=deque.peek_back element/0=deque.first getFirst/0=deque.first getLast/0=deque.last
             removeFirst/0=deque.pop_front removeLast/0=deque.pop_back remove/0=deque.pop_front remove/1=deque.remove
             descendingIterator/0=deque.iter_back""");
-        ops("java.util.Stack", "push/1=deque.push_back_value pop/0=deque.pop_back peek/0=deque.last empty/0=is_empty get/1=list.get");
+        ops("java.util.Stack", "push/1=list.push_value pop/0=list.remove_last peek/0=list.last empty/0=is_empty");
+        ops("java.util.Vector", """
+            addElement/1=list.push elementAt/1=list.get firstElement/0=list.first lastElement/0=list.last removeAllElements/0=clear
+            removeElementAt/1=list.remove_at""");
         ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet", """
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
@@ -233,7 +238,7 @@ final class JavaOps {
             get/0=opt.get orElseThrow/0=opt.get getAsInt/0=opt.get getAsDouble/0=opt.get getAsLong/0=opt.get
             orElse/1=opt.or_else orElseGet/1=opt.or_else_get orElseThrow/1=opt.or_else_throw map/1=opt.map
             filter/1=opt.filter ifPresent/1=opt.if_some flatMap/1=opt.flat_map ifPresentOrElse/2=opt.if_some_or or/1=opt.or
-            toString/0=text equals/1=equals""");
+            toString/0=text equals/1=equals stream/0=opt.stream""");
         ops("java.util.stream.Stream java.util.stream.IntStream java.util.stream.LongStream java.util.stream.DoubleStream java.util.stream.BaseStream", """
             filter/1=stream.filter map/1=stream.map mapToInt/1=stream.map mapToLong/1=stream.map mapToDouble/1=stream.map
             mapToObj/1=stream.map flatMap/1=stream.flat_map sorted/0=stream.sorted sorted/1=stream.sorted_by
@@ -258,7 +263,8 @@ final class JavaOps {
         ops("java.util.Arrays", """
             toString/1=array.text sort/1=array.sort sort/2=array.sort_by fill/2=array.fill asList/v=array.to_list
             copyOf/2=array.copy_of copyOfRange/3=array.copy_range equals/2=array.equals stream/1=array.stream
-            hashCode/1=hash deepToString/1=array.text deepEquals/2=array.equals sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search""");
+            hashCode/1=hash deepToString/1=array.text deepEquals/2=array.equals sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search
+            binarySearch/4=list.binary_search_range sort/4=array.sort_range_by""");
         ops("java.util.Collections", """
             sort/1=list.sort_natural sort/2=list.sort reverse/1=list.reverse max/1=list.max min/1=list.min max/2=list.max_by
             min/2=list.min_by frequency/2=list.frequency swap/3=list.swap unmodifiableList/1=list.view emptyList/0=list.of
@@ -284,7 +290,9 @@ final class JavaOps {
         ops("java.util.Random", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 nextGaussian/0=rand.gaussian""");
-        ops("java.util.random.RandomGenerator", "nextInt/2=rand.between");
+        ops("java.util.random.RandomGenerator", """
+            nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
+            nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 getDefault/0=rand.new""");
         ops("java.lang.Thread", "sleep/1=time.sleep");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
@@ -329,7 +337,9 @@ final class JavaOps {
             valueOf/1=big.of add/1=big.add subtract/1=big.sub multiply/1=big.mul divide/1=big.div remainder/1=big.rem
             mod/1=big.mod pow/1=big.pow negate/0=big.neg abs/0=big.abs signum/0=big.sign compareTo/1=compare
             longValue/0=big.i64 intValue/0=big.i32 doubleValue/0=big.f64 bitLength/0=big.bits equals/1=equals
-            hashCode/0=hash toString/0=text min/1=big.min max/1=big.max""");
+            hashCode/0=hash toString/0=text min/1=big.min max/1=big.max shiftLeft/1=big.shl shiftRight/1=big.shr
+            gcd/1=big.gcd longValueExact/0=big.exact_i64 intValueExact/0=big.exact_i32 modPow/2=big.mod_pow sqrt/0=big.sqrt
+            and/1=big.and or/1=big.or xor/1=big.xor not/0=big.not testBit/1=big.bit toString/1=big.to_radix""");
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
@@ -344,8 +354,23 @@ final class JavaOps {
             createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
     }
 
+    /**
+     * Whether the program takes elements from a {@code Stack}, which has a failure of its own where
+     * there are none: the last element of any other list is then asked for by another operation.
+     */
+    static boolean stacks;
+
     /** The operation that a library method is, or null. */
     static String operation(MethodSymbol m) {
+        String found = tabled(m);
+        return found == null || !stacks || m.owner.name.contentEquals("Stack") ? found : switch (found) {
+            case "list.remove_last" -> "deque.pop_back";
+            case "list.last" -> "deque.last";
+            default -> found;
+        };
+    }
+
+    private static String tabled(MethodSymbol m) {
         String owner = ((ClassSymbol) m.owner).getQualifiedName().toString();
         int n = m.type.getParameterTypes().size();
         String key = owner + "." + m.name + "/";

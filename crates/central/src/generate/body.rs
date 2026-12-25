@@ -4,6 +4,7 @@
 use super::chains::Round;
 use super::exceptions::Fate;
 use super::expr::*;
+use super::ops::Items;
 use super::*;
 use crate::positions::{Counted, Numbers, counted, letters};
 use crate::spread::Places;
@@ -495,9 +496,13 @@ impl Gen<'_> {
             tight(&v.code, v.prec, ATOM)
         };
         let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name));
+        let shared = self.is_shared(c);
         let (pattern, subject) = if v.null {
             let mark = if self.is_copy(v.ty) { "" } else { "&" };
-            (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
+            let subject = if shared { self.lend_counted(of, v.clone()) } else { self.adapt_ref(&v, true) };
+            (format!("Some({mark}{pattern})"), subject)
+        } else if shared && !flat {
+            (pattern, self.behind_count(of, &v))
         } else if v.mode == Mode::Ref || v.mode == Mode::Mut {
             (pattern, format!("*{base}"))
         } else {
@@ -656,7 +661,9 @@ impl Gen<'_> {
             && let ExprKind::Local(n) = &place.kind
         {
             // What a look-up found, under the local's own name.
-            if self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
+            let taken = self.d.moved_names.contains(&name)
+                && !self.d.has(&Repair::Lend(name.0.clone(), name.1.clone()));
+            if taken || self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
                 let dynamic = self.f.dynamic(v.ty);
                 return (self.to_own(v, None, true, dynamic).0, Mode::Own);
             }
@@ -1136,6 +1143,14 @@ impl Gen<'_> {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
             ExprKind::Update { target, op, value, at, .. } => self.update(target, *op, value, at),
+            ExprKind::Op(name, args) if name == "iter.next" => self.skipped(args),
+            ExprKind::Op(name, args)
+                if name == "non_null"
+                    && crate::infer::pure(&args[0])
+                    && !self.val_there(&args[0], false).null =>
+            {
+                String::new()
+            }
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing has what is made.
@@ -1155,6 +1170,11 @@ impl Gen<'_> {
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
             ExprKind::Cast(inner) => self.effect(inner),
+            // Nothing says what it would hold.
+            ExprKind::NewArray(_) => {
+                let code = self.val(e, false).code;
+                format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
+            }
             _ if crate::infer::pure(e) => String::new(),
             _ => self.val(e, false).code,
         }
@@ -1639,7 +1659,7 @@ impl Gen<'_> {
             && let Some(taken) = code.strip_suffix(".map(|it| it.0)")
         {
             code = taken.to_string();
-            found = self.queued(q.ty, &found);
+            found = self.queued_name(q.ty, &found);
         }
         Some(format!("{}while let Some({found}) = {code} {{\n{}}}", mark.0, mark.1))
     }
@@ -1957,6 +1977,25 @@ impl Gen<'_> {
         Some(format!("{mark}for {pattern} in {} {{\n{code}}}", headed(&items)))
     }
 
+    /// Whether `over` names the same list all through a loop with the body, which can go by its
+    /// indices then.
+    fn stays(&self, over: &Expr, body: &[Stmt]) -> bool {
+        fn named(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } => true,
+                ExprKind::Field { obj, .. } => named(obj),
+                ExprKind::Index { array, index } => named(array) && crate::infer::pure(index),
+                ExprKind::Op(op, args) => op == "list.get" && named(&args[0]) && crate::infer::pure(&args[1]),
+                _ => false,
+            }
+        }
+        let inside = matches!(over.kind, ExprKind::Index { .. } | ExprKind::Op(..));
+        matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
+            && named(over)
+            && !self.changes(&Then::Body(body), over)
+            && !(inside && self.plan.touches.changes(self.p, body, over))
+    }
+
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
         // A quotient is not pure, since it can fail, but it is the same each time.
@@ -2128,7 +2167,8 @@ impl Gen<'_> {
                     | ExprKind::Static { .. }
                     | ExprKind::Index { .. }
             );
-        if self.d.has(&Repair::ByIndex(over.id)) && list && element.is_none() {
+        let apart = self.d.has(&Repair::ByIndex(over.id)) && element.is_none();
+        if apart && self.stays(over, body) {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
             let at = counter.map_or_else(|| self.free_name("i"), str::to_string);
@@ -2192,6 +2232,22 @@ impl Gen<'_> {
             return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
         let mut items = self.items(over, write);
+        // The loop has a copy of its own of what its body changes.
+        if apart && items.mode != Mode::Own && !items.temp {
+            let elem = items.elem;
+            let code = match items.code.strip_prefix('&') {
+                Some(whole) if !whole.starts_with("mut ") && !items.pair => {
+                    self.not_apart(elem);
+                    format!("{whole}.clone()")
+                }
+                None if items.code.ends_with(".unwrap()") && !items.pair => {
+                    self.not_apart(elem);
+                    format!("{}.clone()", items.code)
+                }
+                _ => format!("{}.collect::<Vec<_>>()", self.owned_items(items, elem)),
+            };
+            items = Items { temp: true, ..Items::own(code, elem) };
+        }
         if let ExprKind::Items(list) = &over.kind
             && self.is_position(name)
         {
@@ -2276,6 +2332,23 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal.to_string(),
             _ => items.code,
         };
+        // Rust can ask what kind of numbers a literal holds, which its first one can say.
+        let mut kind = String::new();
+        let walked = match self.f.shape(items.elem) {
+            Shape::Prim(t) if t.is_number() && super::expr::is_literal(over) => {
+                let typed = Repair::Typed(self.method.clone(), name.to_string());
+                let first = walked.strip_prefix('[').and_then(|r| r.split([',', ']']).next()).unwrap_or("");
+                if !self.d.has(&typed) {
+                    kind = self.mark(typed);
+                    walked
+                } else if first.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit()) {
+                    walked.replacen(first, &format!("{first}_{}", prim(t)), 1)
+                } else {
+                    walked
+                }
+            }
+            _ => walked,
+        };
         let (position, first) = element.as_ref().map_or((None, 0), |e| (e.position.clone(), e.first));
         let position = position.as_deref().or(counter);
         let (shown, walked) = numbered(position, first, shown, walked, items.mode);
@@ -2296,7 +2369,7 @@ impl Gen<'_> {
             self.local_mark(name, items.elem)
         };
         let (before, walked) = out_of_head(&walked);
-        format!("{before}{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
+        format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
@@ -2369,7 +2442,8 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let mode = match (owned, write) {
+        let copied = !write && self.is_copy(elem);
+        let mode = match (owned || copied, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
             _ => Mode::Ref,
@@ -2382,7 +2456,14 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let again =
+            if owned && !copied { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let rust = match (copied, word.is_empty()) {
+            (true, true) => format!("&{rust}"),
+            // `&mut x` would be another pattern.
+            (true, false) => format!("&({word}{rust})"),
+            _ => rust,
+        };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
@@ -2418,6 +2499,7 @@ impl Gen<'_> {
         let mut parts = 0;
         let mut all = 0;
         let mut names: [Option<String>; 2] = [None, None];
+        let mut values: Vec<String> = vec![format!("{name}.value")];
         let mut sets = false;
         let mut used = [false, false];
         walk(
@@ -2443,6 +2525,7 @@ impl Gen<'_> {
                 {
                     names[usize::from(op == "entry.value")]
                         .get_or_insert(snake(x.split('#').next().unwrap_or(x)));
+                    values.extend((op == "entry.value").then(|| x.clone()));
                 }
             },
         );
@@ -2453,7 +2536,8 @@ impl Gen<'_> {
             }
             used = [true, true];
         }
-        let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
+        let exclusive = |n: String| self.d.exclusive_locals.contains(&(self.method.clone(), n));
+        let write = sets || values.into_iter().any(exclusive);
         let sorted = if write { None } else { self.sorted_loans(map) };
         let mut m = sorted.unwrap_or_else(|| self.container(map, write));
         if let Some(fields) = self.document_items(over) {
@@ -2576,8 +2660,11 @@ impl Gen<'_> {
             }
             _ => base.clone(),
         };
+        let shared = class.as_ref().is_some_and(|c| self.is_shared(c));
         let text = match (&class, form) {
             (Some(_), Some(Form::Constants)) => v.code.clone(),
+            (Some(_), _) if shared && has_null => self.lend_counted(subject, v.clone()),
+            (Some(_), Some(form)) if shared && form != Form::Flat => self.behind_count(subject, &v),
             (Some(_), Some(Form::Flat)) if !has_null => format!("{object}.kind"),
             (Some(_), _) if has_null => self.adapt_ref(&v, true),
             (Some(_), _) if v.mode == Mode::Ref || v.mode == Mode::Mut => format!("*{base}"),
@@ -2970,6 +3057,9 @@ impl Gen<'_> {
     /// kind. `fields`: those that are lent there, by their names in Rust.
     pub fn level_mark(&mut self, class: &str, fields: &[String]) -> String {
         let family = self.family(class).name.clone();
+        if self.pooled(class) && !self.members_of(&family).iter().any(|m| self.holds_one(m)) {
+            return self.mark(Repair::Parts(family));
+        }
         fields.iter().map(|f| self.mark(Repair::Level(family.clone(), f.clone()))).collect()
     }
 

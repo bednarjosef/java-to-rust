@@ -3,6 +3,7 @@ package com.example.app;
 import com.example.util.Counter;
 import com.example.util.Strings;
 
+import static com.example.util.Numbers.HALF;
 import static com.example.util.Numbers.LIMIT;
 import static com.example.util.Numbers.square;
 
@@ -13,6 +14,7 @@ public class Main {
         System.out.println(Strings.reverse("hello"));
         System.out.println(square(7));
         System.out.println(LIMIT - square(3));
+        System.out.println(LIMIT - HALF);
         System.out.println(com.example.util.Numbers.cube(3));
         Counter clicks = new Counter("clicks");
         clicks.add(2);

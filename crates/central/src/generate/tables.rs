@@ -2,6 +2,8 @@
 //! Their lengths are known, so that they are Rust arrays and take no memory from the heap.
 
 use super::*;
+use crate::ir::rewrite;
+use std::borrow::Cow;
 
 impl Gen<'_> {
     /// `let steps = [[0, 1], [1, 0]];`, where the local can be such a table.
@@ -81,9 +83,63 @@ impl Gen<'_> {
         matches!(&e.kind, ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.strs))
     }
 
+    /// A constant's value with those of the constants that it names: `{EVEN, ODD}`.
+    pub fn with_constants<'e>(&self, init: &'e Expr) -> Cow<'e, Expr> {
+        let table = |e: &Expr| {
+            let ExprKind::Static { class, name } = &e.kind else { return None };
+            let constant = self.constant(class, name)?;
+            let of = self.p.statics.iter().find(|s| s.class == *class && s.name == *name)?;
+            constant.then_some(of.init.as_ref()).flatten()
+        };
+        let mut named = false;
+        walk_expr(init, &mut |e| named |= table(e).is_some(), &mut |_| {});
+        if !named {
+            return Cow::Borrowed(init);
+        }
+        let mut out = init.clone();
+        rewrite(&mut out, &mut |e| {
+            if let Some(value) = table(e) {
+                *e = self.with_constants(value).into_owned();
+            }
+        });
+        Cow::Owned(out)
+    }
+
+    /// How deep what `e` names of a constant table is: 1 for `STEPS[0]`, a row of `{{0, 1}, {1, 0}}`.
+    pub fn constant_part(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Static { class, name } if self.constant(class, name) == Some(true) => {
+                let s = self.p.statics.iter().find(|s| s.class == *class && s.name == *name)?;
+                levels(&self.with_constants(s.init.as_ref()?))
+            }
+            ExprKind::Index { array, .. } => self.constant_part(array)?.checked_sub(1).filter(|n| *n > 0),
+            _ => None,
+        }
+    }
+
+    /// Whether no function gets a constant's rows of arrays, or a part of it that has rows itself, as
+    /// a loan: the lists of lists that such a function takes are no arrays of arrays.
+    pub fn rows_stay(&self, class: &str, name: &str, init: &Expr) -> bool {
+        let depth = levels(init).unwrap_or(1);
+        if depth < 2 {
+            return true;
+        }
+        let key = (class.to_string(), name.to_string());
+        if let Some(known) = self.tables.borrow().get(&key) {
+            return *known;
+        }
+        let is =
+            |e: &Expr| matches!(&e.kind, ExprKind::Static { class: c, name: n } if c == class && n == name);
+        let stay =
+            self.p.methods.values().all(|m| rows_stay(m.body.as_deref().unwrap_or_default(), &is, depth));
+        self.tables.borrow_mut().insert(key, stay);
+        stay
+    }
+
     /// The value and the type of a constant array: `[[1, 2], [2, 1]]`, `[[i32; 2]; 2]`.
     pub fn constant_table(&mut self, e: &Expr, ty: Ty) -> (String, String) {
-        let (mut elem, mut row, mut lengths) = (ty, e, Vec::new());
+        let whole = self.with_constants(e);
+        let (mut elem, mut row, mut lengths) = (ty, &*whole, Vec::new());
         while let Some(items) = items(row) {
             elem = self.f.arg(elem, 0);
             lengths.push(items.len());
@@ -95,6 +151,12 @@ impl Gen<'_> {
     }
 
     fn table_code(&mut self, e: &Expr, elem: Ty) -> String {
+        if let ExprKind::Static { class, name } = &e.kind
+            && self.constant(class, name) == Some(true)
+        {
+            self.statics_used.insert((class.clone(), name.clone()));
+            return shout(&self.static_name(class, name));
+        }
         let Some(items) = items(e) else { return self.own(e, elem) };
         let items: Vec<String> = items.iter().map(|i| self.table_code(i, elem)).collect();
         format!("[{}]", items.join(", "))
@@ -120,6 +182,52 @@ pub fn levels(e: &Expr) -> Option<usize> {
     let below = levels(first)?;
     let alike = |e: &Expr| items(e).is_some_and(|i| i.len() == length) && levels(e) == Some(below);
     rows.iter().all(alike).then_some(below + 1)
+}
+
+/// A table of arrays as a list of lists.
+pub fn lists(table: &str, depth: usize) -> String {
+    match depth {
+        0 | 1 => format!("{table}.to_vec()"),
+        2 => format!("{table}.map(Vec::from).to_vec()"),
+        _ => format!("{table}.map(|row| {}).to_vec()", lists("row", depth - 1)),
+    }
+}
+
+/// Whether the code asks a table for nothing but its length, its rows without rows of their own and
+/// what is in them, or takes a list of its own of it.
+fn rows_stay(body: &[Stmt], is: &dyn Fn(&Expr) -> bool, depth: usize) -> bool {
+    /// How many indexes `e` puts on the table.
+    fn indexed(e: &Expr, is: &dyn Fn(&Expr) -> bool) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Index { array, .. } => Some(indexed(array, is)? + 1),
+            _ => is(e).then_some(0),
+        }
+    }
+    let (mut all, mut good) = (0, 0);
+    let mut rows: Vec<(String, usize)> = Vec::new();
+    let part = |e: &Expr| indexed(e, is).filter(|n| n + 1 < depth);
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            _ if is(e) => all += 1,
+            ExprKind::Index { .. } if indexed(e, is) == Some(depth - 1) => good += 1,
+            ExprKind::Op(op, args) if op == "array.len" => good += usize::from(part(&args[0]).is_some()),
+            ExprKind::Items(items) => good += items.iter().filter(|i| part(i).is_some()).count(),
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Each { over, name, .. } = &s.kind
+            && let Some(n) = part(over)
+        {
+            good += 1;
+            rows.push((name.clone(), depth - n - 1));
+        }
+    });
+    let row =
+        |name: &str, depth| rows_stay(body, &|e| matches!(&e.kind, ExprKind::Local(n) if n == name), depth);
+    all == good && rows.iter().all(|(name, depth)| *depth < 2 || row(name, *depth))
 }
 
 /// The length of its shortest row.

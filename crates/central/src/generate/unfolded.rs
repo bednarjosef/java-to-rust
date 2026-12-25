@@ -5,8 +5,8 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, renamed};
+use hashbrown::HashSet;
 use quote::ToTokens;
-use std::collections::HashSet;
 use syn::visit::{self, Visit};
 use syn::{Expr, Stmt};
 

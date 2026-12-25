@@ -20,8 +20,9 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
+use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,10 @@ pub struct Family {
     pub form: Form,
     pub storage: Storage,
     pub copy: bool,
+    /// Its objects never change, and several places hold the same one: each of them has an `Rc`.
+    pub shared: bool,
+    /// What each kind of the objects has is a struct of its own.
+    pub parts: bool,
 }
 
 /// What a place falls back to.
@@ -73,6 +78,9 @@ pub enum Repair {
     Return(MethodKey),
     /// Keep a field, by its name in Rust, beside the kind of the family's objects, not in some variants.
     Level(String, String),
+    /// Give what each kind of the family's objects has a struct of its own, and look into that where it
+    /// is needed, instead of taking the kind apart for all of a method.
+    Parts(String),
     Pool(String),
     PoolNode(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
@@ -94,6 +102,14 @@ pub enum Repair {
     Wrap(ExprId),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
+}
+
+/// The order of a queue: the code that compares `self` with `other`, and what comes along with the
+/// elements for it, as code and type.
+#[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QueueOrder {
+    pub code: String,
+    pub keys: Vec<(String, String)>,
 }
 
 #[derive(Default, Debug)]
@@ -122,10 +138,15 @@ pub struct Decisions {
     pub unsettled: HashSet<u32>,
     /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
     pub shared: HashSet<String>,
+    /// Those that the last text copies in fact, and those that have been owned again since no text did.
+    pub copied: HashSet<String>,
+    pub alone: HashSet<String>,
     /// Whether objects may be shared like that.
     pub share: bool,
+    /// Families whose objects something else holds before they are whole: they need a place.
+    pub placed: HashSet<String>,
     /// The orders that the queues of each kind are made with, by where they are made.
-    pub queues: HashMap<u32, BTreeMap<ExprId, String>>,
+    pub queues: HashMap<u32, BTreeMap<ExprId, QueueOrder>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
     pub waiting: HashMap<String, (BTreeMap<ExprId, String>, bool)>,
     /// What the failures of each class are made with.
@@ -204,8 +225,8 @@ impl Decisions {
 
     /// Whoever calls something that needs the world needs it, too.
     pub fn spread_world(&mut self) {
-        let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
         let calls = self.calls.take();
+        let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
         for (from, to) in &calls {
             callers.entry(to).or_default().push(from);
         }
@@ -391,6 +412,8 @@ impl Plan {
             let all_have =
                 |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
             let alike = classes.iter().any(all_have) || d.leveled(named).next().is_some();
+            // What several kinds have is beside the kind then, for each of them to find.
+            let parts = d.has(&Repair::Parts(named.clone()));
             let form = if is_enum
                 && members.iter().all(|m| p.classes[m].kind == ClassKind::Enum || enum_body(p, m))
             {
@@ -398,7 +421,7 @@ impl Plan {
             } else if members.len() < 2 {
                 Form::Struct
             } else if (written || shared && !apart(p, f, &classes, &members))
-                && (alike || kind == ClassKind::Exception)
+                && (alike || parts && shared || kind == ClassKind::Exception)
             {
                 Form::Flat
             } else {
@@ -415,6 +438,8 @@ impl Plan {
                 form,
                 storage: Storage::Value,
                 copy: form == Form::Constants,
+                shared: false,
+                parts,
             });
         }
         plan.storage(p, f, d);
@@ -454,7 +479,11 @@ impl Plan {
             let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
             let written = family.classes.iter().any(|c| self.written_fields.iter().any(|(w, _)| w == c));
             let identity = family.classes.iter().any(|c| f.identity.contains(c));
-            let storage = if family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone()))) {
+            let asked = family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone())));
+            let shared = asked && !exception && !written && !d.placed.contains(&family.name);
+            let storage = if shared {
+                Storage::Value
+            } else if asked {
                 Storage::Pooled
             } else if exception || !written && !identity {
                 Storage::Value
@@ -465,6 +494,7 @@ impl Plan {
                 Storage::Owned
             };
             self.families[i].storage = storage;
+            self.families[i].shared = shared;
         }
         loop {
             let mut changed = false;
@@ -480,7 +510,9 @@ impl Plan {
                         .all(|x| self.is_value(f, d, f.fields[&(c.clone(), x.name.clone())], 0))
                 });
                 if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
-                    self.families[i].storage = Storage::Owned;
+                    let family = &mut self.families[i];
+                    let shared = std::mem::take(&mut family.shared);
+                    family.storage = if shared { Storage::Pooled } else { Storage::Owned };
                     changed = true;
                 }
             }
@@ -492,7 +524,11 @@ impl Plan {
             let mut changed = false;
             for i in 0..self.families.len() {
                 let family = &self.families[i];
-                if family.copy || family.storage != Storage::Value || family.members.is_empty() {
+                if family.copy
+                    || family.shared
+                    || family.storage != Storage::Value
+                    || family.members.is_empty()
+                {
                     continue;
                 }
                 let fields: Vec<Ty> = family
@@ -576,7 +612,7 @@ impl Plan {
                 let few = |x: &&Field| {
                     let n = have[x.name.as_str()].len();
                     let level = || d.leveled(&family.name).any(|f| f == snake(&x.name));
-                    n <= FEW && 2 * n <= family.members.len() && !level()
+                    n <= if family.parts { 1 } else { FEW } && 2 * n <= family.members.len() && !level()
                 };
                 self.varied
                     .extend(p.classes[c].fields.iter().filter(few).map(|x| (c.clone(), x.name.clone())));
@@ -637,7 +673,7 @@ impl Plan {
                     if let Shape::Class(k) = f.shape(f.fields[&(c.clone(), x.name.clone())]) {
                         let j = self.family_of[k];
                         let to = &self.families[j];
-                        if to.storage != Storage::Pooled && to.form != Form::Constants {
+                        if to.storage != Storage::Pooled && !to.shared && to.form != Form::Constants {
                             holds.entry(i).or_default().insert(j);
                             direct.push((c.clone(), x.name.clone(), i, j));
                         }
@@ -947,7 +983,7 @@ pub fn resizes(op: &str) -> bool {
             | "deque.push_back"
             | "deque.offer"
             | "deque.offer_front"
-            | "deque.push_back_value"
+            | "list.push_value"
             | "set.add"
             | "list.insert"
             | "list.remove_at"

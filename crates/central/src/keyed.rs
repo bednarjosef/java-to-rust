@@ -11,7 +11,7 @@ use crate::infer::Facts;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::still::{AllDeeds, mentions, path, used};
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 /// A local that holds what is under a key.
 struct Found {

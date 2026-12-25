@@ -11,8 +11,79 @@ pub fn walks(p: &mut Closed) {
             let given: Vec<String> = readers.map(|p| p.name.clone()).collect();
             stmts(body, &given);
             rewrite_stmts(body, &mut parts);
+            loops(body);
         }
     }
+}
+
+/// `scores.forEach((name, score) -> ..);` is a loop over what is in the collection.
+fn loops(body: &mut [Stmt]) {
+    for s in body {
+        if let StmtKind::Expr(e) = &mut s.kind
+            && let Some(kind) = as_loop(e)
+        {
+            s.kind = kind;
+        }
+        own_bodies(s, &mut |b| loops(b));
+        inner_bodies(s, &mut |b| loops(b));
+    }
+}
+
+fn as_loop(e: &mut Expr) -> Option<StmtKind> {
+    let ExprKind::Op(op, args) = &mut e.kind else { return None };
+    let entries = op == "map.for_each";
+    if !entries && !(op == "for_each" && matches!(args[0].ty, Type::List(_) | Type::Set(_) | Type::Deque(_)))
+    {
+        return None;
+    }
+    let ExprKind::Lambda { params, body, method: None } = &mut args[1].kind else { return None };
+    let mut body = std::mem::take(body);
+    let mut inside = false;
+    goes_on(&mut body, false, &mut inside);
+    let label = inside.then(|| "each".to_string());
+    let line = e.line;
+    if !entries {
+        let Param { name, ty } = params.remove(0);
+        return Some(StmtKind::Each { label, name, ty, over: args.remove(0), body });
+    }
+    let name = format!("entry#{}", params[0].name.replace('#', "_"));
+    let ty = Type::Entry(Box::new(params[0].ty.clone()), Box::new(params[1].ty.clone()));
+    let make = |ty: Type, kind: ExprKind| Expr { id: 0, ty, line, kind };
+    let parts = params.drain(..).zip(["entry.key", "entry.value"]).filter(|(p, _)| uses(&body, &p.name) > 0);
+    let parts: Vec<Stmt> = parts
+        .map(|(p, op)| {
+            let entry = make(ty.clone(), ExprKind::Local(name.clone()));
+            let init = make(p.ty.clone(), ExprKind::Op(op.into(), vec![entry]));
+            Stmt { line, kind: StmtKind::Let { name: p.name, ty: p.ty, init: Some(init) } }
+        })
+        .collect();
+    let over =
+        make(Type::Set(Box::new(ty.clone())), ExprKind::Op("map.entries".into(), vec![args.remove(0)]));
+    Some(StmtKind::Each { label, name, ty, over, body: parts.into_iter().chain(body).collect() })
+}
+
+/// The function that is left goes on with the next element. `within`: in a loop of its own.
+fn goes_on(body: &mut [Stmt], within: bool, inside: &mut bool) {
+    for s in body {
+        if matches!(s.kind, StmtKind::Return(_)) {
+            *inside |= within;
+            s.kind = StmtKind::Continue(within.then(|| "each".to_string()));
+        }
+        let within = within || matches!(s.kind, StmtKind::Loop { .. } | StmtKind::Each { .. });
+        own_bodies(s, &mut |b| goes_on(b, within, inside));
+        own_exprs(s, &mut |e| in_arms(e, within, inside));
+    }
+}
+
+/// The same for the arms of a `match`; a function in the function returns for itself.
+fn in_arms(e: &mut Expr, within: bool, inside: &mut bool) {
+    if matches!(e.kind, ExprKind::Lambda { .. }) {
+        return;
+    }
+    let inside = std::cell::RefCell::new(inside);
+    children_mut(e, &mut |e| in_arms(e, within, &mut inside.borrow_mut()), &mut |b| {
+        goes_on(b, within, &mut inside.borrow_mut())
+    });
 }
 
 /// A function over a map's entries that only looks at their keys and values takes those, and one
