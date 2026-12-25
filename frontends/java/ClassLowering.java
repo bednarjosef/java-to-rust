@@ -459,7 +459,9 @@ final class ClassLowering {
             case COMPL -> expr(type(u.type), u, Json.node("Unary", "op", "\"BitNot\"", "e", value(u.arg, u.type)));
             case POS -> value(u.arg, u.type);
             case PREINC, PREDEC, POSTINC, POSTDEC -> {
+                // One more than a character is worked out as an int.
                 Type at = u.operator.type.getParameterTypes().head;
+                at = at.hasTag(TypeTag.CHAR) ? JavaFrontend.symbols.intType : at;
                 boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
                 boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
                 yield expr(type(u.type), u, Json.node("Update", "target", value(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
@@ -1445,8 +1447,13 @@ final class ClassLowering {
     }
 
     String fieldOf(JCVariableDecl v, String init, boolean isFinal) {
+        return fieldOf(v, init, isFinal, 0);
+    }
+
+    /** The field, and how many statements of the class's initializer blocks run before its first value. */
+    String fieldOf(JCVariableDecl v, String init, boolean isFinal, int at) {
         return Json.object("name", Json.string(v.name.toString()), "ty", type(v.type), "static", v.sym.isStatic() ? "true" : "false",
-                "final", isFinal ? "true" : "false", "init", init == null ? "null" : init);
+                "final", isFinal ? "true" : "false", "init", init == null ? "null" : init, "at", Integer.toString(at));
     }
 
     /** What a static has before it gets its first value: a zero, or nothing. */
@@ -1633,7 +1640,7 @@ final class ClassLowering {
                 if (!before.isEmpty()) {
                     unsupported(v, "a pattern in the initializer of a field");
                 }
-                fields.add(fieldOf(v, init, (v.sym.flags() & Flags.FINAL) != 0));
+                fields.add(fieldOf(v, init, (v.sym.flags() & Flags.FINAL) != 0, instanceCode.size()));
             } else if (def instanceof JCBlock b && !b.isStatic() && all.reached.constructed.contains(self) && !broken(b)) {
                 reset();
                 instanceCode.addAll(statements(b.stats));

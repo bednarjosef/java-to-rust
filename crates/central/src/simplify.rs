@@ -303,7 +303,7 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>) {
     let (mut root, mut links, mut plain) = (&*e, 0, true);
     while changes(root) {
         let ExprKind::Op(name, args) = &root.kind else { return };
-        plain &= name.starts_with("sb.push");
+        plain &= name == "sb.push";
         links += 1;
         root = &args[0];
     }
@@ -556,6 +556,19 @@ pub fn caught(p: &Closed, name: &str) -> bool {
 
 fn to_class(t: &Type) -> String {
     if let Type::Class(c, _) = t { c.clone() } else { String::new() }
+}
+
+/// The name of a class as the program wrote it: a class without a name has none.
+pub fn simple(name: &str) -> &str {
+    let name = name.split('<').next().unwrap_or(name);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    match last.rsplit_once('$') {
+        // The compiler numbers the classes that are inside of a method.
+        Some((_, own)) if own.starts_with(|c: char| c.is_ascii_digit()) => {
+            own.trim_start_matches(|c: char| c.is_ascii_digit())
+        }
+        _ => last,
+    }
 }
 
 /// The JVM's name of a class: `$` between a class and one inside of it.

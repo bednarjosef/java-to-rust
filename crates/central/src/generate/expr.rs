@@ -128,6 +128,7 @@ impl Gen<'_> {
         self.line = e.line;
         let top = std::mem::take(&mut self.top);
         let ty = self.f.of(e);
+        self.can_fail(e);
         match &e.kind {
             ExprKind::Null => Val { null: true, ..self.own_val("None", ATOM, ty) },
             ExprKind::Bool(b) => self.own_val(b.to_string(), ATOM, ty),
@@ -638,6 +639,12 @@ impl Gen<'_> {
                         boxed: false,
                     };
                 }
+                // Each use of a constant's field makes its value anew.
+                if form == Form::Constants && (write && !self.is_copy(ty) || self.pooled_node(ty)) {
+                    let code = self
+                        .error(format!("the field {name} of an enum's constants, which the program changes"));
+                    return self.own_val(code, ATOM, ty);
+                }
                 let base = self.object(obj, class, false);
                 self.want(Wanted::Accessor(class.to_string(), name.to_string()));
                 let own = self.is_copy(ty) || form == Form::Constants;
@@ -1051,7 +1058,7 @@ impl Gen<'_> {
                         self.d.repair(Repair::Own(self.method.clone(), n.clone()));
                     }
                     _ => {
-                        if let Some(r) = self.sharing(v.ty) {
+                        if let Some(r) = self.lending_call(&v.code).or_else(|| self.sharing(v.ty)) {
                             self.d.repair(r);
                         } else {
                             let what = format!("{:?}", self.f.shape(v.ty)).to_lowercase();
@@ -1150,6 +1157,14 @@ impl Gen<'_> {
             let key = (self.group.clone(), i.to_string());
             self.d.changed |= self.d.owned_params.insert(key);
         }
+    }
+
+    /// The code calls a method that lends what it returns, which could give it away instead: what it
+    /// was given, or has made.
+    fn lending_call(&self, code: &str) -> Option<Repair> {
+        let (mark, _) = code.strip_prefix("/*~")?.split_once("~*/")?;
+        let r = self.marks.get(mark.trim_end_matches('!').parse::<usize>().ok()?)?;
+        matches!(r, Repair::Return(_)).then(|| r.clone())
     }
 
     /// What lets the objects of the type be reached from several places.
@@ -1270,12 +1285,8 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             if !l.ty.is_prim() || !r.ty.is_prim() {
-                let code = self.same_object(l, r);
-                return self.own_val(
-                    format!("{} {} {}", code.0, if not { "!=" } else { "==" }, code.1),
-                    50,
-                    ty,
-                );
+                let (code, prec) = self.same_object(l, r, not);
+                return self.own_val(code, prec, ty);
             }
             if l.ty == Type::Bool
                 && let ExprKind::Bool(b) = r.kind
@@ -1304,7 +1315,7 @@ impl Gen<'_> {
                     _ => {}
                 }
             }
-            if let Some(v) = self.compare_sizes(op, l, r) {
+            if let Some(v) = self.compare_chars(op, l, r).or_else(|| self.compare_sizes(op, l, r)) {
                 return self.own_val(v.0, v.1, ty);
             }
         }
@@ -1349,7 +1360,13 @@ impl Gen<'_> {
                 }
             }
         }
-        let method = |name: &str| format!("{}.{name}({})", tight(&a.0, a.1, ATOM), b.0);
+        // A literal does not say what kind of number a method is called on.
+        let kind = |e: &Expr| match e.kind {
+            ExprKind::Int(_) if at.is_int() => format!("_{}", super::prim(at)),
+            _ => String::new(),
+        };
+        let method =
+            |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
         if at.is_int() {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
@@ -1541,14 +1558,10 @@ impl Gen<'_> {
                 ExprKind::Int(c) if (32..127).contains(c) => Some(*c as u32),
                 _ => None,
             };
-            let below = |e: &Expr| match &e.kind {
-                ExprKind::Binary { op: BinOp::Rem, r, .. } => matches!(r.kind, ExprKind::Int(n) if n <= 100),
-                _ => false,
-            };
             for (a, b) in [(l, r), (r, l)] {
                 if let Some(c) = base(a)
-                    && below(b)
-                    && self.natural(b)
+                    && self.most(b).is_some_and(|n| n + i64::from(c) < 256)
+                    && !matches!(b.kind, ExprKind::Int(_))
                 {
                     let n = self.plain_size(b).unwrap_or_else(|| self.prim(b));
                     let c = char::from_u32(c).unwrap_or('a');
@@ -2236,6 +2249,7 @@ impl Gen<'_> {
 
     /// `target = value`, as a statement without its semicolon.
     pub fn assign(&mut self, target: &Expr, value: &Expr) -> String {
+        self.can_fail(target);
         let to = self.f.of(target);
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
@@ -2387,6 +2401,7 @@ impl Gen<'_> {
 
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
+        self.can_fail(target);
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),

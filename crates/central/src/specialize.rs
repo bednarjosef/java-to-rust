@@ -52,6 +52,9 @@ struct Specializer<'a> {
     origin: HashMap<String, (&'a str, Subst)>,
     virtual_calls: BTreeSet<(String, String, Vec<Type>)>,
     work: Vec<(String, String, Vec<Type>)>,
+    /// The constants of enums whose bodies have fields: the enum, the body, the constructor that it
+    /// calls, and the name of the one that does both.
+    bodies: Vec<(String, String, String, String)>,
     reached: HashSet<(String, String, Vec<Type>)>,
     statics: HashSet<(String, String)>,
     statics_of: HashSet<String>,
@@ -149,6 +152,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         origin: HashMap::new(),
         virtual_calls: BTreeSet::new(),
         work: Vec::new(),
+        bodies: Vec::new(),
         reached: HashSet::new(),
         statics: HashSet::new(),
         statics_of: HashSet::new(),
@@ -168,6 +172,9 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         while let Some((class, method, targs)) = s.work.pop() {
             s.method(&class, &method, &targs)?;
         }
+        while let Some((class, body, ctor, name)) = s.bodies.pop() {
+            s.body_constructor(&class, &body, &ctor, name)?;
+        }
         let calls: Vec<_> = s.virtual_calls.iter().cloned().collect();
         let created: Vec<_> = s.out.created.iter().cloned().collect();
         for (class, method, targs) in &calls {
@@ -179,7 +186,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
                 }
             }
         }
-        if s.work.is_empty() {
+        if s.work.is_empty() && s.bodies.is_empty() {
             break;
         }
     }
@@ -332,11 +339,50 @@ impl<'a> Specializer<'a> {
                 self.create(&made);
                 self.reach(&k, &constant.ctor, &[]);
                 let args = constant.args.iter().map(|a| self.expr(a, &subst, &k)).collect();
-                let constant = Constant { class, args, ..constant.clone() };
+                let ctor = match &class {
+                    Some(body) if self.fills(body) => {
+                        let name = format!("{} of {body}", constant.ctor);
+                        self.bodies.push((k.clone(), body.clone(), constant.ctor.clone(), name.clone()));
+                        name
+                    }
+                    _ => constant.ctor.clone(),
+                };
+                let constant = Constant { class, args, ctor, ..constant.clone() };
                 self.out.classes.get_mut(&k).expect("made above").constants.push(constant);
             }
         }
         k
+    }
+
+    /// Whether the class gives fields of its own their first values.
+    fn fills(&self, class: &str) -> bool {
+        let source = self.source[self.origin[class].0];
+        source.fields.iter().any(|f| !f.is_static && f.init.is_some())
+            || source.methods.iter().any(|m| m.name == "<fields>")
+    }
+
+    /// The constructor of an enum's constant that has a body: the enum's, then the body's fields.
+    fn body_constructor(&mut self, of: &str, body: &str, ctor: &str, name: String) -> Result<(), String> {
+        let Some(m) = self.method_of(of, ctor).cloned() else { return Ok(()) };
+        let subst = Subst::new();
+        let params: Vec<Param> =
+            m.params.iter().map(|p| Param { name: p.name.clone(), ty: self.ty(&p.ty, &subst) }).collect();
+        self.locals = params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+        self.changing.clear();
+        let args = m
+            .params
+            .iter()
+            .map(|p| Expr { id: 0, ty: p.ty.clone(), line: m.line, kind: ExprKind::Local(p.name.clone()) })
+            .collect();
+        let on = Type::Class(self.origin[of].0.to_string(), Vec::new());
+        let calls = StmtKind::Construct { on, ctor: ctor.to_string(), args };
+        let whole = [calls, StmtKind::Fields].map(|kind| Stmt { line: m.line, kind }).to_vec();
+        let mut names = 0;
+        let made = Method { body: Some(whole), ..m };
+        let filled = self.constructor(body, &made, &subst, &mut names)?;
+        let closed = Method { name: name.clone(), params, body: Some(filled), ..made };
+        self.out.methods.insert((of.to_string(), name), closed);
+        Ok(())
     }
 
     fn create(&mut self, class: &str) {
@@ -522,16 +568,21 @@ impl<'a> Specializer<'a> {
                 }
                 StmtKind::Fields => {
                     let source = self.source[self.origin[class].0];
+                    let code = source.methods.iter().find(|m| m.name == "<fields>");
+                    let code = code.and_then(|m| m.body.as_deref()).unwrap_or_default();
+                    let mut ran = 0;
                     for f in source.fields.iter().filter(|f| !f.is_static) {
                         if let Some(init) = &f.init {
+                            if f.at > ran {
+                                out.extend(self.stmts(&code[ran..f.at], subst, class));
+                                ran = f.at;
+                            }
                             let ty = self.ty(&f.ty, subst);
                             let value = self.expr(init, subst, class);
                             out.push(self.assign_field(class, &f.name, ty, value, s.line));
                         }
                     }
-                    if let Some(code) = source.methods.iter().find(|m| m.name == "<fields>") {
-                        out.extend(self.stmts(code.body.as_deref().unwrap_or_default(), subst, class));
-                    }
+                    out.extend(self.stmts(&code[ran..], subst, class));
                 }
                 _ => {
                     let s = self.stmt(s, subst, class);
@@ -869,6 +920,7 @@ impl<'a> Specializer<'a> {
                 ty: ty.clone(),
                 is_static: false,
                 is_final: true,
+                at: 0,
                 init: None,
             });
         };

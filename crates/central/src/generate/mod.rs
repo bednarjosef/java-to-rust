@@ -184,8 +184,6 @@ pub struct Gen<'a> {
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     pub helpers: BTreeSet<&'static str>,
-    /// Places of the world whose value a text copies when a later part changes the world.
-    pub copied: HashSet<String>,
     names: HashMap<usize, String>,
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
@@ -380,7 +378,6 @@ impl<'a> Gen<'a> {
             deeper: Vec::new(),
             marks: Vec::new(),
             helpers: BTreeSet::new(),
-            copied: HashSet::new(),
             names: HashMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
