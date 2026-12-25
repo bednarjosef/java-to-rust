@@ -327,7 +327,8 @@ impl Oracle<'_> {
                 // `let id = lent.0;`
                 let line = by_id[..start].rfind("let ")?;
                 let value = line + by_id[line..].find(" = ")? + 3;
-                let whole = trim::end_of(&by_id[line..], 0) == end + 1 - line;
+                let statement = &by_id[line..trim::end_of(&by_id, line)];
+                let whole = statement.trim_end().len() == end + 1 - line;
                 (whole && e.message.starts_with(LENT_PART)).then(|| vec![fix(value, value, "*"), gone])
             });
             let through: Option<Vec<Vec<Fix>>> = through.collect();
