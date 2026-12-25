@@ -2100,8 +2100,19 @@ impl Gen<'_> {
             lets.push_str(&format!("let {name} = &mut {place};\n"));
             *place = name;
         }
-        for (name, code) in &mut args[..=last] {
+        let later: Vec<String> = args.iter().map(|(_, code)| code.clone()).collect();
+        let root = place.split(['.', '[']).next().unwrap_or_default().to_string();
+        for (i, (name, code)) in args[..=last].iter_mut().enumerate() {
             if code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'' || c == '"') {
+                continue;
+            }
+            // A field of a local is the same later, unless one of the others can change it.
+            if let Some((of, _)) = code.split_once('.')
+                && code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                && !matches!(of, "self" | "world")
+                && of != root
+                && !later[i + 1..=last].iter().any(|l| l.contains(" = ") || whole(l, of))
+            {
                 continue;
             }
             let name = self.free_name(name);
