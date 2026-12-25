@@ -2349,7 +2349,7 @@ impl Gen<'_> {
             return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
-        let name = if owners.len() == 1 {
+        let name = if owners.len() == 1 && (direct || !self.plan.for_all(class, method)) {
             self.want(Wanted::Method(key.clone()));
             self.method_name(&key)
         } else {

@@ -196,6 +196,8 @@ pub struct Plan {
     pub looks: HashMap<MethodKey, HashSet<u32>>,
     /// The methods that run code which their calls do not name: a function value, an object's text.
     pub opaque: HashSet<MethodKey>,
+    /// The families and those of their methods that some call finds by the object's class.
+    pub dispatched: HashSet<(usize, String)>,
     pub touches: Touches,
 }
 
@@ -288,6 +290,7 @@ impl Plan {
             reads: HashMap::new(),
             looks: HashMap::new(),
             opaque: HashSet::new(),
+            dispatched: HashSet::new(),
             touches: Touches::find(p),
         };
         plan.effects(p, f);
@@ -349,6 +352,7 @@ impl Plan {
         plan.boxes(p, f);
         plan.varied(p, d);
         plan.optional(p, f);
+        plan.find_dispatched(p);
         plan
     }
 
@@ -740,6 +744,31 @@ impl Plan {
             }
         }
         self.unseen_assigns = unseen;
+    }
+
+    /// Finds the methods that some call finds by the class of its object.
+    fn find_dispatched(&mut self, p: &Closed) {
+        let mut found = HashSet::new();
+        let mut see = |e: &Expr| {
+            if let ExprKind::Call { class, method, direct: false, .. } = &e.kind {
+                let mut owners: Vec<String> = p.targets(class, method).into_iter().map(|(_, o)| o).collect();
+                owners.sort();
+                owners.dedup();
+                if owners.len() > 1 {
+                    found.insert((self.family_of[class], method.clone()));
+                }
+            }
+        };
+        for m in p.methods.values() {
+            walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+        }
+        self.dispatched = found;
+    }
+
+    /// Whether a call of the method, which goes to one class only, is one for any object of the
+    /// family: there is a function that does it for all of them.
+    pub fn for_all(&self, class: &str, method: &str) -> bool {
+        self.family_of.get(class).is_some_and(|f| self.dispatched.contains(&(*f, method.to_string())))
     }
 
     /// The fields that `e` alone, without what is in it, assigns, itself or through what it calls.

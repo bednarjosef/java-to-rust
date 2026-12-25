@@ -731,7 +731,8 @@ impl Gen<'_> {
                         found |= if *direct {
                             *class == key.0
                         } else {
-                            self.p.targets(class, method).iter().all(|(_, o)| *o == key.0)
+                            !self.plan.for_all(class, method)
+                                && self.p.targets(class, method).iter().all(|(_, o)| *o == key.0)
                         };
                     }
                 },
