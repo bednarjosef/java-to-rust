@@ -195,14 +195,18 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.order_statics();
     s.out.exprs = s.next;
     crate::simplify::simplify(&mut s.out);
-    // One thing that goes can leave another without a use.
+    dissolved(&mut s.out);
+    Ok(s.out)
+}
+
+/// Takes away what the program can do without: one thing that goes can leave another without a use.
+pub fn dissolved(p: &mut Closed) {
     for _ in 0..12 {
-        if !crate::dissolve::dissolve(&mut s.out) {
+        if !crate::dissolve::dissolve(p) {
             break;
         }
-        crate::simplify::simplify(&mut s.out);
+        crate::simplify::simplify(p);
     }
-    Ok(s.out)
 }
 
 pub fn key(name: &str, args: &[Type]) -> String {

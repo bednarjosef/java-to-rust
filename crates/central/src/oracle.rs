@@ -46,15 +46,23 @@ struct Oracle<'a> {
     checker: Checker,
 }
 
+/// What the program could be written another way for.
+pub enum Ask<'a> {
+    /// The methods that ask for a pool, and the family that is to be in it if it is one of objects.
+    Pool(Option<&'a str>, &'a [&'a MethodKey]),
+    /// Fields, by class and name, that nothing reads.
+    Unread(&'a [(String, String)]),
+}
+
+/// Writes the program and has rustc check it, until there is nothing left to say.
 ///
-/// `instead` hears of the methods that ask for a pool, and of the family if it is one of objects. It
-/// says whether it has another way to write the program: then nothing comes of this one.
+/// `instead` says whether it has another way to write the program: then nothing comes of this one.
 pub fn settle(
     program: &Program,
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-    instead: &mut dyn FnMut(Option<&str>, &[&MethodKey]) -> bool,
+    instead: &mut dyn FnMut(Ask) -> bool,
 ) -> Result<Option<Output>, Refusal> {
     let output = |main: String, support: Option<String>, open: Vec<Open>| Output {
         name: crate_name(&program.entry.0),
@@ -142,7 +150,7 @@ impl Oracle<'_> {
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-        instead: &mut dyn FnMut(Option<&str>, &[&MethodKey]) -> bool,
+        instead: &mut dyn FnMut(Ask) -> bool,
     ) -> Result<Repaired, Refusal> {
         // The methods that rustc complained about: other forms of what they do can ask for a pool.
         let mut blamed: Vec<MethodKey> = Vec::new();
@@ -151,7 +159,7 @@ impl Oracle<'_> {
             let draft = self.draft(repairs)?;
             for r in draft.repairs.difference(&before) {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
-                if shares(r).is_some_and(|family| instead(family, &blamed)) {
+                if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed))) {
                     return Ok(Repaired::Instead);
                 }
             }
@@ -162,6 +170,12 @@ impl Oracle<'_> {
             }
             self.say(|| format!("round {round}: {} errors from rustc", checked.errors.len()));
             if checked.errors.is_empty() {
+                let unread = checked.unread.iter().filter_map(|f| draft.written.fields.get(f));
+                let unread: Vec<(String, String)> = unread.flatten().cloned().collect();
+                if !unread.is_empty() && instead(Ask::Unread(&unread)) {
+                    self.say(|| format!("nothing reads {unread:?}"));
+                    return Ok(Repaired::Instead);
+                }
                 return Ok(Repaired::Fine(draft, checked));
             }
             let methods_at = |e: &Complaint| draft.written.methods_at(e.spans.first().map_or(0, |s| s.0));
@@ -185,7 +199,7 @@ impl Oracle<'_> {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
                 let family = r.as_ref().and_then(shares).or(moved_away.then_some(None));
-                if family.is_some_and(|family| instead(family, &methods_at(e))) {
+                if family.is_some_and(|family| instead(Ask::Pool(family, &methods_at(e)))) {
                     self.say(|| format!("  {first} -> another way"));
                     return Ok(Repaired::Instead);
                 }
@@ -268,7 +282,7 @@ impl Oracle<'_> {
             let mut fewer = best.repairs.clone();
             fewer.remove(&r);
             let banned = HashSet::from([r.clone()]);
-            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_, _| false)
+            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_| false)
                 && draft.cost() < best.cost()
             {
                 self.say(|| format!("does better without {r:?}"));
@@ -394,6 +408,8 @@ struct Checked {
     fixes: Vec<Fix>,
     /// Where the names of the functions and types are that nothing uses, and in which file.
     unused: Vec<(bool, usize)>,
+    /// The fields that nothing reads, after what they are in.
+    unread: Vec<(String, String)>,
     /// The same for what is imported and not used.
     imports: Vec<(bool, usize, usize)>,
 }
@@ -536,6 +552,18 @@ fn read(report: &str) -> Checked {
                     let end = start + "_ => unreachable!(),".len();
                     out.fixes.push(Fix { main: in_main(s), start, end, text: String::new() });
                 }
+            }
+        } else if code == "dead_code" && message.contains("never read") {
+            let spans = list(&d["spans"]);
+            let named = |s: &Value| {
+                let line: Vec<char> = s["text"][0]["text"].as_str().unwrap_or_default().chars().collect();
+                let (from, to) = (at(s, "column_start").max(1) - 1, at(s, "column_end").max(1) - 1);
+                line.get(from..to).map(|name| name.iter().collect::<String>()).unwrap_or_default()
+            };
+            let (fields, holder): (Vec<&Value>, Vec<&Value>) =
+                spans.iter().partition(|s| s["is_primary"] == true);
+            for h in holder.iter().filter(|s| in_main(s)) {
+                out.unread.extend(fields.iter().map(|f| (named(h), named(f))));
             }
         } else if code == "dead_code"
             && (message.contains("never used") || message.contains("is never constructed"))

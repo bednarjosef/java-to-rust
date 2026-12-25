@@ -942,12 +942,36 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
+        let mut fields: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        for (i, family) in self.plan.families.clone().iter().enumerate() {
+            let Some(name) = self.names.get(&i).cloned() else { continue };
+            for c in self.from_above(&family.classes) {
+                for f in self.p.classes[&c].fields.clone().iter().filter(|f| !f.is_static) {
+                    let rust = self.field_name(&c, &f.name);
+                    let mut holders = vec![name.clone()];
+                    if family.form == Form::Enum {
+                        let within = family.members.iter().filter(|m| lineage(self.p, m).contains(&c));
+                        holders = within.map(|m| self.variant(m)).collect();
+                    }
+                    for holder in holders {
+                        fields.entry((holder, rust.clone())).or_default().push((c.clone(), f.name.clone()));
+                    }
+                }
+            }
+        }
         let methods = self.written.into_iter().map(|((.., k), text)| (k, text));
         let mut texts: Vec<(MethodKey, String)> =
             methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
         let entry = main[main.find("\nfn main()").map_or(0, |i| i + 1)..].to_string();
         texts.push((self.p.entry.clone(), entry));
-        Ok(Written { functions: self.functions, main, helpers: self.helpers, marks: self.marks, texts })
+        Ok(Written {
+            functions: self.functions,
+            main,
+            helpers: self.helpers,
+            marks: self.marks,
+            texts,
+            fields,
+        })
     }
 }
 
@@ -960,6 +984,8 @@ pub struct Written {
     pub marks: Vec<Repair>,
     /// The functions of the program's methods, as they are in the text.
     pub texts: Vec<(MethodKey, String)>,
+    /// The fields of the program, by the name of the type or variant and the field's own.
+    pub fields: HashMap<(String, String), Vec<(String, String)>>,
 }
 
 impl Written {

@@ -682,7 +682,7 @@ impl Gen<'_> {
     }
 
     /// The classes in the order in which a struct has their fields: a superclass's first.
-    fn from_above(&self, classes: &[String]) -> Vec<String> {
+    pub fn from_above(&self, classes: &[String]) -> Vec<String> {
         let mut classes = classes.to_vec();
         classes.sort_by_key(|c| (classes_above(self.p, c), self.p.classes[c].order()));
         classes

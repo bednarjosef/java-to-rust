@@ -50,6 +50,7 @@ mod unions;
 mod walks;
 
 use left::Place;
+use oracle::Ask;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -234,7 +235,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
 
 /// Writes the program, or says all that stands in the way of that.
 fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
-    let first = improved(closed)?;
+    let mut first = improved(closed)?;
     let mut tries = other::Tries::default();
     let mut closed = first.clone();
     loop {
@@ -242,8 +243,16 @@ fn written(program: &ir::Program, closed: specialize::Closed, options: &Options)
         facts.positions = positions::find(&closed);
         facts.fixed = layout::fixed(&closed, &facts);
         let mut next = None;
-        let done = oracle::settle(program, &closed, &facts, options, &mut |family, methods| {
-            next = tries.instead(&first, &closed, &facts, family, methods);
+        let done = oracle::settle(program, &closed, &facts, options, &mut |ask| {
+            next = match ask {
+                Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
+                Ask::Unread(fields) => dissolve::without(&closed, fields),
+            };
+            if let Ask::Unread(fields) = ask
+                && next.is_some()
+            {
+                first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
+            }
             next.is_some()
         });
         match (done, next) {

@@ -1094,15 +1094,10 @@ fn parameters(p: &mut Closed) -> bool {
     }
     for (name, c) in &p.classes {
         fixed.extend(c.constants.iter().map(|k| (name.clone(), k.ctor.clone())));
-        if c.kind == ClassKind::Record {
-            fixed.extend(
-                p.methods
-                    .iter()
-                    .filter(|(k, m)| k.0 == *name && m.kind == MethodKind::Ctor)
-                    .map(|(k, _)| k.clone()),
-            );
-        }
     }
+    // What a record is made of stays what it is given, as long as that is something.
+    let record =
+        |k: &MethodKey| p.classes[&k.0].kind == ClassKind::Record && p.methods[k].kind == MethodKind::Ctor;
     let mut gone: HashMap<MethodKey, BTreeSet<usize>> = HashMap::new();
     let mut constants: Vec<(MethodKey, String, Expr)> = Vec::new();
     for g in groups(p, &targets) {
@@ -1144,6 +1139,7 @@ fn parameters(p: &mut Closed) -> bool {
             });
             // One that takes all fields names them where the object is made.
             let constant = same
+                && !g.iter().any(record)
                 && !moved
                 && first.1 != FIELDS
                 && !zero
@@ -1378,20 +1374,56 @@ fn constants(p: &mut Closed) -> bool {
 
 /// Takes away the fields that are only ever given values.
 fn fields(p: &mut Closed) -> bool {
+    // What a record holds is also read where two of them are compared, or one becomes a text.
+    let all = p.classes.iter().filter(|(_, c)| c.kind == ClassKind::Class);
+    let own = |(name, c): (&String, &Class)| -> Vec<(String, String)> {
+        c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
+    };
+    let all: HashSet<(String, String)> = all.flat_map(own).collect();
+    without_fields(p, all)
+}
+
+/// The program without the fields that rustc says nothing reads.
+pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
+    let mut out = p.clone();
+    // Methods that the library would call are kept for it: those that read such a field are not
+    // called, or rustc would know.
+    let targets = Targets::new(p);
+    let called: HashSet<&MethodKey> = targets.0.values().flatten().collect();
+    out.methods.retain(|k, m| {
+        let mut reads = false;
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
+                    if unread.iter().any(|(c, f)| c == class && f == name));
+            },
+            &mut |_| {},
+        );
+        !reads || !UNSAID.contains(&k.1.as_str()) || called.contains(k)
+    });
+    without_fields(&mut out, unread.iter().cloned().collect()).then(|| {
+        crate::simplify::simplify(&mut out);
+        crate::specialize::dissolved(&mut out);
+        out
+    })
+}
+
+/// Takes away those of the fields that the code only gives values.
+fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
     let wanted = wanted(p);
-    let mut read: HashSet<(String, String)> = HashSet::new();
     let mut given: HashSet<ExprId> = HashSet::new();
-    let mut kept: HashSet<(String, String)> = HashSet::new();
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-            if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
-                && let ExprKind::Field { obj, class, name } = &target.kind
+            if let StmtKind::Expr(Expr {
+                kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
+                ..
+            }) = &s.kind
+                && let ExprKind::Field { obj, .. } = &target.kind
+                && idle(obj, &wanted)
+                && (pure(value) || matches!(obj.kind, ExprKind::This))
             {
-                if idle(obj, &wanted) && (pure(value) || matches!(obj.kind, ExprKind::This)) {
-                    given.insert(target.id);
-                } else {
-                    kept.insert((class.clone(), name.clone()));
-                }
+                given.insert(target.id);
             }
         });
     }
@@ -1399,26 +1431,17 @@ fn fields(p: &mut Closed) -> bool {
         if let ExprKind::Field { class, name, .. } = &e.kind
             && !given.contains(&e.id)
         {
-            read.insert((class.clone(), name.clone()));
+            gone.remove(&(class.clone(), name.clone()));
         }
         if let ExprKind::Match { arms, .. } = &e.kind {
             for q in arms.iter().flat_map(|a| &a.pats) {
-                in_pattern(q, &mut read);
+                in_pattern(q, &mut gone);
             }
         }
     });
-    let mut gone: HashSet<(String, String)> = HashSet::new();
-    for (class, c) in &p.classes {
-        if c.kind != ClassKind::Class {
-            continue;
-        }
-        for f in c.fields.iter().filter(|f| !f.is_static) {
-            let key = (class.clone(), f.name.clone());
-            if !read.contains(&key) && !kept.contains(&key) {
-                gone.insert(key);
-            }
-        }
-    }
+    gone.retain(|(class, name)| {
+        p.classes.get(class).is_some_and(|c| c.fields.iter().any(|f| !f.is_static && f.name == *name))
+    });
     if gone.is_empty() {
         return false;
     }
@@ -1428,7 +1451,10 @@ fn fields(p: &mut Closed) -> bool {
     }
     for m in p.methods.values_mut() {
         drop_stmts(m.body.get_or_insert_default(), &|s| match &s.kind {
-            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => match &target.kind {
+            StmtKind::Expr(Expr {
+                kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
+                ..
+            }) => match &target.kind {
                 ExprKind::Field { class, name, .. } if gone.contains(&(class.clone(), name.clone())) => {
                     Some((!idle(value, &wanted)).then(|| (**value).clone()))
                 }
@@ -1440,10 +1466,12 @@ fn fields(p: &mut Closed) -> bool {
     true
 }
 
-fn in_pattern(p: &Pat, read: &mut HashSet<(String, String)>) {
+fn in_pattern(p: &Pat, gone: &mut HashSet<(String, String)>) {
     if let Pat::Record { class: Type::Class(c, _), fields, subs } = p {
-        read.extend(fields.iter().map(|f| (c.clone(), f.clone())));
-        subs.iter().for_each(|q| in_pattern(q, read));
+        fields.iter().for_each(|f| {
+            gone.remove(&(c.clone(), f.clone()));
+        });
+        subs.iter().for_each(|q| in_pattern(q, gone));
     }
 }
 
