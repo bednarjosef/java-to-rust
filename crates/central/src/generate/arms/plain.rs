@@ -26,9 +26,69 @@ impl Function<'_> {
             .or_else(|| self.assigned(item))
             .or_else(|| self.given(item))
             .or_else(|| self.with_value(item))
+            .or_else(|| self.or_failed(item))
             .or_else(|| self.in_place(item))
             .or_else(|| self.uncopied(item))
             .or_else(|| self.one_failure(item))
+            .or_else(|| self.unnamed(item))
+            .or_else(|| self.lent_items(item))
+    }
+
+    /// `if let Some(_x) = &place`, where nothing uses the name.
+    fn unnamed(&self, item: Item) -> Option<String> {
+        for e in all(item) {
+            let Expr::If(i) = e else { continue };
+            let Expr::Let(l) = &*i.cond else { continue };
+            let Pat::TupleStruct(p) = &*l.pat else { continue };
+            let test = match p.path.get_ident().map(ToString::to_string).as_deref() {
+                Some("Some") => "is_some",
+                Some("Ok") => "is_ok",
+                Some("Err") => "is_err",
+                _ => continue,
+            };
+            let named = match p.elems.first() {
+                Some(Pat::Wild(_)) => false,
+                Some(Pat::Ident(name)) if name.subpat.is_none() => {
+                    let mut names = HashSet::new();
+                    names_in(i.then_branch.to_token_stream(), &mut names);
+                    names.contains(&name.ident.to_string())
+                }
+                _ => continue,
+            };
+            let value = match bare(&l.expr) {
+                Expr::Reference(r) => bare(&r.expr),
+                e => e,
+            };
+            let short = matches!(value, Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_));
+            if named || !short {
+                continue;
+            }
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(l), format!("{}.{test}()", self.at(value)));
+            return self.edited(&edits);
+        }
+        None
+    }
+
+    /// `for x in [a.clone(), b.clone()]`: the loop can do with loans.
+    fn lent_items(&self, item: Item) -> Option<String> {
+        for e in all(item) {
+            let Expr::ForLoop(l) = e else { continue };
+            let Expr::Array(items) = &*l.expr else { continue };
+            let copied = |e: &'static Expr| match e {
+                Expr::MethodCall(m) if m.method == "clone" && matches!(&*m.receiver, Expr::Path(_)) => {
+                    Some(&*m.receiver)
+                }
+                _ => None,
+            };
+            let of: Option<Vec<&Expr>> = items.elems.iter().map(copied).collect();
+            let Some(of) = of.filter(|of| !of.is_empty()) else { continue };
+            let items: Vec<String> = of.iter().map(|e| format!("&{}", self.at(*e))).collect();
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(&*l.expr), format!("[{}]", items.join(", ")));
+            return self.edited(&edits);
+        }
+        None
     }
 
     fn edited(&self, edits: &Edits) -> Option<String> {
@@ -109,6 +169,46 @@ impl Function<'_> {
                 edits.instead(at(l).start..at(&pair[1]).end, new);
                 return self.edited(&edits);
             }
+        }
+        None
+    }
+
+    /// `let Some(x) = value else { return Err(e); }; Ok(x)`: `value.ok_or_else(|| e)`.
+    fn or_failed(&self, item: Item) -> Option<String> {
+        for (block, tail) in self.blocks(item) {
+            let [.., Stmt::Local(l), Stmt::Expr(last, None)] = &block.stmts[..] else { continue };
+            let (Pat::TupleStruct(p), Some(init), Expr::Call(c)) = (&l.pat, &l.init, last) else { continue };
+            let is = |p: &syn::Path, name: &str| p.is_ident(name);
+            let (Some(Pat::Ident(name)), Some((_, other)), true) =
+                (p.elems.first(), &init.diverge, is(&p.path, "Some"))
+            else {
+                continue;
+            };
+            let name = name.ident.to_string();
+            let done = matches!(&*c.func, Expr::Path(p) if is(&p.path, "Ok"));
+            if !tail || !done || c.args.len() != 1 || !is_name(&c.args[0], &name) {
+                continue;
+            }
+            let Expr::Block(other) = &**other else { continue };
+            let [Stmt::Expr(Expr::Return(r), _)] = &other.block.stmts[..] else { continue };
+            let Some(Expr::Call(failure)) = r.expr.as_deref() else { continue };
+            if !matches!(&*failure.func, Expr::Path(p) if is(&p.path, "Err")) || failure.args.len() != 1 {
+                continue;
+            }
+            let failure = &failure.args[0];
+            let plain = matches!(failure, Expr::Path(_) | Expr::Lit(_));
+            let how = if plain { "ok_or(" } else { "ok_or_else(|| " };
+            let value = self.at(&*init.expr);
+            let value = match &*init.expr {
+                Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Index(_) => {
+                    value.to_string()
+                }
+                _ => format!("({value})"),
+            };
+            let new = format!("{value}.{how}{})", self.at(failure));
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(l).start..at(last).end, new);
+            return self.edited(&edits);
         }
         None
     }
@@ -334,6 +434,20 @@ impl Assigned<'_, '_> {
         self.times += 1;
         super::is_place(&a.left) && !to.contains('[') && *self.to.get_or_insert_with(|| to.clone()) == to
     }
+}
+
+/// All the expressions of a function.
+fn all(item: Item) -> Vec<&'static Expr> {
+    struct All(Vec<&'static Expr>);
+    impl Visit<'static> for All {
+        fn visit_expr(&mut self, e: &'static Expr) {
+            self.0.push(e);
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut out = All(Vec::new());
+    out.visit_block(&item.block);
+    out.0
 }
 
 fn prints(m: &syn::Macro) -> bool {

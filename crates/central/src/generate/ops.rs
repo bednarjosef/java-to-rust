@@ -272,10 +272,10 @@ impl Gen<'_> {
     fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
         let (s, t) = (self.f.of(a), self.f.of(b));
         if self.contents_apart(s) || self.contents_apart(t) {
-            if self.f.null(s) || self.f.null(t) {
-                self.error("a comparison of what several places share and what can be missing");
-            }
             self.need_contents(s, "PartialEq", 0);
+            if self.f.null(s) || self.f.null(t) {
+                return (self.contents_or_none(a), self.contents_or_none(b));
+            }
             return (self.contents(a), self.contents(b));
         }
         let x = self.insisted(a);
@@ -369,6 +369,24 @@ impl Gen<'_> {
                     })
             }
             _ => self.pooled_node(t),
+        }
+    }
+
+    /// The same where one of the two can be missing: a loan of it, or `None`.
+    fn contents_or_none(&mut self, e: &Expr) -> String {
+        let t = self.f.of(e);
+        let pool = match self.f.shape(t).clone() {
+            Shape::Class(c) if self.contents_apart(t) => self.type_name(&c),
+            _ => self.container_ty(t),
+        };
+        let pool = self.pool(&pool);
+        self.world(1);
+        let v = self.val(e, false);
+        let code = tight(&v.code, v.prec, ATOM);
+        match v.null {
+            _ if code == "None" => code,
+            true => format!("{code}.map(|it| &world.{pool}[it.0])"),
+            false => format!("Some(&world.{pool}[{code}.0])"),
         }
     }
 

@@ -818,7 +818,7 @@ impl Gen<'_> {
                 let other = self.block(t, &Tail::None);
                 let name = self.declare(core, Local { declared: true, ..Local::new("", Mode::Own, ty) });
                 let word = self.mut_word(core);
-                return (format!("let Some({word}{name}) = {code} else {{\n{other}}};"), 1);
+                return (let_some(&format!("{word}{name}"), &code, &other), 1);
             }
             let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Own, ty) });
             return (format!("let {}{name} = {code};", self.mut_word(core)), 0);
@@ -874,7 +874,7 @@ impl Gen<'_> {
             let boxed = mode == Mode::Own && self.in_box(ty, true);
             let name = self.declare(core, Local { null, boxed, declared: true, ..Local::new("", mode, ty) });
             let word = if mode == Mode::Own { self.mut_word(core) } else { "" };
-            return (format!("let Some({word}{name}) = {code} else {{\n{other}}};"), 1);
+            return (let_some(&format!("{word}{name}"), &code, &other), 1);
         }
         if lent {
             let mark = self.local_mark(core, ty);
@@ -1411,7 +1411,7 @@ impl Gen<'_> {
                 let boxed = mode == Mode::Own && l.boxed;
                 self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
-                return (format!("let Some({word}{}) = {subject} else {{\n{other}}};", l.rust), 0);
+                return (let_some(&format!("{word}{}", l.rust), &subject, &other), 0);
             }
         }
         if e.is_empty()
@@ -3405,4 +3405,13 @@ fn unwrapped(code: &str, around: &BTreeSet<String>, after: &str) -> Option<Strin
         inside = &inside[end..];
     }
     Some(lines)
+}
+
+/// `let Some(name) = value else { .. }`. A value that ends with a block is worked out before it.
+fn let_some(name: &str, value: &str, other: &str) -> String {
+    if value.ends_with('}') {
+        let plain = name.trim_start_matches("mut ");
+        return format!("let {plain} = {value};\nlet Some({name}) = {plain} else {{\n{other}}};");
+    }
+    format!("let Some({name}) = {value} else {{\n{other}}};")
 }

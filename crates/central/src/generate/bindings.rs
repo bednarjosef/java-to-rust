@@ -415,7 +415,8 @@ fn statements(text: &str) -> Vec<Range<usize>> {
                 let goes_on = ["else", ".", "?", ";", ",", "as ", "+ ", "- ", "/ ", "% ", "&&", "||"]
                     .into_iter()
                     .chain(["==", "!=", "< ", "> ", "<= ", ">= "])
-                    .any(|s| after.starts_with(s));
+                    .any(|s| after.starts_with(s))
+                    || is_pattern(after);
                 ends = depth == 0 && is_block(&text[start..]) && !goes_on;
             }
             ";" => ends = depth == 0,
@@ -432,6 +433,11 @@ fn statements(text: &str) -> Vec<Range<usize>> {
         out.push(start..text.len());
     }
     out
+}
+
+/// Whether the braces before `after` are those of a pattern: `if let Self::Add { left } = it`.
+fn is_pattern(after: &str) -> bool {
+    ["= ", "in ", "| "].iter().any(|s| after.starts_with(s))
 }
 
 /// Whether the code starts with a statement that ends with its block.
@@ -473,6 +479,10 @@ fn blocks(text: &str) -> Vec<Range<usize>> {
                     None => head,
                 };
                 let end = closed(text, at);
+                if is_pattern(text[end..].trim_start()) {
+                    at = end;
+                    continue;
+                }
                 if head.is_empty() || is_block(head) && !head.starts_with("match ") {
                     out.push(next..end - 1);
                 } else {
