@@ -170,6 +170,60 @@ impl<'a> Plan<'a> {
         Some(plan)
     }
 
+    /// Whether the function makes a holder, with its first objects: that is its `new`.
+    fn makes(&self, f: &Function) -> bool {
+        let gives = match &f.sig.output {
+            syn::ReturnType::Type(_, ty) => type_name(ty).is_some_and(|n| n == self.class),
+            syn::ReturnType::Default => false,
+        };
+        gives && f.owner.is_none() && self.moves(f)
+    }
+
+    /// The object that `add_node(..)` puts into a list of the holder's, written out: the list, and
+    /// the object.
+    fn added(&self, e: &Expr) -> Option<(String, String)> {
+        let Expr::MethodCall(c) = e else { return None };
+        if !is_name(&c.receiver, "self") {
+            return None;
+        }
+        let f = self.functions.get(&("World".to_string(), c.method.to_string()))?;
+        let [syn::Stmt::Expr(Expr::MethodCall(push), Some(_)), syn::Stmt::Expr(..)] = &f.block.stmts[..]
+        else {
+            return None;
+        };
+        let (Expr::Field(list), Some(Expr::Struct(object))) = (&*push.receiver, push.args.first()) else {
+            return None;
+        };
+        let syn::Member::Named(list) = &list.member else { return None };
+        if push.method != "push" || !self.is_list(&list.to_string()) || object.rest.is_some() {
+            return None;
+        }
+        let mut given: HashMap<String, &str> = HashMap::new();
+        let params = f.sig.inputs.iter().filter_map(|p| match p {
+            syn::FnArg::Typed(t) => Some(&*t.pat),
+            syn::FnArg::Receiver(_) => None,
+        });
+        for (p, a) in params.zip(&c.args) {
+            let syn::Pat::Ident(name) = p else { return None };
+            // It can stand wherever the object's fields are filled.
+            if !matches!(a, Expr::Path(_) | Expr::Lit(_)) {
+                return None;
+            }
+            given.insert(name.ident.to_string(), &self.text[at(a)]);
+        }
+        let mut fields = Vec::new();
+        for field in &object.fields {
+            let syn::Member::Named(name) = &field.member else { return None };
+            let mut value = self.text[at(&field.expr)].to_string();
+            for (param, a) in &given {
+                value = super::ops::replace_word(&value, param, a);
+            }
+            let same = value == name.to_string();
+            fields.push(if same { value } else { format!("{name}: {value}") });
+        }
+        Some((list.to_string(), format!("{} {{ {} }}", &self.text[at(&object.path)], fields.join(", "))))
+    }
+
     /// Whether the function becomes one of the holder's.
     fn moves(&self, f: &Function) -> bool {
         f.of == "World" && f.sig.receiver().is_some() && !f.needs

@@ -35,6 +35,13 @@ pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
             continue;
         }
         let part = part_of(&stands, &find.calls, places)?;
+        // What it gives is wanted, not whether there was a failure.
+        let mut whole = Whole { part: &part, found: None };
+        match stands {
+            Stands::Statement(s) => whole.visit_stmt(s),
+            Stands::Alone(e) => whole.visit_expr(e),
+        }
+        let part = whole.found.filter(|w| !stands.is_all(w)).unwrap_or(part);
         // One that is done, or that is in one that is, can settle this one, too.
         if done.iter().any(|d| d.start < part.end && part.start < d.end) {
             continue;
@@ -70,6 +77,30 @@ pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
         done.push(part);
     }
     (!done.is_empty()).then(|| edits.rendered(&(0..text.len())))
+}
+
+/// Finds `part?` and `part.unwrap()`.
+struct Whole<'a> {
+    part: &'a At,
+    found: Option<At>,
+}
+
+impl Visit<'_> for Whole<'_> {
+    fn visit_expr(&mut self, e: &Expr) {
+        let inner = match e {
+            Expr::Try(t) => Some(&t.expr),
+            Expr::MethodCall(c) if c.method == "unwrap" => Some(&c.receiver),
+            _ => None,
+        };
+        if inner.is_some_and(|i| at(&**i) == *self.part) {
+            self.found = Some(at(e));
+        }
+        visit::visit_expr(self, e);
+    }
+
+    fn visit_macro(&mut self, m: &syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
 }
 
 /// What a line can stand before.

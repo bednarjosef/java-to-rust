@@ -43,6 +43,7 @@ mod tables;
 mod text;
 mod tries;
 mod types;
+pub mod unfolded;
 
 pub use body::frozen;
 pub use expr::mentions;
@@ -301,6 +302,8 @@ pub struct Gen<'a> {
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
     names_used: HashSet<String>,
+    /// The two sides of the last comparison that was written, if they can be copied, and its code.
+    compared: Option<(String, String, String)>,
     /// How many failures have been handed on as the `Result` that they were in.
     handed: usize,
     /// The program can print many lines: they are written many at a time.
@@ -497,6 +500,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            compared: None,
             like_helpers: BTreeSet::new(),
             handed: 0,
             buffered: crate::printing::much(p),

@@ -613,7 +613,14 @@ impl Gen<'_> {
 
     /// The order of two values, as an `Ordering`.
     pub fn compare_vals(&mut self, a: Val, b: Val) -> (String, u8) {
-        let (mut a, b) = (self.solid(a, false), self.solid(b, false));
+        let (mut a, mut b) = (self.solid(a, false), self.solid(b, false));
+        // Two lengths compare as they are.
+        if let Shape::Prim(Type::I32 | Type::I64) = self.f.shape(a.ty)
+            && let (Some(x), Some(y)) = (as_size(&a.code), as_size(&b.code))
+        {
+            (a, b) = (Val { code: x, prec: ATOM, ..a }, Val { code: y, prec: ATOM, ..b });
+        }
+        let sides = (a.code.clone(), b.code.clone());
         // A method reaches through a loan by itself.
         if let Some(code) = a.code.strip_prefix('*') {
             a = Val { code: code.to_string(), prec: ATOM, ..a };
@@ -626,7 +633,11 @@ impl Gen<'_> {
             Shape::Prim(Type::F32 | Type::F64) => {
                 (format!("{}.total_cmp({})", tight(&a.code, a.prec, ATOM), lend(&b)), ATOM)
             }
-            Shape::Prim(_) => (format!("{}.cmp({})", tight(&a.code, a.prec, ATOM), lend(&b)), ATOM),
+            Shape::Prim(_) => {
+                let code = format!("{}.cmp({})", tight(&a.code, a.prec, ATOM), lend(&b));
+                self.compared = Some((sides.0, sides.1, code.clone()));
+                (code, ATOM)
+            }
             Shape::Str | Shape::Builder => {
                 if a.mode == Mode::Place
                     && b.mode == Mode::Place
@@ -640,7 +651,9 @@ impl Gen<'_> {
             Shape::Class(c) => {
                 if self.family(&c).form == Form::Constants {
                     self.need(a.ty, "Ord", 0);
-                    return (format!("{}.cmp(&{})", tight(&a.code, a.prec, ATOM), b.code), ATOM);
+                    let code = format!("{}.cmp(&{})", tight(&a.code, a.prec, ATOM), b.code);
+                    self.compared = Some((sides.0, sides.1, code.clone()));
+                    return (code, ATOM);
                 }
                 let Some(owner) = self.p.implementation(
                     &self.family(&c).members.first().cloned().unwrap_or_default(),
@@ -935,6 +948,23 @@ impl Gen<'_> {
         self.names_used.remove(&x);
         self.names_used.remove(&y);
         if id { format!("|&{x}, &{y}| {}", code.0) } else { format!("|{x}, {y}| {}", code.0) }
+    }
+
+    /// What `by` compares, where that is one key of each element that can be copied: `|e| key`, and
+    /// whether it puts the greatest first.
+    pub fn one_key(&mut self, by: &Expr, elem: Ty) -> Option<(String, String, bool)> {
+        self.compared = None;
+        let order = self.comparator(by, elem);
+        let (x, y, code) = self.compared.take()?;
+        let (params, body) = order.strip_prefix('|')?.split_once("| ")?;
+        let (p, q) = params.split_once(", ")?;
+        let (a, b) = (p.trim_start_matches('&'), q.trim_start_matches('&'));
+        let back = !mentions(&x, a);
+        let (first, other) = if back { (b, a) } else { (a, b) };
+        if code != body || mentions(&x, other) || replace_word(&x, first, other) != y {
+            return None;
+        }
+        Some((p.to_string(), replace_word(&x, first, a), back))
     }
 
     // ---- function values
@@ -3771,6 +3801,13 @@ impl Gen<'_> {
             }
         }
         let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
+        if let Some((p, key, back)) = self.one_key(by.unwrap_or(&null), elem)
+            && key != format!("*{p}")
+            && p != format!("&{key}")
+        {
+            let key = if back { format!("Reverse({key})") } else { key };
+            return format!("sort_by_key(|{p}| {key})");
+        }
         let code = self.comparator(by.unwrap_or(&null), elem);
         format!("sort_by({code})")
     }
@@ -5193,6 +5230,14 @@ pub fn root(code: &str) -> &str {
     let code = code.trim_start_matches(['&', '*', '(']);
     let end = code.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(code.len());
     &code[..end]
+}
+
+/// The size that a number was made from: `list.len() as i32`.
+fn as_size(code: &str) -> Option<String> {
+    let size = code.strip_suffix(" as i32").or_else(|| code.strip_suffix(" as i64"))?;
+    let size = size.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(size);
+    let plain = !size.contains([' ', '-', '+', '*']);
+    (plain && (size.ends_with(".len()") || size.ends_with(".count()"))).then(|| size.to_string())
 }
 
 pub fn replace_word(code: &str, word: &str, with: &str) -> String {

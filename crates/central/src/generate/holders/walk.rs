@@ -21,6 +21,8 @@ struct Walk<'p, 'a> {
     own: bool,
     /// The name of the holder in one that becomes one.
     owner: Option<String>,
+    /// The function makes the holder: there is none yet, and its lists are locals.
+    makes: bool,
     lost: bool,
 }
 
@@ -34,6 +36,7 @@ pub fn written(plan: &Plan) -> Option<String> {
         world: "world",
         own: false,
         owner: None,
+        makes: false,
         lost: false,
     };
     let mut functions: Vec<&Function> = plan.functions.values().collect();
@@ -141,6 +144,7 @@ impl<'p, 'a> Walk<'p, 'a> {
         self.world = if f.of == "World" && f.sig.receiver().is_some() { "self" } else { "world" };
         self.own = moves || f.of == plan.class && f.sig.receiver().is_some();
         self.owner = None;
+        self.makes = plan.makes(f);
         let mut left = Vec::new();
         let typed = f.sig.inputs.iter().filter(|p| matches!(p, syn::FnArg::Typed(_)));
         for (i, p) in typed.enumerate() {
@@ -152,13 +156,31 @@ impl<'p, 'a> Walk<'p, 'a> {
                 left.push(plan.text[at(p)].to_string());
             }
         }
-        if let Some(receiver) = f.sig.receiver() {
+        if self.makes {
+            let new = ("new", plan.class.clone());
+            self.lost |= plan.functions.contains_key(&(new.1, new.0.to_string()));
+            self.edits.put(at(&f.sig.ident), new.0);
+            if let syn::ReturnType::Type(_, ty) = &f.sig.output {
+                self.edits.put(at(ty), "Self");
+            }
+            let start = f.block.brace_token.span.inside().start;
+            let lists = plan.lists.iter().map(|l| format!("\nlet mut {} = Vec::new();", l.name));
+            self.edits.put(start..start, lists.collect::<String>());
+        } else if let Some(receiver) = f.sig.receiver() {
             let changes = moves && f.owner.is_some_and(|(_, changes)| changes)
                 || f.of == plan.class && f.world == Some(true) && !f.needs;
             let mut own = plan.text[at(receiver)].to_string();
             if changes && receiver.mutability.is_none() {
                 self.lost |= !own.starts_with('&');
                 own = own.replacen("self", "mut self", 1);
+            }
+            // What was lent of all that is shared is lent of the holder now.
+            let gone = f.sig.inputs.last().filter(|_| f.world.is_some() && !f.needs);
+            if let Some(syn::FnArg::Typed(t)) = gone
+                && let syn::Type::Reference(r) = &*t.ty
+                && let (Some(lifetime), None) = (&r.lifetime, receiver.lifetime())
+            {
+                own = own.replacen('&', &format!("&{lifetime} "), 1);
             }
             left.insert(0, own);
         }
@@ -276,6 +298,17 @@ impl<'p, 'a> Walk<'p, 'a> {
         };
         let Some(key) = plan.called(e, self.world, &self.scope) else { return false };
         let f = &plan.functions[&key];
+        if self.makes && !plan.makes(f) {
+            // Only what adds an object is written out, see `visit_local`.
+            return self.lose();
+        }
+        if plan.makes(f) {
+            let Some(receiver) = receiver else { return self.lose() };
+            let Expr::MethodCall(c) = e else { return self.lose() };
+            self.edits.put(at(receiver).start..at(&c.method).end, format!("{}::new", plan.class));
+            self.arguments(args, paren.span.inside(), &[]);
+            return true;
+        }
         let last = args.len().wrapping_sub(1);
         let mut gone = Vec::new();
         if f.world.is_some() && !f.needs {
@@ -392,6 +425,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 if self.literal(w) {
                     self.edits.without(at(s));
                 }
+                self.plan.types.bind(&l.pat, Some("World"), &mut self.scope);
                 continue;
             }
             self.visit_stmt(s);
@@ -400,6 +434,17 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
     }
 
     fn visit_local(&mut self, l: &'a syn::Local) {
+        if self.makes
+            && let Some(init) = &l.init
+            && let syn::Pat::Ident(name) = &l.pat
+            && let Some((list, object)) = self.plan.added(&init.expr)
+        {
+            let id = self.plan.lists.iter().find(|l| l.name == list).map_or("", |l| &l.id);
+            let line = format!("let {} = {id}({list}.len());\n{list}.push({object});", name.ident);
+            self.edits.instead(at(l), line);
+            self.bind(&l.pat, Some(&init.expr), None);
+            return;
+        }
         if let Some(init) = &l.init {
             self.visit_expr(&init.expr);
             if let Some((_, other)) = &init.diverge {
@@ -518,6 +563,10 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             let owner = if self.own && owner.is_none() { Some("self".to_string()) } else { owner };
             let Expr::Field(f) = bare(&i.expr) else { return };
             match owner {
+                Some(owner) if self.makes => {
+                    self.lost |= owner != "self";
+                    self.edits.put(at(f), &self.plan.text[at(&f.member)]);
+                }
                 Some(owner) => self.edits.put(at(&f.base), owner),
                 None => self.lost = true,
             }
@@ -532,7 +581,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             && matches!(&f.member, syn::Member::Named(n) if self.plan.is_list(&n.to_string()))
         {
             // The whole list.
-            self.lost |= !self.own;
+            self.lost |= !self.own || self.makes;
             self.edits.put(at(&f.base), "self");
             return;
         }
@@ -567,8 +616,12 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             }
             let end = s.brace_token.span.inside().end;
             let comma = if s.fields.empty_or_trailing() { "" } else { ", " };
-            let lists: Vec<String> =
-                self.plan.lists.iter().map(|l| format!("{}: Vec::new()", l.name)).collect();
+            let lists: Vec<String> = self
+                .plan
+                .lists
+                .iter()
+                .map(|l| if self.makes { l.name.clone() } else { format!("{}: Vec::new()", l.name) })
+                .collect();
             self.edits.put(end..end, format!("{comma}{} ", lists.join(", ")));
         }
         visit::visit_expr_struct(self, s);

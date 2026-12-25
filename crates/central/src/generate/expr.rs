@@ -671,14 +671,18 @@ impl Gen<'_> {
     }
 
     /// The object in a pool that `e`, written as `index`, says the place of. Where working that out
-    /// changes the world, it goes before the loan of the pool.
+    /// changes the world, or looks into a pool that is lent to be changed, it goes before the loan.
     pub fn in_pool(&mut self, pool: &str, index: (String, u8), e: &Expr, write: bool) -> String {
         let (index, prec) = index;
-        if !mentions(&index, "world") || !index.contains('(') || !self.changes_world(e) {
+        let within = write && index.contains(&format!("world.{pool}["));
+        if !within && (!mentions(&index, "world") || !index.contains('(') || !self.changes_world(e)) {
             return Self::slot(pool, &index, prec);
         }
         let (first, index) = first_apart(&index).unwrap_or((String::new(), index));
-        let name = self.free_name("found");
+        let name = match &e.kind {
+            ExprKind::Field { name, .. } if within => self.free_name(&snake(name)),
+            _ => self.free_name("found"),
+        };
         self.names_used.insert(name.clone());
         let loan = if write { "&mut " } else { "&" };
         format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}.0] }})")
@@ -2993,6 +2997,9 @@ impl Gen<'_> {
         }
         self.aliases.retain(|(p, _)| !same_place(p, target));
         let place = self.val_as_is(target, true);
+        if let Some((first, place)) = first_apart(&place.code) {
+            return format!("{{ {first}{place} = {code}; }}");
+        }
         format!("{} = {code}", place.code)
     }
 

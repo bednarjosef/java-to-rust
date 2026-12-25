@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, syntax};
+use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, syntax, unfolded};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -159,6 +159,7 @@ pub fn settle(
     let main = oracle.held(main, &support, &pools)?;
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
+    let main = oracle.unfolded(main, &support)?;
     let main = oracle.armed(main, &support)?;
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
@@ -424,6 +425,20 @@ impl Oracle<'_> {
             main = settled;
         }
         Ok(None)
+    }
+
+    /// The accepted program with statements of their own for what changes a number in the middle of
+    /// others.
+    fn unfolded(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        let Some(other) = unfolded::unfolded(&main) else { return Ok(main) };
+        let written = Written { main: other, ..Written::default() };
+        let draft = Draft { written, support: support.clone(), ..Draft::default() };
+        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+        if let Some(e) = checked.errors.first() {
+            self.say(|| format!("changed in place: {}", e.rendered));
+            return Ok(main);
+        }
+        Ok(draft.written.main)
     }
 
     /// The accepted program with patterns for its tests of what objects are, in the functions where

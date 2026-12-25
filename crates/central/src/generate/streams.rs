@@ -546,6 +546,19 @@ impl Gen<'_> {
         }
         let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
         let outer = std::mem::replace(&mut self.pair, s.pair);
+        if let Some((p, key, back)) = self.one_key(by.unwrap_or(&null), elem) {
+            self.pair = outer;
+            let most = max != back;
+            if key == format!("*{p}") || p == format!("&{key}") {
+                return of(format!("{}.{}()", s.code, if most { "max" } else { "min" }));
+            }
+            // `max_by_key` gives the last of several that are equal, `min_by_key` the first.
+            return of(match (most, ordered) {
+                (true, true) => format!("{}.min_by_key(|{p}| Reverse({key}))", s.code),
+                (true, false) => format!("{}.max_by_key(|{p}| {key})", s.code),
+                (false, _) => format!("{}.min_by_key(|{p}| {key})", s.code),
+            });
+        }
         let order = self.comparator(by.unwrap_or(&null), elem);
         self.pair = outer;
         if max && !ordered {
@@ -556,7 +569,10 @@ impl Gen<'_> {
             let order = order.strip_prefix('|').and_then(|o| {
                 let (params, body) = o.split_once('|')?;
                 let (a, b) = params.split_once(", ")?;
-                Some(format!("|{b}, {a}|{body}"))
+                let (x, y) = (a.trim_start_matches('&'), b.trim_start_matches('&'));
+                let body = super::ops::replace_word(body, x, "\0");
+                let body = super::ops::replace_word(&body, y, x).replace('\0', y);
+                Some(format!("|{params}|{body}"))
             });
             let order = order.expect("a closure has two parameters");
             return of(format!("{}.min_by({order})", s.code));
