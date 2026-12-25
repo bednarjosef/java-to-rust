@@ -173,7 +173,6 @@ pub struct Gen<'a> {
     pub d: &'a mut Decisions,
     pub plan: Plan,
     pub failures: Failures,
-    pub language: String,
     pub errors: BTreeSet<String>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
@@ -235,6 +234,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The locals that the parts of a text after the one at hand give other values.
+    given_later: HashSet<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -358,7 +359,7 @@ const TAKEN: [&str; 24] = [
 ];
 
 impl<'a> Gen<'a> {
-    pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, language: &str) -> Gen<'a> {
+    pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
         let group = |k: &MethodKey| group_of(p, &plan, k);
@@ -369,7 +370,6 @@ impl<'a> Gen<'a> {
             d,
             plan,
             failures,
-            language: language.to_string(),
             errors: BTreeSet::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
@@ -409,6 +409,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            given_later: HashSet::new(),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),

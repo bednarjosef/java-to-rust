@@ -1051,7 +1051,7 @@ impl Gen<'_> {
                         self.d.repair(Repair::Own(self.method.clone(), n.clone()));
                     }
                     _ => {
-                        if let Some(r) = self.sharing(v.ty) {
+                        if let Some(r) = self.lending_call(&v.code).or_else(|| self.sharing(v.ty)) {
                             self.d.repair(r);
                         } else {
                             let what = format!("{:?}", self.f.shape(v.ty)).to_lowercase();
@@ -1150,6 +1150,14 @@ impl Gen<'_> {
             let key = (self.group.clone(), i.to_string());
             self.d.changed |= self.d.owned_params.insert(key);
         }
+    }
+
+    /// The code calls a method that lends what it returns, which could give it away instead: what it
+    /// was given, or has made.
+    fn lending_call(&self, code: &str) -> Option<Repair> {
+        let (mark, _) = code.strip_prefix("/*~")?.split_once("~*/")?;
+        let r = self.marks.get(mark.trim_end_matches('!').parse::<usize>().ok()?)?;
+        matches!(r, Repair::Return(_)).then(|| r.clone())
     }
 
     /// What lets the objects of the type be reached from several places.
@@ -1460,6 +1468,11 @@ impl Gen<'_> {
             t => t.clone(),
         };
         let (from, to) = (unboxed(&inner.ty), unboxed(&e.ty));
+        // Only a box of the very type can be opened as it.
+        if matches!(inner.ty, Type::Boxed(_)) && from != to && to.is_prim() {
+            let code = self.error(format!("a cast to {to:?} of an object that holds {from:?}"));
+            return self.own_val(code, ATOM, ty);
+        }
         if from.is_prim() && to.is_prim() {
             if from == to {
                 let v = self.val(inner, false);
@@ -1501,6 +1514,11 @@ impl Gen<'_> {
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
+            if !all && self.p.untested.contains(&e.id) {
+                let code =
+                    self.error(format!("a cast to a type variable, here {b}, of what may be another class"));
+                return self.own_val(code, ATOM, ty);
+            }
             // Reading the value of a member of a union fails if it is another.
             if !all && self.p.classes[b].source.is_none() {
                 if self.p.failures.get("Cast").is_some_and(|c| {
@@ -1831,14 +1849,44 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            // No object of the class is ever made.
+            if self.p.created.iter().any(|c| self.p.extends(c, class)) {
+                let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
+                return self.own_val(code, ATOM, ty);
+            }
+            // No object of the class is ever made: what the call fails with is that it is missing.
             self.panics = true;
-            return self.own_val("unreachable!()", ATOM, ty);
+            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
+                return self.own_val("unreachable!()", ATOM, ty);
+            };
+            if !args.iter().all(crate::infer::pure) {
+                let code = self
+                    .error("a call on an object that is always missing, with arguments that do something");
+                return self.own_val(code, ATOM, ty);
+            }
+            let v = self.val(recv, false);
+            let v = self.needed(v, recv, false);
+            let v = self.solid(v, false);
+            // The handle of an object is a value, even where no object is.
+            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+            }
+            let star = if v.mode == Mode::Own { "" } else { "*" };
+            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
         let key = (first.clone(), method.to_string());
         if !self.p.methods.contains_key(&key) {
             let code = self.error(format!("a call of {class}.{method}, which is not there"));
             return self.own_val(code, ATOM, ty);
+        }
+        // What every constant has is asked of it directly, also where an interface declares it.
+        if let ([_], Some(r)) = (&owners[..], recv)
+            && let Some([Stmt { kind: StmtKind::Return(Some(own)), .. }]) =
+                self.p.methods[&key].body.as_deref()
+            && let ExprKind::Op(op, on) = &own.kind
+            && matches!(op.as_str(), "enum.name" | "enum.ordinal")
+            && matches!(on[..], [Expr { kind: ExprKind::This, .. }])
+        {
+            return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
         let name = if owners.len() == 1 {
@@ -2328,6 +2376,10 @@ impl Gen<'_> {
         {
             let i = self.index(target);
             let step = self.update(target, *op, by, at);
+            if conflicts(&place, &i) {
+                let name = self.free_name("at");
+                return format!("{{ let {name} = {i}; {place}[{name}] = {code}; {step}; }}");
+            }
             return format!("{place}[{i}] = {code}; {step}");
         }
         self.store_at(array, &place, index, code, value)

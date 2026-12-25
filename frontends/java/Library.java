@@ -1,3 +1,4 @@
+import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import java.io.File;
@@ -14,7 +15,8 @@ import java.util.stream.*;
  * {@code library/java/util/StringJoiner.java} is the class {@code library.java.util.StringJoiner}.
  * A program that names {@code java.util.StringJoiner} is compiled against that class instead, which
  * is then translated like its own: only what the program uses, in the form that fits it. This is
- * for classes that no other method of the library takes or gives.
+ * for classes that no other method of the library takes or gives. An abstract class here stands for
+ * the library's only where a class of the program extends it.
  */
 final class Library {
     static final String PREFIX = "library.";
@@ -47,6 +49,10 @@ final class Library {
 
     private static String simple(String name) {
         return name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    private static String outer(String name) {
+        return name.substring(0, name.lastIndexOf('.'));
     }
 
     /** The files that the program needs: those whose class its text names, and those that these name. */
@@ -97,6 +103,7 @@ final class Library {
             return;
         }
         Set<String> here = new HashSet<>();
+        Set<String> bases = new HashSet<>();
         Set<String> declared = new HashSet<>();
         for (JCCompilationUnit unit : units) {
             String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
@@ -104,7 +111,7 @@ final class Library {
                 if (def instanceof JCClassDecl c) {
                     declared.add(own + "." + c.name);
                     if (own.startsWith(PREFIX)) {
-                        here.add(original(own + "." + c.name));
+                        ((c.mods.flags & Flags.ABSTRACT) != 0 ? bases : here).add(original(own + "." + c.name));
                     }
                 }
             }
@@ -112,15 +119,16 @@ final class Library {
         for (JCCompilationUnit unit : units) {
             String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             if (!own.startsWith(PREFIX)) {
-                use(unit, own, here, declared);
+                use(unit, own, here, bases, declared);
             }
         }
     }
 
-    private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> declared) {
+    private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> bases, Set<String> declared) {
         var tree = JavaFrontend.maker;
         Set<String> packages = new HashSet<>(Set.of("java.lang"));
         Set<String> imported = new HashSet<>();
+        Set<String> names = new HashSet<>();
         for (JCTree def : unit.defs) {
             if (def instanceof JCImport i) {
                 String name = i.getQualifiedIdentifier().toString();
@@ -128,12 +136,37 @@ final class Library {
                     packages.add(name.substring(0, name.length() - 2));
                 } else if (!i.isStatic()) {
                     imported.add(simple(name));
+                    names.add(name);
                 }
             }
         }
         boolean objects = here.contains(PLAIN);
         Set<String> named = new HashSet<>();
         new com.sun.tools.javac.tree.TreeTranslator() {
+            /** The superclass that the name means, where one here stands for it. */
+            JCExpression base(JCExpression type) {
+                if (type instanceof JCTypeApply a) {
+                    a.clazz = base(a.clazz);
+                    return a;
+                }
+                String name = type.toString();
+                for (String b : bases) {
+                    boolean seen = imported.contains(simple(b)) ? names.contains(b) : packages.contains(outer(b));
+                    if (name.equals(b) || name.equals(simple(b)) && seen && !declared.contains(own + "." + name)) {
+                        return qualified(tree, PREFIX + b, type.pos);
+                    }
+                }
+                return type;
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl c) {
+                if (c.extending != null) {
+                    c.extending = base(c.extending);
+                }
+                super.visitClassDef(c);
+            }
+
             @Override
             public void visitSelect(JCFieldAccess s) {
                 super.visitSelect(s);
@@ -145,6 +178,9 @@ final class Library {
 
             @Override
             public void visitNewClass(JCNewClass n) {
+                if (n.def != null) {
+                    n.clazz = base(n.clazz);
+                }
                 super.visitNewClass(n);
                 if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
                     n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);
@@ -161,7 +197,7 @@ final class Library {
         for (String name : here) {
             String simple = simple(name);
             if (!name.equals(PLAIN) && named.contains(simple) && !imported.contains(simple) && !declared.contains(own + "." + simple)
-                    && packages.contains(name.substring(0, name.length() - simple.length() - 1))) {
+                    && packages.contains(outer(name))) {
                 more.add(tree.at(unit.pos).Import((JCFieldAccess) qualified(tree, PREFIX + name, unit.pos), false));
             }
         }

@@ -225,18 +225,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
 
 /// Whether `one` gives another value to a local that `other` reads.
 fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
-    let mut given: HashSet<&str> = HashSet::new();
-    walk_expr(
-        one,
-        &mut |e| {
-            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
-                && let ExprKind::Local(n) = &target.kind
-            {
-                given.insert(n);
-            }
-        },
-        &mut |_| {},
-    );
+    let given = assigned(one);
     let mut read = false;
     walk_expr(
         other,
@@ -244,6 +233,23 @@ fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
         &mut |_| {},
     );
     read
+}
+
+/// The locals that working out `e` gives other values.
+pub fn assigned(e: &Expr) -> HashSet<String> {
+    let mut given = HashSet::new();
+    walk_expr(
+        e,
+        &mut |e| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Local(n) = &target.kind
+            {
+                given.insert(n.clone());
+            }
+        },
+        &mut |_| {},
+    );
+    given
 }
 
 /// Notes that the container is changed.
