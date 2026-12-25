@@ -1149,12 +1149,24 @@ impl Gen<'_> {
         format!("let mut {rust} = 0;")
     }
 
-    pub fn cursor_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
-        let found = match &args[0].kind {
-            ExprKind::Local(n) => self.cursors.get(n).cloned().map(|c| (self.locals[n].rust.clone(), c)),
-            _ => None,
+    /// The position that an iterator is at, and what it goes over.
+    fn at_cursor(&self, it: &Expr) -> Option<(String, Expr)> {
+        let ExprKind::Local(n) = &it.kind else { return None };
+        self.cursors.get(n).map(|over| (self.locals[n].rust.clone(), over.clone()))
+    }
+
+    /// `it.next();`, without the element.
+    pub fn skipped(&mut self, args: &[Expr]) -> String {
+        let Some((at, over)) = self.at_cursor(&args[0]) else {
+            return self.error("an iterator that comes from elsewhere");
         };
-        let Some((at, over)) = found else {
+        let v = self.container(&over, false);
+        self.panics = true;
+        format!("assert!({at} < {}.len());\n{at} += 1", tight(&v.code, v.prec, ATOM))
+    }
+
+    pub fn cursor_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
+        let Some((at, over)) = self.at_cursor(&args[0]) else {
             let code = self.error("an iterator that comes from elsewhere");
             return self.own_val(code, ATOM, ty);
         };

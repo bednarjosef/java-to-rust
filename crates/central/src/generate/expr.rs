@@ -926,7 +926,7 @@ impl Gen<'_> {
     /// Whether a static is a constant of the program, and if so, whether it is an array.
     pub fn constant(&self, class: &str, name: &str) -> Option<bool> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
-        let init = s.init.as_ref()?;
+        let init = &*self.with_constants(s.init.as_ref()?);
         if !s.is_final
             && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
         {
@@ -976,7 +976,8 @@ impl Gen<'_> {
             }
             elem = self.f.arg(elem, 0);
         }
-        (!self.f.null(elem) && self.is_copy(elem) && all_literal(init)).then_some(true)
+        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init);
+        (table && self.rows_stay(class, name, init)).then_some(true)
     }
 
     // ---- forms
@@ -1223,11 +1224,17 @@ impl Gen<'_> {
             _ => {}
         }
         let v = self.val(e, false);
+        if let Some(depth) = self.constant_part(e)
+            && v.mode == Mode::Place
+        {
+            let code = super::tables::lists(&v.code, depth);
+            return self.wrap_null(code, ATOM, (false, false), (null, boxed), v.ty);
+        }
         self.to_own_in(v, Some(e), null, boxed, dynamic)
     }
 
     /// Whether the code of `e` is a local that the value can be moved out of.
-    fn movable(&self, e: Option<&Expr>, v: &Val) -> bool {
+    pub fn movable(&self, e: Option<&Expr>, v: &Val) -> bool {
         match e.map(|e| &e.kind) {
             Some(ExprKind::Local(_)) => v.mode == Mode::Place,
             Some(ExprKind::Cast(inner)) => self.movable(Some(inner), v),
@@ -1683,8 +1690,11 @@ impl Gen<'_> {
             && let ExprKind::Op(name, args) = &l.kind
             && name == "big.sign"
         {
-            let a = self.on(&args[0]);
-            return self.own_val(format!("{a} {} BigInt::ZERO", sign(op)), 50, ty);
+            let a = self.val(&args[0], false);
+            let a = self.solid(a, false);
+            let loan = if a.mode == Mode::Ref { "*" } else { "" };
+            let a = tight(&a.code, a.prec, 50);
+            return self.own_val(format!("{loan}{a} {} BigInt::ZERO", sign(op)), 50, ty);
         }
         // `compare(a, b) < 0` is `a < b`.
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
@@ -2966,6 +2976,7 @@ impl Gen<'_> {
             Shape::Prim(Type::Char) => "'\\0'".into(),
             Shape::Prim(Type::I32 | Type::Size) => "0".into(),
             Shape::Prim(p) => format!("0{}", prim(p)),
+            Shape::Random => format!("{}::new(0)", self.ty(t)),
             Shape::Str if !self.f.dynamic(t) => "\"\"".into(),
             Shape::Str | Shape::Builder => "String::new()".into(),
             Shape::Class(c) if self.pooled(c) => {
@@ -2986,7 +2997,6 @@ impl Gen<'_> {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
-            | Shape::Random
             | Shape::Input
             | Shape::Lines
                 if self.is_copy(t) =>

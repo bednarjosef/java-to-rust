@@ -247,6 +247,8 @@ pub struct Gen<'a> {
     ids: BTreeMap<String, String>,
     pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
     pub statics_used: BTreeSet<(String, String)>,
+    /// Whether the constant tables that were looked at can be arrays of arrays.
+    pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
@@ -479,6 +481,7 @@ impl<'a> Gen<'a> {
             ids: BTreeMap::new(),
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
+            tables: Default::default(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             cleared: None,

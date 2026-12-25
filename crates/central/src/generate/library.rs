@@ -450,6 +450,7 @@ impl Gen<'_> {
                 let text = self.on(&args[0]);
                 self.parsed(name, format!("{text}.parse::<BigInt>()"), &args[0], ty)
             }
+            "big.of" if matches!(args[0].kind, ExprKind::Int(0)) => own(self, "BigInt::ZERO".into()),
             "big.of" => {
                 let v = self.prim(&args[0]).0;
                 let wide = v.replace('_', "").parse::<i64>().is_ok_and(|n| i32::try_from(n).is_err());

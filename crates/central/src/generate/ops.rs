@@ -4551,6 +4551,15 @@ impl Gen<'_> {
             "sb.new" => out!("String::new()"),
             "sb.from" => {
                 let v = self.val(&args[0], false);
+                // A builder that is not used after this can become the new one.
+                if args[0].ty == Type::Builder && !v.null && self.movable(Some(&args[0]), &v) {
+                    let copy = Repair::Clone(args[0].id);
+                    let code = match self.d.has(&copy) {
+                        true => format!("{}.clone()", tight(&v.code, v.prec, ATOM)),
+                        false => format!("{}{}", self.mark(copy), v.code),
+                    };
+                    return self.own_val(code, ATOM, ty);
+                }
                 let code = self.to_own(v, Some(&args[0]), false, true);
                 self.own_val(code.0, code.1, ty)
             }

@@ -1137,6 +1137,14 @@ impl Gen<'_> {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
             ExprKind::Update { target, op, value, at, .. } => self.update(target, *op, value, at),
+            ExprKind::Op(name, args) if name == "iter.next" => self.skipped(args),
+            ExprKind::Op(name, args)
+                if name == "non_null"
+                    && crate::infer::pure(&args[0])
+                    && !self.val_there(&args[0], false).null =>
+            {
+                String::new()
+            }
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing has what is made.

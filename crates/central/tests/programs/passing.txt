@@ -472,6 +472,7 @@ whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StacksThatAreEmpty
 whole-program/StartsWithNullArguments
+whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
