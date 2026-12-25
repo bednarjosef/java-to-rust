@@ -828,7 +828,8 @@ final class ClassLowering {
                     first == null || sized ? "deque.new" : "deque.copy";
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";
-            case "java.util.HashMap", "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.HashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_concurrent" : "map.copy_concurrent";
             case "java.util.IdentityHashMap" -> n.type.getTypeArguments().isEmpty()
                     || !comparesIdentity(n.type.getTypeArguments().head) ? null
                     : first == null || sized ? "map.new_hash" : "map.copy_hash";
@@ -851,7 +852,13 @@ final class ClassLowering {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
-        if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
+        if (sized && operation.endsWith(".new_hash")) {
+            // The size of the table shows in the order of its keys.
+            if (args.size() > 1 && !n.args.get(1).toString().matches("0?\\.75[fFdD]?")) {
+                return unsupported(n, "a load factor other than 0.75");
+            }
+            args = args.subList(0, 1);
+        } else if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
                 || operation.endsWith("new_tree") || operation.equals("list.sized")) {
             args = operation.equals("heap.new_by") ? args.subList(args.size() - 1, args.size()) : List.of();
             operation = operation.equals("list.sized") ? "list.new" : operation;
@@ -1428,6 +1435,15 @@ final class ClassLowering {
                     && k.stats.last() instanceof JCBreak b && b.target == at) {
                 body = new ArrayList<>(k.stats);
                 body.removeLast();
+            }
+            // A case with a colon also sees the locals that those before it declare.
+            for (int j = i - 1; !arrow && j >= 0; j--) {
+                for (JCStatement s : cases.get(j).stats) {
+                    if (s instanceof JCVariableDecl v && !body.contains(v)
+                            && body.stream().anyMatch(b -> mentions(b, Set.of(v.sym)))) {
+                        body.addFirst(JavaFrontend.maker.at(v.pos).VarDef(v.sym, null));
+                    }
+                }
             }
             arms.add(Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body))));
             patterns.clear();

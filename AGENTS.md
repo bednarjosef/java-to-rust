@@ -117,7 +117,12 @@ faithful form of Java's behaviour everywhere else. See [docs/architecture.md](do
   translated programs and are MIT OR Apache-2.0; the rest is GPL-3.0-or-later.
 - `scripts/check-no-personal.sh` must pass: no home directory paths and no email addresses in
   committed files.
-- A commit message says what changed and why.
+- A commit message says what changed and why. It names no tool: no `Co-Authored-By` or session
+  lines, no "Generated with", in commits and pull requests alike.
+- Commits are authored by the person whose work they are, under their GitHub noreply address, also
+  when an agent makes them.
+- A branch is named after what it does (`central-layer`, `faster-checks`), not after who or what
+  works on it.
 
 ### Documentation
 
