@@ -424,6 +424,7 @@ whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
+whole-program/FoundOrNoUse
 whole-program/FunctionsInPlace
 whole-program/FunctionsThatChange
 whole-program/HuffmanCoder

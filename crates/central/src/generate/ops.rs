@@ -5261,7 +5261,15 @@ impl Gen<'_> {
                     Fate::Value => self.unfold(format!("{code}.ok_or_else(|| {})", made.code)).0,
                     Fate::End => {
                         self.panics = true;
-                        format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code)
+                        let text = made.code.strip_suffix(".to_string()").filter(|t| {
+                            t.starts_with('"') && !t[1..t.len() - 1].replace("\\\"", "").contains('"')
+                        });
+                        let format = made.code.strip_prefix("format!(").filter(|_| made.prec == ATOM);
+                        match (text, format) {
+                            (Some(text), _) => format!("{code}.expect({text})"),
+                            (_, Some(rest)) => format!("{code}.unwrap_or_else(|| panic!({rest})"),
+                            _ => format!("{code}.unwrap_or_else(|| panic!(\"{{}}\", {}))", made.code),
+                        }
                     }
                     _ => format!("{code}.unwrap_or_else(|| panic_any({}))", made.code),
                 };
