@@ -440,6 +440,7 @@ whole-program/KindsOfTheSameName
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
+whole-program/LentFunctions
 whole-program/LibraryCounters
 whole-program/LinesAndWords
 whole-program/ListenersOfUnits
