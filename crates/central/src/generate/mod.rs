@@ -52,6 +52,7 @@ pub mod steady;
 mod streams;
 pub mod syntax;
 mod tables;
+pub mod tails;
 mod text;
 pub mod together;
 mod tries;

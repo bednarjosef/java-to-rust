@@ -904,7 +904,13 @@ impl Apart {
             out
         };
         e.ty = match &e.kind {
-            ExprKind::Local(n) => locals.get(n).unwrap_or(&e.ty).clone(),
+            // What a test has found out about the object stays known.
+            ExprKind::Local(n) => {
+                let own = locals.get(n).unwrap_or(&e.ty);
+                let more =
+                    matches!((&e.ty, own), (Type::Class(is, _), Type::Class(own, _)) if p.extends(is, own));
+                if more { e.ty.clone() } else { own.clone() }
+            }
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
                 self.narrow(&Place::Field(class.clone(), name.clone()), &e.ty)
             }

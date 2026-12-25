@@ -2638,9 +2638,15 @@ impl Gen<'_> {
     pub fn bound_name(&self, class: &str, name: &str) -> String {
         let c = &self.p.classes[class];
         let field = c.fields.iter().find(|f| f.name == name && name == VALUE && c.source.is_some());
-        match field.map(|f| &f.ty) {
-            Some(Type::Class(of, _)) => self.p.classes.get(of).map_or(snake(name), |c| snake(&c.short)),
-            _ => snake(name),
+        let own = match field.map(|f| &f.ty) {
+            Some(Type::Class(of, _)) => self.p.classes.get(of).map(|c| snake(&c.short)),
+            _ => None,
+        };
+        match own {
+            // A function that is called there has the name.
+            Some(own) if self.called.contains(&own) => format!("{}_{own}", snake(&self.type_name(class))),
+            Some(own) => own,
+            None => snake(name),
         }
     }
 
