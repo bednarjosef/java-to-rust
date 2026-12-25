@@ -109,6 +109,7 @@ impl Gen<'_> {
             Wanted::Dispatch(family, method) => self.write_dispatch(&family, &method),
             Wanted::Accessor(class, name) => self.write_accessor(&class, &name),
             Wanted::MutAccessor(class, name) => self.write_mut_accessor(&class, &name),
+            Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
                 let text = super::shown::straight(&text).unwrap_or(text);
@@ -809,7 +810,7 @@ impl Gen<'_> {
 
     /// Whether a variant of the object, or of its kind, has the field.
     fn in_variant(&self, class: &str, name: &str) -> bool {
-        self.family(class).form == Form::Enum || self.varied(class, name)
+        !self.family(class).parts && (self.family(class).form == Form::Enum || self.varied(class, name))
     }
 
     /// How a match on the object of these methods lends the fields that they read, if copies of them
@@ -1077,6 +1078,23 @@ impl Gen<'_> {
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
     /// an enum's constants has a value for.
+    /// What the kind of an object has, where the program knows which kind it is.
+    fn write_part(&mut self, class: &str, write: bool) {
+        self.start(&(class.to_string(), "~part".to_string()));
+        let name = self.part_accessor(class, write);
+        let (part, head) = (self.part_name(class), self.head(class));
+        let word = if write { "mut " } else { "" };
+        let kind = if self.family(class).form == Form::Flat { ".kind" } else { "" };
+        let of = if kind.is_empty() { "self".into() } else { format!("&{word}self{kind}") };
+        let others = if self.family(class).members.len() > 1 { "_ => unreachable!(),\n" } else { "" };
+        let it = snake(&self.variant(class));
+        let text = format!(
+            "fn {name}(&{word}self) -> &{word}{part} {{\nmatch {of} {{\n{head}({it}) => {it},\n{others}}}\n}}\n"
+        );
+        let key = (class.to_string(), format!("~part {write}"));
+        self.put(Section::Type(self.family_index(class)), &key, text);
+    }
+
     fn write_accessor(&mut self, class: &str, name: &str) {
         let (t, null) = self.repr_of_field(class, name);
         let rust = snake(name);
@@ -1512,6 +1530,7 @@ impl Gen<'_> {
                 [] => String::new(),
                 _ => format!("#[derive({})]\n", derives.join(", ")),
             };
+            let mut parts = String::new();
             match family.form {
                 Form::Enum => {
                     out.push_str(&format!("{derives}enum {name} {{\n"));
@@ -1521,11 +1540,16 @@ impl Gen<'_> {
                         let variant = self.variant(m);
                         if fields.is_empty() {
                             out.push_str(&format!("{variant},\n"));
+                        } else if family.parts {
+                            let part = self.part_name(m);
+                            out.push_str(&format!("{variant}({part}),\n"));
+                            parts.push_str(&struct_text(&derives, &part, &fields));
                         } else {
                             out.push_str(&format!("{},\n", self.braced(m, &variant, &fields)));
                         }
                     }
                     out.push_str("}\n\n");
+                    out.push_str(&parts);
                 }
                 _ => {
                     let flat = family.form == Form::Flat;
@@ -1553,6 +1577,7 @@ impl Gen<'_> {
                             ""
                         };
                         let mut list = String::new();
+                        let mut own_parts = Vec::new();
                         let mut copy = true;
                         for m in &family.members {
                             let held: Vec<String> = lineage(self.p, m)
@@ -1564,12 +1589,20 @@ impl Gen<'_> {
                                 .held(self.p, m)
                                 .iter()
                                 .all(|x| self.is_copy(self.f.fields[x]) && !self.plan.boxed.contains(x));
-                            list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
+                            if family.parts && !held.is_empty() {
+                                let part = self.part_name(m);
+                                list.push_str(&format!("{}({part}),\n", self.variant(m)));
+                                own_parts.push((part, held));
+                            } else {
+                                list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
+                            }
                         }
                         let copy = if copy { ", Copy" } else { "" };
-                        out.push_str(&format!(
-                            "#[derive(Clone{copy}{equal})]\nenum {name}Kind {{\n{list}}}\n\n"
-                        ));
+                        let derives = format!("#[derive(Clone{copy}{equal})]\n");
+                        out.push_str(&format!("{derives}enum {name}Kind {{\n{list}}}\n\n"));
+                        for (part, held) in own_parts {
+                            out.push_str(&struct_text(&derives, &part, &held));
+                        }
                     }
                 }
             }
@@ -2001,4 +2034,9 @@ pub fn lineage(p: &Closed, class: &str) -> Vec<String> {
 /// The fields that parts of a pattern give names, `age` or `age: age2`.
 fn lent(parts: &[String]) -> Vec<String> {
     parts.iter().map(|p| p.split(':').next().unwrap_or(p).to_string()).collect()
+}
+
+/// A struct with the fields, which has the same `derives` as what it is a part of.
+fn struct_text(derives: &str, name: &str, fields: &[String]) -> String {
+    format!("{derives}struct {name} {{\n{},\n}}\n\n", fields.join(",\n"))
 }

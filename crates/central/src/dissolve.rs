@@ -962,7 +962,8 @@ fn literals(p: &mut Closed) -> bool {
         }
         let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
         let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
-        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > if of_builder(k) { 8 } else { 4 } {
+        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > if of_builder(k) { 8 } else { 4 }
+        {
             continue;
         }
         // The fields in the order in which they get their values, then those that get none.
@@ -998,7 +999,9 @@ fn literals(p: &mut Closed) -> bool {
         // The order in which the class names its fields, where that is not when they are worked out.
         let mut order: Vec<usize> = (0..values.len()).collect();
         if of_builder(k) {
-            let at = |i: &usize| m.params.iter().position(|q| matches!(&values[*i].kind, ExprKind::Local(n) if *n == q.name));
+            let at = |i: &usize| {
+                m.params.iter().position(|q| matches!(&values[*i].kind, ExprKind::Local(n) if *n == q.name))
+            };
             order.sort_by_key(|i| at(i).unwrap_or(usize::MAX));
         }
         made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order });
@@ -1030,7 +1033,9 @@ fn literals(p: &mut Closed) -> bool {
         let (name, values) = match whole(l.values.clone()) {
             Some(values) => (FIELDS.to_string(), values),
             None => {
-                let Some(values) = whole(l.order.iter().map(|i| l.values[*i].clone()).collect()) else { return };
+                let Some(values) = whole(l.order.iter().map(|i| l.values[*i].clone()).collect()) else {
+                    return;
+                };
                 (ordered(&l.order), values)
             }
         };

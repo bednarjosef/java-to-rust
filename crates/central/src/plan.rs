@@ -55,6 +55,8 @@ pub struct Family {
     pub copy: bool,
     /// Its objects never change, and several places hold the same one: each of them has an `Rc`.
     pub shared: bool,
+    /// What each kind of the objects has is a struct of its own.
+    pub parts: bool,
 }
 
 /// What a place falls back to.
@@ -76,6 +78,9 @@ pub enum Repair {
     Return(MethodKey),
     /// Keep a field, by its name in Rust, beside the kind of the family's objects, not in some variants.
     Level(String, String),
+    /// Give what each kind of the family's objects has a struct of its own, and look into that where it
+    /// is needed, instead of taking the kind apart for all of a method.
+    Parts(String),
     Pool(String),
     PoolNode(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
@@ -399,6 +404,8 @@ impl Plan {
             let all_have =
                 |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
             let alike = classes.iter().any(all_have) || d.leveled(named).next().is_some();
+            // What several kinds have is beside the kind then, for each of them to find.
+            let parts = d.has(&Repair::Parts(named.clone()));
             let form = if is_enum
                 && members.iter().all(|m| p.classes[m].kind == ClassKind::Enum || enum_body(p, m))
             {
@@ -406,7 +413,7 @@ impl Plan {
             } else if members.len() < 2 {
                 Form::Struct
             } else if (written || shared && !apart(p, f, &classes, &members))
-                && (alike || kind == ClassKind::Exception)
+                && (alike || parts && shared || kind == ClassKind::Exception)
             {
                 Form::Flat
             } else {
@@ -424,6 +431,7 @@ impl Plan {
                 storage: Storage::Value,
                 copy: form == Form::Constants,
                 shared: false,
+                parts,
             });
         }
         plan.storage(p, f, d);
@@ -596,7 +604,7 @@ impl Plan {
                 let few = |x: &&Field| {
                     let n = have[x.name.as_str()].len();
                     let level = || d.leveled(&family.name).any(|f| f == snake(&x.name));
-                    n <= FEW && 2 * n <= family.members.len() && !level()
+                    n <= if family.parts { 1 } else { FEW } && 2 * n <= family.members.len() && !level()
                 };
                 self.varied
                     .extend(p.classes[c].fields.iter().filter(few).map(|x| (c.clone(), x.name.clone())));

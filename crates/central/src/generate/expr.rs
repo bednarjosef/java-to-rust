@@ -788,6 +788,14 @@ impl Gen<'_> {
                 boxed: false,
             };
         }
+        if self.family(class).parts && (form == Form::Enum || self.varied(class, name)) {
+            let kind = self.members_of(class).pop().unwrap_or_else(|| class.to_string());
+            let base = self.object(obj, class, write);
+            self.want(Wanted::Part(kind.clone(), write));
+            let part = self.part_accessor(&kind, write);
+            let (code, boxed) = (format!("{base}.{part}().{}", snake(name)), self.field_boxed(class, name));
+            return Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed };
+        }
         match form {
             Form::Struct | Form::Flat => {
                 if self.varied(class, name) && !write {
@@ -843,6 +851,33 @@ impl Gen<'_> {
                 let mode = if own { Mode::Own } else { Mode::Ref };
                 Val { code: format!("{base}.{name}()"), prec: ATOM, mode, ty, null, boxed: false }
             }
+        }
+    }
+
+    /// The function that finds what only the kind `class` of the objects has.
+    pub fn part_accessor(&mut self, class: &str, write: bool) -> String {
+        let scope = self.type_name(class);
+        let base = snake(&self.variant(class));
+        let name = self.function_name(&scope, &format!("part {class}"), &base, "own");
+        if write { format!("{name}_mut") } else { name }
+    }
+
+    /// The struct with what only the kind `class` of the objects has.
+    pub fn part_name(&self, class: &str) -> String {
+        let (own, name) = (self.variant(class), self.type_name(class));
+        let family = self.family_index(class);
+        let of_others = self
+            .plan
+            .families
+            .iter()
+            .enumerate()
+            .any(|(i, f)| i != family && f.parts && f.members.iter().any(|m| self.variant(m) == own));
+        // Handles of objects and kinds are called that.
+        let other = own.ends_with("Id") || own.ends_with("Kind") || super::TAKEN.contains(&own.as_str());
+        if of_others || other || self.names.values().any(|n| *n == own) {
+            format!("{name}{own}")
+        } else {
+            own
         }
     }
 
@@ -2188,6 +2223,12 @@ impl Gen<'_> {
         if parts.is_empty() {
             return head.to_string();
         }
+        if self.family(class).parts {
+            return match parts {
+                [rest] if rest == ".." => format!("{head}(_)"),
+                _ => format!("{head}({} {{ {} }})", self.part_name(class), parts.join(", ")),
+            };
+        }
         if !self.holds_one(class) {
             return format!("{head} {{ {} }}", parts.join(", "));
         }
@@ -2813,7 +2854,10 @@ impl Gen<'_> {
             let text = *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to);
             let turn: Turn = match (self.f.null(ty) != null, text) {
                 (false, false) => |code| code.to_string(),
-                _ if !crate::dissolve::takes_fields(&key.1) || self.f.null(ty) || text && self.f.dynamic(ty) => {
+                _ if !crate::dissolve::takes_fields(&key.1)
+                    || self.f.null(ty)
+                    || text && self.f.dynamic(ty) =>
+                {
                     return None;
                 }
                 (true, false) => |code| format!("Some({code})"),

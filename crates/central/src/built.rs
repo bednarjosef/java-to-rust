@@ -17,8 +17,7 @@ use std::collections::BTreeMap;
 
 /// Writes the chains as what they build, and says whether there was one.
 pub fn build(p: &mut Closed) -> bool {
-    let builders: HashSet<String> =
-        p.classes.keys().filter(|c| is_builder(p, c)).cloned().collect();
+    let builders: HashSet<String> = p.classes.keys().filter(|c| is_builder(p, c)).cloned().collect();
     if builders.is_empty() {
         return false;
     }
@@ -125,7 +124,10 @@ fn stepwise(
     let mut base = at.clone();
     while gives(&base) {
         let ExprKind::Call { recv, .. } = &mut base.kind else { unreachable!("it gives an object") };
-        let next = std::mem::replace(&mut **recv.as_mut().expect("an object"), Expr { kind: ExprKind::Null, ..at.clone() });
+        let next = std::mem::replace(
+            &mut **recv.as_mut().expect("an object"),
+            Expr { kind: ExprKind::Null, ..at.clone() },
+        );
         calls.push(std::mem::replace(&mut base, next));
     }
     calls.reverse();
@@ -315,7 +317,9 @@ impl Made<'_> {
                 if recv.is_some() && self.p.targets(class, method).iter().any(|t| t.1 != key.0) {
                     return None;
                 }
-                let [Stmt { kind: StmtKind::Return(Some(chain)), .. }] = m.body.as_deref()? else { return None };
+                let [Stmt { kind: StmtKind::Return(Some(chain)), .. }] = m.body.as_deref()? else {
+                    return None;
+                };
                 let mut state = self.state(chain, depth + 1)?;
                 for (_, value) in &mut state.set {
                     *value = self.with(value, recv.as_deref(), &m.params, args)?;
@@ -434,7 +438,8 @@ impl Made<'_> {
                 body,
                 &mut |e| match &e.kind {
                     ExprKind::Local(n) if n == builder => all += 1,
-                    ExprKind::Field { obj, name, .. } if matches!(&obj.kind, ExprKind::Local(n) if n == builder) => {
+                    ExprKind::Field { obj, name, .. } if matches!(&obj.kind, ExprKind::Local(n) if n == builder) =>
+                    {
                         fields.push((name.clone(), e.ty.clone()));
                     }
                     _ => {}
@@ -495,7 +500,8 @@ impl Made<'_> {
                         }
                     }
                     ExprKind::Field { obj, name, .. }
-                        if asked.is_some() && matches!(&obj.kind, ExprKind::Local(n) if Some(n) == asked.as_ref()) =>
+                        if asked.is_some()
+                            && matches!(&obj.kind, ExprKind::Local(n) if Some(n) == asked.as_ref()) =>
                     {
                         match given.get(name) {
                             Some(q) => x.kind = ExprKind::Local(q.name.clone()),
@@ -526,7 +532,11 @@ fn known(e: &Expr, state: &State, locals: &HashMap<String, Expr>) -> Option<Expr
         ExprKind::This => Some(e.clone()),
         ExprKind::Local(n) => locals.get(n).cloned(),
         ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => {
-            if state.set.iter().any(|(f, _)| f == name) { Some(e.clone()) } else { state.first.get(name).cloned() }
+            if state.set.iter().any(|(f, _)| f == name) {
+                Some(e.clone())
+            } else {
+                state.first.get(name).cloned()
+            }
         }
         ExprKind::Unary { op: UnOp::Not, e: of } => {
             let kind = ExprKind::Unary { op: UnOp::Not, e: Box::new(known(of, state, locals)?) };

@@ -2375,7 +2375,8 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let mode = match (owned, write) {
+        let copied = !write && self.is_copy(elem);
+        let mode = match (owned || copied, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
             _ => Mode::Ref,
@@ -2388,7 +2389,14 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let again =
+            if owned && !copied { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let rust = match (copied, word.is_empty()) {
+            (true, true) => format!("&{rust}"),
+            // `&mut x` would be another pattern.
+            (true, false) => format!("&({word}{rust})"),
+            _ => rust,
+        };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
@@ -2979,6 +2987,9 @@ impl Gen<'_> {
     /// kind. `fields`: those that are lent there, by their names in Rust.
     pub fn level_mark(&mut self, class: &str, fields: &[String]) -> String {
         let family = self.family(class).name.clone();
+        if self.pooled(class) && !self.members_of(&family).iter().any(|m| self.holds_one(m)) {
+            return self.mark(Repair::Parts(family));
+        }
         fields.iter().map(|f| self.mark(Repair::Level(family.clone(), f.clone()))).collect()
     }
 

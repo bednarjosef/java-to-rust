@@ -1077,7 +1077,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
-        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,
