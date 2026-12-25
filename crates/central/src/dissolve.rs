@@ -1857,14 +1857,25 @@ fn unread(p: &mut Closed) -> bool {
         let mut names: HashSet<String> = HashSet::new();
         // The places that a value is given to, and those that are read for it.
         let mut given: HashSet<*const Expr> = HashSet::new();
+        // A cast that can fail says so by the local.
+        let tests = |e: &Expr| matches!(&e.kind, ExprKind::Cast(_) if !e.ty.is_prim() && !idle(e, &wanted));
+        let mut tested: HashSet<String> = HashSet::new();
         walk(&body, &mut |_| {}, &mut |s| match &s.kind {
-            StmtKind::Let { name, .. } => _ = names.insert(name.clone()),
+            StmtKind::Let { name, init, .. } => {
+                names.insert(name.clone());
+                if init.as_ref().is_some_and(tests) {
+                    tested.insert(name.clone());
+                }
+            }
             StmtKind::Expr(Expr {
                 kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                 ..
             }) => {
                 if let ExprKind::Local(n) = &target.kind {
                     given.insert(&raw const **target);
+                    if tests(value) {
+                        tested.insert(n.clone());
+                    }
                     if idle(value, &wanted) {
                         walk_expr(
                             value,
@@ -1887,6 +1898,7 @@ fn unread(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
+        names.retain(|n| !tested.contains(n));
         if !names.is_empty() {
             let left = |e: &Expr| what_acts(e, &wanted).cloned();
             drop_stmts(&mut body, &|s| match &s.kind {
