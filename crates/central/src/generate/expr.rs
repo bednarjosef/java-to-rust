@@ -2619,7 +2619,10 @@ impl Gen<'_> {
     pub fn lends(&self, k: &MethodKey) -> bool {
         let ret = self.f.returns[k];
         let kind = self.p.methods[k].kind;
+        // What stands open in a method may lend nothing.
+        let open = |s: &Stmt| matches!(&s.kind, StmtKind::Expr(e) if crate::left::is_open(e));
         kind != MethodKind::Ctor
+            && !self.p.methods[k].body.as_ref().is_some_and(|b| b.first().is_some_and(open))
             && !self.is_copy(ret)
             && !matches!(self.f.shape(ret), Shape::Fn | Shape::Void)
             && !self.d.has(&Repair::Return(self.group_of(k)))
