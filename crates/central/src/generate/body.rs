@@ -1296,6 +1296,8 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
+            // What is asked for so that its lack is found.
+            _ if self.p.needed.contains(&e.id) && self.ends_program(e) => self.val_there(e, false).code,
             _ if crate::infer::pure(e) => String::new(),
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {

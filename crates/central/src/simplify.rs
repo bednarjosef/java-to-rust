@@ -307,9 +307,12 @@ fn chains(body: &mut Vec<Stmt>) {
             _ => {}
         }
         inner_bodies(&mut s, &mut |body| chains(body));
+        let chain = !before.is_empty();
         out.extend(before);
         // What is left of a chain that was all of its statement.
-        if !matches!(&s.kind, StmtKind::Expr(e) if pure(e) && !matches!(e.kind, ExprKind::Assign { .. })) {
+        if !chain
+            || !matches!(&s.kind, StmtKind::Expr(e) if pure(e) && !matches!(e.kind, ExprKind::Assign { .. }))
+        {
             out.push(s);
         }
     }
