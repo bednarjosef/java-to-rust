@@ -260,7 +260,7 @@ impl Gen<'_> {
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
                 let (a, b) = (self.in_size(&args[a]), self.in_size(&args[b]));
-                (format!("{}.{}({})", tight(&a.0, a.1, ATOM), &name[5..], b.0), ATOM)
+                (format!("{}.{}({})", super::expr::compared(&a.0, a.1), &name[5..], b.0), ATOM)
             }
             ExprKind::Cond { c, t, e } => {
                 let test = self.cond(c, t);
@@ -461,7 +461,7 @@ impl Gen<'_> {
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
         }
         let v = self.prim(e);
-        let place = tight(&v.0, v.1, ATOM);
+        let place = super::expr::compared(&v.0, v.1);
         if by == 0 {
             (format!("{place}.max(0) as usize"), AS)
         } else {

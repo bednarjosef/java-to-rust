@@ -38,6 +38,11 @@ pub fn tight(code: &str, prec: u8, least: u8) -> String {
     if prec < least { format!("({code})") } else { code.to_string() }
 }
 
+/// A number that is asked for its `min` or `max`: a loan has these as well, for other loans.
+pub fn compared(code: &str, prec: u8) -> String {
+    if code.starts_with('*') && prec == UNARY { format!("({code})") } else { tight(code, prec, ATOM) }
+}
+
 /// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
 /// arguments of a type.
 pub fn ends_as_type(code: &str, prec: u8) -> bool {

@@ -4939,9 +4939,8 @@ impl Gen<'_> {
                 if name == "math.max" && matches!(args[1].kind, ExprKind::Int(0)) && self.natural(&args[0]) {
                     return self.val(&args[0], false);
                 }
-                // A loan has a `min` of its own, which wants another loan.
                 let mut number = |e: &Expr| match self.prim(e) {
-                    (code, UNARY) if code.starts_with('*') => format!("({code})"),
+                    (code, UNARY) if code.starts_with('*') => super::expr::compared(&code, UNARY),
                     _ => self.operand(e),
                 };
                 let first = number(&args[0]);

@@ -43,6 +43,7 @@ features/AssertionErrorThrown
 features/AssignedInNullTest
 features/AssignedReceiverMessages
 features/AssignmentInTernaryOr
+features/BegunRightAway
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
