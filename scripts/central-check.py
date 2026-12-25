@@ -180,7 +180,7 @@ def check(file, central, again):
         return "FRONT", (OUT / "core" / f"{label(file)}.err").read_text()
     shutil.rmtree(work / "src", ignore_errors=True)
     try:
-        r = run([central, core, "--crate", work], timeout=120, env={**os.environ, "CENTRAL_CHECKED": str(TEXTS)})
+        r = run([central, core, "--strict", "--crate", work], timeout=120, env={**os.environ, "CENTRAL_CHECKED": str(TEXTS)})
     except subprocess.TimeoutExpired:
         return "CENTRAL", "takes longer than two minutes"
     if r.returncode:
@@ -245,7 +245,7 @@ def lower(files, core, front, version):
 
 
 def lower_new(files, core, front):
-    command = ["java", *EXPORTS, "-cp", front, "JavaFrontend", "--library", ROOT / "frontends/java/library"]
+    command = ["java", *EXPORTS, "-cp", front, "JavaFrontend", "--strict", "--library", ROOT / "frontends/java/library"]
     for project in [f for f in files if f.is_dir()]:
         parts = [project / d for d in ("src", "lib") if (project / d).exists()]
         r = run([*command, "--main", project.joinpath("main").read_text().strip(), *parts])

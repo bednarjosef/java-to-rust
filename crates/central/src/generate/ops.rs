@@ -1600,6 +1600,7 @@ impl Gen<'_> {
                 let n = self.prim(&args[0]).0;
                 format!("{}({n})", self.exit())
             }
+            "todo" => self.todo(e),
             "input.close" | "list.reserve" | "list.trim" => String::new(),
             _ => {
                 self.top = top;
@@ -1838,6 +1839,12 @@ impl Gen<'_> {
         }
     }
 
+    /// What stands for a construct that has no counterpart.
+    fn todo(&self, e: &Expr) -> String {
+        let what = crate::left::marker(e).unwrap_or_default();
+        format!("todo!({})", super::text::literal(&what.replace('{', "{{").replace('}', "}}")))
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn op(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
         let top = std::mem::take(&mut self.top);
@@ -1857,6 +1864,11 @@ impl Gen<'_> {
                 let v = self.prim($e);
                 tight(&v.0, v.1, ATOM)
             }};
+        }
+        if name == "todo" {
+            let null = self.f.null(ty);
+            let code = format!("{} as {}", self.todo(e), self.ty_with(ty, null));
+            return Val { null, boxed: self.in_box(ty, null), ..self.own_val(code, AS, ty) };
         }
         if super::body::frozen(self.f, e) {
             let code = self.op_effect(e, name, args);

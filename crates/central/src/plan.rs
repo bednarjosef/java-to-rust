@@ -74,6 +74,8 @@ pub enum Repair {
     Start(MethodKey, String),
     /// Say the type of the local: Rust cannot tell which kind of number it is.
     Typed(MethodKey, String),
+    /// Nothing to fall back to: the text between two of these marks is what these methods became.
+    Here(Vec<MethodKey>),
 }
 
 #[derive(Default, Debug)]

@@ -5,23 +5,21 @@
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::spread::{Place, Places, spread};
 use std::collections::{HashMap, HashSet};
-
-/// A field or a static: the class that has it, and its name.
-type Place = (String, String);
 
 /// What the library calls on the program's objects without the program saying so.
 const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2"];
 
 /// What a piece of the program does, what it calls included.
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 struct Deeds {
     /// The fields and statics that it reads or changes.
-    places: HashSet<Place>,
+    places: Places,
     /// Those that it gives another value.
-    given: HashSet<Place>,
+    given: Places,
     /// Those whose container it changes.
-    changed: HashSet<Place>,
+    changed: Places,
     /// It changes a container that it does not have from a field.
     changes_any: bool,
     /// It looks into containers.
@@ -35,22 +33,26 @@ struct Deeds {
 }
 
 impl Deeds {
-    fn join(&mut self, other: &Deeds) {
-        self.places.extend(other.places.iter().cloned());
-        self.given.extend(other.given.iter().cloned());
-        self.changed.extend(other.changed.iter().cloned());
+    /// Adds what the other does, and says whether that is anything new.
+    fn join(&mut self, other: &Deeds) -> bool {
+        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints, d.unknown);
+        let before = flags(self);
+        let mut new = self.places.join(&other.places);
+        new |= self.given.join(&other.given);
+        new |= self.changed.join(&other.changed);
         self.changes_any |= other.changes_any;
         self.looks |= other.looks;
         self.acts |= other.acts;
         self.prints |= other.prints;
         self.unknown |= other.unknown;
+        new || flags(self) != before
     }
 
     /// Whether `other` can see what this changes. A container is the same one after a change: only
     /// what looks into it can tell.
     fn shows_in(&self, other: &Deeds) -> bool {
-        self.given.iter().any(|c| other.places.contains(c))
-            || other.looks && (self.changes_any || self.changed.iter().any(|c| other.places.contains(c)))
+        self.given.meets(&other.places)
+            || other.looks && (self.changes_any || self.changed.meets(&other.places))
     }
 }
 
@@ -66,28 +68,14 @@ pub struct Touches(HashMap<MethodKey, Deeds>);
 
 impl Touches {
     pub fn find(p: &Closed) -> Touches {
-        let found: HashMap<&MethodKey, Found> =
-            p.methods.iter().map(|(k, m)| (k, look(p, m.body.as_deref().unwrap_or_default()))).collect();
-        let mut out: HashMap<MethodKey, Deeds> =
-            found.iter().map(|(k, f)| ((*k).clone(), f.deeds.clone())).collect();
-        loop {
-            let mut changed = false;
-            for (k, f) in &found {
-                let mut mine = out[*k].clone();
-                for c in &f.calls {
-                    if let Some(more) = out.get(c) {
-                        mine.join(more);
-                    }
-                }
-                if mine != out[*k] {
-                    changed = true;
-                    out.insert((*k).clone(), mine);
-                }
-            }
-            if !changed {
-                return Touches(out);
-            }
+        let (mut does, mut calls) = (HashMap::new(), HashMap::new());
+        for (k, m) in &p.methods {
+            let found = look(p, m.body.as_deref().unwrap_or_default());
+            does.insert(k.clone(), found.deeds);
+            calls.insert(k.clone(), found.calls);
         }
+        spread(&mut does, &calls, Deeds::join);
+        Touches(does)
     }
 
     /// Whether the method prints something.

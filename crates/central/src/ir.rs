@@ -22,6 +22,9 @@ pub struct Program {
     #[serde(default)]
     pub names: std::collections::BTreeMap<String, String>,
     pub classes: Vec<Class>,
+    /// What the front end left out that no expression stands for: where, and what it is.
+    #[serde(default)]
+    pub open: Vec<(String, String)>,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +90,9 @@ pub struct Class {
     /// The whole name of the class in the program's own language, where it is not `name`.
     #[serde(default)]
     pub source: Option<String>,
+    /// It only stands for a type that has no counterpart: nothing is known of its objects.
+    #[serde(default)]
+    pub absent: bool,
     /// Where the class is in the program.
     #[serde(skip)]
     pub place: u32,
@@ -391,6 +397,7 @@ pub enum ExprKind {
     ///
     /// | operation | meaning |
     /// |---|---|
+    /// | `todo` | what a program does here that Core has nothing for, by a short text |
     /// | `non_null` | the operand, or the failure `Null` where it is missing |
     /// | `identity` | a number that is the object's own |
     /// | `opt.need` | what an optional value holds, or the failure `Missing` |

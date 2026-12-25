@@ -6,6 +6,7 @@
 use crate::generate::{Gen, Written};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
+use crate::left::{self, Open, Place};
 use crate::plan::{Decisions, Repair};
 use crate::specialize::Closed;
 use crate::{Options, Output, Refusal, support, trim};
@@ -50,16 +51,25 @@ pub fn settle(
     facts: &Facts,
     options: &Options,
 ) -> Result<Output, Refusal> {
-    let output = |main: String, support: Option<String>| Output {
+    let output = |main: String, support: Option<String>, open: Vec<Open>| Output {
         name: crate_name(&program.entry.0),
         main,
         support,
         overflow_checks: program.overflow == Overflow::Trap,
+        open,
+    };
+    let open = |draft: &Draft| {
+        let mut open = left::open(program, closed);
+        for o in &mut open {
+            o.function = draft.written.functions.get(&o.method).cloned();
+        }
+        open
     };
     let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new()? };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
-        return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
+        let open = open(&draft);
+        return Ok(output(format(&without_marks(&draft.written.main)), draft.support, open));
     }
     let (draft, checked) = match oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS)? {
         Ok(done) => done,
@@ -68,20 +78,21 @@ pub fn settle(
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
             let _ = std::fs::write(&kept, &draft.written.main);
             let texts: Vec<&str> = errors.iter().take(5).map(|e| e.rendered.as_str()).collect();
-            return Err(Refusal::Mistake(format!(
-                "rustc refuses what was written ({}):\n{}",
-                kept.display(),
-                texts.join("\n")
-            )));
+            let places = errors.iter().map(|e| place(&draft.written, e)).collect();
+            return Err(Refusal::Mistake(
+                format!("rustc refuses what was written ({}):\n{}", kept.display(), texts.join("\n")),
+                places,
+            ));
         }
     };
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
+    let open = open(&draft);
     let (main, support) = oracle.trimmed(draft, checked)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
     });
-    Ok(output(support.0, support.1))
+    Ok(output(support.0, support.1, open))
 }
 
 impl Oracle<'_> {
@@ -102,7 +113,7 @@ impl Oracle<'_> {
                 return Ok(Draft { repairs: decisions.repairs, written, support });
             }
         }
-        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
+        Err(Refusal::mistake("the decisions about the program do not settle"))
     }
 
     /// Moves decisions, but none of `banned`, until rustc accepts the program; or gives the last
@@ -150,7 +161,7 @@ impl Oracle<'_> {
                 return Ok(Err((draft, checked.errors)));
             }
         }
-        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
+        Err(Refusal::mistake("the decisions about the program do not settle"))
     }
 
     /// Takes back the repairs that the program does without: those that a later one made needless,
@@ -266,11 +277,8 @@ impl Oracle<'_> {
             };
             let main = less(true, &draft.written.main);
             let support = draft.support.as_deref().map(|s| less(false, s));
-            let less = Draft {
-                repairs: HashSet::new(),
-                written: Written { main, helpers: Default::default(), marks: Vec::new() },
-                support,
-            };
+            let less =
+                Draft { repairs: HashSet::new(), written: Written { main, ..Written::default() }, support };
             let again = self.checker.check(&[&less])?.pop().expect("one for the draft");
             if !again.errors.is_empty() {
                 self.say(|| format!("what is unused is not: {}", again.errors[0].rendered));
@@ -282,6 +290,25 @@ impl Oracle<'_> {
             draft.support.filter(|s| s.lines().any(|l| !l.trim().is_empty() && !l.starts_with("//")));
         Ok((draft.written.main, support))
     }
+}
+
+/// What a complaint of rustc is about, by the methods that the text it names comes from.
+fn place(written: &Written, e: &Complaint) -> Place {
+    let mut methods = Vec::new();
+    let mut from: Option<Mark> = None;
+    for mark in marks(&written.main) {
+        let Some(Repair::Here(of)) = written.marks.get(mark.2) else { continue };
+        match from.take() {
+            Some(start) if start.2 == mark.2 => {
+                if e.spans.first().is_some_and(|(a, b)| start.1 <= *a && *b <= mark.0) {
+                    methods = of.clone();
+                }
+            }
+            _ => from = Some(mark),
+        }
+    }
+    let first = e.message.lines().next().unwrap_or_default();
+    Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, line: 0 }
 }
 
 /// From here on another remedy is worth looking for.
@@ -377,7 +404,7 @@ impl Checker {
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let checked = read(&String::from_utf8_lossy(&run.stderr));
             if checked.errors.is_empty() && !run.status.success() {
-                return Err(Refusal::Mistake(format!(
+                return Err(Refusal::mistake(format!(
                     "rustc failed: {}",
                     String::from_utf8_lossy(&run.stderr)
                 )));
@@ -507,7 +534,7 @@ const POOL: u32 = 7;
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
-        Repair::Start(..) | Repair::Typed(..) => 0,
+        Repair::Start(..) | Repair::Typed(..) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
@@ -548,7 +575,10 @@ fn remedy(
 ) -> Option<Repair> {
     let text = &written.main;
     let marks = marks(text);
-    let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r) && !banned.contains(*r));
+    let new = |n: usize| {
+        let open = |r: &&Repair| !matches!(r, Repair::Here(_)) && !done.contains(*r) && !banned.contains(*r);
+        written.marks.get(n).filter(open)
+    };
     if e.vague {
         return declared(text, e, &marks, &new).cloned();
     }

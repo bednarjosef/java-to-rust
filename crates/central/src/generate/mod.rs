@@ -22,6 +22,7 @@ use crate::Refusal;
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
+use crate::left::Place;
 use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
 pub use expr::same_place;
@@ -188,7 +189,7 @@ pub struct Gen<'a> {
     pub d: &'a mut Decisions,
     pub plan: Plan,
     pub failures: Failures,
-    pub errors: BTreeSet<String>,
+    pub errors: BTreeSet<Place>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
@@ -198,6 +199,7 @@ pub struct Gen<'a> {
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
+    functions: BTreeMap<MethodKey, String>,
     /// Implementations of Rust's traits.
     impls: BTreeMap<(usize, &'static str), String>,
     /// Flat types with fields that some of their classes do not have.
@@ -410,6 +412,7 @@ impl<'a> Gen<'a> {
             names: HashMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
+            functions: BTreeMap::new(),
             impls: BTreeMap::new(),
             blanks: BTreeSet::new(),
             main: None,
@@ -514,7 +517,9 @@ impl<'a> Gen<'a> {
         } else {
             String::new()
         };
-        self.errors.insert(format!("{place}{}", what.into()));
+        let what = what.into();
+        let text = format!("{place}{what}");
+        self.errors.insert(Place { text, what, methods: vec![self.method.clone()], line: self.line });
         "unreachable!()".to_string()
     }
 
@@ -852,11 +857,14 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
-        Ok(Written { main, helpers: self.helpers, marks: self.marks })
+        Ok(Written { functions: self.functions, main, helpers: self.helpers, marks: self.marks })
     }
 }
 
+#[derive(Default)]
 pub struct Written {
+    /// What each method is called in Rust: `Shop::sell`.
+    pub functions: BTreeMap<MethodKey, String>,
     pub main: String,
     pub helpers: BTreeSet<&'static str>,
     pub marks: Vec<Repair>,

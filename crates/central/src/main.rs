@@ -22,6 +22,8 @@ main.rs is printed.
   --classpath PATH      where javac finds the libraries that the program names
   --processorpath PATH  run the annotation processors that are there
   --survey              only count what stands in the way of the program, the most common first
+  --strict              refuse a program that has something without a counterpart, instead of
+                        writing `todo!` there and listing what is left to do
   --unchecked           do not have rustc check the result, which may not compile then
   --explain             say how the result came about, and where the translator itself fails
   --help                print this
@@ -71,7 +73,7 @@ fn main() -> ExitCode {
         }
         _ => {
             let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
-            eprintln!("{}", advice::message(&Refusal::Mistake(failed.clone())));
+            eprintln!("{}", advice::message(&Refusal::Mistake(failed.clone(), Vec::new())));
             ExitCode::FAILURE
         }
     }
@@ -90,6 +92,7 @@ impl Task {
                 "--run" => task.run = true,
                 "--survey" => task.survey = true,
                 "--explain" => task.options.explain = true,
+                "--strict" => (task.options.strict, task.settings.strict) = (true, true),
                 "--unchecked" => task.options.unchecked = true,
                 "--help" | "-h" => return Ok(None),
                 "--" => task.arguments = args.by_ref().collect(),
@@ -120,6 +123,9 @@ impl Task {
             paths => Java::installed()?.read(paths, &self.settings)?,
         };
         let output = central::translate(&core, &self.options)?;
+        if !output.open.is_empty() {
+            eprint!("{}", advice::left(&output.open));
+        }
         let directory = match &self.directory {
             Some(directory) => directory.clone(),
             None if self.run => central::cache().join("run").join(&output.name),
@@ -163,7 +169,10 @@ impl Task {
             .output()
             .map_err(|e| format!("cargo, which builds the program: {e}"))?;
         if !build.status.success() {
-            return Err(Refusal::Mistake(String::from_utf8_lossy(&build.stderr).trim_end().to_string()));
+            return Err(Refusal::Mistake(
+                String::from_utf8_lossy(&build.stderr).trim_end().to_string(),
+                Vec::new(),
+            ));
         }
         let program = target.join("release").join(name);
         let ended = Command::new(&program).args(&self.arguments).status();

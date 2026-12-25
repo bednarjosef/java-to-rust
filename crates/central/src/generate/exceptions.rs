@@ -100,17 +100,17 @@ impl Gen<'_> {
     /// failure: every such operation has to have been written in a form that hands it on.
     pub fn gate(&mut self) {
         let chosen = self.chosen.borrow();
-        let left: BTreeSet<String> = self
+        let left: BTreeSet<Place> = self
             .failures
             .seen
             .iter()
             .filter(|s| self.begun.contains(&s.method) && !chosen.contains(&(s.expr, s.class.clone())))
             .map(|s| {
                 let class = s.class.rsplit('.').next().unwrap_or(&s.class);
-                format!(
-                    "{}: a failure that is caught ({class}), of an operation that has no form for it",
-                    self.p.place(&s.method.0, s.line)
-                )
+                let what =
+                    format!("a failure that is caught ({class}), of an operation that has no form for it");
+                let text = format!("{}: {what}", self.p.place(&s.method.0, s.line));
+                Place { text, what, methods: vec![s.method.clone()], line: s.line }
             })
             .collect();
         drop(chosen);

@@ -324,6 +324,13 @@ impl Gen<'_> {
         }
     }
 
+    fn no_text(&mut self, class: &str) -> String {
+        self.error(match self.p.classes.get(class) {
+            Some(c) if c.absent => format!("the text of an object of {}", c.short),
+            _ => format!("the text of {class}, which says where in memory an object is"),
+        })
+    }
+
     /// Refuses the text of a value that can be an object whose class leaves it to Object, where
     /// other classes of its kind have their own.
     fn has_text(&mut self, e: &Expr) {
@@ -339,7 +346,7 @@ impl Gen<'_> {
         let (own, none): (Vec<&String>, Vec<&String>) =
             made.partition(|c| self.p.implementation(c, "toString/0").is_some());
         if let (Some(_), Some(none)) = (own.first(), none.first()) {
-            self.error(format!("the text of {none}, which says where in memory an object is"));
+            self.no_text(none);
         }
     }
 
@@ -430,7 +437,7 @@ impl Gen<'_> {
                         plain(format!("{base}.name()"))
                     }
                     None => {
-                        plain(self.error(format!("the text of {c}, which says where in memory an object is")))
+                        plain(self.no_text(&c))
                     }
                 }
             }

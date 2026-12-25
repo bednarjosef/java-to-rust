@@ -4,6 +4,7 @@
 
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::left::Place;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeMap, HashMap};
 
@@ -27,7 +28,7 @@ struct Unions<'a> {
     /// The unions, and which one each group of places has.
     all: Vec<Union>,
     of: HashMap<u32, usize>,
-    errors: Vec<String>,
+    errors: Vec<Place>,
     method: MethodKey,
     returns: Vec<Type>,
     yields: Vec<Type>,
@@ -36,7 +37,7 @@ struct Unions<'a> {
 }
 
 /// The program with families for the places that hold unlike values, or `None` where there are none.
-pub fn make(p: &Closed, f: &Facts) -> Result<Option<Closed>, Vec<String>> {
+pub fn make(p: &Closed, f: &Facts) -> Result<Option<Closed>, Vec<Place>> {
     let mut u = Unions {
         p,
         f,
@@ -257,7 +258,12 @@ impl Unions<'_> {
 
     fn error(&mut self, line: u32, what: String) {
         let place = self.p.place(&self.method.0, line);
-        self.errors.push(format!("{place}: {what} (in {} {})", self.method.0, self.method.1));
+        self.errors.push(Place {
+            text: format!("{place}: {what} (in {} {})", self.method.0, self.method.1),
+            what,
+            methods: vec![self.method.clone()],
+            line,
+        });
     }
 
     // ---- what goes into the places
@@ -651,6 +657,7 @@ impl Unions<'_> {
             let mut class = |name: &str, short: &str, kind, supers, fields, source: String| {
                 place += 1;
                 let c = Class {
+                    absent: false,
                     name: name.to_string(),
                     short: short.to_string(),
                     kind,
@@ -715,6 +722,7 @@ impl Unions<'_> {
                 out.created.insert(m.class.clone());
             }
         }
+        out.settle();
     }
 
     /// What the program's own language calls the class of such values.

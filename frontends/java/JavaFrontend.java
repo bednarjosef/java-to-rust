@@ -25,7 +25,9 @@ import javax.tools.*;
  * <p>Everything Java leaves implicit is made explicit here and nowhere else: numeric promotion,
  * boxing, captured variables, the outer instance, overload resolution, switch fall-through. A call
  * into the JDK becomes an operation of Core by {@link JavaOps}, never a translation of the JDK's
- * code. What has no counterpart is reported with its file and line, all of it in one run.
+ * code. What has no counterpart becomes a marker, the operation {@code todo} with a short text and
+ * the type of what stood there, and the port goes on around it. With {@code --strict} it is reported
+ * with its file and line instead, all of it in one run, and there is no program.
  *
  * <p>Only what {@code main} can reach is lowered ({@link Reachability}), so what the rest of a
  * program or a library uses does no harm, not even a class that is missing.
@@ -34,7 +36,7 @@ import javax.tools.*;
  * of Core nor operations, such as {@code StringJoiner} ({@link Library}).
  *
  * <p>Usage: {@code java JavaFrontend [--library DIR] [--main CLASS] [--classpath PATH] [--processorpath PATH]
- * [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
+ * [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
  * run as in the program's own build, and what they generate or add is part of the program.
  * {@code --survey} counts the constructs that stand in the way, the most common first, each with
  * the first place that has it; with {@code --everything}, in every class and not only in what
@@ -49,6 +51,8 @@ public class JavaFrontend {
     static final Map<String, Problem> problems = new LinkedHashMap<>();
     static Library library = new Library(null);
     static boolean survey;
+    /** Whether what has no counterpart stands in the way of the whole program. */
+    static boolean strict;
     static boolean everything;
 
     /** What stands in the way: how often, and the first place that has it. */
@@ -65,6 +69,22 @@ public class JavaFrontend {
         problems.computeIfAbsent(survey ? what : place + ": " + what, k -> new Problem(place)).count++;
     }
 
+    /** What the program leaves out without a marker of its own, each with its place. */
+    static final Set<List<String>> open = new LinkedHashSet<>();
+
+    static void leftOut(String place, String what) {
+        if (strict) {
+            problem(place, what);
+        } else {
+            open.add(List.of(place, brief(what)));
+        }
+    }
+
+    /** What has no counterpart, as short as a person needs it: {@code Thread.start}. */
+    static String brief(String what) {
+        return what.replaceAll("\\b(?:[a-z][a-z0-9_]*\\.)+(?=[A-Z])", "").replaceAll("/\\d+\\b", "");
+    }
+
     public static void main(String[] args) throws Exception {
         String mainClass = null;
         String classpath = null;
@@ -77,7 +97,8 @@ public class JavaFrontend {
                 case "--classpath" -> classpath = args[++i];
                 case "--library" -> library = new Library(Path.of(args[++i]));
                 case "--processorpath" -> processors = args[++i];
-                case "--survey" -> survey = true;
+                case "--strict" -> strict = true;
+                case "--survey" -> survey = strict = true;
                 case "--everything" -> everything = true;
                 case "--batch" -> batch = args[++i];
                 default -> {
@@ -182,6 +203,7 @@ public class JavaFrontend {
     static String lower(List<File> files, String mainClass, String classpath, String processors, StringBuilder errors)
             throws Exception {
         problems.clear();
+        open.clear();
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         StandardJavaFileManager manager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
@@ -307,9 +329,13 @@ final class Lowering {
     final Map<ClassSymbol, JCCompilationUnit> unitOf = new HashMap<>();
     /** Library interfaces that classes of the program implement, and library exceptions it names. */
     final Set<ClassSymbol> library = new LinkedHashSet<>();
+    /** The library's types that Core has nothing for, by name, and how many type variables each has. */
+    final Map<String, Integer> absent = new LinkedHashMap<>();
     /** The local variables that a local or anonymous class captures. */
     final Map<ClassSymbol, List<VarSymbol>> captures = new HashMap<>();
     final Map<ClassSymbol, Boolean> outer = new HashMap<>();
+    private final Map<MethodSymbol, MethodSymbol> roots = new HashMap<>();
+    private Set<MethodSymbol> hiding;
     /** The names of the classes that Core speaks of: the program gets each of them. */
     final Map<ClassSymbol, String> names = new LinkedHashMap<>();
     final Reachability reached;
@@ -387,25 +413,13 @@ final class Lowering {
 
     /**
      * The name that a method and all it overrides share: the name, the number of parameters, and
-     * their types where the class that declares it first has overloads of that shape.
+     * their types where a class has another method of that shape, of its own or inherited.
      */
     String methodName(MethodSymbol m) {
-        MethodSymbol root = m;
-        ClassSymbol owner = (ClassSymbol) m.owner;
-        if (!m.isConstructor() && !m.isStatic()) {
-            for (Type t : JavaFrontend.types.closure(owner.type)) {
-                if (t.tsym == owner || !(t.tsym instanceof ClassSymbol c)) {
-                    continue;
-                }
-                for (Symbol s : c.members().getSymbolsByName(m.name)) {
-                    if (s instanceof MethodSymbol o && !o.isStatic() && m.overrides(o, owner, JavaFrontend.types, false)) {
-                        if (!ours(c)) {
-                            return m.name + "/" + m.params().size();
-                        }
-                        root = o;
-                    }
-                }
-            }
+        MethodSymbol root = root(m);
+        String name = root.name + "/" + root.type.getParameterTypes().size();
+        if (!ours((ClassSymbol) root.owner) && root != m) {
+            return name;
         }
         int same = 0;
         for (Symbol s : ((ClassSymbol) root.owner).members().getSymbolsByName(root.name)) {
@@ -413,13 +427,86 @@ final class Lowering {
                 same++;
             }
         }
-        String name = root.name + "/" + root.type.getParameterTypes().size();
-        if (same > 1) {
+        boolean hiding = hiding().contains(root);
+        if (same > 1 || hiding) {
             name += ":" + root.type.getParameterTypes().stream()
                     .map(t -> JavaFrontend.types.erasure(t).tsym.getSimpleName().toString()
                             + (t.hasTag(TypeTag.ARRAY) ? "[]" : "")).collect(Collectors.joining(","));
         }
-        return name;
+        // Another class's method can have the very same signature.
+        return hiding && (root.isStatic() || root.isPrivate()) ? name + "@" + name((ClassSymbol) root.owner) : name;
+    }
+
+    /** The first method that `m` overrides, or `m`. */
+    private MethodSymbol root(MethodSymbol m) {
+        MethodSymbol known = roots.get(m);
+        if (known != null) {
+            return known;
+        }
+        MethodSymbol root = m;
+        ClassSymbol owner = (ClassSymbol) m.owner;
+        if (!m.isConstructor() && !m.isStatic() && !m.isPrivate()) {
+            for (Type t : JavaFrontend.types.closure(owner.type)) {
+                if (t.tsym == owner || !(t.tsym instanceof ClassSymbol c)) {
+                    continue;
+                }
+                for (Symbol s : c.members().getSymbolsByName(m.name)) {
+                    if (s instanceof MethodSymbol o && !o.isStatic() && m.overrides(o, owner, JavaFrontend.types, false)) {
+                        if (!ours(c)) {
+                            roots.put(m, o);
+                            return o;
+                        }
+                        root = o;
+                    }
+                }
+            }
+        }
+        roots.put(m, root);
+        return root;
+    }
+
+    /**
+     * The methods that some class has beside another of the same name and number of parameters, that
+     * comes from further up and that they do not override.
+     */
+    private Set<MethodSymbol> hiding() {
+        if (hiding != null) {
+            return hiding;
+        }
+        hiding = new HashSet<>();
+        for (ClassSymbol c : classes.keySet()) {
+            Map<String, List<MethodSymbol>> all = new HashMap<>();
+            for (Type t : JavaFrontend.types.closure(c.type).reverse()) {
+                if (!(t.tsym instanceof ClassSymbol above) || !ours(above)) {
+                    continue;
+                }
+                for (Symbol s : above.members().getSymbols(o -> o instanceof MethodSymbol o2 && !o2.isConstructor())) {
+                    MethodSymbol m = root((MethodSymbol) s);
+                    if (!ours((ClassSymbol) m.owner)) {
+                        continue;
+                    }
+                    List<MethodSymbol> others =
+                            all.computeIfAbsent(m.name + "/" + m.type.getParameterTypes().size(), k -> new ArrayList<>());
+                    if (others.stream().anyMatch(o -> o.owner != m.owner && !sameFor(c, o, m))) {
+                        hiding.add(m);
+                    }
+                    if (!others.contains(m)) {
+                        others.add(m);
+                    }
+                }
+            }
+        }
+        return hiding;
+    }
+
+    /** Whether one method of the class can stand for both. */
+    private static boolean sameFor(ClassSymbol c, MethodSymbol a, MethodSymbol b) {
+        if (a == b) {
+            return true;
+        }
+        boolean own = a.isStatic() || a.isPrivate() || b.isStatic() || b.isPrivate();
+        return !own && JavaFrontend.types.overrideEquivalent(
+                JavaFrontend.types.memberType(c.type, a), JavaFrontend.types.memberType(c.type, b));
     }
 
     /** The class's captured locals: those of enclosing methods that its body names. */
@@ -588,12 +675,16 @@ final class Lowering {
         for (ClassSymbol c : library) {
             output.add(libraryClass(c));
         }
+        absent.forEach((name, variables) -> output.add(Json.object("name", Json.string(name), "short",
+                Json.string(name.substring(name.lastIndexOf('.') + 1)), "kind", "\"Class\"", "params",
+                Json.strings(IntStream.range(0, variables).mapToObj(i -> "T" + i).toList()), "abstract", "false", "supers", "[]",
+                "fields", "[]", "methods", "[]", "constants", "[]", "absent", "true")));
         List<String> kinds = new ArrayList<>();
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\"", "positions", "\"Units\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
-                "classes", Json.list(output)) + "\n";
+                "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
     }
 
     /** A library interface (its abstract methods) or exception (its place among the others). */
