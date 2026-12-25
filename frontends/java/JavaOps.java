@@ -18,6 +18,7 @@ final class JavaOps {
             Map.entry("ArrayIndex", "java.lang.ArrayIndexOutOfBoundsException"),
             Map.entry("TextIndex", "java.lang.StringIndexOutOfBoundsException"),
             Map.entry("Null", "java.lang.NullPointerException"),
+            Map.entry("Size", "java.lang.NegativeArraySizeException"),
             Map.entry("Arithmetic", "java.lang.ArithmeticException"),
             Map.entry("Cast", "java.lang.ClassCastException"),
             Map.entry("Number", "java.lang.NumberFormatException"),
@@ -75,7 +76,7 @@ final class JavaOps {
         types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
         types("Str", "java.lang.String", "java.lang.CharSequence");
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
-                "java.lang.Comparable", "java.lang.Class");
+                "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random");
         types("Input", "java.util.Scanner");
         types("OptInt", "java.util.OptionalInt");
@@ -88,7 +89,8 @@ final class JavaOps {
         ops("java.lang.String java.lang.CharSequence", """
             length/0=str.len charAt/1=str.char_at isEmpty/0=str.is_empty isBlank/0=str.is_blank
             substring/2=str.sub substring/1=str.sub_from subSequence/2=str.sub indexOf/1=str.index_of
-            indexOf/2=str.index_of_from lastIndexOf/1=str.last_index_of contains/1=str.contains
+            indexOf/2=str.index_of_from lastIndexOf/1=str.last_index_of
+            lastIndexOf/2=str.last_index_of_from contains/1=str.contains
             startsWith/1=str.starts_with endsWith/1=str.ends_with toUpperCase/0=str.upper toLowerCase/0=str.lower
             toUpperCase/1=str.upper toLowerCase/1=str.lower trim/0=str.trim strip/0=str.strip repeat/1=str.repeat
             replace/2=str.replace split/1=str.split toCharArray/0=str.chars join/v=str.join join/2=str.join
@@ -193,6 +195,7 @@ final class JavaOps {
             groupingBy/2=into.groups groupingBy/3=into.groups partitioningBy/1=into.halves partitioningBy/2=into.halves
             counting/0=into.count summingInt/1=into.sum summingLong/1=into.sum summingDouble/1=into.sum
             averagingInt/1=into.average averagingDouble/1=into.average toMap/2=into.map toMap/3=into.map toMap/4=into.map
+            toUnmodifiableMap/2=into.map toUnmodifiableMap/3=into.map toUnmodifiableSet/0=into.set
             mapping/2=into.mapping toCollection/1=into.collection minBy/1=into.min_by maxBy/1=into.max_by""");
         ops("java.util.Arrays", """
             toString/1=array.text sort/1=array.sort sort/2=array.sort_by fill/2=array.fill asList/v=array.to_list
@@ -232,11 +235,11 @@ final class JavaOps {
         ops("java.util.Iterator java.util.ListIterator", """
             hasNext/0=iter.has_next next/0=iter.next remove/0=iter.remove set/1=iter.set nextIndex/0=iter.index
             forEachRemaining/1=iter.for_each""");
-        ops("java.util.function.Function java.util.function.UnaryOperator", """
+        ops("java.util.function.Function java.util.function.UnaryOperator java.util.function.IntUnaryOperator java.util.function.LongUnaryOperator java.util.function.DoubleUnaryOperator", """
             andThen/1=fn.and_then compose/1=fn.compose identity/0=fn.identity""");
         ops("java.util.function.BiFunction java.util.function.BinaryOperator", "andThen/1=fn.and_then maxBy/1=fn.max_by minBy/1=fn.min_by");
-        ops("java.util.function.Consumer java.util.function.IntConsumer", "andThen/1=fn.both");
-        ops("java.util.function.Predicate java.util.function.IntPredicate java.util.function.BiPredicate",
+        ops("java.util.function.Consumer java.util.function.IntConsumer java.util.function.LongConsumer java.util.function.DoubleConsumer", "andThen/1=fn.both");
+        ops("java.util.function.Predicate java.util.function.IntPredicate java.util.function.LongPredicate java.util.function.DoublePredicate java.util.function.BiPredicate",
                 "negate/0=fn.not and/1=fn.and or/1=fn.or not/1=fn.not isEqual/1=fn.is_equal");
         ops("java.util.concurrent.TimeUnit", "sleep/1=time.sleep");
     }

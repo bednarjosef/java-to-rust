@@ -1,0 +1,183 @@
+import com.sun.tools.javac.tree.JCTree;
+import com.sun.tools.javac.tree.JCTree.*;
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.*;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.*;
+
+/**
+ * Library classes that the front end has in Java of our own, in the directory {@code library}:
+ * {@code library/java/util/StringJoiner.java} is the class {@code library.java.util.StringJoiner}.
+ * A program that names {@code java.util.StringJoiner} is compiled against that class instead, which
+ * is then translated like its own: only what the program uses, in the form that fits it. This is
+ * for classes that no other method of the library takes or gives.
+ */
+final class Library {
+    static final String PREFIX = "library.";
+    /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
+    private static final String PLAIN = "java.lang.Object";
+
+    /** The files, by the name of the class they stand for. */
+    private final Map<String, Path> files = new TreeMap<>();
+    private final Path plain;
+    private final Pattern names;
+    private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
+
+    Library(Path directory) {
+        if (directory != null) {
+            try (Stream<Path> walk = Files.walk(directory)) {
+                walk.filter(p -> p.toString().endsWith(".java")).forEach(p -> files.put(
+                        directory.relativize(p).toString().replace(".java", "").replace(File.separatorChar, '.'), p));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        plain = files.remove(PLAIN);
+        names = Pattern.compile("\\b(" + files.keySet().stream().map(Library::simple).collect(Collectors.joining("|")) + ")\\b");
+    }
+
+    /** The library's own name of a class that stands for one of its. */
+    static String original(String name) {
+        return name.startsWith(PREFIX) ? name.substring(PREFIX.length()) : name;
+    }
+
+    private static String simple(String name) {
+        return name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    /** The files that the program needs: those whose class its text names, and those that these name. */
+    List<File> needed(List<File> program) throws IOException {
+        if (files.isEmpty()) {
+            return List.of();
+        }
+        Set<String> found = new HashSet<>();
+        for (File f : program) {
+            Matcher m = names.matcher(Files.readString(f.toPath()));
+            while (m.find()) {
+                found.add(m.group(1));
+            }
+        }
+        Set<Path> needed = new LinkedHashSet<>();
+        Deque<Path> work = new ArrayDeque<>();
+        files.forEach((name, file) -> {
+            if (found.contains(simple(name))) {
+                work.add(file);
+            }
+        });
+        for (File f : program) {
+            if (plain != null && Files.readString(f.toPath()).contains("new Object()")) {
+                needed.add(plain);
+            }
+        }
+        while (!work.isEmpty()) {
+            Path file = work.pop();
+            if (needed.add(file)) {
+                Matcher m = IMPORT.matcher(Files.readString(file));
+                while (m.find()) {
+                    work.add(files.get(m.group(1)));
+                }
+                // The classes of the same package need no import.
+                files.forEach((name, other) -> {
+                    if (other.getParent().equals(file.getParent()) && !needed.contains(other)) {
+                        work.add(other);
+                    }
+                });
+            }
+        }
+        return needed.stream().map(Path::toFile).toList();
+    }
+
+    /** Makes the program's files name the classes here instead of the library's. */
+    void use(Collection<JCCompilationUnit> units) {
+        if (files.isEmpty()) {
+            return;
+        }
+        Set<String> here = new HashSet<>();
+        Set<String> declared = new HashSet<>();
+        for (JCCompilationUnit unit : units) {
+            String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
+            for (JCTree def : unit.defs) {
+                if (def instanceof JCClassDecl c) {
+                    declared.add(own + "." + c.name);
+                    if (own.startsWith(PREFIX)) {
+                        here.add(original(own + "." + c.name));
+                    }
+                }
+            }
+        }
+        for (JCCompilationUnit unit : units) {
+            String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
+            if (!own.startsWith(PREFIX)) {
+                use(unit, own, here, declared);
+            }
+        }
+    }
+
+    private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> declared) {
+        var tree = JavaFrontend.maker;
+        Set<String> packages = new HashSet<>(Set.of("java.lang"));
+        Set<String> imported = new HashSet<>();
+        for (JCTree def : unit.defs) {
+            if (def instanceof JCImport i) {
+                String name = i.getQualifiedIdentifier().toString();
+                if (name.endsWith(".*")) {
+                    packages.add(name.substring(0, name.length() - 2));
+                } else if (!i.isStatic()) {
+                    imported.add(simple(name));
+                }
+            }
+        }
+        boolean objects = here.contains(PLAIN);
+        Set<String> named = new HashSet<>();
+        new com.sun.tools.javac.tree.TreeTranslator() {
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                super.visitSelect(s);
+                if (here.contains(s.toString()) && !s.toString().equals(PLAIN)) {
+                    // `java.util.StringJoiner`, whole: the package goes under `library`.
+                    result = qualified(tree, PREFIX + s, s.pos);
+                }
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                super.visitNewClass(n);
+                if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
+                    n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);
+                }
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                named.add(id.name.toString());
+                super.visitIdent(id);
+            }
+        }.translate((JCTree) unit);
+        com.sun.tools.javac.util.ListBuffer<JCTree> more = new com.sun.tools.javac.util.ListBuffer<>();
+        for (String name : here) {
+            String simple = simple(name);
+            if (!name.equals(PLAIN) && named.contains(simple) && !imported.contains(simple) && !declared.contains(own + "." + simple)
+                    && packages.contains(name.substring(0, name.length() - simple.length() - 1))) {
+                more.add(tree.at(unit.pos).Import((JCFieldAccess) qualified(tree, PREFIX + name, unit.pos), false));
+            }
+        }
+        if (!more.isEmpty()) {
+            com.sun.tools.javac.util.List<JCTree> defs = unit.defs;
+            int at = defs.head instanceof JCPackageDecl ? 1 : 0;
+            unit.defs = at == 1 ? defs.tail.prependList(more.toList()).prepend(defs.head) : defs.prependList(more.toList());
+        }
+    }
+
+    private static JCExpression qualified(com.sun.tools.javac.tree.TreeMaker tree, String name, int pos) {
+        JCExpression out = null;
+        for (String part : name.split("\\.")) {
+            var n = JavaFrontend.table.fromString(part);
+            out = out == null ? tree.at(pos).Ident(n) : tree.at(pos).Select(out, n);
+        }
+        return out;
+    }
+}

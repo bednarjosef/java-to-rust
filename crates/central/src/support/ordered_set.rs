@@ -10,7 +10,6 @@ impl<T, O> Default for OrderedSet<T, O> {
     }
 }
 
-#[allow(dead_code)]
 impl<T: Eq, O: Order<T>> OrderedSet<T, O> {
     pub fn len(&self) -> usize {
         self.0.len()

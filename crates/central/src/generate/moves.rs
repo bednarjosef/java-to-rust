@@ -237,7 +237,7 @@ impl Gen<'_> {
             || self
                 .around
                 .iter()
-                .any(|a| matches!(a, Around::Block { .. } | Around::Closure | Around::Finally(_)));
+                .any(|a| matches!(a, Around::Block { .. } | Around::Closure { .. } | Around::Finally(_)));
         if !caught {
             return false;
         }
@@ -258,7 +258,8 @@ impl Gen<'_> {
                 Type::Class(c, _) => {
                     let key = self.group_of(&(c.clone(), ctor.clone()));
                     self.failures.fails.contains(&key)
-                        || self.failures.implicit.get(&key).is_some_and(|i| !i.is_empty())
+                        || self.failures.tested.contains(&key)
+                        || self.failures.panics.get(&key).is_some_and(|p| !p.is_empty())
                 }
                 _ => true,
             },
@@ -299,6 +300,9 @@ impl Gen<'_> {
             return None;
         }
         let from = self.moved_out(obj)?;
+        if from.boxed && self.pointer(class) == "Rc" {
+            return None;
+        }
         let from = self.solid(from, false);
         let (ty, null) = self.repr_of_field(class, name);
         let boxed = self.field_boxed(class, name);

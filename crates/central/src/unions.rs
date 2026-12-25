@@ -55,7 +55,15 @@ pub fn make(p: &Closed, f: &Facts) -> Result<Option<Closed>, Vec<String>> {
     let mut out = p.clone();
     u.program(&mut out);
     let caught = crate::simplify::caught(p, "Cast");
-    let mut tests = Tests { u, first: Vec::new(), fresh: 0, caught };
+    let mut fields = HashMap::new();
+    for (name, c) in &out.classes {
+        for f in &c.fields {
+            if let Some(i) = u.union(&f.ty) {
+                fields.insert((name.clone(), f.name.clone()), i);
+            }
+        }
+    }
+    let mut tests = Tests { u, first: Vec::new(), fresh: 0, caught, fields };
     for (k, m) in &mut out.methods {
         tests.u.method = k.clone();
         if let Some(body) = &mut m.body {
@@ -651,7 +659,6 @@ impl Unions<'_> {
                     fields,
                     methods: Vec::new(),
                     constants: Vec::new(),
-                    static_code: Vec::new(),
                     file: String::new(),
                     source: Some(source),
                     place,
@@ -750,6 +757,8 @@ struct Tests<'a> {
     fresh: u32,
     /// Something in the program catches the failure of a cast.
     caught: bool,
+    /// The fields that are of a family.
+    fields: HashMap<(String, String), usize>,
 }
 
 impl Tests<'_> {
@@ -885,9 +894,8 @@ impl Tests<'_> {
             ExprKind::Match { subject, arms } => {
                 self.expr(subject, first);
                 for arm in arms {
-                    if let Some(u) = self.u.union(&subject.ty) {
-                        arm.pats.iter_mut().for_each(|p| self.pattern(p, u, subject.line));
-                    }
+                    let u = self.u.union(&subject.ty);
+                    arm.pats.iter_mut().for_each(|p| self.pattern(p, u, subject.line));
                     arm.guard.iter_mut().for_each(|e| self.expr(e, false));
                     self.stmts(&mut arm.body);
                 }
@@ -1079,7 +1087,18 @@ impl Tests<'_> {
         }
     }
 
-    fn pattern(&mut self, p: &mut Pat, u: usize, line: u32) {
+    fn pattern(&mut self, p: &mut Pat, u: Option<usize>, line: u32) {
+        if let Pat::Record { class: Type::Class(c, _), fields, subs } = p {
+            for (f, sub) in fields.iter().zip(subs) {
+                let owner = self.u.p.declaring(c, f).unwrap_or(c).to_string();
+                self.pattern(sub, self.fields.get(&(owner, f.clone())).copied(), line);
+            }
+        }
+        let Some(u) = u else { return };
+        if let Pat::Type { class: class @ Type::Any, .. } = p {
+            *class = Type::Class(self.u.all[u].class.clone(), Vec::new());
+            return;
+        }
         let class = match p {
             Pat::Default | Pat::Null => return,
             Pat::Type { class, .. } | Pat::Record { class, .. } => class.clone(),

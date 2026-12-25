@@ -16,9 +16,13 @@ mod infer;
 pub mod ir;
 mod oracle;
 mod plan;
+mod positions;
 mod simplify;
 mod specialize;
 mod support;
+mod tidy;
+mod touches;
+mod trim;
 mod unions;
 
 use std::path::Path;
@@ -89,5 +93,6 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         errors.dedup();
         return Err(errors.join("\n"));
     }
+    facts.positions = positions::find(&closed);
     oracle::settle(&program, &closed, &facts, options)
 }

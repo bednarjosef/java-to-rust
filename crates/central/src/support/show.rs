@@ -25,7 +25,6 @@ macro_rules! shown {
         }
     )*};
 }
-#[allow(unused_imports)]
 pub(crate) use shown;
 
 shown!(bool, char, i8, i16, i32, i64, str, String);
@@ -76,17 +75,23 @@ impl<T: Show> Show for [T] {
     }
 }
 
-macro_rules! containers {
-    ($($type:ident)*) => {$(
-        impl<T: Show> Show for $type<T> {
-            fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write_all(f, self.iter(), ["[", "]"])
-            }
-        }
-    )*};
+impl<T: Show> Show for Vec<T> {
+    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_all(f, self.iter(), ["[", "]"])
+    }
 }
 
-containers!(Vec VecDeque BTreeSet);
+impl<T: Show> Show for VecDeque<T> {
+    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_all(f, self.iter(), ["[", "]"])
+    }
+}
+
+impl<T: Show> Show for BTreeSet<T> {
+    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_all(f, self.iter(), ["[", "]"])
+    }
+}
 
 impl<K: Show, V: Show> Show for BTreeMap<K, V> {
     fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
