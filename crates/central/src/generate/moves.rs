@@ -126,6 +126,42 @@ impl Gen<'_> {
         field && steady_path(place) && seen.reads == 0 && !seen.other
     }
 
+    /// Whether what is in the place can leave it before `first` runs, with only its fields read from
+    /// then on, one of which `last` gives the place as its next value.
+    pub fn leaves_for_good(&self, place: &Expr, first: &[Stmt], last: &Stmt) -> bool {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &last.kind else {
+            return false;
+        };
+        let next = matches!(&value.kind, ExprKind::Field { obj, .. } if same_spot(obj, place));
+        if !next || !same_spot(target, place) || !self.emptied_place(place) {
+            return false;
+        }
+        let quiet = |e: &Expr| {
+            let (mut whole, mut fields, mut written) = (0, 0, false);
+            walk_expr(
+                e,
+                &mut |x| {
+                    whole += usize::from(same_spot(x, place));
+                    match &x.kind {
+                        ExprKind::Field { obj, .. } => fields += usize::from(same_spot(obj, place)),
+                        ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                            written |= reaches_through(place, target) || goes_on_from(target, place);
+                        }
+                        _ => {}
+                    }
+                },
+                &mut |_| {},
+            );
+            whole == fields && !written && !self.sees(e, place).other && !self.can_stop(e)
+        };
+        quiet(value)
+            && first.iter().all(|s| match &s.kind {
+                StmtKind::Let { init, .. } => init.as_ref().is_none_or(quiet),
+                StmtKind::Expr(e) => quiet(e),
+                _ => false,
+            })
+    }
+
     /// Whether the place has something to leave behind, and is found without running anything.
     fn emptied_place(&self, place: &Expr) -> bool {
         let Some(t) = self.f.exprs[place.id as usize] else { return false };
@@ -299,7 +335,10 @@ impl Gen<'_> {
         {
             return None;
         }
-        let from = self.moved_out(obj)?;
+        let from = match self.alias(obj) {
+            Some(l) if l.mode == Mode::Own && self.parting.contains(&e.id) => self.local_val(&l),
+            _ => self.moved_out(obj)?,
+        };
         if from.boxed && self.pointer(class) == "Rc" {
             return None;
         }

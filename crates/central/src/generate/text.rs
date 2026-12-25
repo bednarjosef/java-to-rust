@@ -195,7 +195,19 @@ impl Gen<'_> {
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
             ExprKind::Null => out.push(Piece::Text("null".into())),
-            ExprKind::Concat(parts) => self.pieces_in(&parts.iter().collect::<Vec<_>>(), out),
+            ExprKind::Concat(parts) => self.pieces_in_order(&parts.iter().collect::<Vec<_>>(), out),
+            // A name in the text itself is read after all the other parts.
+            ExprKind::Local(n) if self.given_later.contains(n) => {
+                let ty = self.f.of(e);
+                let v = self.val(e, false);
+                let code = if self.is_copy(ty) {
+                    format!("{{ {} }}", v.code)
+                } else {
+                    format!("{}.clone()", tight(&v.code, v.prec, ATOM))
+                };
+                let piece = self.piece(Val { code, prec: ATOM, mode: Mode::Own, ..v });
+                out.push(piece);
+            }
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -265,14 +277,7 @@ impl Gen<'_> {
             return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
         }
         match &shape {
-            Shape::Prim(Type::F64) => {
-                self.helpers.insert("decimal");
-                plain(format!("decimal({})", v.code))
-            }
-            Shape::Prim(Type::F32) => {
-                self.helpers.insert("decimal_f32");
-                plain(format!("decimal_f32({})", v.code))
-            }
+            Shape::Prim(Type::F64 | Type::F32) => Piece::Code(v.code, "?".into()),
             Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
             Shape::Class(c) => {
                 let c = c.clone();
@@ -373,7 +378,9 @@ impl Gen<'_> {
                     && !self.pooled_node(a)
                     && (matches!(
                         self.f.shape(a),
-                        Shape::Prim(Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool)
+                        Shape::Prim(
+                            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool | Type::F32 | Type::F64
+                        )
                     ) || self.debugs(a))
             }
             _ => false,
@@ -453,45 +460,27 @@ impl Gen<'_> {
         }
     }
 
+    fn pieces_in_order(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
+        let outer = self.given_later.clone();
+        for (i, p) in parts.iter().enumerate() {
+            self.given_later = outer.clone();
+            self.given_later.extend(parts[i + 1..].iter().flat_map(|q| crate::touches::assigned(q)));
+            self.pieces(p, out);
+        }
+        self.given_later = outer;
+    }
+
     /// `format!("..", ..)` and its kin over the texts of `parts`.
     pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
         let mut pieces = Vec::new();
-        self.pieces_in(parts, &mut pieces);
+        self.pieces_in_order(parts, &mut pieces);
         self.code_of(name, prefix, &pieces)
     }
 
     pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
         let mut pieces = Vec::new();
-        self.pieces_in(parts, &mut pieces);
+        self.pieces_in_order(parts, &mut pieces);
         pieces
-    }
-
-    /// The pieces of several parts. A local that a later part changes is copied where it stands:
-    /// a name in the text itself is read last.
-    fn pieces_in(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
-        let outer = self.later.len();
-        for (i, p) in parts.iter().enumerate() {
-            self.later.truncate(outer);
-            self.later.extend(parts[i + 1..].iter().flat_map(|p| given_locals(p)));
-            let from = out.len();
-            self.pieces(p, out);
-            let later = self.later.clone();
-            self.copied_first(p, &later, &mut out[from..]);
-        }
-        self.later.truncate(outer);
-    }
-
-    /// Copies the local `e`, whose pieces these are, where one of the locals `later` is the same.
-    fn copied_first(&self, e: &Expr, later: &[String], pieces: &mut [Piece]) {
-        if !matches!(&e.kind, ExprKind::Local(n) if later.contains(n)) {
-            return;
-        }
-        let copy = self.is_copy(self.f.of(e));
-        for piece in pieces {
-            if let Piece::Code(code, _) = piece {
-                *code = if copy { format!("{{ {code} }}") } else { format!("{code}.clone()") };
-            }
-        }
     }
 
     pub fn code_of(&mut self, name: &str, prefix: &str, pieces: &[Piece]) -> String {
@@ -575,7 +564,6 @@ impl Gen<'_> {
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
-        let mut starts: Vec<(usize, &Expr)> = Vec::new();
         let mut chars = letters.into_iter().peekable();
         fn next_char<'e>(
             chars: &mut std::iter::Peekable<impl Iterator<Item = Letter<'e>>>,
@@ -636,7 +624,13 @@ impl Gen<'_> {
             }
             let arg = *list.get(next)?;
             next += 1;
-            starts.push((out.len(), arg));
+            let given: HashSet<String> =
+                list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
+            // A name in the text itself is read after all the other parts.
+            let kept = |code: String| match &arg.kind {
+                ExprKind::Local(n) if given.contains(n) => format!("{{ {code} }}"),
+                _ => code,
+            };
             if !text.is_empty() {
                 out.push(Piece::Text(std::mem::take(&mut text)));
             }
@@ -672,11 +666,14 @@ impl Gen<'_> {
                         ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
                             self.length(name, &a[0])
                         }
-                        _ => self.prim(arg).0,
+                        _ => kept(self.prim(arg).0),
                     };
                     if flags.contains(',') {
                         self.helpers.insert("grouped");
-                        out.push(Piece::Code(format!("grouped({code} as i64)"), number_spec));
+                        out.push(Piece::Code(
+                            format!("grouped({}.to_string())", tight(&code, 0, ATOM)),
+                            number_spec,
+                        ));
                     } else if number_spec.is_empty() && matches!(arg.kind, ExprKind::Int(_)) {
                         out.push(Piece::Text(code));
                     } else {
@@ -684,7 +681,7 @@ impl Gen<'_> {
                     }
                 }
                 'f' | 'e' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::F32)
                         || matches!(&arg.ty, Type::Boxed(t) if **t == Type::F32)
                     {
@@ -692,21 +689,23 @@ impl Gen<'_> {
                     } else {
                         code
                     };
-                    let helper = match (kind, flags.contains(',')) {
-                        ('e', _) => "scientific",
-                        (_, true) => "fixed_grouped",
-                        _ => "fixed",
-                    };
-                    self.helpers.insert(helper);
-                    out.push(Piece::Code(format!("{helper}({code}, {})", places.unwrap_or(6)), number_spec));
+                    let places = places.unwrap_or(6);
+                    if flags.contains(',') {
+                        self.helpers.insert("grouped");
+                        let number = self.code_of("format!", "", &[Piece::Code(code, format!(".{places}"))]);
+                        out.push(Piece::Code(format!("grouped({number})"), number_spec));
+                    } else {
+                        let end = if kind == 'e' { "e" } else { "" };
+                        out.push(Piece::Code(code, format!("{number_spec}.{places}{end}")));
+                    }
                 }
                 'x' | 'X' | 'o' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let spec = format!("{number_spec}{kind}");
                     out.push(Piece::Code(code, spec));
                 }
                 'c' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::I32) {
                         self.helpers.insert("to_char");
                         format!("to_char({code})")
@@ -717,7 +716,10 @@ impl Gen<'_> {
                 }
                 's' | 'S' | 'b' | 'd' | 'f' | 'c' => {
                     let mut inner = Vec::new();
+                    let outer = self.given_later.clone();
+                    self.given_later.extend(given.iter().cloned());
                     self.pieces(arg, &mut inner);
+                    self.given_later = outer;
                     if text_spec.is_empty() && kind != 'S' && places.is_none() {
                         out.extend(inner);
                         continue;
@@ -733,6 +735,10 @@ impl Gen<'_> {
                     }
                     let code = match &inner[..] {
                         [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                            code.clone()
+                        }
+                        [Piece::Code(code, s)] if s == "?" && kind != 'S' => {
+                            spec.push('?');
                             code.clone()
                         }
                         [Piece::Text(t)] => literal(t),
@@ -755,11 +761,6 @@ impl Gen<'_> {
         }
         if !text.is_empty() {
             out.push(Piece::Text(text));
-        }
-        for (i, (from, arg)) in starts.iter().enumerate() {
-            let to = starts.get(i + 1).map_or(out.len(), |next| next.0);
-            let later: Vec<String> = starts[i + 1..].iter().flat_map(|(_, arg)| given_locals(arg)).collect();
-            self.copied_first(arg, &later, &mut out[*from..to]);
         }
         Some(out)
     }

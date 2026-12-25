@@ -157,6 +157,7 @@ pub fn infer(p: &Closed) -> Facts {
     for s in &p.statics {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
+        // A number or a truth value without a first value is zero or false.
         if s.init.is_none() && !s.ty.is_prim() {
             i.mark(ty.null);
         }
