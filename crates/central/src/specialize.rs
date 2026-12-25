@@ -40,6 +40,8 @@ pub struct Closed {
     pub given: HashSet<(String, String)>,
     /// The classes whose only object is gone: what it had are statics.
     pub lone: BTreeSet<String>,
+    /// How many places held each such object.
+    pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
     pub whole: Option<String>,
     kin: Option<Kin>,
@@ -228,6 +230,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     crate::views::views(&mut s.out);
     dissolved(&mut s.out);
     crate::opened::open(&mut s.out);
+    crate::unrelated::apart(&mut s.out);
     Ok(s.out)
 }
 
@@ -1075,6 +1078,37 @@ impl<'a> Specializer<'a> {
                 if matches!(name.as_str(), "set.new_tree_by" | "map.new_tree_by") && natural(&args[0]) =>
             {
                 ExprKind::Op(name.trim_end_matches("_by").into(), Vec::new())
+            }
+            // A function that is called where it stands has what it is given there.
+            ExprKind::Op(name, args)
+                if name == "call"
+                    && matches!(&args[0].kind, ExprKind::Lambda { params, method: None, .. } if params.len() + 1 == args.len()) =>
+            {
+                let given = self.exprs(&args[1..], subst, class);
+                let ExprKind::Lambda { params, body, .. } = &args[0].kind else { unreachable!("a function") };
+                let mut own = Vec::new();
+                for (q, a) in params.iter().zip(&given) {
+                    let mut ty = self.ty(&q.ty, subst);
+                    if hollow(&ty)
+                        && !self.changing.contains(&q.name)
+                        && a.ty != Type::Null
+                        && !a.ty.is_prim()
+                    {
+                        ty = a.ty.clone();
+                    }
+                    self.locals.insert(q.name.clone(), ty.clone());
+                    own.push(Param { name: q.name.clone(), ty });
+                }
+                let body = self.stmts(body, subst, class);
+                let ret = match self.ty(&args[0].ty, subst) {
+                    Type::Fn(_, ret) => ret,
+                    _ => Box::new(ty.clone()),
+                };
+                let ty = Type::Fn(own.iter().map(|q| q.ty.clone()).collect(), ret);
+                let kind = ExprKind::Lambda { params: own, body, method: None };
+                self.next += 1;
+                let function = Expr { id: self.next, ty, line: args[0].line, kind };
+                ExprKind::Op(name.clone(), std::iter::once(function).chain(given).collect())
             }
             ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),

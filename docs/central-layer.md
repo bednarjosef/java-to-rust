@@ -102,7 +102,9 @@ that nothing reads, classes that hold one thing, and what is only done for objec
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. A variable that gets another value for good is another variable
-([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A constructor that copies the
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A name that a test gives in the
+middle of a condition is given before it, or in a condition of its own after what is asked first
+([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
 ([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
@@ -111,6 +113,15 @@ builds, written out, `Self { radius, ..base }` where the builder starts with ano
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
+
+**What is written out is known before the program runs**
+([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
+`const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
+and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
+function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
+and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
+constructor checks what it is given, if it finds nothing wrong. What a block of code puts into a table before anything
+asks for it counts as written out.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
@@ -138,8 +149,8 @@ if it would have to go to such a list, or if the program is large. The world, th
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
 they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
-whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with, and
-is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
+whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with,
+or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
@@ -189,10 +200,9 @@ of the program is ported, so that what is left is a list of things to do by hand
 such a program instead.
 
 Threads, reflection, and programs that need the inside of large libraries are left open that way. How
-far a program comes depends on how its objects are tied together: programs of a few hundred lines
+far a program comes depends on how its objects are tied together: programs of a few thousand lines
 mostly come out whole; in one of tens of thousands, where most objects know each other, the
-borrow checker can have more complaints than the repairs above settle, and then the result does not
-build yet.
+borrow checker can have more complaints than the repairs above settle, and a few functions stay open.
 
 ## An example
 

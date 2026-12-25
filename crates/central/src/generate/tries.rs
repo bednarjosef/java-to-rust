@@ -925,22 +925,7 @@ impl Gen<'_> {
                 last: Vec::new(),
             })]
         };
-        let close = match &first.close.kind {
-            ExprKind::Op(name, _) if name == "close" => first.close.clone(),
-            _ => {
-                let op = ExprKind::Op("close".into(), vec![first.close.clone()]);
-                Expr { id: 0, ty: Type::Void, line, kind: op }
-            }
-        };
-        let close = s(StmtKind::Expr(close));
-        let whole = vec![
-            s(StmtKind::Let {
-                name: first.name.clone(),
-                ty: first.ty.clone(),
-                init: Some(first.init.clone()),
-            }),
-            s(StmtKind::Try { resources: Vec::new(), body: inner, catches: Vec::new(), last: vec![close] }),
-        ];
+        let whole = first.around(inner, line);
         if catches.is_empty() && last.is_empty() {
             let code = self.block(&whole, tail);
             return format!("{{\n{code}}}");

@@ -68,7 +68,6 @@ features/CaughtToStringFailures
 features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
-features/CharactersInPairs
 features/CheckedBoxesInConditions
 features/ClassCastCaught
 features/ClassNumberTests
@@ -164,7 +163,6 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsPassedOn
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -423,6 +421,7 @@ features/WhileNegatedPattern
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
+features/WrittenInto
 features/YieldThroughFinally
 projects/protected_accessors
 whole-program/AddedLists
@@ -448,8 +447,10 @@ whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CausesAndMessages
 whole-program/ChainsInTables
 whole-program/CharacterSteps
+whole-program/CharactersInPairs
 whole-program/ChecksWithMessages
 whole-program/ClassNameOfNoObject
 whole-program/ComparableThroughInterface
@@ -508,7 +509,9 @@ whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
+whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/KeptButNotRead
 whole-program/KeptByChains
 whole-program/KeptForGood
 whole-program/KeptFunctions
@@ -525,12 +528,14 @@ whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
+whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LocalsUsedAgain
 whole-program/LocksAndReferences
+whole-program/LookedUpInTables
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
@@ -541,6 +546,7 @@ whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
 whole-program/ManyFieldsMostlyEmpty
+whole-program/ManyVariables
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -549,6 +555,7 @@ whole-program/MissingElements
 whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MovedEntries
+whole-program/NamedInTests
 whole-program/NamesInSets
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
@@ -562,6 +569,7 @@ whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
+whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
@@ -585,6 +593,7 @@ whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PickedOnce
+whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlansInUse
 whole-program/PoolRounds
@@ -600,6 +609,7 @@ whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
+whole-program/RecordsInTables
 whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
@@ -638,10 +648,12 @@ whole-program/StringArrayWritesThatCannotRun
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
+whole-program/TablesFilledAtStart
 whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
+whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsToWalk
@@ -654,6 +666,7 @@ whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
+whole-program/ValuesThroughFunctions
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists

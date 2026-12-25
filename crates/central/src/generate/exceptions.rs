@@ -376,6 +376,9 @@ impl Gen<'_> {
                     cause = Some(self.own_as(a, false, true).0);
                 }
                 if args.len() == 1 {
+                    if self.d.kinds {
+                        self.show_errors();
+                    }
                     let v = self.val(a, false);
                     message = Some(format!("{}.to_string()", tight(&v.code, v.prec, ATOM)));
                 }

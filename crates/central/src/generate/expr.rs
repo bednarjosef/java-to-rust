@@ -1017,15 +1017,28 @@ impl Gen<'_> {
 
     /// Whether a static is a constant of the program, and if so, whether it is an array.
     pub fn constant(&self, class: &str, name: &str) -> Option<bool> {
-        let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
-        let init = &*self.with_constants(s.init.as_ref()?);
-        if !s.is_final
-            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
-        {
-            return None;
+        let key = (class.to_string(), name.to_string());
+        if let Some(known) = self.constants.borrow().get(&key) {
+            return *known;
         }
-        fn literal(e: &Expr) -> bool {
+        // One that is made of itself is none.
+        self.constants.borrow_mut().insert(key.clone(), None);
+        let is = self.as_constant(class, name);
+        self.constants.borrow_mut().insert(key, is);
+        is
+    }
+
+    /// Whether Rust knows the value when it compiles the program: a number, a text, or what is made of
+    /// such.
+    fn is_literal(&self, e: &Expr) -> bool {
+        let named = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Static { class, name } if self.constant(class, name) == Some(false))
+                && !matches!(&e.ty, Type::Lib(_))
+        };
+        fn literal(e: &Expr, named: Named, keeps: Keeps) -> bool {
+            let literal = |e: &Expr| literal(e, named, keeps);
             match &e.kind {
+                ExprKind::Static { .. } => named(e),
                 ExprKind::Int(_)
                 | ExprKind::Float(_)
                 | ExprKind::Bool(_)
@@ -1033,6 +1046,7 @@ impl Gen<'_> {
                 | ExprKind::Str(_)
                 | ExprKind::Enum { .. } => true,
                 ExprKind::Unary { e, .. } => literal(e),
+                ExprKind::New { ctor, args } => keeps(e, ctor) && args.iter().all(literal),
                 ExprKind::Cast(inner) => {
                     let (to, from) = (crate::layout::unboxed(&e.ty), crate::layout::unboxed(&inner.ty));
                     (to == from || to.is_number() && from.is_number()) && literal(inner)
@@ -1047,6 +1061,62 @@ impl Gen<'_> {
                 _ => false,
             }
         }
+        type Named<'n> = &'n dyn Fn(&Expr) -> bool;
+        type Keeps<'k> = &'k dyn Fn(&Expr, &str) -> bool;
+        literal(e, &named, &|e, ctor| self.is_copy(self.f.of(e)) && self.keeps_arguments(e, ctor))
+    }
+
+    /// Whether an object that the constructor makes is no more than its arguments, so that `Entry { name: "hp", id: 3 }` is what makes one.
+    fn keeps_arguments(&self, new: &Expr, ctor: &str) -> bool {
+        let Type::Class(class, _) = &new.ty else { return false };
+        if self.family(class).members.len() > 1 || self.pooled(class) || self.is_shared(class) {
+            return false;
+        }
+        let key = &(class.clone(), ctor.to_string());
+        let Some(m) = self.p.methods.get(key) else { return false };
+        let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
+        let lineage = super::items::lineage(self.p, class);
+        let fields: usize = lineage.iter().map(|c| self.p.classes[c].fields.len()).sum();
+        let kept = |part: &crate::construct::Part| {
+            let crate::construct::Part::Field(name, Expr { kind: ExprKind::Local(n), .. }) = part else {
+                return false;
+            };
+            let owner = super::items::owner_of(self.p, class, name).to_string();
+            let from = self.f.locals[&(key.clone(), n.clone())];
+            let (to, null) = self.repr_of_field(&owner, name);
+            m.params.iter().any(|p| p.name == *n)
+                && null == self.f.null(from)
+                && self.f.dynamic(from) == self.f.dynamic(to)
+                && !self.field_boxed(&owner, name)
+        };
+        plan.rest.is_empty()
+            && plan.fields.len() == fields
+            && plan.fields.len() == m.params.len()
+            && plan.parts.iter().all(kept)
+    }
+
+    /// Whether `e` makes a list of values that are written out, which nothing changes: `&[1, 2, 3]` is
+    /// always there, so that a function can lend it.
+    pub fn is_fixed_list(&self, e: &Expr) -> bool {
+        let ty = self.f.of(e);
+        let elem = || self.f.arg(ty, 0);
+        matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
+            && *self.f.shape(ty) == Shape::List
+            && !self.pooled_node(ty)
+            && self.is_copy(elem())
+            && !self.f.null(elem())
+            && listed(e).iter().all(|e| self.is_literal(e))
+    }
+
+    fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
+        let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
+        let init = &*self.with_constants(s.init.as_ref()?);
+        if !s.is_final
+            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
+        {
+            return None;
+        }
+        let literal = |e: &Expr| self.is_literal(e);
         if matches!(&init.kind, ExprKind::Op(name, args) if name == "regex.new" && literal(&args[0])) {
             return Some(false);
         }
@@ -1055,8 +1125,9 @@ impl Gen<'_> {
             return Some(false);
         }
         // An array or a list, or rows of the same length, that nothing changes.
-        fn all_literal(e: &Expr) -> bool {
-            super::tables::items(e).map_or_else(|| literal(e), |items| items.iter().all(all_literal))
+        fn all_literal(e: &Expr, literal: &dyn Fn(&Expr) -> bool) -> bool {
+            let all = |items: &[Expr]| items.iter().all(|e| all_literal(e, literal));
+            super::tables::items(e).map_or_else(|| literal(e), all)
         }
         // What changes a list like it changes another one: this one refuses to.
         let refuses = matches!(&init.kind, ExprKind::Op(name, _) if name == "list.of");
@@ -1071,7 +1142,7 @@ impl Gen<'_> {
             }
             elem = self.f.arg(elem, 0);
         }
-        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init);
+        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init, &literal);
         (table && self.rows_stay(class, name, init)).then_some(true)
     }
 
@@ -1179,10 +1250,14 @@ impl Gen<'_> {
             }
             _ => {
                 let v = self.collected_as(v.clone());
-                // Rust does not look through a pointer that `?` or a branch gives.
-                let within = v.code.ends_with('?') || v.prec == BLOCK;
-                let star = if within && self.is_counted(v.ty) { "*" } else { "" };
-                format!("&{star}{}", tight(&v.code, v.prec, UNARY))
+                if let Some(slice) = as_slice(&v.code) {
+                    slice
+                } else {
+                    // Rust does not look through a pointer that `?` or a branch gives.
+                    let within = v.code.ends_with('?') || v.prec == BLOCK;
+                    let star = if within && self.is_counted(v.ty) { "*" } else { "" };
+                    format!("&{star}{}", tight(&v.code, v.prec, UNARY))
+                }
             }
         };
         if null && !v.null {
@@ -1867,7 +1942,12 @@ impl Gen<'_> {
                 }
                 let v = self.val_there(e, false);
                 if !v.null {
-                    return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
+                    let known = if not { "true" } else { "false" };
+                    if matches!(e.kind, ExprKind::Assign { .. }) {
+                        let code = format!("{{ {}; {known} }}", self.effect(e));
+                        return self.own_val(code, BLOCK, ty);
+                    }
+                    return self.own_val(known, ATOM, ty);
                 }
                 return self.own_val(asked_for(&v, not), ATOM, ty);
             }
@@ -2123,6 +2203,15 @@ impl Gen<'_> {
         match v.0.as_str() {
             "true" => ("false".into(), ATOM),
             "false" => ("true".into(), ATOM),
+            // `unit.kind != UnitKind::Tower`
+            code if matches!(e.kind, ExprKind::Is { .. })
+                && code.matches(" == ").count() == 1
+                && !code.contains(['{', '|'])
+                && !code.contains(" && ")
+                && v.1 < UNARY =>
+            {
+                (code.replace(" == ", " != "), v.1)
+            }
             code => (format!("!{}", tight(code, v.1, UNARY)), UNARY),
         }
     }
@@ -4097,6 +4186,26 @@ pub fn is_literal(e: &Expr) -> bool {
 }
 
 /// The method that does the operation and wraps around.
+/// The values of a list that is written out.
+fn listed(e: &Expr) -> &[Expr] {
+    match super::tables::items(e) {
+        Some([one]) if matches!(one.kind, ExprKind::Items(_)) => {
+            super::tables::items(one).unwrap_or_default()
+        }
+        items => items.unwrap_or_default(),
+    }
+}
+
+/// The loan of a new list that nobody else has: `&[1, 2]` for `&vec![1, 2]`.
+pub fn as_slice(code: &str) -> Option<String> {
+    if code == "Vec::new()" {
+        return Some("&[]".into());
+    }
+    let items = code.strip_prefix("vec!")?;
+    let array = syn::parse_str::<syn::ExprArray>(items).is_ok();
+    array.then(|| format!("&{items}"))
+}
+
 fn wrapping(op: BinOp) -> Option<&'static str> {
     Some(match op {
         BinOp::Add => "wrapping_add",

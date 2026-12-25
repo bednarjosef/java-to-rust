@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, certain, direct, first, guards, hashes, holders, maker, methods, named, outright, root,
-    stacks, steady, syntax, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, guards, hashes, holders, maker, methods, named, outright,
+    root, stacks, steady, syntax, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -240,10 +240,10 @@ pub fn settle(
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
     // What holds all is called after the object that `main` works with, or else after the one that
-    // had the most of it.
-    let had = |c: &&String| closed.statics.iter().filter(|s| s.class == **c).count();
-    let most = closed.lone.iter().max_by_key(|c| (had(c), std::cmp::Reverse(c.len())));
-    let whole = closed.whole.as_ref().or(most).map(String::as_str);
+    // the most places held.
+    let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
+    let most = closed.held.iter().max_by_key(|(c, held)| (**held, had(c), std::cmp::Reverse(c.len())));
+    let whole = closed.whole.as_ref().or(most.map(|(c, _)| c)).map(String::as_str);
     let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
@@ -256,9 +256,10 @@ pub fn settle(
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+    let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
-    let steps = [certain, made, usual, whole, steady, guards, elements, direct];
+    let steps = [certain, made, usual, whole, steady, guards, elements, cases, direct];
     let (main, support) = match oracle.at_once(&main, &support, &steps)? {
         Some(done) => done,
         None => {
@@ -269,6 +270,7 @@ pub fn settle(
             let main = oracle.by_function(main, &support, &steady::steady)?;
             let main = oracle.by_function(main, &support, &guards::guarded)?;
             let main = oracle.by_function(main, &support, &steady::elements)?;
+            let main = oracle.by_function(main, &support, &cases::cases)?;
             oracle.accepted(direct(&main, support.clone()), main, support)?
         }
     };
