@@ -1094,8 +1094,8 @@ impl Gen<'_> {
                     let name = self.enum_all(elem);
                     return Items { code: name, elem, mode: Mode::Own, temp: true, pair: false, strs: false };
                 }
-                "list.sub" | "list.reversed" | "map.head" | "map.tail" | "set.head" | "set.tail"
-                | "map.entries" => {
+                "list.sub" | "list.reversed" | "map.head" | "map.tail" | "map.range" | "set.head"
+                | "set.tail" | "set.range" | "map.entries" => {
                     return self.source(e);
                 }
                 _ if name.starts_with("stream") => {
@@ -2163,6 +2163,30 @@ impl Gen<'_> {
                 let code = self.sorting(by, elem);
                 out!("{b}.{code}")
             }
+            "list.rotate" => {
+                let by = self.operand(&args[1]);
+                let (b, _) = base!(&args[0], true);
+                self.own_val(
+                    format!(
+                        "{{\nlet by = {by}.rem_euclid({b}.len().max(1) as i32) as usize;\n{b}.rotate_right(by)\n}}"
+                    ),
+                    BLOCK,
+                    ty,
+                )
+            }
+            "list.fill" => {
+                let (b, _) = base!(&args[0], true);
+                let elem = self.f.arg(self.f.of(&args[0]), 0);
+                let x = self.own(&args[1], elem);
+                out!("{b}.fill({x})")
+            }
+            "list.disjoint" => {
+                let from = self.stream_of(&args[0]);
+                let among = self.container(&args[1], false);
+                self.need_eq(from.elem);
+                let it = if from.mode == Mode::Own { "&it" } else { "it" };
+                out!("!{}.any(|it| {}.contains({it}))", from.code, tight(&among.code, among.prec, ATOM))
+            }
             "list.reverse" => {
                 let v = self.container(&args[0], true);
                 let deque = *self.f.shape(v.ty) == Shape::Deque;
@@ -2615,7 +2639,8 @@ impl Gen<'_> {
                     ty,
                 )
             }
-            "map.keys" | "map.values" | "map.entries" | "map.head" | "map.tail" | "set.head" | "set.tail" => {
+            "map.keys" | "map.values" | "map.entries" | "map.head" | "map.tail" | "map.range"
+            | "set.head" | "set.tail" | "set.range" => {
                 let from = self.source(e);
                 if matches!(self.f.shape(ty), Shape::Map) {
                     self.need_key(ty);
@@ -2638,7 +2663,8 @@ impl Gen<'_> {
                 Val { code, null: false, ..v }
             }
             "map.floor_key" | "map.ceiling_key" | "map.higher_key" | "map.lower_key" | "set.floor"
-            | "set.ceiling" | "set.higher" | "set.lower" | "map.floor_entry" | "map.ceiling_entry" => {
+            | "set.ceiling" | "set.higher" | "set.lower" | "map.floor_entry" | "map.ceiling_entry"
+            | "map.lower_entry" | "map.higher_entry" => {
                 let m = self.container(&args[0], false);
                 let kt = self.f.arg(m.ty, 0);
                 let map = *self.f.shape(m.ty) == Shape::Map;
@@ -2653,11 +2679,11 @@ impl Gen<'_> {
                 let part = if map { ".map(|(k, _)| k)" } else { "" };
                 self.lent(format!("{b}.range{bounds}.{next}(){part}"), kt, false)
             }
-            "map.first_entry" | "map.last_entry" | "map.poll_first" => {
-                let m = self.container(&args[0], name == "map.poll_first");
+            "map.first_entry" | "map.last_entry" | "map.poll_first" | "map.poll_last" => {
+                let m = self.container(&args[0], name.starts_with("map.poll"));
                 let b = tight(&m.code, m.prec, ATOM);
-                if name == "map.poll_first" {
-                    return Val { null: true, ..out!("{b}.pop_first()") };
+                if let Some(end) = name.strip_prefix("map.poll_") {
+                    return Val { null: true, ..out!("{b}.pop_{end}()") };
                 }
                 let (k, v) = (self.cloned("k", self.f.arg(m.ty, 0)), self.cloned("v", self.f.arg(m.ty, 1)));
                 Val {
@@ -2821,6 +2847,38 @@ impl Gen<'_> {
             "lower" | "head" => format!("{kind}((Bound::Unbounded, Bound::Excluded({k})))"),
             _ => format!("{kind}((Bound::Excluded({k}), Bound::Unbounded))"),
         }
+    }
+
+    /// The keys that `head`, `tail` or `range` leaves of a sorted map or set.
+    pub fn part_of(&mut self, name: &str, args: &[Expr], key: Ty) -> String {
+        let with = |e: Option<&Expr>, or: bool| e.map_or(or, |e| matches!(e.kind, ExprKind::Bool(true)));
+        let which = match &name[4..] {
+            "head" if with(args.get(2), false) => "floor",
+            "tail" if !with(args.get(2), true) => "higher",
+            "range" => {
+                let (from, to) = if args.len() == 5 { (&args[1], &args[3]) } else { (&args[1], &args[2]) };
+                let (first, last) =
+                    (with(args.get(2).filter(|_| args.len() == 5), true), with(args.get(4), false));
+                if self.is_copy(key) && *self.f.shape(key) != Shape::Str && first {
+                    let (a, b) = (self.prim(from), self.prim(to));
+                    let dots = if last { "..=" } else { ".." };
+                    return format!("({}{dots}{})", tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
+                }
+                let (a, b) = if self.is_copy(key) && *self.f.shape(key) != Shape::Str {
+                    (self.prim(from).0, self.prim(to).0)
+                } else {
+                    (self.look(from, key), self.look(to, key))
+                };
+                let kind = if self.is_text(key) { "::<str, _>" } else { "" };
+                let end = |with: bool| if with { "Included" } else { "Excluded" };
+                return format!("{kind}((Bound::{}({a}), Bound::{}({b})))", end(first), end(last));
+            }
+            which => which,
+        };
+        if args.get(2).is_some_and(|e| !matches!(e.kind, ExprKind::Bool(_))) {
+            return self.error("a range whose end is in it or not by what the program works out");
+        }
+        self.bounds(&args[1], key, which)
     }
 
     /// `name`, a loan of a value of type `t`, as a value of its own.
@@ -3555,9 +3613,18 @@ impl Gen<'_> {
                 }
             }
             "bool.parse" => out!("{}.eq_ignore_ascii_case(\"true\")", text!(0)),
-            "bool.xor" => {
+            "bool.xor" | "bool.and" | "bool.or" => {
+                let (op, prec) = match name {
+                    "bool.xor" => ("^", 60),
+                    "bool.and" => ("&", 65),
+                    _ => ("|", 55),
+                };
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
-                self.own_val(format!("{} ^ {}", tight(&a.0, a.1, 60), tight(&b.0, b.1, 61)), 60, ty)
+                self.own_val(
+                    format!("{} {op} {}", tight(&a.0, a.1, prec), tight(&b.0, b.1, prec + 1)),
+                    prec,
+                    ty,
+                )
             }
             "math.min" | "math.max" => {
                 let which = &name[5..];
@@ -3661,11 +3728,19 @@ impl Gen<'_> {
                 let code = self.or_fail(code, "Arithmetic", Some(format!("{message}.to_string()")));
                 out!("{code}")
             }
-            "math.neg_exact" | "math.narrow_exact" => {
-                let (code, message) = if name == "math.neg_exact" {
+            "math.ceil_div" => {
+                let (a, b) = (number!(0), self.prim(&args[1]).0);
+                if matches!(args[1].kind, ExprKind::Int(n) if n > 0) || self.natural(&args[1]) {
+                    return self.own_val(format!("-(-{a}).div_euclid({b})"), AS, ty);
+                }
+                self.helpers.insert("floor_div");
+                self.own_val(format!("-floor_div(-{a}, {b})"), AS, ty)
+            }
+            "math.neg_exact" | "math.narrow_exact" | "math.abs_exact" => {
+                let (code, message) = if name != "math.narrow_exact" {
                     let long = e.ty == Type::I64;
                     let message = if long { "\"long overflow\"" } else { "\"integer overflow\"" };
-                    (format!("{}.checked_neg()", number!(0)), message)
+                    (format!("{}.checked_{}()", number!(0), &name[5..8]), message)
                 } else {
                     (format!("i32::try_from({}).ok()", self.prim(&args[0]).0), "\"integer overflow\"")
                 };
@@ -3844,6 +3919,11 @@ impl Gen<'_> {
                 let v = self.val(&args[0], false);
                 self.or_else(v, &args[1], ty, false, false)
             }
+            "opt.or" => {
+                let v = self.own(&args[0], ty);
+                let (_, other) = self.inline(&args[1], &[], false, Inline::Own);
+                out!("{}.or_else(|| {})", tight(&v, 0, ATOM), other.code)
+            }
             "opt.or_else_get" => {
                 let v = self.val(&args[0], false);
                 let t = self.inner(v.ty);
@@ -3944,6 +4024,7 @@ impl Gen<'_> {
                 out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
             }
             "sys.exit" => out!("std::process::exit({})", self.prim(&args[0]).0),
+            "sys.env" => Val { null: true, ..out!("std::env::var({}).ok()", self.text_of(&args[0])) },
             "sys.newline" => out!("\"\\n\""),
             "rand.new" | "rand.seeded" => {
                 self.helpers.insert("Random");

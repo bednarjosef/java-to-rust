@@ -803,6 +803,15 @@ final class ClassLowering {
                 }
             }
         }
+        if (site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation turned && turned.args.isEmpty()
+                && turned.meth instanceof JCFieldAccess of && of.name.contentEquals("descendingMap") && !all.ours(of.sym.owner)
+                && Set.of("entrySet", "keySet", "values").contains(sym.name.toString())) {
+            // The map from its last key to its first, for who walks it.
+            Type part = m.type.getTypeArguments().head;
+            String kind = sym.name.contentEquals("values") ? "List" : "Set";
+            String things = op(Json.tuple(kind, type(part)), m, JavaOps.operation(sym), List.of(needed(value(of.selected), of.selected)));
+            return op(Json.tuple("List", type(part)), m, "list.reversed", List.of(things));
+        }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
         if (sym.name.contentEquals("next") && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
                 && walk.meth instanceof JCFieldAccess of && "iter".equals(JavaOps.operation((MethodSymbol) of.sym))) {
@@ -850,6 +859,33 @@ final class ClassLowering {
         if (name.equals("valueOf") && owner.getQualifiedName().contentEquals("java.lang.Enum") && given.size() == 2
                 && given.getFirst() instanceof JCFieldAccess of && of.name.contentEquals("class")) {
             return op(result, at, "enum.value_of", args.subList(1, 2));
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Arrays") && name.equals("stream") && args.size() == 3) {
+            Type part = ((ArrayType) given.getFirst().type).elemtype;
+            return op(result, at, "stream", List.of(op(Json.tuple("List", type(part)), at, "list.sub", args)));
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Objects") && name.equals("requireNonNullElse")) {
+            Type kept = given.getFirst().type.hasTag(TypeTag.BOT) ? result : given.getFirst().type;
+            return op(result, at, "opt.or_else", List.of(op(Json.tuple("Opt", type(kept)), at, "opt.of_nullable", args.subList(0, 1)), args.get(1)));
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Objects") && name.equals("toString") && args.size() == 2
+                && TreeInfo.skipParens(given.getFirst()) instanceof JCIdent) {
+            return expr(type(result), at, Json.node("Cond", "c", op("\"Bool\"", at, "is_null", args.subList(0, 1)), "t", args.get(1), "e",
+                    op(result, at, "text", args.subList(0, 1))));
+        }
+        if (owner.getQualifiedName().contentEquals("java.lang.Math") && name.equals("random")) {
+            return op(result, at, "rand.next_f64", List.of(op("\"Random\"", at, "rand.new", List.of())));
+        }
+        if (name.equals("valueOf") || name.equals("copyValueOf")) {
+            if (owner.type.tsym == JavaFrontend.symbols.stringType.tsym && args.size() == 3) {
+                return op(result, at, "str.from_range", args);
+            }
+        }
+        if (receiver != null && backwards(name) && args.isEmpty()) {
+            // The keys from the last to the first, for who walks them.
+            String keys = name.equals("descendingKeySet") ? op(Json.tuple("Set", type(result.getTypeArguments().head)), at, "map.keys",
+                    List.of(receiver)) : receiver;
+            return op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(keys));
         }
         if (name.equals("getDeclaringClass") && owner.getQualifiedName().contentEquals("java.lang.Enum")) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
@@ -981,6 +1017,10 @@ final class ClassLowering {
                     Json.list(List.of(expr(type, tree, "\"This\""))))))));
         }
         methods.add(method("<copy>", "copy", "Instance", List.of(), type(self.type), made, List.of(), line(tree)));
+    }
+
+    private static boolean backwards(String name) {
+        return name.equals("descendingKeySet") || name.equals("descendingSet");
     }
 
     /** {@code Map.entry(key, value)}. */

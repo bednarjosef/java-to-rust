@@ -130,7 +130,7 @@ final class JavaOps {
             isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite rotateLeft/2=int.rotate_left
             rotateRight/2=int.rotate_right highestOneBit/1=int.highest_one doubleToLongBits/1=float.bits
             doubleToRawLongBits/1=float.bits floatToIntBits/1=float.bits floatToRawIntBits/1=float.bits
-            longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor
+            longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor logicalAnd/2=bool.and logicalOr/2=bool.or
             isFinite/1=float.is_finite toOctalString/1=int.octal toString/2=int.text_radix reverse/1=int.reverse_bits
             reverseBytes/1=int.swap_bytes lowestOneBit/1=int.lowest_one compareUnsigned/2=int.compare_unsigned
             divideUnsigned/2=int.div_unsigned remainderUnsigned/2=int.rem_unsigned toUnsignedString/1=int.text_unsigned
@@ -153,10 +153,10 @@ final class JavaOps {
             addExact/2=math.add_exact multiplyExact/2=math.mul_exact subtractExact/2=math.sub_exact
             negateExact/1=math.neg_exact incrementExact/1=math.add_exact+1 decrementExact/1=math.sub_exact+1
             toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
-            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign""");
+            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
         String collection = """
             size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all removeIf/1=remove_if
-            forEach/1=for_each stream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
+            forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
             containsAll/1=has_all toString/0=text equals/1=equals hashCode/0=hash toArray/1=to_array toArray/0=to_array""";
         ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue",
                 collection);
@@ -179,7 +179,7 @@ final class JavaOps {
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
             pollLast/0=set.poll_last headSet/1=set.head tailSet/1=set.tail noneOf/1=set.new_tree allOf/1=set.all_of
-            complementOf/1=set.enum_rest range/2=set.enum_range of/1=set.enum_of of/2=set.enum_of of/3=set.enum_of of/4=set.enum_of""");
+            complementOf/1=set.enum_rest range/2=set.enum_range subSet/2=set.range subSet/4=set.range headSet/2=set.head tailSet/2=set.tail of/1=set.enum_of of/2=set.enum_of of/3=set.enum_of of/4=set.enum_of""");
         ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap", """
             size/0=len isEmpty/0=is_empty clear/0=clear containsKey/1=map.has containsValue/1=map.has_value
             get/1=map.get getOrDefault/2=map.get_or put/2=map.put putIfAbsent/2=map.put_if_absent remove/1=map.remove
@@ -190,7 +190,8 @@ final class JavaOps {
             ceilingKey/1=map.ceiling_key higherKey/1=map.higher_key lowerKey/1=map.lower_key
             floorEntry/1=map.floor_entry ceilingEntry/1=map.ceiling_entry pollFirstEntry/0=map.poll_first
             of/v=map.of entry/2=entry.new copyOf/1=map.frozen_copy toString/0=text equals/1=equals hashCode/0=hash
-            replaceAll/1=map.replace_all""");
+            replaceAll/1=map.replace_all headMap/2=map.head tailMap/2=map.tail subMap/2=map.range subMap/4=map.range
+            navigableKeySet/0=map.keys lowerEntry/1=map.lower_entry higherEntry/1=map.higher_entry pollLastEntry/0=map.poll_last""");
         ops("java.util.Map.Entry java.util.AbstractMap.SimpleEntry", """
             getKey/0=entry.key getValue/0=entry.value setValue/1=entry.set comparingByKey/0=cmp.by_key
             comparingByValue/0=cmp.by_value comparingByValue/1=cmp.by_value_with comparingByKey/1=cmp.by_key_with
@@ -199,7 +200,7 @@ final class JavaOps {
             of/1=opt.some empty/0=opt.none ofNullable/1=opt.of_nullable isPresent/0=opt.is_some isEmpty/0=opt.is_none
             get/0=opt.get orElseThrow/0=opt.get getAsInt/0=opt.get getAsDouble/0=opt.get getAsLong/0=opt.get
             orElse/1=opt.or_else orElseGet/1=opt.or_else_get orElseThrow/1=opt.or_else_throw map/1=opt.map
-            filter/1=opt.filter ifPresent/1=opt.if_some flatMap/1=opt.flat_map ifPresentOrElse/2=opt.if_some_or
+            filter/1=opt.filter ifPresent/1=opt.if_some flatMap/1=opt.flat_map ifPresentOrElse/2=opt.if_some_or or/1=opt.or
             toString/0=text equals/1=equals""");
         ops("java.util.stream.Stream java.util.stream.IntStream java.util.stream.LongStream java.util.stream.DoubleStream java.util.stream.BaseStream", """
             filter/1=stream.filter map/1=stream.map mapToInt/1=stream.map mapToLong/1=stream.map mapToDouble/1=stream.map
@@ -211,25 +212,30 @@ final class JavaOps {
             forEach/1=stream.for_each boxed/0=stream.same toArray/0=stream.to_array toArray/1=stream.to_array
             range/2=stream.range rangeClosed/2=stream.range_closed of/v=stream.of_items of/1=stream.of_items peek/1=stream.peek
             iterate/2=stream.iterate iterate/3=stream.iterate_while generate/1=stream.generate asDoubleStream/0=stream.to_f64 asLongStream/0=stream.to_i64
-            takeWhile/1=stream.take_while dropWhile/1=stream.drop_while concat/2=stream.chain iterator/0=stream.iter empty/0=stream.empty""");
+            takeWhile/1=stream.take_while dropWhile/1=stream.drop_while concat/2=stream.chain iterator/0=stream.iter empty/0=stream.empty
+            parallel/0=stream.same sequential/0=stream.same unordered/0=stream.same flatMapToInt/1=stream.flat_map
+            flatMapToObj/1=stream.flat_map flatMapToDouble/1=stream.flat_map flatMapToLong/1=stream.flat_map""");
         ops("java.util.stream.Collectors", """
             toList/0=into.list toUnmodifiableList/0=into.list toSet/0=into.set joining/0=into.text joining/1=into.text joining/3=into.text groupingBy/1=into.groups
             groupingBy/2=into.groups groupingBy/3=into.groups partitioningBy/1=into.halves partitioningBy/2=into.halves
             counting/0=into.count summingInt/1=into.sum summingLong/1=into.sum summingDouble/1=into.sum
-            averagingInt/1=into.average averagingDouble/1=into.average toMap/2=into.map toMap/3=into.map toMap/4=into.map
+            averagingInt/1=into.average averagingDouble/1=into.average averagingLong/1=into.average filtering/2=into.filtering
+            reducing/2=into.fold reducing/3=into.fold collectingAndThen/2=into.then toMap/2=into.map toMap/3=into.map toMap/4=into.map
             toUnmodifiableMap/2=into.map toUnmodifiableMap/3=into.map toUnmodifiableSet/0=into.set
             mapping/2=into.mapping toCollection/1=into.collection minBy/1=into.min_by maxBy/1=into.max_by""");
         ops("java.util.Arrays", """
             toString/1=array.text sort/1=array.sort sort/2=array.sort_by fill/2=array.fill asList/v=array.to_list
             copyOf/2=array.copy_of copyOfRange/3=array.copy_range equals/2=array.equals stream/1=array.stream
-            hashCode/1=hash deepToString/1=array.text sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search""");
+            hashCode/1=hash deepToString/1=array.text deepEquals/2=array.equals sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search""");
         ops("java.util.Collections", """
             sort/1=list.sort_natural sort/2=list.sort reverse/1=list.reverse max/1=list.max min/1=list.min max/2=list.max_by
             min/2=list.min_by frequency/2=list.frequency swap/3=list.swap unmodifiableList/1=list.view emptyList/0=list.of
             unmodifiableMap/1=list.view unmodifiableSet/1=list.view unmodifiableCollection/1=list.view
             reverseOrder/0=cmp.reverse reverseOrder/1=cmp.reversed emptyMap/0=map.of emptySet/0=set.of
             singletonList/1=list.of addAll/v=list.push_all nCopies/2=list.copies shuffle/2=list.shuffle
-            binarySearch/2=list.binary_search binarySearch/3=list.binary_search_by""");
+            binarySearch/2=list.binary_search binarySearch/3=list.binary_search_by singleton/1=set.of singletonMap/2=map.of
+            synchronizedList/1=list.view synchronizedMap/1=list.view synchronizedSet/1=list.view unmodifiableSortedMap/1=list.view
+            unmodifiableSortedSet/1=list.view rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
         ops("java.util.Comparator", """
             comparing/1=cmp.by comparingInt/1=cmp.by comparingLong/1=cmp.by comparingDouble/1=cmp.by comparing/2=cmp.by_with
             thenComparing/1=cmp.then thenComparingInt/1=cmp.then thenComparingLong/1=cmp.then thenComparingDouble/1=cmp.then
@@ -242,10 +248,12 @@ final class JavaOps {
             replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from""");
         ops("java.lang.System", """
             nanoTime/0=time.nanos currentTimeMillis/0=time.millis exit/1=sys.exit arraycopy/5=array.copy
-            identityHashCode/1=identity lineSeparator/0=sys.newline""");
+            identityHashCode/1=identity lineSeparator/0=sys.newline getenv/1=sys.env""");
         ops("java.util.Random", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 nextGaussian/0=rand.gaussian""");
+        ops("java.util.random.RandomGenerator", "nextInt/2=rand.between");
+        ops("java.lang.Thread", "sleep/1=time.sleep");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close

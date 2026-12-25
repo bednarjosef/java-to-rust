@@ -189,20 +189,33 @@ impl Gen<'_> {
         for (i, p) in parts.iter().enumerate() {
             let from = out.len();
             self.pieces(p, out);
-            let later = &parts[i + 1..];
-            for piece in &mut out[from..] {
-                let Piece::Code(code, spec) = piece else { continue };
-                let ExprKind::Local(n) = &bare(p).kind else { continue };
-                if is_name(code) && later.iter().any(|e| changes_local(e, n)) {
-                    *code = if self.is_copy(self.f.of(bare(p))) {
-                        format!("{{ {code} }}")
-                    } else if spec.is_empty() {
-                        format!("{code}.to_string()")
-                    } else {
-                        format!("format!(\"{{{code}:{}}}\")", std::mem::take(spec))
-                    };
-                }
+            self.in_order(p, &parts[i + 1..], Change::Inside, &mut out[from..]);
+        }
+    }
+
+    /// Writes the local that the pieces are of out where a later part changes it, by `least` or more.
+    fn in_order(&mut self, e: &Expr, later: &[&Expr], least: Change, pieces: &mut [Piece]) {
+        let ExprKind::Local(n) = &bare(e).kind else { return };
+        let changed = later.iter().filter_map(|e| changes_local(e, n)).max();
+        let Some(changed) = changed.filter(|c| *c >= least) else { return };
+        for piece in pieces {
+            let Piece::Code(code, spec) = piece else { continue };
+            if !is_name(code) {
+                continue;
             }
+            let copy = Repair::Clone(bare(e).id);
+            *code = if self.is_copy(self.f.of(bare(e))) {
+                if changed == Change::Inside {
+                    continue;
+                }
+                format!("{{ {code} }}")
+            } else if changed == Change::Certain || self.d.has(&copy) {
+                let alone = Piece::Code(std::mem::take(code), std::mem::take(spec));
+                self.code_of("format!", "", &[alone])
+            } else {
+                // Whether the call changes the object is what rustc says of the loan.
+                format!("{}&{code}", self.mark(copy))
+            };
         }
     }
 
@@ -590,13 +603,7 @@ impl Gen<'_> {
             [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
             _ => rest.iter().collect(),
         };
-        for (i, a) in list.iter().enumerate() {
-            if let ExprKind::Local(n) = &bare(a).kind
-                && list[i + 1..].iter().any(|e| changes_local(e, n))
-            {
-                self.error("a value in a format that a later one changes");
-            }
-        }
+        let mut starts = Vec::new();
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
@@ -663,6 +670,7 @@ impl Gen<'_> {
             if !text.is_empty() {
                 out.push(Piece::Text(std::mem::take(&mut text)));
             }
+            starts.push(out.len());
             let left = flags.contains('-');
             let zero = flags.contains('0');
             let plus = if flags.contains('+') { "+" } else { "" };
@@ -775,6 +783,11 @@ impl Gen<'_> {
                     self.error(format!("%{kind} in a format"));
                 }
             }
+        }
+        starts.push(out.len());
+        for (i, at) in starts.windows(2).enumerate() {
+            // An object becomes text once all of the values are there.
+            self.in_order(list[i], &list[i + 1..], Change::Certain, &mut out[at[0]..at[1]]);
         }
         if !text.is_empty() {
             out.push(Piece::Text(text));
@@ -993,24 +1006,43 @@ fn braced(code: &str) -> String {
 /// The value that a text is made of.
 fn bare(e: &Expr) -> &Expr {
     match &e.kind {
-        ExprKind::Op(name, args) if name == "text" => bare(&args[0]),
+        ExprKind::Op(name, args) if name == "text" || name == "same_value" => bare(&args[0]),
+        ExprKind::Cast(inner) => bare(inner),
         _ => e,
     }
 }
 
-/// Whether working out `e` can change the local `n`: what it holds, or what is in it.
-fn changes_local(e: &Expr, n: &str) -> bool {
-    let mut found = false;
+/// How working out an expression can change a local.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    /// A call on what the local holds may change that.
+    Inside,
+    /// The local, or what is in it, is changed.
+    Certain,
+}
+
+/// How working out `e` can change the local `n`.
+fn changes_local(e: &Expr, n: &str) -> Option<Change> {
+    let mut found = None;
     let is_n = |e: &Expr| matches!(&e.kind, ExprKind::Local(l) if l == n);
     walk_expr(
         e,
-        &mut |e| match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => found |= is_n(target),
-            ExprKind::Op(_, args) => found |= args.first().is_some_and(is_n) && !crate::infer::pure(e),
-            ExprKind::Call { recv, args, .. } => {
-                found |= recv.as_deref().is_some_and(is_n) || args.iter().any(is_n);
-            }
-            _ => {}
+        &mut |e| {
+            let how = match &e.kind {
+                ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } if is_n(target) => {
+                    Change::Certain
+                }
+                ExprKind::Op(_, args) if args.first().is_some_and(is_n) && !crate::infer::pure(e) => {
+                    Change::Inside
+                }
+                ExprKind::Call { recv, args, .. }
+                    if recv.as_deref().is_some_and(is_n) || args.iter().any(is_n) =>
+                {
+                    Change::Inside
+                }
+                _ => return,
+            };
+            found = found.max(Some(how));
         },
         &mut |_| {},
     );

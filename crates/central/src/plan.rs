@@ -680,6 +680,7 @@ pub fn resizes(op: &str) -> bool {
             | "map.compute_if_present"
             | "map.merge"
             | "map.poll_first"
+            | "map.poll_last"
             | "sb.push"
             | "sb.insert"
             | "sb.set_len"

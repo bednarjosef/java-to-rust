@@ -1764,9 +1764,22 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
+        // `x.set(x.get() + 1)` reads `x` while it is lent only where `get` changes nothing.
+        let mut changing = false;
+        for part in parts {
+            let call = &mut |e: &Expr| {
+                if let ExprKind::Call { class, method, recv: Some(_), .. } = &e.kind {
+                    let group = self.group_of(&(class.clone(), method.clone()));
+                    changing |= !self.pooled(class) && self.d.mutable_self.contains(&group);
+                }
+            };
+            walk_expr(part, call, &mut |_| {});
+        }
+        let twice = |a: &str| changing && a.contains(&format!("{place}."));
+        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a) || twice(a)) else { return None };
         let mut lets = String::new();
-        if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
+        // `self` is what it is, whatever the arguments do.
+        if place != "self" && parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
             let name = self.free_name("place");
             self.names_used.insert(name.clone());
             lets.push_str(&format!("let {name} = &mut {place};\n"));
