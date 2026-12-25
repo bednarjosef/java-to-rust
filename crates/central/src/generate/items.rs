@@ -369,7 +369,7 @@ impl Gen<'_> {
         let text = format!("fn {short}({}){result} {{\n{body}}}\n", list.join(", "));
         let section = if self.is_exception(&key.0) && m.kind == MethodKind::Instance {
             Section::Error
-        } else if m.kind == MethodKind::Static && !self.has_type(&key.0) {
+        } else if m.kind == MethodKind::Static && self.is_free(key) {
             Section::Free
         } else {
             Section::Type(self.family_index(&key.0))

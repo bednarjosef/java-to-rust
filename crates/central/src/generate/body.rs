@@ -1984,6 +1984,9 @@ impl Gen<'_> {
             let elem = self.f.arg(v.ty, 0);
             let copy = self.is_copy(elem);
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+            if own {
+                self.not_apart(elem);
+            }
             let mode = if own {
                 Mode::Own
             } else if self.f.null(elem) {
@@ -2185,6 +2188,9 @@ impl Gen<'_> {
         self.names_used.insert(lifted.clone());
         let elem = self.f.arg(v.ty, 0);
         let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        if owned {
+            self.not_apart(elem);
+        }
         let mode = match (owned, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
@@ -3405,6 +3411,10 @@ fn first_only(code: &str, label: &str, unit: bool, wrapped: bool) -> Option<(Str
         "_".to_string()
     } else {
         let name = before.strip_prefix("let ")?.strip_suffix(" = ")?;
+        if name.contains(['=', ';']) {
+            // Other statements come before it.
+            return None;
+        }
         name.split(':').next()?.trim().to_string()
     };
     let rest = after[end + 1..].strip_prefix(";\n")?;
