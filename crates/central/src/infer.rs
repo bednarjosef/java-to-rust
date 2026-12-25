@@ -120,6 +120,8 @@ pub struct Facts {
     pub fixed: HashMap<u32, usize>,
     /// The functions that capture nothing where they are kept, by their nodes.
     pub pointers: HashSet<u32>,
+    /// The indices that are in their arrays for sure.
+    pub within: HashSet<ExprId>,
     /// The functions that only the program itself calls, by their nodes.
     pub called: HashSet<u32>,
     /// The methods that give an `Ordering`, where Java gives a number.
@@ -176,6 +178,7 @@ pub fn infer(p: &Closed) -> Facts {
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
         pointers: HashSet::new(),
+        within: HashSet::new(),
         called: HashSet::new(),
         orders: BTreeSet::new(),
         growing: Vec::new(),

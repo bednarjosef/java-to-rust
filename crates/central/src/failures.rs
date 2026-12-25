@@ -85,6 +85,9 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
 /// missing value.
 pub fn panics(p: &Closed, f: &Facts, e: &Expr) -> Vec<&'static str> {
     let mut out = apart_from_null(e);
+    if matches!(&e.kind, ExprKind::Index { index, .. } if f.within.contains(&index.id)) {
+        out.clear();
+    }
     if absent(p, f, e) {
         out.insert(0, "Null");
     }
@@ -210,6 +213,46 @@ pub fn called(p: &Closed, f: &Facts) -> HashSet<u32> {
     p.statics.iter().filter_map(|s| s.init.as_ref()).for_each(|e| walk_expr(e, &mut look, &mut |_| {}));
     all.retain(|n| !run.contains(n));
     all
+}
+
+/// The indices, by their ids, that are in the array for sure: a number, and a local that is one array
+/// of a length that the program says, `int[] count = {0}`.
+pub fn within(p: &Closed) -> HashSet<ExprId> {
+    let mut out = HashSet::new();
+    for m in p.methods.values() {
+        let body = m.body.as_deref().unwrap_or_default();
+        let mut lengths: HashMap<&str, i64> = HashMap::new();
+        walk(body, &mut |_| {}, &mut |s| {
+            let StmtKind::Let { name, init: Some(e), .. } = &s.kind else { return };
+            let length = match &e.kind {
+                ExprKind::Items(items) => items.len() as i64,
+                ExprKind::NewArray(dims) => match dims.first().map(|d| &d.kind) {
+                    Some(ExprKind::Int(n)) => *n,
+                    _ => return,
+                },
+                _ => return,
+            };
+            lengths.insert(name, length);
+        });
+        if lengths.is_empty() {
+            continue;
+        }
+        let mut look = |e: &Expr| {
+            let ExprKind::Index { array, index } = &e.kind else { return };
+            let array = match &array.kind {
+                ExprKind::Op(name, args) if name == "needed" => &args[0],
+                _ => array,
+            };
+            if let (ExprKind::Local(n), ExprKind::Int(at)) = (&array.kind, &index.kind)
+                && lengths.get(n.as_str()).is_some_and(|length| (0..*length).contains(at))
+                && !crate::specialize::assigns(body, n)
+            {
+                out.insert(index.id);
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+    }
+    out
 }
 
 /// A place that raises.

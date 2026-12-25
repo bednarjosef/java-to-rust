@@ -225,6 +225,11 @@ impl Gen<'_> {
             .cloned()
     }
 
+    /// The fate of an index into an array.
+    pub fn element_fate(&mut self, index: &Expr) -> Fate {
+        if self.f.within.contains(&index.id) { Fate::End } else { self.index_fate("ArrayIndex", true).0 }
+    }
+
     /// The fate of an index into a list, an array or a text. `like_rust`: what Rust does with one
     /// that is out of bounds is a panic with the index and the length.
     pub fn index_fate(&mut self, kind: &str, like_rust: bool) -> (Fate, String) {

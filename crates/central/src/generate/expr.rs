@@ -281,7 +281,13 @@ impl Gen<'_> {
                 }
             },
             ExprKind::Str(s) => self.own_val(super::text::literal(s), ATOM, ty),
-            ExprKind::Local(n) => self.local(n, write),
+            ExprKind::Local(n) => {
+                if self.locals.get(n).is_some_and(|l| l.closure) {
+                    // Someone keeps it: it has to live where it can be shared.
+                    self.d.repair(Repair::Own(self.method.clone(), n.clone()));
+                }
+                self.local(n, write)
+            }
             ExprKind::This => self.this_val(ty, write),
             ExprKind::Field { obj, class, name } => {
                 let v = self.field(e, obj, class, name, write);
@@ -302,7 +308,7 @@ impl Gen<'_> {
                 if let Some(v) = self.alias_val(e, write) {
                     return v;
                 }
-                let (fate, _) = self.index_fate("ArrayIndex", true);
+                let fate = self.element_fate(index);
                 self.element(array, index, fate, "at", write)
             }
             ExprKind::Assign { target, value } => {
@@ -3729,7 +3735,7 @@ impl Gen<'_> {
             let same = Expr { kind: ExprKind::Local(name), ..array.clone() };
             return format!("{{ {first}{}; }}", self.store(&same, index, code, value));
         }
-        let fate = self.index_fate("ArrayIndex", true).0;
+        let fate = self.element_fate(index);
         if !matches!(fate, Fate::Bare | Fate::End) {
             return self.store_checked(array, index, fate, "at", code, value);
         }
@@ -3952,7 +3958,7 @@ impl Gen<'_> {
             }
         }
         if let ExprKind::Index { array, index } = &target.kind {
-            let fate = self.index_fate("ArrayIndex", true).0;
+            let fate = self.element_fate(index);
             if !matches!(fate, Fate::Bare | Fate::End) {
                 let v = self.element(array, index, fate, "at", true);
                 let place = self.free_name("place");
@@ -4062,6 +4068,13 @@ impl Gen<'_> {
                 (format!("{} as {}", tight(code, prec, AS), super::prim(at)), AS)
             }
         };
+        // The next letter.
+        if let (Type::Char, ExprKind::Int(n @ 0..256), BinOp::Add | BinOp::Sub) = (ty, &value.kind, op)
+            && !self.d.has(&Repair::Wrap(value.id))
+        {
+            let code = self.operation(format!("{before} as u16 {} {n}", sign(op)), value);
+            return format!("char::from_u32(({code}).into()).unwrap()");
+        }
         let old = Expr { id: 0, ty: at.clone(), line: self.line, kind: ExprKind::Null };
         let t = self.f.of(value);
         let left = wide(before, if before.starts_with('*') { UNARY } else { ATOM });

@@ -1031,10 +1031,16 @@ impl Oracle<'_> {
                 return Ok((by_id, support));
             }
             let fix = |start, end, text: &str| Fix { main: true, start, end, text: text.to_string() };
+            let lent = checked.errors.iter().filter(|e| e.message.contains(LENT_INDEX));
+            let lent: Vec<usize> = lent.filter_map(|e| Some(e.spans.first()?.0)).collect();
             let through = checked.errors.iter().map(|e| {
                 let (start, end) = *e.spans.first()?;
                 if e.message.contains(LENT_INDEX) {
-                    return Some(vec![fix(start, start, "*")]);
+                    return Some(match ids::own_name(&by_id, start..end, &lent) {
+                        Some((name, first)) if first => vec![fix(name, name, "&")],
+                        Some(_) => Vec::new(),
+                        None => vec![fix(start, start, "*")],
+                    });
                 }
                 if !by_id[..start].ends_with('.') {
                     return None;
@@ -1498,8 +1504,14 @@ fn remedy(
         return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
     }
     // Its own complaint names the closure, and no other one is about that.
-    if e.message.contains("captured variable in a `Fn` closure") {
-        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| m.1 == *start));
+    if ["captured variable in a `Fn` closure", "closure that implements the `Fn` trait"]
+        .iter()
+        .any(|said| e.message.contains(said))
+    {
+        let bare = |from: usize, to: usize| {
+            from <= to && text[from..to].split_inclusive("*/").all(|m| m.starts_with("/*~"))
+        };
+        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| bare(m.1, *start)));
         if let Some(r) = closures.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Changing(_))) {
             return Some(r.clone());
         }

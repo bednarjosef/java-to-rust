@@ -150,6 +150,8 @@ pub struct Local {
     pub object: bool,
     /// It stands for an element, up to where its container changes.
     pub part: bool,
+    /// It is a closure that is only called here and lent to others: nobody keeps it.
+    pub closure: bool,
 }
 
 impl Local {
@@ -174,6 +176,7 @@ impl Local {
             vec: false,
             object: false,
             part: false,
+            closure: false,
         }
     }
 }

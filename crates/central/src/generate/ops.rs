@@ -169,6 +169,10 @@ impl Gen<'_> {
                 self.char_from(Some(e), v).0
             }
             (_, Type::Char | Type::Boxed(_)) => self.prim(e).0,
+            // The text of a character is the character.
+            (ExprKind::Op(name, args), _) if name == "text" && args[0].ty == Type::Char => {
+                self.prim(&args[0]).0
+            }
             _ => self.text_of(e),
         }
     }
@@ -727,6 +731,21 @@ impl Gen<'_> {
         if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
             let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
             return (format!("{} {equals} {}", whole(x), whole(y)), 50);
+        }
+        // Containers that no two places share are the same where they are in the same place.
+        if !null && !self.pooled_node(x.ty) && !self.pooled_node(y.ty) {
+            match (self.f.shape(x.ty), self.f.shape(y.ty)) {
+                (Shape::List | Shape::Array, Shape::List | Shape::Array) => {
+                    let at = |v: &Val| format!("{}.as_ptr()", tight(&v.code, v.prec, ATOM));
+                    return (format!("{} {equals} {}", at(&x), at(&y)), 50);
+                }
+                (Shape::Map | Shape::Set, Shape::Map | Shape::Set) => {
+                    let (a, b) = (self.adapt_ref(&x, false), self.adapt_ref(&y, false));
+                    let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+                    return (format!("{not}ptr::eq({a}, {b})"), prec);
+                }
+                _ => {}
+            }
         }
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
@@ -1379,6 +1398,7 @@ impl Gen<'_> {
         }
         let callee = match &f.kind {
             ExprKind::Lambda { .. } => format!("({})", self.closure_value(f)),
+            _ if let Some(name) = self.closure_named(f) => name,
             _ => {
                 let v = self.val(f, false);
                 let v = self.solid(v, false);
@@ -1532,7 +1552,8 @@ impl Gen<'_> {
             let used = super::body::uses(body, &p.name);
             // What a plain function takes is known where it goes.
             let kind = if self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
-            names.push(format!("{}{rust}{kind}", if used { "" } else { "_" }));
+            let word = if used { self.mut_word(&p.name) } else { "_" };
+            names.push(format!("{word}{rust}{kind}"));
         }
         let ret = *types.last().expect("a function has a result");
         let outer = self.function.replace(node);
@@ -1565,8 +1586,7 @@ impl Gen<'_> {
                 let tail = if nothing { super::body::Tail::None } else { super::body::Tail::Return };
                 let code = self.block(body, &tail);
                 match super::given::unmarked(&code).strip_suffix(";\n") {
-                    // All that it does is to print something.
-                    Some(one) if one.starts_with("println!(") && !one.contains('\n') => one.to_string(),
+                    Some(one) if !one.contains('\n') && gives_nothing(one) => one.to_string(),
                     _ => format!("{{\n{code}}}"),
                 }
             }
@@ -1581,20 +1601,56 @@ impl Gen<'_> {
             names.push(format!("world: &{}World", if *level == 2 { "mut " } else { "" }));
         }
         let word = if keeps && moved { "move " } else { "" };
-        // `?` turns what it is given into any error: with nothing else to say which, the type does.
-        let open = alone && self.function_fails(node) && code.contains("Ok(") && !code.contains("Err(");
-        let closure = if open {
-            let ret = if nothing { "()".to_string() } else { self.ty(ret) };
+        // `?` turns what it is given into any error, and `None` can be one of anything: with nothing
+        // else to say which, the type does.
+        let fails = self.function_fails(node);
+        let null = !nothing && self.f.null(ret);
+        let open = fails && code.contains("Ok(") && !code.contains("Err(")
+            || null && code.contains("None") && !code.contains("Some(");
+        let closure = if alone && open {
+            let ret = if nothing { "()".to_string() } else { self.ty_with(ret, null) };
+            let ret = if fails { format!("Result<{ret}, {}>", self.error_type()) } else { ret };
             let body = if code.starts_with('{') { code } else { format!("{{ {code} }}") };
-            format!("{word}|{}| -> Result<{ret}, {}> {body}", names.join(", "), self.error_type())
+            format!("{word}|{}| -> {ret} {body}", names.join(", "))
         } else {
             format!("{word}|{}| {code}", names.join(", "))
         };
         if lets.is_empty() { closure } else { format!("{{\n{lets}{closure}\n}}") }
     }
 
+    /// The name of a closure that nobody keeps.
+    fn closure_named(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Op(name, args) if name == "needed" => self.closure_named(&args[0]),
+            ExprKind::Local(n) => self.locals.get(n).filter(|l| l.closure).map(|l| l.rust.clone()),
+            _ => None,
+        }
+    }
+
+    /// `let check = |s: &str| s.len() > 2;`, for a function that is only called here and lent to
+    /// others.
+    pub fn let_closure(&mut self, core: &str, e: &Expr, ty: Ty) -> Option<String> {
+        let own = Repair::Own(self.method.clone(), core.to_string());
+        let plain = matches!(e.kind, ExprKind::Lambda { .. }) && !self.f.is_pointer(ty) && !self.f.null(ty);
+        if !plain || self.d.has(&own) {
+            return None;
+        }
+        self.alone = true;
+        let code = self.closure(e, false);
+        let changing = Repair::Changing(self.f.root(ty.node));
+        let second = if self.d.has(&changing) { String::new() } else { self.mark(changing) };
+        let l = Local { closure: true, declared: true, ..Local::new("", Mode::Own, ty) };
+        let name = self.declare(core, l);
+        // rustc says where `mut` is not needed.
+        Some(format!("let mut {name} = {second}{}{code};", self.mark(own)))
+    }
+
     /// A function lent to a call.
     pub fn lend_function(&mut self, e: &Expr, null: bool, changing: bool) -> String {
+        if let Some(name) = self.closure_named(e) {
+            let word = if self.changing(self.f.of(e)) { "mut " } else { "" };
+            return if null { format!("Some(&{word}{name})") } else { format!("&{word}{name}") };
+        }
         if let ExprKind::Lambda { .. } = &e.kind {
             let ty = self.f.of(e);
             let code = self.closure(e, false);
@@ -5874,6 +5930,10 @@ impl Gen<'_> {
                 {
                     return self.applied(&args[0], &vals);
                 }
+                if let Some(name) = self.closure_named(&args[0]) {
+                    let ty = self.f.of(&args[0]);
+                    return self.called(name, ty, &vals);
+                }
                 let mut v = self.val(&args[0], false);
                 if self.world_of_functions(self.f.root(v.ty.node)) == Some(2) {
                     v = self.apart_from_world(v);
@@ -6506,4 +6566,27 @@ fn in_block(lets: &str, v: Val) -> Val {
         return v;
     }
     Val { code: format!("{{\n{lets}{}\n}}", v.code), prec: BLOCK, ..v }
+}
+
+/// Whether the expression is one that is only there for what it does: `println!(..)`, `n += 1` or
+/// `all.push(n)`.
+fn gives_nothing(code: &str) -> bool {
+    const DO: [&str; 8] =
+        ["push", "push_str", "push_back", "push_front", "clear", "reverse", "truncate", "extend"];
+    use syn::BinOp;
+    match syn::parse_str::<syn::Expr>(code) {
+        Ok(syn::Expr::Macro(m)) => m.mac.path.is_ident("println"),
+        Ok(syn::Expr::Assign(_)) => true,
+        Ok(syn::Expr::Binary(b)) => matches!(
+            b.op,
+            BinOp::AddAssign(_)
+                | BinOp::SubAssign(_)
+                | BinOp::MulAssign(_)
+                | BinOp::DivAssign(_)
+                | BinOp::BitAndAssign(_)
+                | BinOp::BitOrAssign(_)
+        ),
+        Ok(syn::Expr::MethodCall(m)) => DO.iter().any(|name| m.method == name),
+        _ => false,
+    }
 }
