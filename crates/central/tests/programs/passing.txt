@@ -288,6 +288,7 @@ features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnedTypeArguments
+features/PartsOfWideTexts
 features/PatternAssignments
 features/PatternConditionUnboxing
 features/PatternInNegatedAndOperand
@@ -407,6 +408,7 @@ features/UnrelatedComparisons
 features/ValuesOfManyKinds
 features/Varargs
 features/WhileNegatedPattern
+features/WideTextInPlace
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
