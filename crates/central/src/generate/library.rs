@@ -1,0 +1,350 @@
+//! JSON documents, paths and files: what `serde_json` and `std` have for them.
+
+use super::expr::tight;
+use super::ops::Items;
+use super::{ATOM, Gen, Mode, UNARY, Val};
+use crate::infer::Shape;
+use crate::ir::*;
+
+/// What a method can be called on, as it is.
+fn base(v: &Val) -> String {
+    let code = v.code.strip_prefix('&').filter(|_| v.prec == UNARY).unwrap_or(&v.code);
+    tight(code, if code.len() < v.code.len() { ATOM } else { v.prec }, ATOM)
+}
+
+fn literal(e: &Expr) -> Option<&str> {
+    if let ExprKind::Str(s) = &e.kind { Some(s) } else { None }
+}
+
+impl Gen<'_> {
+    /// The document or the path that `e` is, to call something on.
+    fn on(&mut self, e: &Expr) -> String {
+        let v = self.val(e, false);
+        let v = self.solid(v, false);
+        base(&v)
+    }
+
+    /// The name or the position of a part.
+    fn part_of(&mut self, name: &str, e: &Expr) -> String {
+        if name.ends_with("_at") { self.index(e) } else { self.text_of(e) }
+    }
+
+    /// The elements or the fields of a document that a loop goes over: none if it is something else.
+    pub fn document_items(&mut self, e: &Expr) -> Option<Items> {
+        let ExprKind::Op(name, args) = &e.kind else { return None };
+        let ty = self.f.of(e);
+        let (node, how, elem) = match (name.as_str(), &args.first()?.kind) {
+            ("json.array", _) => (&args[0], "as_array", self.f.arg(ty, 0)),
+            ("map.entries" | "map.keys" | "map.values", ExprKind::Op(of, inner)) if of == "json.object" => {
+                (&inner[0], "as_object", self.f.arg(ty, 0))
+            }
+            _ => return None,
+        };
+        let v = self.on(node);
+        let mut code = format!("{v}.{how}().into_iter().flatten()");
+        match name.as_str() {
+            "map.keys" => code += ".map(|(key, _)| key)",
+            "map.values" => code += ".map(|(_, value)| value)",
+            _ => {}
+        }
+        let pair = name == "map.entries";
+        Some(Items { code, elem, mode: Mode::Ref, temp: false, pair, strs: false })
+    }
+
+    pub fn json(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        let test = |g: &mut Self, how: &str| {
+            let v = g.on(&args[0]);
+            g.own_val(format!("{v}.{how}()"), ATOM, ty)
+        };
+        match name {
+            "json.get" | "json.get_at" => {
+                let v = self.on(&args[0]);
+                let key = self.part_of(name, &args[1]);
+                Val { mode: Mode::Ref, null: true, ..own(self, format!("{v}.get({key})")) }
+            }
+            // What is not there is `Null`.
+            "json.path" | "json.path_at" => {
+                let v = self.on(&args[0]);
+                let key = self.part_of(name, &args[1]);
+                Val { mode: Mode::Place, ..own(self, format!("{v}[{key}]")) }
+            }
+            "json.has" | "json.has_at" => {
+                let v = self.on(&args[0]);
+                let key = self.part_of(name, &args[1]);
+                own(self, format!("{v}.get({key}).is_some()"))
+            }
+            "json.has_value" | "json.has_value_at" => {
+                let v = self.on(&args[0]);
+                let key = self.part_of(name, &args[1]);
+                self.own_val(format!("!{v}[{key}].is_null()"), UNARY, ty)
+            }
+            "json.is_missing" => {
+                if let ExprKind::Op(from, parts) = &args[0].kind
+                    && from.starts_with("json.path")
+                {
+                    let v = self.on(&parts[0]);
+                    let key = self.part_of(from, &parts[1]);
+                    return own(self, format!("{v}.get({key}).is_none()"));
+                }
+                test(self, "is_null")
+            }
+            "json.is_text" => test(self, "is_string"),
+            "json.is_object" => test(self, "is_object"),
+            "json.is_array" => test(self, "is_array"),
+            "json.is_number" => test(self, "is_number"),
+            "json.is_int" => test(self, "is_i64"),
+            "json.is_float" => test(self, "is_f64"),
+            "json.is_bool" => test(self, "is_boolean"),
+            "json.is_null" => test(self, "is_null"),
+            "json.is_container" => {
+                let v = self.on(&args[0]);
+                self.own_val(format!("{v}.is_object() || {v}.is_array()"), 40, ty)
+            }
+            "json.object" | "json.array" => {
+                self.panics = true;
+                let v = self.on(&args[0]);
+                let how = if name == "json.object" { "as_object" } else { "as_array" };
+                Val { mode: Mode::Ref, ..own(self, format!("{v}.{how}().unwrap()")) }
+            }
+            "json.len" => {
+                self.helpers.insert("json_len");
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                self.own_val(format!("json_len({v}) as i32"), super::AS, ty)
+            }
+            "json.is_empty" => {
+                self.helpers.insert("json_len");
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                self.own_val(format!("json_len({v}) == 0"), 50, ty)
+            }
+            // The text itself, or none if it is something else.
+            "json.str" => {
+                let v = self.on(&args[0]);
+                Val { mode: Mode::Ref, null: true, ..own(self, format!("{v}.as_str()")) }
+            }
+            "json.text" => {
+                self.helpers.insert("json_text");
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                own(self, format!("json_text({v})"))
+            }
+            "json.text_or" => {
+                self.helpers.insert("json_text");
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                let lent = self.adapt_ref(&v, false);
+                if literal(&args[1]) == Some("") {
+                    return own(self, format!("json_text({lent})"));
+                }
+                let other = self.own_as(&args[1], false, true).0;
+                self.own_val(
+                    format!("if {}.is_null() {{ {other} }} else {{ json_text({lent}) }}", base(&v)),
+                    super::BLOCK,
+                    ty,
+                )
+            }
+            // A whole number that is written as `2.0` is one, too.
+            "json.i32" | "json.i64" | "json.f64" | "json.bool" => {
+                let v = self.on(&args[0]);
+                match name {
+                    "json.i32" => self.own_val(format!("{v}.as_f64().unwrap_or(0.0) as i32"), super::AS, ty),
+                    "json.i64" => own(self, format!("{v}.as_i64().unwrap_or(0)")),
+                    "json.f64" => own(self, format!("{v}.as_f64().unwrap_or(0.0)")),
+                    _ => own(self, format!("{v}.as_bool().unwrap_or(false)")),
+                }
+            }
+            "json.i32_or" | "json.i64_or" | "json.f64_or" | "json.bool_or" => {
+                let v = self.on(&args[0]);
+                let other = self.prim(&args[1]).0;
+                own(
+                    self,
+                    match name {
+                        "json.i32_or" => format!("{v}.as_f64().map_or({other}, |x| x as i32)"),
+                        "json.i64_or" => format!("{v}.as_i64().unwrap_or({other})"),
+                        "json.f64_or" => format!("{v}.as_f64().unwrap_or({other})"),
+                        _ => format!("{v}.as_bool().unwrap_or({other})"),
+                    },
+                )
+            }
+            "json.pretty" => {
+                let v = self.on(&args[0]);
+                own(self, format!("format!(\"{{:#}}\", {v})"))
+            }
+            "json.copy" => {
+                let v = self.on(&args[0]);
+                own(self, format!("{v}.clone()"))
+            }
+            "json.parse" => {
+                let text = self.text_of(&args[0]);
+                self.or_io(format!("serde_json::from_str::<Value>({text})"), ty)
+            }
+            "json.read" => {
+                let path = self.path_of(&args[0]);
+                if self.seen("Io").is_none() {
+                    self.panics = true;
+                    return own(
+                        self,
+                        format!(
+                            "serde_json::from_str::<Value>(&fs::read_to_string({path}).unwrap()).unwrap()"
+                        ),
+                    );
+                }
+                self.or_io(
+                    format!(
+                        "fs::read_to_string({path}).and_then(|text| Ok(serde_json::from_str::<Value>(&text)?))"
+                    ),
+                    ty,
+                )
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
+    }
+
+    /// What reading or writing gives, or the failure that it is for the program.
+    fn or_io(&mut self, code: String, ty: crate::infer::Ty) -> Val {
+        match self.seen("Io") {
+            Some(class) => {
+                let error = self.library_error(&class, Some("error.to_string()".into()));
+                let error = error.replace("error, )", "error)");
+                let code = self.unfold(format!("{code}.map_err(|error| {error})"));
+                self.own_val(code.0, code.1, ty)
+            }
+            None => {
+                self.panics = true;
+                self.own_val(format!("{code}.unwrap()"), ATOM, ty)
+            }
+        }
+    }
+
+    /// The path `e`, or the text that is one, as what takes paths takes it.
+    fn path_of(&mut self, e: &Expr) -> String {
+        let v = self.val(e, false);
+        self.adapt_ref(&v, false)
+    }
+
+    pub fn path(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        match name {
+            "path.of" => {
+                let first = self.text_of(&args[0]);
+                let several = !matches!(args.get(1).map(|a| &a.kind), None | Some(ExprKind::Items(_)))
+                    || matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Items(v)) if !v.is_empty());
+                let mut code =
+                    if several { format!("Path::new({first})") } else { format!("PathBuf::from({first})") };
+                let more = args[1..].iter().flat_map(|a| match &a.kind {
+                    ExprKind::Items(items) | ExprKind::NewArray(items) => items.iter(),
+                    _ => std::slice::from_ref(a).iter(),
+                });
+                for a in more {
+                    code += &format!(".join({})", self.text_of(a));
+                }
+                own(self, code)
+            }
+            "path.join" => {
+                let v = self.on(&args[0]);
+                let next = self.path_of(&args[1]);
+                own(self, format!("{v}.join({next})"))
+            }
+            "path.sibling" => {
+                let v = self.on(&args[0]);
+                let next = self.path_of(&args[1]);
+                own(self, format!("{v}.with_file_name({next})"))
+            }
+            "path.parent" => {
+                let v = self.on(&args[0]);
+                Val { mode: Mode::Ref, null: true, ..own(self, format!("{v}.parent()")) }
+            }
+            "path.name" => {
+                self.panics = true;
+                let v = self.on(&args[0]);
+                Val { mode: Mode::Ref, ..own(self, format!("Path::new({v}.file_name().unwrap())")) }
+            }
+            "path.text" => {
+                if let ExprKind::Op(of, inner) = &args[0].kind
+                    && of == "path.name"
+                {
+                    self.panics = true;
+                    let v = self.on(&inner[0]);
+                    let code = format!("{v}.file_name().unwrap().to_str().unwrap()");
+                    return Val { mode: Mode::Ref, ..own(self, code) };
+                }
+                self.panics = true;
+                let v = self.on(&args[0]);
+                Val { mode: Mode::Ref, ..own(self, format!("{v}.to_str().unwrap()")) }
+            }
+            "path.starts_with" | "path.ends_with" => {
+                let v = self.on(&args[0]);
+                let part = self.path_of(&args[1]);
+                own(self, format!("{v}.{}({part})", &name[5..]))
+            }
+            "path.is_absolute" => {
+                let v = self.on(&args[0]);
+                own(self, format!("{v}.is_absolute()"))
+            }
+            "path.absolute" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("std::path::absolute({path})"), ty)
+            }
+            "path.relative_to" => {
+                self.panics = true;
+                let v = self.on(&args[0]);
+                let from = self.path_of(&args[1]);
+                Val { mode: Mode::Ref, ..own(self, format!("{v}.strip_prefix({from}).unwrap()")) }
+            }
+            "fs.exists" | "fs.is_dir" | "fs.is_file" => {
+                let v = self.on(&args[0]);
+                own(self, format!("{v}.{}()", &name[3..]))
+            }
+            "fs.read_text" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("fs::read_to_string({path})"), ty)
+            }
+            "fs.read_lines" => {
+                let path = self.path_of(&args[0]);
+                let text = self.or_io(format!("fs::read_to_string({path})"), ty);
+                own(self, format!("{}.lines().map(str::to_string).collect::<Vec<_>>()", base(&text)))
+            }
+            "fs.write_text" | "fs.write_lines" => {
+                let path = self.path_of(&args[0]);
+                let text = if name == "fs.write_text" {
+                    self.text_of(&args[1])
+                } else {
+                    let lines = self.source(&args[1]);
+                    format!("{}.map(|line| format!(\"{{line}}\\n\")).collect::<String>()", lines.code)
+                };
+                self.or_io(format!("fs::write({path}, {text})"), ty)
+            }
+            "fs.create_dirs" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("fs::create_dir_all({path})"), ty)
+            }
+            "fs.remove" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("fs::remove_file({path})"), ty)
+            }
+            // The paths in the directory.
+            "fs.list" => {
+                let path = self.path_of(&args[0]);
+                let listed = self.or_io(format!("fs::read_dir({path})"), ty);
+                own(self, format!("{}.map(|entry| entry.unwrap().path())", listed.code))
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
+    }
+
+    /// The type that a library's value is compared by, sorted by or kept by.
+    pub fn library_has(&self, shape: &Shape, what: &str) -> bool {
+        let Shape::Lib(name) = shape else { return true };
+        crate::kinds::kind(name).is_some_and(|k| what == "Eq" || k.traits.contains(&what))
+    }
+}

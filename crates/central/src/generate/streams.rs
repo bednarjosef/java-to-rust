@@ -9,9 +9,11 @@ use super::*;
 /// What a collector makes: the code that makes it empty, and the code that adds one element.
 struct Sink {
     empty: String,
-    /// Adds `it` to `place`.
-    add: Box<dyn Fn(&str, &str) -> String>,
+    add: Add,
 }
+
+/// The code that adds `it` to `place`.
+type Add = Box<dyn Fn(&str, &str) -> String>;
 
 impl Gen<'_> {
     /// Whether a function value written out here changes its `i`th parameter.
@@ -36,6 +38,9 @@ impl Gen<'_> {
 
     /// The same of a container, as an iterator.
     pub fn source(&mut self, e: &Expr) -> Items {
+        if let Some(items) = self.document_items(e) {
+            return items;
+        }
         let ty = self.f.of(e);
         let of = |code: String, elem: Ty, mode: Mode| Items {
             code,
@@ -50,10 +55,7 @@ impl Gen<'_> {
                 "list.view" | "same_value" => return self.source(&args[0]),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
-                    return Items {
-                        strs: true,
-                        ..of(format!("{}.into_iter()", self.split(args)), elem, Mode::Ref)
-                    };
+                    return Items { strs: true, ..of(self.split(args), elem, Mode::Ref) };
                 }
                 "map.keys" | "map.values" => {
                     let i = usize::from(name == "map.values");
@@ -184,6 +186,12 @@ impl Gen<'_> {
         let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
         match name.as_str() {
             "stream" | "array.stream" => self.source(&args[0]),
+            "fs.list" => {
+                self.doing.push(e.id);
+                let listed = self.path(e, name, args);
+                self.doing.pop();
+                of(listed.code, elem, Mode::Own)
+            }
             "stream.same" | "same_value" => self.stream(&args[0]),
             "stream.range" | "stream.range_closed" => {
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
@@ -297,34 +305,37 @@ impl Gen<'_> {
             }
             "stream.sorted" | "stream.sorted_by" => {
                 let s = self.stream(&args[0]);
-                let natural = name == "stream.sorted"
-                    || matches!(&args[1].kind, ExprKind::Op(n, _) if n == "cmp.natural");
-                if natural
-                    && matches!(self.f.shape(s.elem), Shape::Prim(_) | Shape::Str)
-                    && !matches!(self.f.shape(s.elem), Shape::Prim(Type::F32 | Type::F64))
-                {
-                    self.helpers.insert("sorted");
-                    return Items { code: format!("sorted({}).into_iter()", s.code), ..s };
-                }
-                self.helpers.insert("sorted_by");
-                let null = Expr { id: 0, ty: Type::Null, line: e.line, kind: ExprKind::Null };
+                let by = args.get(1).filter(|_| name == "stream.sorted_by");
                 let outer = std::mem::replace(&mut self.pair, s.pair);
-                let order = self.comparator(if name == "stream.sorted" { &null } else { &args[1] }, s.elem);
+                let how = self.sorting(by, s.elem);
                 self.pair = outer;
                 // The elements are loans already: what compares them sees them, not loans of loans.
-                let order = if s.mode == Mode::Ref && !s.pair && !self.is_copy(s.elem) {
-                    order.replacen('|', "|&", 1).replacen(", ", ", &", 1)
-                } else {
-                    order
-                };
-                Items { code: format!("sorted_by({}, {order}).into_iter()", s.code), ..s }
+                let how =
+                    if s.mode == Mode::Ref && !s.pair && !self.is_copy(s.elem) && how.starts_with("sort_by(")
+                    {
+                        how.replacen('|', "|&", 1).replacen(", ", ", &", 1)
+                    } else {
+                        how
+                    };
+                let sorted = self.free_name("sorted");
+                Items {
+                    code: format!(
+                        "{{ let mut {sorted}: Vec<_> = {}.collect(); {sorted}.{how}; {sorted} }}.into_iter()",
+                        s.code
+                    ),
+                    ..s
+                }
             }
             "stream.distinct" => {
                 let s = self.stream(&args[0]);
-                self.helpers.insert("distinct");
                 self.need(s.elem, "PartialEq", 0);
                 self.need(s.elem, "Hash", 0);
-                Items { code: format!("distinct({}).into_iter()", s.code), ..s }
+                let copy = if s.mode != Mode::Own || self.is_copy(s.elem) { "*it" } else { "it.clone()" };
+                let code = format!(
+                    "{}.filter({{ let mut seen = HashSet::new(); move |it| seen.insert({copy}) }})",
+                    s.code
+                );
+                Items { code, ..s }
             }
             "stream.limit" | "stream.skip" => {
                 let s = self.stream(&args[0]);
@@ -363,7 +374,8 @@ impl Gen<'_> {
     }
 
     /// The greatest or least element, as an `Option`.
-    pub fn extreme(&mut self, s: Items, which: &str, by: Option<&Expr>) -> Val {
+    /// Of several that are equal it is the first, unless they are in no order.
+    pub fn extreme(&mut self, s: Items, ordered: bool, which: &str, by: Option<&Expr>) -> Val {
         let elem = s.elem;
         let mode = s.mode;
         let of = |code: String| Val { code, prec: ATOM, mode, ty: elem, null: true, boxed: false };
@@ -383,39 +395,62 @@ impl Gen<'_> {
                 _ => {}
             }
         }
-        // A key that is a number: `min_by_key` gives the first of several, as is right.
         let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
         let outer = std::mem::replace(&mut self.pair, s.pair);
         let order = self.comparator(by.unwrap_or(&null), elem);
         self.pair = outer;
+        if max && !ordered {
+            return of(format!("{}.max_by({order})", s.code));
+        }
         if max {
-            // Rust's `max_by` gives the last of several that are equal.
-            self.helpers.insert("first_max_by");
-            return of(format!("first_max_by({}, {order})", s.code));
+            // `max_by` gives the last of several that are equal, `min_by` the first.
+            let order = order.strip_prefix('|').and_then(|o| {
+                let (params, body) = o.split_once('|')?;
+                let (a, b) = params.split_once(", ")?;
+                Some(format!("|{b}, {a}|{body}"))
+            });
+            let order = order.expect("a closure has two parameters");
+            return of(format!("{}.min_by({order})", s.code));
         }
         of(format!("{}.min_by({order})", s.code))
     }
 
+    /// Whether the elements of the stream or the container come in an order that means something.
+    pub fn in_order(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Op(name, args)
+                if !name.starts_with("stream.sorted")
+                    && !args.is_empty()
+                    && (name.starts_with("stream") || name.starts_with("map.") || name == "list.view") =>
+            {
+                self.in_order(&args[0])
+            }
+            _ => {
+                let t = self.f.of(e);
+                !matches!(self.f.shape(t), Shape::Set | Shape::Map) || self.map_kind(t) != MapKind::Hash
+            }
+        }
+    }
+
     /// The texts of the elements, with `sep` between them.
     pub fn joined(&mut self, s: Items, sep: &str) -> String {
-        self.helpers.insert("join");
-        let direct = !self.f.null(s.elem)
-            && match self.f.shape(s.elem) {
-                Shape::Str
-                | Shape::Prim(Type::Char | Type::I32 | Type::I64 | Type::Bool | Type::I16 | Type::I8) => true,
-                _ => false,
-            };
-        if direct {
-            return format!("join({}, {sep})", s.code);
+        let whole = |items: String| format!("{items}.collect::<Vec<_>>().join({sep})");
+        if self.is_text(s.elem) && !self.f.null(s.elem) {
+            return whole(match s.mode {
+                Mode::Own => s.code,
+                _ if s.strs => s.code,
+                _ if self.is_copy(s.elem) => format!("{}.copied()", s.code),
+                _ => format!("{}.map(String::as_str)", s.code),
+            });
         }
         let copy = self.is_copy(s.elem);
         let v = Val {
             code: "it".into(),
             prec: ATOM,
-            mode: if s.mode == Mode::Own && !copy {
-                Mode::Place
-            } else if copy {
+            mode: if copy {
                 Mode::Own
+            } else if s.mode == Mode::Own || self.f.null(s.elem) {
+                Mode::Place
             } else {
                 Mode::Ref
             },
@@ -423,15 +458,19 @@ impl Gen<'_> {
             null: self.f.null(s.elem),
             boxed: false,
         };
-        let p = self.piece(v);
-        if matches!(&p, Piece::Code(c, spec) if c == "it" && spec.is_empty()) {
-            return format!("join({}, {sep})", s.code);
-        }
-        let one = match &p {
-            Piece::Code(c, spec) if spec.is_empty() => c.clone(),
-            _ => self.code_of("format!", "", &[p]),
+        let pieces = self.text_parts(v);
+        // What is a text already is put between the others as it is.
+        let one = match &pieces[..] {
+            [Piece::Code(c, spec)]
+                if spec.is_empty()
+                    && (copy || s.mode != Mode::Own)
+                    && (c == "it.name()" || c.contains("(\"null\"")) =>
+            {
+                c.clone()
+            }
+            _ => self.code_of("format!", "", &pieces),
         };
-        format!("join({}.map(|it| {one}), {sep})", s.code)
+        whole(format!("{}.map(|it| {one})", s.code))
     }
 
     /// The operations that end a stream.
@@ -510,7 +549,8 @@ impl Gen<'_> {
             "stream.min" | "stream.max" | "stream.min_by" | "stream.max_by" => {
                 let s = self.stream(&args[0]);
                 let pair = s.pair;
-                let v = self.extreme(s, &name[7..], args.get(1));
+                let ordered = self.in_order(&args[0]);
+                let v = self.extreme(s, ordered, &name[7..], args.get(1));
                 if pair {
                     let (kt, vt) = (self.f.arg(v.ty, 0), self.f.arg(v.ty, 1));
                     let (k, x) = (self.cloned("k", kt), self.cloned("v", vt));
@@ -546,9 +586,7 @@ impl Gen<'_> {
                 let elem = self.f.arg(to, 0);
                 let code = self.owned_items(s, elem);
                 match code.strip_suffix(".into_iter()") {
-                    Some(code) if code.starts_with("sorted") || code.starts_with("distinct") => {
-                        code.to_string()
-                    }
+                    Some(code) if code.starts_with("{ let mut sorted") => code.to_string(),
                     _ => format!("{code}.collect::<Vec<_>>()"),
                 }
             }
@@ -607,9 +645,7 @@ impl Gen<'_> {
                 format!("{code}.sum::<{kind}>()")
             }
             "into.min_by" | "into.max_by" => {
-                let own = s.mode == Mode::Own;
-                let v = self.extreme(s, &name[5..], args.first());
-                let _ = own;
+                let v = self.extreme(s, true, &name[5..], args.first());
                 let elem = self.f.arg(to, 0);
                 let dynamic = self.f.dynamic(elem);
                 self.to_own(Val { null: true, ..v }, None, true, dynamic).0
@@ -621,11 +657,8 @@ impl Gen<'_> {
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 if args.len() < 3 {
-                    self.helpers.insert("unique");
-                    self.panics = true;
-                    return format!("unique({}.map(|{p}| ({k}, {v})), {kind}::<_, _>::len)", s.code);
+                    return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
                 }
-                let new = if kind.starts_with("BTree") { "new" } else { "default" };
                 let map = self.free_name("map");
                 let (q, made) =
                     self.inline(&args[2], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
@@ -638,7 +671,7 @@ impl Gen<'_> {
                 let code = if copy {
                     super::ops::replace_word(
                         &made.code.replace(&format!("{old}."), &format!("(*{old}).")),
-                        &format!("{old}"),
+                        &old,
                         &format!("*{old}"),
                     )
                     .replace("(**", "(*")
@@ -647,8 +680,14 @@ impl Gen<'_> {
                 };
                 let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
                 let keep = if copy { value.clone() } else { format!("{value}.clone()") };
+                if kind == "LinkedMap" {
+                    return format!(
+                        "{{\nlet mut {map}: {whole} = LinkedMap::new();\nfor {p} in {} {{\n{map}.merge({k}, {v}, |{old}, {value}| {{ {lend}*{old} = {code}; }});\n}}\n{map}\n}}",
+                        s.code
+                    );
+                }
                 format!(
-                    "{{\nlet mut {map}: {whole} = {kind}::{new}();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
+                    "{{\nlet mut {map}: {whole} = {kind}::new();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
                     s.code
                 )
             }
@@ -657,7 +696,6 @@ impl Gen<'_> {
                 self.need_key(to);
                 let kind = self.container_ty(to);
                 let head = kind.split('<').next().unwrap_or("").to_string();
-                let new = if head.starts_with("BTree") { "new" } else { "default" };
                 let groups = self.free_name("groups");
                 let inner = if args.len() > 1 { args.last() } else { None };
                 let (p, k) = self.over(&args[0], &s, true_lent(&s), Inline::Own);
@@ -675,10 +713,11 @@ impl Gen<'_> {
                 };
                 let halves = name == "into.halves";
                 if let Some(sink) = self.sink(&elem, &item, inner, vt) {
-                    let place = if sink.empty == "Default::default()" {
-                        format!("{groups}.entry({}).or_default()", k.code)
-                    } else {
-                        format!("{groups}.entry({}).or_insert({})", k.code, sink.empty)
+                    let linked = head == "LinkedMap";
+                    let place = match (sink.empty.as_str(), linked) {
+                        ("Default::default()", false) => format!("{groups}.entry({}).or_default()", k.code),
+                        (empty, false) => format!("{groups}.entry({}).or_insert({empty})", k.code),
+                        (empty, true) => format!("{groups}.or_insert_with({}, |_| {empty})", k.code),
                     };
                     let empty = if sink.empty == "Default::default()" {
                         "Vec::new()".to_string()
@@ -688,7 +727,7 @@ impl Gen<'_> {
                     let start = if halves {
                         format!("BTreeMap::from([(false, {empty}), (true, {empty})])")
                     } else {
-                        format!("{head}::{new}()")
+                        format!("{head}::new()")
                     };
                     let add = (sink.add)(&place, &item);
                     return format!(
@@ -717,12 +756,17 @@ impl Gen<'_> {
                 let start = if halves {
                     "BTreeMap::from([(false, Vec::new()), (true, Vec::new())])".to_string()
                 } else {
-                    format!("{head}::{new}()")
+                    format!("{head}::new()")
                 };
                 let key_ty = self.ty(kt);
+                let place = if head == "LinkedMap" {
+                    format!("or_insert_with({}, |_| Vec::new())", k.code)
+                } else {
+                    format!("entry({}).or_default()", k.code)
+                };
                 format!(
-                    "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.entry({}).or_default().push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
-                    s.code, k.code
+                    "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.{place}.push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
+                    s.code
                 )
             }
             _ => self.error(format!("the collector {name}")),

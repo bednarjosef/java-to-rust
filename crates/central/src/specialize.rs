@@ -180,6 +180,13 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.order_statics();
     s.out.exprs = s.next;
     crate::simplify::simplify(&mut s.out);
+    // One thing that goes can leave another without a use.
+    for _ in 0..12 {
+        if !crate::dissolve::dissolve(&mut s.out) {
+            break;
+        }
+        crate::simplify::simplify(&mut s.out);
+    }
     Ok(s.out)
 }
 
@@ -206,12 +213,10 @@ impl Closed {
             })
     }
 
-    /// Where a line of the class's code is, for messages: with its file where there are several.
+    /// Where a line of the class's code is, for messages.
     pub fn place(&self, class: &str, line: u32) -> String {
-        let mut files = self.classes.values().map(|c| &c.file).filter(|f| !f.is_empty());
-        let first = files.next();
         match self.classes.get(class) {
-            Some(c) if !c.file.is_empty() && files.any(|f| Some(f) != first) => format!("{}:{line}", c.file),
+            Some(c) if !c.file.is_empty() => format!("{}:{line}", c.file),
             _ => format!("line {line}"),
         }
     }
@@ -1266,7 +1271,7 @@ pub fn assigns(body: &[Stmt], name: &str) -> bool {
 }
 
 /// Renames locals, where they are declared and where they are used.
-fn rename(body: &mut Vec<Stmt>, names: &HashMap<String, ExprKind>) {
+pub fn rename(body: &mut Vec<Stmt>, names: &HashMap<String, ExprKind>) {
     let new = |n: &mut String| {
         if let Some(ExprKind::Local(to)) = names.get(n) {
             *n = to.clone();

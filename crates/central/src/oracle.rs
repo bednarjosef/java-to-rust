@@ -8,7 +8,7 @@ use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::plan::{Decisions, Repair};
 use crate::specialize::Closed;
-use crate::{Options, Output, support, trim};
+use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -38,7 +38,6 @@ impl Draft {
 }
 
 struct Oracle<'a> {
-    program: &'a Program,
     closed: &'a Closed,
     facts: &'a Facts,
     explain: bool,
@@ -50,14 +49,14 @@ pub fn settle(
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-) -> Result<Output, String> {
+) -> Result<Output, Refusal> {
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
         main,
         support,
         overflow_checks: program.overflow == Overflow::Trap,
     };
-    let oracle = Oracle { program, closed, facts, explain: options.explain, checker: Checker::new()? };
+    let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new()? };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
@@ -69,11 +68,11 @@ pub fn settle(
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
             let _ = std::fs::write(&kept, &draft.written.main);
             let texts: Vec<&str> = errors.iter().take(5).map(|e| e.rendered.as_str()).collect();
-            return Err(format!(
+            return Err(Refusal::Mistake(format!(
                 "rustc refuses what was written ({}):\n{}",
                 kept.display(),
                 texts.join("\n")
-            ));
+            )));
         }
     };
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
@@ -93,7 +92,7 @@ impl Oracle<'_> {
     }
 
     /// Writes the program until writing it changes none of the decisions it is written by.
-    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, String> {
+    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let mut decisions = Decisions { repairs, ..Decisions::default() };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
@@ -103,7 +102,7 @@ impl Oracle<'_> {
                 return Ok(Draft { repairs: decisions.repairs, written, support });
             }
         }
-        Err("the decisions about the program do not settle".into())
+        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
     }
 
     /// Moves decisions, but none of `banned`, until rustc accepts the program; or gives the last
@@ -114,7 +113,7 @@ impl Oracle<'_> {
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, String> {
+    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, Refusal> {
         for round in 0..rounds {
             let draft = self.draft(repairs)?;
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -154,12 +153,12 @@ impl Oracle<'_> {
                 return Ok(Err((draft, checked.errors)));
             }
         }
-        Err("the decisions about the program do not settle".into())
+        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
     }
 
     /// Takes back the repairs that the program does without: those that a later one made needless,
     /// and those that never were the remedy.
-    fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), String> {
+    fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
         // What wraps around has to stay: only a build can tell.
         let mut open: Vec<Repair> =
@@ -231,7 +230,7 @@ impl Oracle<'_> {
     }
 
     /// The accepted program, with the changes that rustc proposes, and without what nothing uses.
-    fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), String> {
+    fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), Refusal> {
         if let Some(whole) = draft.support.take() {
             let mut library = trim::Library::new(&whole);
             loop {
@@ -345,7 +344,7 @@ impl Checker {
 
     /// Checks the drafts, all at the same time. With `built`, rustc also looks at what only a build
     /// tells it; that takes twice as long.
-    fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, String> {
+    fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         let mut runs = Vec::new();
@@ -363,6 +362,7 @@ impl Checker {
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let run = Command::new("rustc")
+                .args(crate::kinds::externs(&draft.written.main)?)
                 .args(["--edition", "2024", "--error-format=json"])
                 .arg(if built { "--emit=mir" } else { "--emit=metadata" })
                 .args(["-C", "overflow-checks=off", "--out-dir"])
@@ -387,7 +387,10 @@ impl Checker {
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let checked = read(&String::from_utf8_lossy(&run.stderr));
             if checked.errors.is_empty() && !run.status.success() {
-                return Err(format!("rustc failed: {}", String::from_utf8_lossy(&run.stderr)));
+                return Err(Refusal::Mistake(format!(
+                    "rustc failed: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                )));
             }
             if let Some(kept) = kept {
                 let part = kept.with_extension(std::process::id().to_string());
@@ -521,8 +524,6 @@ fn cost(r: &Repair) -> u32 {
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) => 4,
-        Repair::Hoist(_) => 5,
-        Repair::Reload(_) => 6,
         Repair::PoolNode(_) => 7,
         Repair::Pool(_) => 8,
     }

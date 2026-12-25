@@ -62,12 +62,8 @@ pub enum Repair {
     Lift(ExprId),
     /// Walk the list by index instead of borrowing it for the loop.
     ByIndex(ExprId),
-    /// Work the arguments out before borrowing the receiver.
-    Hoist(ExprId),
     /// Give the caller a value of its own instead of a loan.
     Return(MethodKey),
-    /// Read the object through the pool each time instead of borrowing it once.
-    Reload(MethodKey),
     Pool(String),
     PoolNode(u32),
     /// Lend the value of a local to the name that a test gives it, instead of moving it there.
@@ -710,6 +706,7 @@ pub fn resizes(op: &str) -> bool {
             | "remove_all"
             | "retain_all"
             | "remove_if"
+            | "map.remove_if"
             | "list.push"
             | "array.push"
             | "list.push_first"

@@ -609,7 +609,6 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
         lengths: HashMap::new(),
         owners: HashSet::new(),
         most: HashMap::new(),
-        rows: HashMap::new(),
     };
     if crate::simplify::caught(p, "ArrayIndex") {
         return HashMap::new();
@@ -632,19 +631,24 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
     }
     let most = a.most;
     let fits = |node, n| most.get(&node).is_none_or(|m| *m < n as i64);
-    let mut out: HashMap<u32, usize> = a
-        .lengths
-        .into_iter()
-        .filter_map(|(node, n)| n.filter(|n| fits(node, *n)).map(|n| (node, n)))
-        .collect();
-    // Rust repeats only rows that it can copy.
+    let mut out: HashMap<u32, usize> =
+        a.lengths.into_iter().filter_map(|(node, n)| Some((node, n.filter(|n| fits(node, *n))?))).collect();
+    // One of arrays that are no such arrays themselves is a `Vec` like them.
     loop {
-        let whole = out.len();
-        let known = out.clone();
-        out.retain(|node, _| a.rows.get(node).is_none_or(|row| known.contains_key(row)));
-        if out.len() == whole {
+        let odd: Vec<u32> = out
+            .keys()
+            .filter(|n| {
+                let row = f.root(f.nodes[**n as usize].args[0].node);
+                matches!(f.nodes[row as usize].shape, Shape::Array) && !out.contains_key(&row)
+            })
+            .copied()
+            .collect();
+        if odd.is_empty() {
             return out;
         }
+        odd.iter().for_each(|n| {
+            out.remove(n);
+        });
     }
 }
 
@@ -668,8 +672,6 @@ struct Fixed<'a> {
     lengths: HashMap<u32, Option<usize>>,
     /// The largest number that indexes one: rustc refuses one that it sees to be outside.
     most: HashMap<u32, i64>,
-    /// The rows of arrays of arrays.
-    rows: HashMap<u32, u32>,
     /// The locals that have an array of their own, or are the rows of one.
     owners: HashSet<(MethodKey, String)>,
 }
@@ -707,10 +709,6 @@ impl Fixed<'_> {
             };
             let mut mine = if good && owned && !self.f.null(t) { Ok(length(e)) } else { Err(()) };
             let root = self.f.root(t.node);
-            let elem = self.f.arg(t, 0);
-            if *self.f.shape(elem) == Shape::Array {
-                self.rows.insert(root, self.f.root(elem.node));
-            }
             if let ExprKind::NewArray(dims) = &e.kind {
                 // The rows are made with the array.
                 let mut row = t;

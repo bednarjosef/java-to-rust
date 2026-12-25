@@ -125,6 +125,15 @@ impl Gen<'_> {
         matches!(self.f.shape(t), Shape::Str | Shape::Builder)
     }
 
+    /// Whether a loan of a value of the type is of something else than what holds it: `&str` of a
+    /// `String`, `&Path` of a `PathBuf`.
+    pub fn is_lent_as(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Lib(name) => crate::kinds::kind(name).is_some_and(|k| k.owned != k.lent),
+            _ => self.is_text(t),
+        }
+    }
+
     // ---- values
 
     pub fn val(&mut self, e: &Expr, write: bool) -> Val {
@@ -864,7 +873,7 @@ impl Gen<'_> {
             Mode::Place if write => {
                 (format!("{base}.{}()", if v.boxed { "as_deref_mut" } else { "as_mut" }), Mode::Mut)
             }
-            Mode::Place if v.boxed || self.is_text(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
+            Mode::Place if v.boxed || self.is_lent_as(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
             Mode::Place => (format!("{base}.as_ref()"), Mode::Ref),
             Mode::Ref => (base, Mode::Ref),
             Mode::Mut if fresh(&v.code) => (base, Mode::Mut),
@@ -898,6 +907,7 @@ impl Gen<'_> {
                     v.code.clone()
                 } else if texts
                     || v.boxed
+                    || matches!(self.f.shape(inner), Shape::Lib(_)) && self.is_lent_as(inner)
                     || matches!(self.f.shape(inner), Shape::List | Shape::Array) && !self.pooled_node(inner)
                 {
                     format!("{base}.as_deref()")
@@ -1170,6 +1180,18 @@ impl Gen<'_> {
                     let stars = if boxed { "*" } else { "**" };
                     let code = format!("({stars}{base}).clone()");
                     return self.wrap_null(code, ATOM, (false, boxed), (null, boxed), v.ty);
+                }
+                if let Shape::Lib(name) = self.f.shape(inner)
+                    && let Some(kind) = crate::kinds::kind(name)
+                    && kind.to_owned != "clone"
+                {
+                    let how = kind.to_owned;
+                    let code = if opt {
+                        format!("{base}.map({}::{how})", kind.lent)
+                    } else {
+                        format!("{base}.{how}()")
+                    };
+                    return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
                 }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",
@@ -1909,7 +1931,7 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
+        let last = args.iter().rposition(|(_, a)| conflicts(place, a))?;
         let mut lets = String::new();
         if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
             let name = self.free_name("place");
@@ -2231,8 +2253,8 @@ impl Gen<'_> {
     fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize)>> {
         let class = &self.p.classes[&key.0];
         let form = self.family(&key.0).form;
-        if class.kind != ClassKind::Record && form != Form::Enum && !key.0.contains("$Lambda")
-            || form == Form::Flat
+        if form == Form::Flat
+            || self.family(&key.0).members.len() > 1 && form != Form::Enum
             || self.pooled(&key.0)
         {
             return None;
@@ -2322,7 +2344,7 @@ impl Gen<'_> {
                 }
                 self.function_name(&scope, &key, &base, &more)
             }
-            MethodKind::Static if !self.has_type(&k.0) => {
+            MethodKind::Static if self.is_free(k) => {
                 let mut base = snake(&short);
                 if crate::support::helper(&base) {
                     // A name of the support library's: what it works on tells it apart.
@@ -2351,6 +2373,16 @@ impl Gen<'_> {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
         self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of")
+    }
+
+    /// Whether a method without an object is a function of its own: its class has no type to put it
+    /// in, or it has nothing to do with that type.
+    pub fn is_free(&self, k: &MethodKey) -> bool {
+        fn names(t: &Type, class: &str) -> bool {
+            matches!(t, Type::Class(n, _) if n == class) || t.parts().iter().any(|t| names(t, class))
+        }
+        let m = &self.p.methods[k];
+        !self.has_type(&k.0) || !m.params.iter().map(|p| &p.ty).chain([&m.ret]).any(|t| names(t, &k.0))
     }
 
     /// Whether the class has objects, and so a type that its static methods can be in.
@@ -2384,19 +2416,34 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
-                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
+                return match self.f.length(ty) {
+                    Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {{ {push}{id} }})"),
+                    None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
+                };
             }
             inner
         } else {
             self.empty_value(elem, self.f.null(elem))
         };
-        if dims.len() == 1 && !self.is_copy(elem) && self.f.null(elem) && !self.is_value(elem) {
-            self.helpers.insert("nones");
-            return format!("nones({n})");
-        }
+        // `[x; n]` copies an array's element, and `vec![x; n]` clones a vector's, which objects may not
+        // be able to do.
         match self.f.length(ty) {
-            Some(n) => format!("[{first}; {n}]"),
+            Some(n) if self.is_copy(elem) || self.f.length(elem).is_some() && dims.len() > 1 => {
+                format!("[{first}; {n}]")
+            }
+            Some(n) if first == "None" => format!("[const {{ None }}; {n}]"),
+            Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {first})"),
+            None if self.has_objects(elem, 0) => format!("(0..{n}).map(|_| {first}).collect::<Vec<_>>()"),
             None => format!("vec![{first}; {n}]"),
+        }
+    }
+
+    /// Whether objects are part of a value of the type, ones that are not copied freely.
+    fn has_objects(&self, t: Ty, depth: u32) -> bool {
+        match self.f.shape(t) {
+            Shape::Class(_) => !self.is_value(t),
+            _ if depth > 4 || self.pooled_node(t) => false,
+            _ => self.f.node(t).args.iter().any(|a| self.has_objects(*a, depth + 1)),
         }
     }
 
@@ -2619,16 +2666,6 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
-        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
-        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
-            && target.ty == *at
-            && value.ty == *at
-            && !crate::infer::pure(value)
-            && self.changes(&super::body::Then::Expr(value), target)
-        {
-            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
-            return self.assign(target, &Expr { kind: sum, ..value.clone() });
-        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2859,16 +2896,12 @@ fn takes_element(op: &str) -> bool {
     )
 }
 
-fn text_is_block(code: &str) -> bool {
-    mentions(code, "world")
-}
-
 /// Digits in groups of three: `1_000_000`.
 pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('_');
         }
         out.push(c);

@@ -369,7 +369,7 @@ impl Gen<'_> {
         let text = format!("fn {short}({}){result} {{\n{body}}}\n", list.join(", "));
         let section = if self.is_exception(&key.0) && m.kind == MethodKind::Instance {
             Section::Error
-        } else if m.kind == MethodKind::Static && !self.has_type(&key.0) {
+        } else if m.kind == MethodKind::Static && self.is_free(key) {
             Section::Free
         } else {
             Section::Type(self.family_index(&key.0))
@@ -1154,7 +1154,8 @@ impl Gen<'_> {
         } else {
             // Objects that change, or are told apart by where they are, are never copied: without
             // `Clone`, rustc makes sure of it.
-            let mut derives = if family.storage == Storage::Value { vec!["Clone"] } else { Vec::new() };
+            let mut derives =
+                if family.storage == Storage::Value || family.copy { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1306,13 +1307,6 @@ impl Gen<'_> {
         for ((_, _), text) in self.impls.iter().filter(|((j, _), _)| *j == i) {
             out.push_str(text);
             out.push('\n');
-        }
-        if derived.contains("Show") {
-            self.helpers.insert("Show");
-            if !self.impls.contains_key(&(i, "display")) && family.form == Form::Constants {
-                out.push_str(&format!("impl fmt::Display for {name} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nf.write_str(self.name())\n}}\n}}\n\n"));
-            }
-            out.push_str(&format!("shown!({name});\n\n"));
         }
         out
     }
@@ -1556,7 +1550,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }
@@ -1594,6 +1588,16 @@ impl Gen<'_> {
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
+        }
+        if code.contains("fs::") {
+            out.push_str("use std::fs;\n");
+        }
+        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Path") && !paths.is_empty() {
+            out.push_str(&format!("use std::path::{};\n", list(&paths)));
+        }
+        if self.f.uses_library("Json") && mentions(code, "Value") {
+            out = format!("use serde_json::Value;\n{out}");
         }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()
