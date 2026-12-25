@@ -5,7 +5,6 @@ pub struct Input {
     at: usize,
 }
 
-#[allow(dead_code)]
 impl Input {
     pub fn new() -> Input {
         Input::default()

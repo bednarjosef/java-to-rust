@@ -34,8 +34,7 @@ impl<T> IndexMut<Id<T>> for Pool<T> {
 
 impl<T> Id<T> {
     /// The place of no object, for a field that is never read.
-    #[allow(dead_code)]
-    pub const NONE: Id<T> = Id(NonZeroU32::MAX, PhantomData);
+        pub const NONE: Id<T> = Id(NonZeroU32::MAX, PhantomData);
 }
 
 impl<T> Clone for Id<T> {

@@ -239,8 +239,16 @@ impl Gen<'_> {
             } else {
                 Mode::Ref
             };
-            let shown = if copy || owned { self.ty(ty) } else { self.param_ty(ty, exclusive) };
+            let size = self.f.positions.size(key, &p.name);
+            let shown = if size {
+                "usize".to_string()
+            } else if copy || owned {
+                self.ty(ty)
+            } else {
+                self.param_ty(ty, exclusive)
+            };
             let l = Local {
+                size,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -535,12 +543,9 @@ impl Gen<'_> {
             self.built.clear();
             self.this = if pooled { This::BuiltIndex } else { This::Built };
             self.names_used.insert("this".into());
-            let mut left = false;
-            walk(plan.rest, &mut |_| {}, &mut |s| left |= matches!(s.kind, StmtKind::Return(_)));
-            if left {
-                self.error("a return from inside a constructor");
-            }
+            self.ret = Ret::Made;
             let rest = self.block(plan.rest, &Tail::None);
+            self.ret = Ret::Nothing;
             let word = if self.this_changed && !pooled { "mut " } else { "" };
             code.push_str(&format!("let {word}this = {value};\n{rest}"));
             value = "this".into();
@@ -679,18 +684,8 @@ impl Gen<'_> {
                     let boxed = self.plan.boxed.contains(&(c.clone(), f.clone()));
                     let rust = self.free_name(&snake(f));
                     let copy = self.is_copy(t);
-                    // A loan of what is in a box: `*x` is the box.
-                    let (code, mode) = if copy {
-                        (rust.clone(), Mode::Own)
-                    } else if boxed || null {
-                        (format!("(*{rust})"), Mode::Place)
-                    } else {
-                        (rust.clone(), Mode::Ref)
-                    };
-                    self.built.insert(
-                        f.clone(),
-                        Local { null, boxed, declared: true, ..Local::new(&code, mode, t) },
-                    );
+                    let l = self.field_local(&rust, t, null, boxed);
+                    self.built.insert(f.clone(), l);
                 }
             }
             let mut code = self.body_text(&body);
@@ -1252,14 +1247,19 @@ impl Gen<'_> {
         let mut after = String::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
-            if !self.statics_used.contains(&key) {
+            if !self.statics_used.contains(&key) && s.ty != Type::Void {
                 continue;
             }
             let ty = self.f.statics[&key];
-            let name = self.static_name(&s.class, &s.name);
             let method = (s.class.clone(), format!("static {}", s.name));
             self.start(&method);
             self.group = method.clone();
+            if s.ty == Type::Void {
+                let run = StmtKind::Expr(s.init.clone().expect("code has a value"));
+                after.push_str(&self.stmts(&[Stmt { line: 0, kind: run }], &Tail::None));
+                continue;
+            }
+            let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 let name = shout(&name);
@@ -1374,8 +1374,9 @@ impl Gen<'_> {
             self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
             start.push_str("let _flush = Flush;\n");
         }
+        let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
         if self.panics || self.guards {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
@@ -1390,7 +1391,7 @@ impl Gen<'_> {
             start.push_str(&after);
         }
         if fails {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };
             code.push_str(&format!("fn run({param}) -> Result<(), Error> {{\n{main}}}\n\nfn main() {{\n{start}if let Err(error) = run({arg}) {{\npanic!(\"{{error}}\");\n}}\n}}\n"));
@@ -1418,6 +1419,9 @@ impl Gen<'_> {
             let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
         }
+        if mentions(code, "Infallible") {
+            out.push_str("use std::convert::Infallible;\n");
+        }
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));
         }
@@ -1434,6 +1438,9 @@ impl Gen<'_> {
         }
         if code.contains("Bound::") {
             out.push_str("use std::ops::Bound;\n");
+        }
+        if mentions(code, "panic_any") {
+            out.push_str("use std::panic::panic_any;\n");
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");

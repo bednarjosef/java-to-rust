@@ -8,14 +8,41 @@ use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::plan::{Decisions, Repair};
 use crate::specialize::Closed;
-use crate::{Options, Output, support};
+use crate::{Options, Output, support, trim};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
 const ROUNDS: usize = 400;
+/// The checks that run at the same time.
+const WORKERS: usize = 4;
+/// How long to look for decisions that can be taken back.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The program as some repairs make it.
+struct Draft {
+    repairs: HashSet<Repair>,
+    written: Written,
+    support: Option<String>,
+}
+
+impl Draft {
+    fn cost(&self) -> u32 {
+        self.repairs.iter().map(cost).sum()
+    }
+}
+
+struct Oracle<'a> {
+    program: &'a Program,
+    closed: &'a Closed,
+    facts: &'a Facts,
+    explain: bool,
+    checker: Checker,
+}
 
 pub fn settle(
     program: &Program,
@@ -23,46 +50,23 @@ pub fn settle(
     facts: &Facts,
     options: &Options,
 ) -> Result<Output, String> {
-    let mut repairs: HashSet<Repair> = HashSet::new();
-    let checker = Checker::new()?;
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
         main,
         support,
         overflow_checks: program.overflow == Overflow::Trap,
     };
-    for round in 0..ROUNDS {
-        let mut decisions = Decisions { repairs: repairs.clone(), ..Decisions::default() };
-        let written = write(program, closed, facts, &mut decisions)?;
-        repairs = decisions.repairs;
-        let support = support::text(&written.helpers, &written.main);
-        if options.unchecked {
-            return Ok(output(format(&without_marks(&written.main)), support));
-        }
-        let (errors, fixes) = checker.check(&written.main, support.as_deref())?;
-        if options.explain {
-            eprintln!("round {round}: {} errors from rustc", errors.len());
-        }
-        if errors.is_empty() {
-            let main = apply(&written.main, fixes);
-            return Ok(output(format(&without_marks(&main)), support));
-        }
-        let mut moved = false;
-        // Two complaints about one place want one remedy: each is led to what this text can move.
-        let before = repairs.clone();
-        for e in &errors {
-            if let Some(r) = remedy(&written, e, &before) {
-                if options.explain {
-                    eprintln!("  {} -> {r:?}", e.message.lines().next().unwrap_or(""));
-                }
-                moved |= repairs.insert(r);
-            } else if options.explain {
-                eprintln!("  {}\n    no remedy", e.message.lines().next().unwrap_or(""));
-            }
-        }
-        if !moved {
-            let kept = std::env::temp_dir().join("central-refused.rs");
-            let _ = std::fs::write(&kept, &written.main);
+    let oracle = Oracle { program, closed, facts, explain: options.explain, checker: Checker::new()? };
+    if options.unchecked {
+        let draft = oracle.draft(HashSet::new())?;
+        return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
+    }
+    let (draft, checked) = match oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS)? {
+        Ok(done) => done,
+        Err((draft, errors)) => {
+            let kept =
+                std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
+            let _ = std::fs::write(&kept, &draft.written.main);
             let texts: Vec<&str> = errors.iter().take(5).map(|e| e.rendered.as_str()).collect();
             return Err(format!(
                 "rustc refuses what was written ({}):\n{}",
@@ -70,25 +74,205 @@ pub fn settle(
                 texts.join("\n")
             ));
         }
-    }
-    Err("the decisions about the program do not settle".into())
+    };
+    let (draft, checked) = oracle.reconsidered(draft, checked)?;
+    let (main, support) = oracle.trimmed(draft, checked)?;
+    let support = std::thread::scope(|s| {
+        let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
+        (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
+    });
+    Ok(output(support.0, support.1))
 }
 
-/// Writes the program until writing it changes none of the decisions it is written by.
-fn write(
-    program: &Program,
-    closed: &Closed,
-    facts: &Facts,
-    decisions: &mut Decisions,
-) -> Result<Written, String> {
-    for _ in 0..ROUNDS {
-        let written = Gen::new(closed, facts, decisions, &program.language).finish();
-        if !decisions.changed {
-            return written;
+impl Oracle<'_> {
+    fn say(&self, text: impl FnOnce() -> String) {
+        if self.explain {
+            eprintln!("{}", text());
         }
     }
-    Err("the decisions about the program do not settle".into())
+
+    /// Writes the program until writing it changes none of the decisions it is written by.
+    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, String> {
+        let mut decisions = Decisions { repairs, ..Decisions::default() };
+        for _ in 0..ROUNDS {
+            let written = Gen::new(self.closed, self.facts, &mut decisions, &self.program.language).finish();
+            if !decisions.changed {
+                let written = written?;
+                let support = support::text(&written.helpers, &written.main);
+                return Ok(Draft { repairs: decisions.repairs, written, support });
+            }
+        }
+        Err("the decisions about the program do not settle".into())
+    }
+
+    /// Moves decisions, but none of `banned`, until rustc accepts the program; or gives the last
+    /// draft and what is wrong with it.
+    #[allow(clippy::type_complexity)]
+    fn repaired(
+        &self,
+        mut repairs: HashSet<Repair>,
+        banned: &HashSet<Repair>,
+        rounds: usize,
+    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, String> {
+        for round in 0..rounds {
+            let draft = self.draft(repairs)?;
+            let mut checked = self.checker.check(&[&draft])?;
+            let checked = checked.pop().expect("one for the draft");
+            self.say(|| format!("round {round}: {} errors from rustc", checked.errors.len()));
+            if checked.errors.is_empty() {
+                return Ok(Ok((draft, checked)));
+            }
+            // Two complaints about one place want one remedy: each is led to what this text can move.
+            repairs = draft.repairs.clone();
+            let mut moved = false;
+            for e in &checked.errors {
+                let first = e.message.lines().next().unwrap_or("");
+                match remedy(&draft.written, e, &draft.repairs, banned) {
+                    Some(r) => {
+                        self.say(|| format!("  {first} -> {r:?}"));
+                        moved |= repairs.insert(r);
+                    }
+                    None => self.say(|| format!("  {first}\n    no remedy")),
+                }
+            }
+            if !moved || round + 1 == rounds {
+                return Ok(Err((draft, checked.errors)));
+            }
+        }
+        Err("the decisions about the program do not settle".into())
+    }
+
+    /// Takes back the repairs that the program does without: those that a later one made needless,
+    /// and those that never were the remedy.
+    fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), String> {
+        let started = Instant::now();
+        let mut open: Vec<Repair> = best.repairs.iter().cloned().collect();
+        // The costliest first, and always in the same order.
+        open.sort_by_cached_key(|r| (cost(r), format!("{r:?}")));
+        let mut groups: Vec<Vec<Repair>> = Vec::new();
+        let size = open.len().div_ceil(32);
+        while !open.is_empty() {
+            groups.push(open.split_off(open.len().saturating_sub(size.max(1))));
+        }
+        groups.reverse();
+        let mut needed: Vec<Repair> = Vec::new();
+        while !groups.is_empty() && started.elapsed() < PATIENCE {
+            let tried = groups.split_off(groups.len().saturating_sub(WORKERS));
+            let mut drafts = Vec::new();
+            for group in tried.into_iter().rev() {
+                let mut fewer = best.repairs.clone();
+                group.iter().for_each(|r| {
+                    fewer.remove(r);
+                });
+                let draft = self.draft(fewer);
+                // Writing the program can ask for a repair by itself.
+                match draft {
+                    Ok(draft) if draft.cost() < best.cost() => drafts.push((group, draft)),
+                    _ => needed.extend(group),
+                }
+            }
+            let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>())?;
+            let mut better = None;
+            for ((group, draft), checked) in drafts.into_iter().zip(checked) {
+                if !checked.errors.is_empty() {
+                    if group.len() == 1 {
+                        needed.extend(group);
+                    } else {
+                        let (a, b) = group.split_at(group.len() / 2);
+                        groups.extend([a.to_vec(), b.to_vec()]);
+                    }
+                } else if better.is_none() {
+                    self.say(|| format!("does without {group:?}"));
+                    better = Some((draft, checked));
+                } else {
+                    // Alone it would do; whether it does with the other one gone, too, is next.
+                    groups.push(group);
+                }
+            }
+            if let Some((draft, checked)) = better {
+                (best, accepted) = (draft, checked);
+            }
+        }
+        // For the heaviest, other remedies may do.
+        needed.retain(|r| cost(r) >= HEAVY);
+        for r in needed {
+            if started.elapsed() > PATIENCE || !best.repairs.contains(&r) {
+                continue;
+            }
+            let mut fewer = best.repairs.clone();
+            fewer.remove(&r);
+            if let Ok(Ok((draft, checked))) = self.repaired(fewer, &HashSet::from([r.clone()]), 6)
+                && draft.cost() < best.cost()
+            {
+                self.say(|| format!("does better without {r:?}"));
+                (best, accepted) = (draft, checked);
+            }
+        }
+        Ok((best, accepted))
+    }
+
+    /// The accepted program, with the changes that rustc proposes, and without what nothing uses.
+    fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), String> {
+        if let Some(whole) = draft.support.take() {
+            let mut library = trim::Library::new(&whole);
+            loop {
+                draft.support = Some(library.text(&draft.written.main));
+                let again = self.checker.check(&[&draft])?.pop().expect("one for the draft");
+                if again.errors.is_empty() {
+                    checked = again;
+                    break;
+                }
+                self.say(|| {
+                    let first = |e: &Complaint| e.message.lines().next().unwrap_or("").to_string();
+                    let errors: Vec<String> = again.errors.iter().map(first).collect();
+                    format!("the support library needs more: {}", errors.join("; "))
+                });
+                if !library.restore(again.errors.iter().map(|e| e.says.as_str())) {
+                    self.say(|| again.errors[0].rendered.clone());
+                    draft.support = Some(whole);
+                    break;
+                }
+            }
+        }
+        // Taking something out can leave more that nothing uses.
+        for _ in 0..4 {
+            if checked.fixes.is_empty() && checked.unused.is_empty() && checked.imports.is_empty() {
+                break;
+            }
+            let less = |main: bool, text: &str| {
+                let unused = checked.unused.iter().filter(|u| u.0 == main).map(|u| {
+                    let (start, end) = trim::item(text, u.1);
+                    Fix { main, start, end, text: String::new() }
+                });
+                let imports = checked.imports.iter().filter(|u| u.0 == main).map(|u| {
+                    let (start, end) = trim::import(text, u.1, u.2);
+                    Fix { main, start, end, text: String::new() }
+                });
+                let fixes = checked.fixes.iter().filter(|f| f.main == main).cloned();
+                trim::without_empty(apply(text, fixes.chain(unused).chain(imports).collect()))
+            };
+            let main = less(true, &draft.written.main);
+            let support = draft.support.as_deref().map(|s| less(false, s));
+            let less = Draft {
+                repairs: HashSet::new(),
+                written: Written { main, helpers: Default::default(), marks: Vec::new() },
+                support,
+            };
+            let again = self.checker.check(&[&less])?.pop().expect("one for the draft");
+            if !again.errors.is_empty() {
+                self.say(|| format!("what is unused is not: {}", again.errors[0].rendered));
+                break;
+            }
+            (draft, checked) = (less, again);
+        }
+        let support =
+            draft.support.filter(|s| s.lines().any(|l| !l.trim().is_empty() && !l.starts_with("//")));
+        Ok((draft.written.main, support))
+    }
 }
+
+/// From here on another remedy is worth looking for.
+const HEAVY: u32 = 5;
 
 fn crate_name(entry: &str) -> String {
     let short = entry.rsplit('.').next().unwrap_or(entry);
@@ -100,15 +284,31 @@ struct Complaint {
     /// It is about who owns or lends a value, which another form of a place can settle.
     borrows: bool,
     rendered: String,
+    /// All that it says, without what it quotes of the program and what it proposes.
+    says: String,
     /// The places in the text that it names.
     spans: Vec<(usize, usize)>,
 }
 
 /// A change to the text that rustc knows to be safe.
+#[derive(Clone)]
 struct Fix {
+    /// Whether it is in `main.rs`, or in `support.rs`.
+    main: bool,
     start: usize,
     end: usize,
     text: String,
+}
+
+/// What rustc says of a draft.
+#[derive(Default)]
+struct Checked {
+    errors: Vec<Complaint>,
+    fixes: Vec<Fix>,
+    /// Where the names of the functions and types are that nothing uses, and in which file.
+    unused: Vec<(bool, usize)>,
+    /// The same for what is imported and not used.
+    imports: Vec<(bool, usize, usize)>,
 }
 
 struct Checker {
@@ -117,70 +317,128 @@ struct Checker {
 
 impl Checker {
     fn new() -> Result<Checker, String> {
-        let directory = std::env::temp_dir().join(format!("central-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
-        Ok(Checker { directory })
+        Ok(Checker { directory: std::env::temp_dir().join(format!("central-{}", std::process::id())) })
     }
 
-    fn check(&self, main: &str, support: Option<&str>) -> Result<(Vec<Complaint>, Vec<Fix>), String> {
-        let fail = |e: std::io::Error| format!("{}: {e}", self.directory.display());
-        let file = self.directory.join("main.rs");
-        std::fs::write(&file, main).map_err(fail)?;
-        std::fs::write(self.directory.join("support.rs"), support.unwrap_or_default()).map_err(fail)?;
-        let run = Command::new("rustc")
-            .args([
-                "--edition",
-                "2024",
-                "--emit=metadata",
-                "--error-format=json",
-                "-C",
-                "overflow-checks=off",
-                "--out-dir",
-            ])
-            .arg(&self.directory)
-            .arg(&file)
-            .output()
-            .map_err(|e| format!("rustc, which checks the program: {e}"))?;
-        let mut errors = Vec::new();
-        let mut fixes = Vec::new();
-        for line in String::from_utf8_lossy(&run.stderr).lines() {
-            let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
-            let message = d["message"].as_str().unwrap_or_default().to_string();
-            if d["level"] == "error" && !message.starts_with("aborting") {
-                let mut spans = Vec::new();
-                collect(&d, &mut spans);
-                let code = d["code"]["code"].as_str().unwrap_or_default();
-                let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382")
-                    || code.starts_with("E05")
-                    || code.starts_with("E07");
-                errors.push(Complaint {
-                    message,
-                    borrows,
-                    rendered: d["rendered"].as_str().unwrap_or_default().to_string(),
-                    spans,
-                });
-            } else if d["level"] == "warning"
-                && matches!(
-                    d["code"]["code"].as_str(),
-                    Some("unused_mut" | "unused_parens" | "unused_braces" | "unused_imports")
-                )
-            {
-                for child in d["children"].as_array().into_iter().flatten() {
-                    for s in child["spans"].as_array().into_iter().flatten() {
-                        if s["suggestion_applicability"] == "MachineApplicable" && in_main(s) {
-                            let at = |k: &str| s[k].as_u64().unwrap_or(0) as usize;
-                            let text = s["suggested_replacement"].as_str().unwrap_or_default().to_string();
-                            fixes.push(Fix { start: at("byte_start"), end: at("byte_end"), text });
-                        }
+    /// Checks the drafts, all at the same time.
+    fn check(&self, drafts: &[&Draft]) -> Result<Vec<Checked>, String> {
+        // Checks of the translator run the same texts by rustc again and again.
+        let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
+        let mut runs = Vec::new();
+        for (i, draft) in drafts.iter().enumerate() {
+            let kept = kept.as_ref().map(|d| d.join(key(draft)));
+            if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+                runs.push(Err(report));
+                continue;
+            }
+            let directory = self.directory.join(i.to_string());
+            let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+            std::fs::create_dir_all(&directory).map_err(fail)?;
+            let file = directory.join("main.rs");
+            std::fs::write(&file, &draft.written.main).map_err(fail)?;
+            std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
+                .map_err(fail)?;
+            let run = Command::new("rustc")
+                .args(["--edition", "2024", "--emit=metadata", "--error-format=json"])
+                .args(["-C", "overflow-checks=off", "--out-dir"])
+                .arg(&directory)
+                .arg(&file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+            runs.push(Ok((run, kept)));
+        }
+        let mut out = Vec::new();
+        for run in runs {
+            let (run, kept) = match run {
+                Ok(run) => run,
+                Err(report) => {
+                    out.push(read(&report));
+                    continue;
+                }
+            };
+            let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
+            let checked = read(&String::from_utf8_lossy(&run.stderr));
+            if checked.errors.is_empty() && !run.status.success() {
+                return Err(format!("rustc failed: {}", String::from_utf8_lossy(&run.stderr)));
+            }
+            if let Some(kept) = kept {
+                let part = kept.with_extension(std::process::id().to_string());
+                let _ = std::fs::write(&part, &run.stderr).and_then(|()| std::fs::rename(&part, &kept));
+            }
+            out.push(checked);
+        }
+        Ok(out)
+    }
+}
+
+/// The name that what rustc says of a draft is kept under.
+fn key(draft: &Draft) -> String {
+    let hash = |seed: u8| {
+        let mut h = std::hash::DefaultHasher::new();
+        (seed, &draft.written.main, &draft.support).hash(&mut h);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", hash(0), hash(1))
+}
+
+/// Reads what rustc reports, one JSON object to a line.
+fn read(report: &str) -> Checked {
+    let mut out = Checked::default();
+    for line in report.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        let message = d["message"].as_str().unwrap_or_default().to_string();
+        let code = d["code"]["code"].as_str().unwrap_or_default();
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let at = |s: &Value, k: &str| s[k].as_u64().unwrap_or(0) as usize;
+        if d["level"] == "error" && !message.starts_with("aborting") {
+            let mut spans = Vec::new();
+            collect(&d, &mut spans);
+            let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382")
+                || code.starts_with("E05")
+                || code.starts_with("E07");
+            let mut says = message.clone();
+            for part in std::iter::once(&d).chain(d["children"].as_array().into_iter().flatten()) {
+                let text = part["message"].as_str().unwrap_or_default();
+                if !text.starts_with("the following other types") {
+                    says.push_str(&format!("\n{text}"));
+                }
+                for s in list(&part["spans"]) {
+                    says.push_str(&format!("\n{}", s["label"].as_str().unwrap_or_default()));
+                }
+            }
+            let rendered = d["rendered"].as_str().unwrap_or_default().to_string();
+            out.errors.push(Complaint { message, borrows, rendered, says, spans });
+        } else if code == "unused_imports" {
+            for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
+                let (start, end) = (at(s, "byte_start"), at(s, "byte_end"));
+                out.imports.push((in_main(s), start, end));
+            }
+        } else if matches!(code, "unused_mut" | "unused_parens" | "unused_braces") {
+            for child in list(&d["children"]) {
+                for s in list(&child["spans"]) {
+                    if s["suggestion_applicability"] == "MachineApplicable" {
+                        out.fixes.push(Fix {
+                            main: in_main(&s),
+                            start: at(&s, "byte_start"),
+                            end: at(&s, "byte_end"),
+                            text: s["suggested_replacement"].as_str().unwrap_or_default().to_string(),
+                        });
                     }
                 }
             }
+        } else if code == "dead_code"
+            && (message.contains("never used") || message.contains("is never constructed"))
+            && !message.starts_with("variant")
+        {
+            let named = list(&d["spans"]);
+            let named = named.iter().filter(|s| s["is_primary"] == true);
+            out.unused.extend(named.map(|s| (in_main(s), at(s, "byte_start"))));
         }
-        if errors.is_empty() && !run.status.success() {
-            return Err(format!("rustc failed: {}", String::from_utf8_lossy(&run.stderr)));
-        }
-        Ok((errors, fixes))
     }
+    out
 }
 
 impl Drop for Checker {
@@ -251,10 +509,15 @@ fn marks(text: &str) -> Vec<Mark> {
 
 /// The decision to move for a complaint: of those marked right at the places it names, the one
 /// whose next form costs least; else one in the same function.
-fn remedy(written: &Written, e: &Complaint, done: &HashSet<Repair>) -> Option<Repair> {
+fn remedy(
+    written: &Written,
+    e: &Complaint,
+    done: &HashSet<Repair>,
+    banned: &HashSet<Repair>,
+) -> Option<Repair> {
     let text = &written.main;
     let marks = marks(text);
-    let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r));
+    let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r) && !banned.contains(*r));
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
         for (from, to, n, exact) in &marks {
@@ -323,9 +586,9 @@ fn format(text: &str) -> String {
     use std::io::Write;
     let run = Command::new("rustfmt")
         .args(["--edition", "2024", "--config", "use_small_heuristics=Max"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = run else { return text.to_string() };
     let sent = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());

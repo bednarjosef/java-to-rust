@@ -31,11 +31,21 @@ macro_rules! file {
 }
 
 const PARTS: &[Part] = &[
-    part("exit_on_panic", &["exit_on_panic"], &["guarded"], file!("exit_on_panic")),
+    part("exit_on_panic", &["exit_on_panic"], &[], file!("exit_on_panic")),
+    part("exit_on_unguarded", &["exit_on_panic"], &["guarded"], file!("exit_on_unguarded")),
     part("guarded", &[], &[], file!("guarded")),
     part("guard", &["guard"], &["guarded"], file!("guard")),
     part("attempt", &["attempt"], &[], file!("attempt")),
     part("Error", &[], &[], ""),
+    part("at", &["at"], &["no_element"], file!("at")),
+    part("at_mut", &["at_mut"], &["no_element"], file!("at_mut")),
+    part("item", &["item"], &["no_element"], file!("item")),
+    part("item_mut", &["item_mut"], &["no_element"], file!("item_mut")),
+    part("no_element", &[], &[], file!("no_element")),
+    part("unit", &["unit"], &["no_element", "to_char"], file!("unit")),
+    part("part", &["part"], &["substring", "length"], file!("part")),
+    part("nonzero", &["nonzero"], &[], file!("nonzero")),
+    part("size", &["size"], &[], file!("size")),
     part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("pool_release", &[], &["Pool"], file!("pool_release")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),

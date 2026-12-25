@@ -8,11 +8,16 @@ pub struct Program {
     pub language: String,
     /// What `+` does past the end of its type's range, unless an operation says otherwise.
     pub overflow: Overflow,
+    pub manner: Manner,
     /// The class and the method that the program starts with.
     pub entry: (String, String),
-    /// Core's names of the failures its operations raise, and the program's exception for each.
+    /// Core's names of the failures its operations raise, and the program's exception for each. An
+    /// operation can have one of its own, under the operation's name.
     #[serde(default)]
     pub failures: std::collections::BTreeMap<String, String>,
+    /// What those failures say, under the same names; `{}` stands for the value they are about.
+    #[serde(default)]
+    pub messages: std::collections::BTreeMap<String, String>,
     /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
     #[serde(default)]
     pub names: std::collections::BTreeMap<String, String>,
@@ -25,6 +30,45 @@ pub enum Overflow {
     Wrap,
     /// The program stops: a language whose numbers have no range, run in 64 bits.
     Trap,
+}
+
+/// What languages do in ways of their own where Core's operations leave it open.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Manner {
+    pub texts: Texts,
+    pub positions: Positions,
+    pub hashed: Hashed,
+}
+
+/// How a value is written as text.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Texts {
+    /// `true`, `null`, `1.0E10`, `[a, b]`, `{k=v}`: a text in a container is written as it is.
+    #[default]
+    Bare,
+    /// `True`, `None`, `1e+16`, `['a', 'b']`, `{'k': 1}`, `(1, 2)`: a container is written as the
+    /// program would write it.
+    Literal,
+}
+
+/// What the positions and the length of a text count.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Positions {
+    /// 16-bit units.
+    #[default]
+    Units,
+    /// Characters.
+    Characters,
+}
+
+/// In which order a hashed map or set gives its elements.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hashed {
+    /// By the hash codes that the language defines.
+    Buckets,
+    /// The language leaves it open: a program cannot count on any.
+    #[default]
+    Open,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +94,6 @@ pub struct Class {
     #[serde(default)]
     pub constants: Vec<Constant>,
     #[serde(default)]
-    pub static_code: Vec<Stmt>,
-    #[serde(default)]
     pub file: String,
     /// The whole name of the class in the program's own language, where it is not `name`.
     #[serde(default)]
@@ -67,6 +109,8 @@ impl Class {
     }
 }
 
+/// The statics of a class get their first values in the order they are in. One of type `Void` is
+/// code: its value is computed for what that does.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Field {
     pub name: String,
@@ -141,6 +185,8 @@ pub enum Type {
     Set(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Entry(Box<Type>, Box<Type>),
+    /// Any number of values side by side, each of a type of its own.
+    Tuple(Vec<Type>),
     Opt(Box<Type>),
     Iter(Box<Type>),
     Stream(Box<Type>),
@@ -211,6 +257,7 @@ impl Type {
                 Type::Fn(p.iter().map(f).collect(), r)
             }
             Type::Class(n, args) => Type::Class(n.clone(), args.iter().map(f).collect()),
+            Type::Tuple(parts) => Type::Tuple(parts.iter().map(f).collect()),
             other => other.clone(),
         }
     }
