@@ -93,6 +93,8 @@ pub enum Repair {
     /// that the operator overflows. The number is that of the right operand; 0 stands for the marks
     /// around every operation, which tell where the one is that rustc speaks of.
     Wrap(ExprId),
+    /// The function values of this kind change what they capture: they are `FnMut`.
+    Changing(u32),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
 }

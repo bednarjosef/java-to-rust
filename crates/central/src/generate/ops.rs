@@ -1358,7 +1358,13 @@ impl Gen<'_> {
     /// A function lent to a call.
     pub fn lend_function(&mut self, e: &Expr, null: bool) -> String {
         if let ExprKind::Lambda { .. } = &e.kind {
-            let code = format!("&{}", self.closure(e, false));
+            let ty = self.f.of(e);
+            let code = self.closure(e, false);
+            let code = if self.changing(ty) {
+                format!("&mut {code}")
+            } else {
+                format!("&{}{code}", self.mark(Repair::Changing(self.f.root(ty.node))))
+            };
             return if null { format!("Some({code})") } else { code };
         }
         let v = self.val(e, false);

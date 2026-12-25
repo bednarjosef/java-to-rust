@@ -938,6 +938,11 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether functions of the type change what they capture.
+    pub fn changing(&self, t: Ty) -> bool {
+        self.d.has(&Repair::Changing(self.f.root(t.node)))
+    }
+
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
@@ -968,6 +973,9 @@ impl<'a> Gen<'a> {
                 format!("&{exclusive_}{}", kind.map_or("()", |k| if exclusive { k.owned } else { k.lent }))
             }
             Shape::Builder if !exclusive => "&str".to_string(),
+            Shape::Fn if self.changing(t) => {
+                format!("&mut {}", self.function_ty(t).replacen("dyn Fn(", "dyn FnMut(", 1))
+            }
             Shape::Fn => format!("&{}", self.function_ty(t)),
             // An array keeps its length.
             shape

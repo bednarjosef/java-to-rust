@@ -410,6 +410,7 @@ whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FunctionsInPlace
+whole-program/FunctionsThatChange
 whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections

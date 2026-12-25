@@ -1061,7 +1061,7 @@ fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
-        Repair::Clone(_) => 1,
+        Repair::Clone(_) | Repair::Changing(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
@@ -1123,6 +1123,13 @@ fn remedy(
         let all = Repair::Wrap(0);
         return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
     }
+    // Its own complaint names the closure, and no other one is about that.
+    if e.message.contains("captured variable in a `Fn` closure") {
+        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| m.1 == *start));
+        if let Some(r) = closures.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Changing(_))) {
+            return Some(r.clone());
+        }
+    }
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
         for (from, to, n, exact) in marks {
@@ -1142,7 +1149,7 @@ fn remedy(
             };
             let inside = from >= start && to <= end;
             if (before || inside)
-                && let Some(r) = new(*n).filter(|r| !matches!(r, Repair::Wrap(_)))
+                && let Some(r) = new(*n).filter(|r| !matches!(r, Repair::Wrap(_) | Repair::Changing(_)))
             {
                 found.push(r);
             }
@@ -1156,7 +1163,7 @@ fn remedy(
         let start = e.spans.first()?.0;
         let (from, to) = function_around(text, start);
         found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
-        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..)));
+        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_)));
     }
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
