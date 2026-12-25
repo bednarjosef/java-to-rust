@@ -12,6 +12,7 @@ mod expr;
 pub mod first;
 mod given;
 pub mod hashes;
+pub mod holders;
 pub mod ids;
 mod items;
 mod lent;
@@ -37,6 +38,7 @@ pub mod syntax;
 mod tables;
 mod text;
 mod tries;
+mod types;
 
 pub use body::frozen;
 pub use expr::mentions;

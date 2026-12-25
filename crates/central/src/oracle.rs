@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, first, hashes, methods, root, syntax};
+use crate::generate::{alike, first, hashes, holders, methods, root, syntax};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -137,6 +137,7 @@ pub fn settle(
             None => oracle.say(|| format!("{class} does not hold what is shared")),
         }
     }
+    let main = oracle.held(main, &support, &pools)?;
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     let support = std::thread::scope(|s| {
@@ -373,6 +374,20 @@ impl Oracle<'_> {
             main = settled;
         }
         Ok(None)
+    }
+
+    /// The program with the lists of objects that only one type knows of in that.
+    fn held(&self, main: String, support: &Option<String>, pools: &[Pool]) -> Result<String, Refusal> {
+        let (mut main, mut refused) = (main, HashSet::new());
+        while main.contains("struct World {") {
+            let Some((other, class)) = holders::held(&main, pools, &refused) else { break };
+            self.say(|| format!("{class} holds its objects itself"));
+            match self.settled(other, support)? {
+                Some(other) => main = other,
+                None => _ = refused.insert(class),
+            }
+        }
+        Ok(main)
     }
 
     /// The program with the one object that all the others belong to among what it shares, if it has

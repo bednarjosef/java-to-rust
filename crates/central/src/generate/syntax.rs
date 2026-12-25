@@ -257,6 +257,10 @@ pub fn joined(text: &str) -> Option<String> {
         let syn::Item::Impl(i) = item else {
             written(&mut out, block.take());
             last = None;
+            let used = out.trim_end().rsplit('\n').next().is_some_and(|l| l.starts_with("use "));
+            if used && !matches!(item, syn::Item::Use(_)) && !between.contains("\n\n") {
+                out.push('\n');
+            }
             out.push_str(between);
             out.push_str(&text[all]);
             continue;
