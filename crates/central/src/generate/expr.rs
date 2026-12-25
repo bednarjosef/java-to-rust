@@ -2299,8 +2299,10 @@ impl Gen<'_> {
             }
             _ => (self.f.null(to), self.in_box(to, self.f.null(to))),
         };
-        let empties = self.refills(target, value);
+        let taken = self.alias(target).is_some_and(|l| l.mode == Mode::Own && !self.is_copy(l.ty));
+        let empties = !taken && self.refills(target, value);
         if empties {
+            self.aliases.retain(|(p, _)| !same_place(p, target));
             self.emptied.push(target.clone());
         }
         let code = self.own_in(value, null, boxed, self.f.dynamic(to)).0;
@@ -2310,6 +2312,7 @@ impl Gen<'_> {
         if let ExprKind::Index { array, index } = &target.kind {
             return self.store(array, index, code, value);
         }
+        self.aliases.retain(|(p, _)| !same_place(p, target));
         let place = self.val_as_is(target, true);
         format!("{} = {code}", place.code)
     }

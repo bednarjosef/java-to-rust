@@ -20,6 +20,7 @@ use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
+pub use expr::same_place;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How a piece of Rust gives its value.
@@ -248,6 +249,8 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// What is read once of an object that a name took out of its place: it moves out of it.
+    parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -414,6 +417,7 @@ impl<'a> Gen<'a> {
             pair: false,
             cursors: HashMap::new(),
             emptied: Vec::new(),
+            parting: HashSet::new(),
         };
         g.name_families();
         g

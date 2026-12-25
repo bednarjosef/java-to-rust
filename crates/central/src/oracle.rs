@@ -503,7 +503,7 @@ const POOL: u32 = 7;
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) => 0,
-        Repair::Lend(..) => 1,
+        Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,

@@ -128,10 +128,32 @@ fn expr(e: &mut Expr) {
             };
             if let Some(kind) = kind {
                 e.kind = kind;
+                return;
+            }
+            // Where the value is there goes first: a test can give it a name.
+            if let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
+                && matches!(r.kind, ExprKind::Null)
+                && reads_through(other, l)
+            {
+                *op = BinOp::Ne;
+                std::mem::swap(t, other);
             }
         }
         _ => {}
     }
+}
+
+/// Whether `e` reads a field of what is in the place.
+fn reads_through(e: &Expr, place: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(
+        e,
+        &mut |x| {
+            found |= matches!(&x.kind, ExprKind::Field { obj, .. } if crate::generate::same_place(obj, place))
+        },
+        &mut |_| {},
+    );
+    found
 }
 
 /// The character that two comparisons test, and the name of the characters that they let through.
