@@ -225,18 +225,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
 
 /// Whether `one` gives another value to a local that `other` reads.
 fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
-    let mut given: HashSet<&str> = HashSet::new();
-    walk_expr(
-        one,
-        &mut |e| {
-            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
-                && let ExprKind::Local(n) = &target.kind
-            {
-                given.insert(n);
-            }
-        },
-        &mut |_| {},
-    );
+    let given = assigned(one);
     let mut read = false;
     walk_expr(
         other,
@@ -244,6 +233,38 @@ fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
         &mut |_| {},
     );
     read
+}
+
+/// Whether the operation changes the container, text or source that it is given first.
+pub fn changes(op: &str) -> bool {
+    const HOW: [&str; 21] = [
+        "add", "clear", "compute", "delete", "fill", "insert", "merge", "next", "offer", "poll", "pop",
+        "push", "put", "remove", "replace", "retain", "rotate", "set", "shuffle", "sort", "swap",
+    ];
+    match op.split_once('.') {
+        None => HOW.iter().any(|h| op.starts_with(h)),
+        Some((of, does)) => {
+            matches!(of, "array" | "deque" | "input" | "iter" | "list" | "map" | "rand" | "sb" | "set")
+                && (HOW.iter().any(|h| does.starts_with(h)) || does == "reverse")
+        }
+    }
+}
+
+/// The locals that working out `e` gives other values.
+pub fn assigned(e: &Expr) -> HashSet<String> {
+    let mut given = HashSet::new();
+    walk_expr(
+        e,
+        &mut |e| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Local(n) = &target.kind
+            {
+                given.insert(n.clone());
+            }
+        },
+        &mut |_| {},
+    );
+    given
 }
 
 /// Notes that the container is changed.

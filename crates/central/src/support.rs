@@ -46,7 +46,6 @@ const PARTS: &[Part] = &[
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("nonzero", &["nonzero"], &[], file!("nonzero")),
     part("size", &["size"], &[], file!("size")),
-    part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
@@ -54,7 +53,6 @@ const PARTS: &[Part] = &[
     part("ChainedSet", &["ChainedSet"], &["ChainedMap"], file!("chained_set")),
     part("long_chain", &[], &[], file!("long_chain")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
-    part("hash_places", &[], &["HashCode", "Pool"], file!("hash_places")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
@@ -62,7 +60,7 @@ const PARTS: &[Part] = &[
     part("Input", &["Input"], &["is_space"], file!("input")),
     part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
-    part("Show", &["show", "shown", "Show"], &["decimal"], file!("show")),
+    part("Show", &["show", "shown", "Show"], &[], file!("show")),
     part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
     part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
     part("show_chained_map", &[], &["Show", "ChainedMap"], file!("show_chained_map")),
@@ -70,16 +68,7 @@ const PARTS: &[Part] = &[
     part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
-    part("decimal", &["decimal"], &["layout"], file!("decimal")),
-    part("decimal_f32", &["decimal_f32"], &["decimal"], file!("decimal_f32")),
-    part("layout", &[], &["digits"], file!("layout")),
-    part("digits", &[], &[], file!("digits")),
-    part("rounded", &[], &["digits"], file!("rounded")),
-    part("fixed", &["fixed"], &["rounded"], file!("fixed")),
-    part("commas", &[], &[], file!("commas")),
-    part("fixed_grouped", &["fixed_grouped"], &["fixed", "commas"], file!("fixed_grouped")),
-    part("grouped", &["grouped"], &["commas"], file!("grouped")),
-    part("scientific", &["scientific"], &["rounded"], file!("scientific")),
+    part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
     part("offset", &[], &[], file!("offset")),
     part("char_at", &["char_at"], &["to_char"], file!("char_at")),
@@ -89,7 +78,6 @@ const PARTS: &[Part] = &[
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
-    part("compare_text", &["compare_text"], &["length"], file!("compare_text")),
     part("ends", &[], &[], file!("ends")),
     part("strings", &["strings"], &[], file!("strings")),
     part("split", &["split"], &["ends"], file!("split")),
@@ -109,22 +97,9 @@ const PARTS: &[Part] = &[
     part("distinct", &["distinct"], &[], file!("distinct")),
     part("unique", &["unique"], &[], file!("unique")),
     part("first_max_by", &["first_max_by"], &[], file!("first_max_by")),
-    part("compensated", &[], &[], file!("compensated")),
-    part("sum_f64", &["sum_f64"], &["compensated"], file!("sum_f64")),
-    part("average_f64", &["average_f64"], &["compensated"], file!("average_f64")),
     part("average", &["average"], &[], file!("average")),
-    part("fmin", &["fmin"], &[], file!("fmin")),
-    part("fmax", &["fmax"], &[], file!("fmax")),
-    part("round", &["round"], &[], file!("round")),
-    part("round_f32", &["round_f32"], &[], file!("round_f32")),
     part("sign", &["sign"], &[], file!("sign")),
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
-    part("hypot", &["hypot"], &[], file!("hypot")),
-    part("cbrt", &["cbrt"], &[], file!("cbrt")),
-    part("atan", &["atan"], &[], file!("atan")),
-    part("atan2", &["atan2"], &["atan"], file!("atan2")),
-    part("asin", &["asin", "acos"], &[], file!("asin")),
-    part("log10", &["log10"], &[], file!("log10")),
     part("to_radix", &["to_radix"], &[], file!("to_radix")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
 ];
@@ -181,9 +156,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
-    }
-    if keys.contains("ChainedMap") && keys.contains("Pool") {
-        keys.insert("hash_places");
     }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();

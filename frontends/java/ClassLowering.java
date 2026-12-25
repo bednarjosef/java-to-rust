@@ -429,9 +429,14 @@ final class ClassLowering {
 
     /** The instance of {@code owner} that a member named without a receiver belongs to. */
     String receiver(ClassSymbol owner, JCTree at) {
+        return around(owner, at, false);
+    }
+
+    /** The innermost instance around the code that is an {@code owner}; {@code exact}: whose own code is around, not a subclass's. */
+    String around(ClassSymbol owner, JCTree at, boolean exact) {
         String e = self(at);
         ClassSymbol c = self;
-        while (!c.isSubClass(owner, JavaFrontend.types)) {
+        while (exact ? c != owner : !c.isSubClass(owner, JavaFrontend.types)) {
             Symbol around = Lowering.enclosingClass(c);
             if (!(around instanceof ClassSymbol k)) {
                 return unsupported(at, "a member of " + owner + " used where no instance of it is around");
@@ -518,7 +523,7 @@ final class ClassLowering {
 
     String select(JCFieldAccess s) {
         if (s.name.contentEquals("this")) {
-            return receiver((ClassSymbol) s.selected.type.tsym, s);
+            return around((ClassSymbol) s.selected.type.tsym, s, true);
         }
         if (s.name.contentEquals("length") && s.selected.type.hasTag(TypeTag.ARRAY)) {
             return op(s.type, s, "array.len", List.of(needed(value(s.selected), s.selected)));
@@ -2158,6 +2163,18 @@ final class ClassLowering {
             reset();
             methods.add(method("toString/0", "toString", "Instance", List.of(), "\"Str\"", List.of(recordText()), List.of(), line(tree)));
         }
+        if (isEnum && !self.isAnonymous()) {
+            for (String name : List.of("name", "ordinal")) {
+                MethodSymbol asked = askedThroughInterface(name);
+                if (asked != null) {
+                    reset();
+                    Type result = asked.type.getReturnType();
+                    String value = op(result, tree, "enum." + name, List.of(self(tree)));
+                    methods.add(method(all.methodName(asked), name, "Instance", List.of(), type(result),
+                            List.of(stmt(tree, Json.tuple("Return", value))), List.of(), line(tree)));
+                }
+            }
+        }
         for (Type i : JavaFrontend.types.interfaces(self.type)) {
             if (JavaOps.functional(i) == null || all.ours(i.tsym)) {
                 continue;
@@ -2206,6 +2223,21 @@ final class ClassLowering {
                 (self.flags() & (Flags.ABSTRACT | Flags.INTERFACE)) != 0 ? "true" : "false", "supers", Json.list(supers), "fields",
                 Json.list(fields), "methods", Json.list(methods), "constants", Json.list(constants), "file",
                 Json.string(all.unitOf.get(self).sourcefile.getName()));
+    }
+
+    /** The method without parameters that an interface of the enum declares and {@code Enum} itself has, if it is called. */
+    MethodSymbol askedThroughInterface(String name) {
+        for (Type t : JavaFrontend.types.closure(self.type)) {
+            if (!all.ours(t.tsym) || !t.tsym.isInterface()) {
+                continue;
+            }
+            for (Symbol s : t.tsym.members().getSymbolsByName(self.name.table.fromString(name))) {
+                if (s instanceof MethodSymbol m && m.params().isEmpty() && !m.isStatic() && all.reached.named(m)) {
+                    return m;
+                }
+            }
+        }
+        return null;
     }
 
     /** What a record says of itself: {@code return "Point[x=" + x + ", y=" + y + "]"}. */

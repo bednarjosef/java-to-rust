@@ -535,17 +535,17 @@ impl Gen<'_> {
             ty_name.clone()
         };
         let mut made = self.braced(&class, &head, &parts);
-        let result_ty = if pooled { format!("Id<{ty_name}>") } else { ty_name.clone() };
+        let result_ty = if pooled { self.id_name(&ty_name) } else { ty_name.clone() };
         if pooled {
-            self.helpers.insert("Pool");
-            let pool = self.pool(&ty_name);
             self.world(2);
             if mentions(&made, "world") {
                 let local = self.free_name(&snake(&ty_name));
                 code.push_str(&format!("let {local} = {made};\n"));
                 made = local;
             }
-            made = format!("world.{pool}.add({made})");
+            let (push, id) = self.add_to_pool(&ty_name, &made);
+            code.push_str(&push);
+            made = id;
         }
         self.ret = Ret::Nothing;
         let result = self.result_of(result_ty);
@@ -749,6 +749,12 @@ impl Gen<'_> {
             arms.push((pattern, code));
         }
         if !all {
+            // Every object has these, also one whose class leaves them as they are.
+            if ["equals/1", "hashCode/0"].contains(&method) {
+                self.error(format!(
+                    "{method} of a class that leaves it to Object, next to one that does not"
+                ));
+            }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
         }
@@ -779,13 +785,13 @@ impl Gen<'_> {
             (Form::Flat, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self].kind")
+                format!("world.{pool}[self.0].kind")
             }
             (Form::Flat, _) => "self.kind".to_string(),
             (_, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self]")
+                format!("world.{pool}[self.0]")
             }
             (_, This::Copied) => "self".to_string(),
             _ if binds => "*self".to_string(),
@@ -966,8 +972,10 @@ impl Gen<'_> {
     }
 
     /// Refuses the constants of an enum whose making a program can tell from giving their fields'
-    /// values where they are asked for: one that runs code of its own, or that can fail.
+    /// values where they are asked for: one that runs code of its own, or one that can fail in a
+    /// program that goes on after such a failure.
     fn check_constants(&mut self, i: usize) {
+        let watched = self.catches_errors();
         for c in self.plan.families[i].classes.clone() {
             for k in self.p.classes[&c].constants.clone() {
                 let Some(m) = self.p.methods.get(&(c.clone(), k.ctor.clone())).cloned() else { continue };
@@ -980,12 +988,32 @@ impl Gen<'_> {
                     return;
                 }
                 let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
-                if self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
+                if watched && self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
                     self.error(format!("the constant {} of an enum, whose making can fail", k.name));
                     return;
                 }
             }
         }
+    }
+
+    /// Whether the program has a catch that takes what a class fails with while it starts.
+    fn catches_errors(&self) -> bool {
+        const TAKES: [&str; 5] = [
+            "java.lang.Throwable",
+            "java.lang.Error",
+            "java.lang.LinkageError",
+            "java.lang.ExceptionInInitializerError",
+            "java.lang.NoClassDefFoundError",
+        ];
+        let mut found = false;
+        for m in self.p.methods.values() {
+            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+                if let StmtKind::Try { catches, .. } = &s.kind {
+                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                }
+            });
+        }
+        found
     }
 
     /// Whether running the code can throw, or divide by what may be zero.
@@ -1243,8 +1271,8 @@ impl Gen<'_> {
                     out.push_str(&format!("impl {name} {{\n{own}}}\n\n"));
                 }
                 if !on.is_empty() {
-                    self.helpers.insert("Pool");
-                    out.push_str(&format!("impl Id<{name}> {{\n{}}}\n\n", on.join("\n")));
+                    let id = self.id_name(&name);
+                    out.push_str(&format!("impl {id} {{\n{}}}\n\n", on.join("\n")));
                 }
             } else {
                 own.push_str(&functions);
@@ -1424,15 +1452,23 @@ impl Gen<'_> {
         if world {
             code.push_str("/// Everything that the functions of the program share.\nstruct World {\n");
             for (ty, name) in &self.pools {
-                code.push_str(&format!("{name}: Pool<{ty}>,\n"));
+                code.push_str(&format!("{name}: Vec<{ty}>,\n"));
             }
             for (name, ty, _) in &statics {
                 code.push_str(&format!("{name}: {ty},\n"));
             }
             code.push_str("}\n\n");
         }
+        for ty in
+            self.pools.keys().filter(|t| !self.names.values().any(|n| n == *t)).cloned().collect::<Vec<_>>()
+        {
+            let id = self.id_type(&ty);
+            code.push_str(&id);
+        }
         for i in &order {
             if let Some(t) = texts.get(i) {
+                let id = self.id_type(&self.names[i].clone());
+                code.push_str(&id);
                 code.push_str(t);
             }
         }
@@ -1444,15 +1480,17 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        // A panic ends a Rust program with 101, which says as much as the 1 of others.
+        let hooked = self.guards;
         let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
-        if self.panics || self.guards {
+        if hooked && (self.panics || self.guards) {
             self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
             start.push_str("let world = &mut World {\n");
             for name in self.pools.values() {
-                start.push_str(&format!("{name}: Pool::new(),\n"));
+                start.push_str(&format!("{name}: Vec::new(),\n"));
             }
             for (name, _, value) in &statics {
                 start.push_str(&format!("{name}: {value},\n"));
@@ -1460,7 +1498,10 @@ impl Gen<'_> {
             start.push_str("};\n");
             start.push_str(&after);
         }
-        if fails {
+        if fails && !hooked {
+            let main = main.trim_end();
+            code.push_str(&format!("fn main() -> Result<(), Error> {{\n{start}{main}\n}}\n"));
+        } else if fails {
             self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };

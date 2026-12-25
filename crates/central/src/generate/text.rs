@@ -183,42 +183,6 @@ pub fn separator(pattern: &str) -> Option<Separator> {
 
 impl Gen<'_> {
     /// The parts of `e` as text.
-    /// The parts of one text. Rust reads a name in the text after all of the other parts are worked
-    /// out: a local that a later part changes is written out as a part of its own.
-    fn pieces_all(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
-        for (i, p) in parts.iter().enumerate() {
-            let from = out.len();
-            self.pieces(p, out);
-            self.in_order(p, &parts[i + 1..], Change::Inside, &mut out[from..]);
-        }
-    }
-
-    /// Writes the local that the pieces are of out where a later part changes it, by `least` or more.
-    fn in_order(&mut self, e: &Expr, later: &[&Expr], least: Change, pieces: &mut [Piece]) {
-        let ExprKind::Local(n) = &bare(e).kind else { return };
-        let changed = later.iter().filter_map(|e| changes_local(e, n)).max();
-        let Some(changed) = changed.filter(|c| *c >= least) else { return };
-        for piece in pieces {
-            let Piece::Code(code, spec) = piece else { continue };
-            if !is_name(code) {
-                continue;
-            }
-            let copy = Repair::Clone(bare(e).id);
-            *code = if self.is_copy(self.f.of(bare(e))) {
-                if changed == Change::Inside {
-                    continue;
-                }
-                format!("{{ {code} }}")
-            } else if changed == Change::Certain || self.d.has(&copy) {
-                let alone = Piece::Code(std::mem::take(code), std::mem::take(spec));
-                self.code_of("format!", "", &[alone])
-            } else {
-                // Whether the call changes the object is what rustc says of the loan.
-                format!("{}&{code}", self.mark(copy))
-            };
-        }
-    }
-
     fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
         match &e.kind {
             ExprKind::Str(s) => out.push(Piece::Text(s.clone())),
@@ -231,7 +195,19 @@ impl Gen<'_> {
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
             ExprKind::Null => out.push(Piece::Text("null".into())),
-            ExprKind::Concat(parts) => self.pieces_all(&parts.iter().collect::<Vec<_>>(), out),
+            ExprKind::Concat(parts) => self.pieces_in_order(&parts.iter().collect::<Vec<_>>(), out),
+            // A name in the text itself is read after all the other parts.
+            ExprKind::Local(n) if self.given_later.contains(n) => {
+                let ty = self.f.of(e);
+                let v = self.val(e, false);
+                let code = if self.is_copy(ty) {
+                    format!("{{ {} }}", v.code)
+                } else {
+                    format!("{}.clone()", tight(&v.code, v.prec, ATOM))
+                };
+                let piece = self.piece(Val { code, prec: ATOM, mode: Mode::Own, ..v });
+                out.push(piece);
+            }
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -325,14 +301,7 @@ impl Gen<'_> {
             return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
         }
         match &shape {
-            Shape::Prim(Type::F64) => {
-                self.helpers.insert("decimal");
-                plain(format!("decimal({})", v.code))
-            }
-            Shape::Prim(Type::F32) => {
-                self.helpers.insert("decimal_f32");
-                plain(format!("decimal_f32({})", v.code))
-            }
+            Shape::Prim(Type::F64 | Type::F32) => Piece::Code(v.code, "?".into()),
             Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
             Shape::Class(c) => {
                 let c = c.clone();
@@ -371,7 +340,7 @@ impl Gen<'_> {
                     let inner = self.container_ty(v.ty);
                     let pool = self.pool(&inner);
                     self.world(1);
-                    Val { code: format!("world.{pool}[{}]", v.code), prec: ATOM, mode: Mode::Place, ..v }
+                    Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
                 } else {
                     v
                 };
@@ -436,7 +405,9 @@ impl Gen<'_> {
                     && !self.pooled_node(a)
                     && (matches!(
                         self.f.shape(a),
-                        Shape::Prim(Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool)
+                        Shape::Prim(
+                            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool | Type::F32 | Type::F64
+                        )
                     ) || self.debugs(a))
             }
             _ => false,
@@ -513,15 +484,53 @@ impl Gen<'_> {
         }
     }
 
+    /// The locals whose object, container or text working out `e` changes.
+    fn changed_in(&self, e: &Expr) -> HashSet<String> {
+        let mut out = HashSet::new();
+        walk_expr(
+            e,
+            &mut |e| {
+                let changed = match &e.kind {
+                    ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
+                    ExprKind::Call { class, method, recv: Some(recv), .. }
+                        if self.d.mutable_self.contains(&self.group_of(&(class.clone(), method.clone()))) =>
+                    {
+                        Some(&**recv)
+                    }
+                    _ => None,
+                };
+                if let Some(ExprKind::Local(n)) = changed.map(|e| &e.kind) {
+                    out.insert(n.clone());
+                }
+            },
+            &mut |_| {},
+        );
+        out
+    }
+
+    fn pieces_in_order(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
+        let outer = self.given_later.clone();
+        for (i, p) in parts.iter().enumerate() {
+            self.given_later = outer.clone();
+            for later in &parts[i + 1..] {
+                self.given_later.extend(crate::touches::assigned(later));
+                self.given_later.extend(self.changed_in(later));
+            }
+            self.pieces(p, out);
+        }
+        self.given_later = outer;
+    }
+
     /// `format!("..", ..)` and its kin over the texts of `parts`.
     pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
-        let pieces = self.pieces_of(parts);
+        let mut pieces = Vec::new();
+        self.pieces_in_order(parts, &mut pieces);
         self.code_of(name, prefix, &pieces)
     }
 
     pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
         let mut pieces = Vec::new();
-        self.pieces_all(parts, &mut pieces);
+        self.pieces_in_order(parts, &mut pieces);
         pieces
     }
 
@@ -603,7 +612,6 @@ impl Gen<'_> {
             [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
             _ => rest.iter().collect(),
         };
-        let mut starts = Vec::new();
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
@@ -667,10 +675,21 @@ impl Gen<'_> {
             }
             let arg = *list.get(next)?;
             next += 1;
+            let given: HashSet<String> =
+                list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
+            // A name in the text itself is read after all the other parts.
+            let named = match &arg.kind {
+                ExprKind::Op(name, args) if name == "same_value" => &args[0].kind,
+                ExprKind::Cast(inner) => &inner.kind,
+                kind => kind,
+            };
+            let kept = |code: String| match named {
+                ExprKind::Local(n) if given.contains(n) => format!("{{ {code} }}"),
+                _ => code,
+            };
             if !text.is_empty() {
                 out.push(Piece::Text(std::mem::take(&mut text)));
             }
-            starts.push(out.len());
             let left = flags.contains('-');
             let zero = flags.contains('0');
             let plus = if flags.contains('+') { "+" } else { "" };
@@ -703,11 +722,14 @@ impl Gen<'_> {
                         ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
                             self.length(name, &a[0])
                         }
-                        _ => self.prim(arg).0,
+                        _ => kept(self.prim(arg).0),
                     };
                     if flags.contains(',') {
                         self.helpers.insert("grouped");
-                        out.push(Piece::Code(format!("grouped({code} as i64)"), number_spec));
+                        out.push(Piece::Code(
+                            format!("grouped({}.to_string())", tight(&code, 0, ATOM)),
+                            number_spec,
+                        ));
                     } else if number_spec.is_empty() && matches!(arg.kind, ExprKind::Int(_)) {
                         out.push(Piece::Text(code));
                     } else {
@@ -715,7 +737,7 @@ impl Gen<'_> {
                     }
                 }
                 'f' | 'e' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::F32)
                         || matches!(&arg.ty, Type::Boxed(t) if **t == Type::F32)
                     {
@@ -723,21 +745,23 @@ impl Gen<'_> {
                     } else {
                         code
                     };
-                    let helper = match (kind, flags.contains(',')) {
-                        ('e', _) => "scientific",
-                        (_, true) => "fixed_grouped",
-                        _ => "fixed",
-                    };
-                    self.helpers.insert(helper);
-                    out.push(Piece::Code(format!("{helper}({code}, {})", places.unwrap_or(6)), number_spec));
+                    let places = places.unwrap_or(6);
+                    if flags.contains(',') {
+                        self.helpers.insert("grouped");
+                        let number = self.code_of("format!", "", &[Piece::Code(code, format!(".{places}"))]);
+                        out.push(Piece::Code(format!("grouped({number})"), number_spec));
+                    } else {
+                        let end = if kind == 'e' { "e" } else { "" };
+                        out.push(Piece::Code(code, format!("{number_spec}.{places}{end}")));
+                    }
                 }
                 'x' | 'X' | 'o' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let spec = format!("{number_spec}{kind}");
                     out.push(Piece::Code(code, spec));
                 }
                 'c' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::I32) {
                         self.helpers.insert("to_char");
                         format!("to_char({code})")
@@ -748,7 +772,10 @@ impl Gen<'_> {
                 }
                 's' | 'S' | 'b' | 'd' | 'f' | 'c' => {
                     let mut inner = Vec::new();
+                    let outer = self.given_later.clone();
+                    self.given_later.extend(given.iter().cloned());
                     self.pieces(arg, &mut inner);
+                    self.given_later = outer;
                     if text_spec.is_empty() && kind != 'S' && places.is_none() {
                         out.extend(inner);
                         continue;
@@ -764,6 +791,10 @@ impl Gen<'_> {
                     }
                     let code = match &inner[..] {
                         [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                            code.clone()
+                        }
+                        [Piece::Code(code, s)] if s == "?" && kind != 'S' => {
+                            spec.push('?');
                             code.clone()
                         }
                         [Piece::Text(t)] => literal(t),
@@ -783,11 +814,6 @@ impl Gen<'_> {
                     self.error(format!("%{kind} in a format"));
                 }
             }
-        }
-        starts.push(out.len());
-        for (i, at) in starts.windows(2).enumerate() {
-            // An object becomes text once all of the values are there.
-            self.in_order(list[i], &list[i + 1..], Change::Certain, &mut out[at[0]..at[1]]);
         }
         if !text.is_empty() {
             out.push(Piece::Text(text));
@@ -1001,50 +1027,4 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
-}
-
-/// The value that a text is made of.
-fn bare(e: &Expr) -> &Expr {
-    match &e.kind {
-        ExprKind::Op(name, args) if name == "text" || name == "same_value" => bare(&args[0]),
-        ExprKind::Cast(inner) => bare(inner),
-        _ => e,
-    }
-}
-
-/// How working out an expression can change a local.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Change {
-    /// A call on what the local holds may change that.
-    Inside,
-    /// The local, or what is in it, is changed.
-    Certain,
-}
-
-/// How working out `e` can change the local `n`.
-fn changes_local(e: &Expr, n: &str) -> Option<Change> {
-    let mut found = None;
-    let is_n = |e: &Expr| matches!(&e.kind, ExprKind::Local(l) if l == n);
-    walk_expr(
-        e,
-        &mut |e| {
-            let how = match &e.kind {
-                ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } if is_n(target) => {
-                    Change::Certain
-                }
-                ExprKind::Op(_, args) if args.first().is_some_and(is_n) && !crate::infer::pure(e) => {
-                    Change::Inside
-                }
-                ExprKind::Call { recv, args, .. }
-                    if recv.as_deref().is_some_and(is_n) || args.iter().any(is_n) =>
-                {
-                    Change::Inside
-                }
-                _ => return,
-            };
-            found = found.max(Some(how));
-        },
-        &mut |_| {},
-    );
-    found
 }

@@ -2168,7 +2168,7 @@ impl Gen<'_> {
                 let (b, _) = base!(&args[0], true);
                 self.own_val(
                     format!(
-                        "{{\nlet by = {by}.rem_euclid({b}.len().max(1) as i32) as usize;\n{b}.rotate_right(by)\n}}"
+                        "{{\nlet by = {by}.rem_euclid({b}.len().max(1) as i32) as usize;\n{b}.rotate_right(by);\n}}"
                     ),
                     BLOCK,
                     ty,
@@ -3012,9 +3012,9 @@ impl Gen<'_> {
                     );
                 }
                 if *self.f.shape(self.f.of(&args[0])) == Shape::Str {
-                    self.helpers.insert("compare_text");
                     let (a, b) = (self.text_of(&args[0]), self.text_of(&args[1]));
-                    return out!("compare_text({a}, {b})");
+                    let a = tight(&a, if a.starts_with(['&', '*']) { UNARY } else { ATOM }, ATOM);
+                    return self.own_val(format!("{a}.cmp({b}) as i32"), AS, ty);
                 }
                 if let Shape::Class(c) = self.f.shape(self.f.of(&args[0])).clone()
                     && self.family(&c).form != Form::Constants
@@ -3628,16 +3628,8 @@ impl Gen<'_> {
             }
             "math.min" | "math.max" => {
                 let which = &name[5..];
-                if float {
-                    self.helpers.insert(if which == "min" { "fmin" } else { "fmax" });
-                    if e.ty == Type::F32 {
-                        let code = format!("f{which}({}, {})", number!(0), number!(1));
-                        return self.own_val(code, ATOM, ty);
-                    }
-                    return out!("f{which}({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0);
-                }
                 let first = number!(0);
-                let (first, second) = if matches!(args[0].kind, ExprKind::Int(_)) {
+                let (first, second) = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_)) {
                     (number!(1), first)
                 } else {
                     (first, self.prim(&args[1]).0)
@@ -3645,20 +3637,11 @@ impl Gen<'_> {
                 out!("{first}.{which}({second})")
             }
             "math.abs" => out!("{}.abs()", number!(0)),
-            // The C library that Rust uses rounds these another way than Java does.
-            "math.asin" | "math.acos" | "math.atan" | "math.cbrt" | "math.log10" | "math.atan2"
-            | "math.hypot" => {
-                let helper = &name[5..];
-                self.helpers.insert(match helper {
-                    "acos" | "asin" => "asin",
-                    "atan" => "atan",
-                    "atan2" => "atan2",
-                    "cbrt" => "cbrt",
-                    "hypot" => "hypot",
-                    _ => "log10",
-                });
-                let args: Vec<String> = args.iter().map(|a| self.prim(a).0).collect();
-                out!("{helper}({})", args.join(", "))
+            "math.asin" | "math.acos" | "math.atan" | "math.cbrt" | "math.log10" => {
+                out!("{}.{}()", number!(0), &name[5..])
+            }
+            "math.atan2" | "math.hypot" => {
+                out!("{}.{}({})", number!(0), &name[5..], self.prim(&args[1]).0)
             }
             "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.exp"
             | "math.to_radians" | "math.to_degrees" | "math.sinh" | "math.cosh" | "math.tanh"
@@ -3683,12 +3666,9 @@ impl Gen<'_> {
                 out!("{x}.powf({})", self.prim(&args[1]).0)
             }
             "math.round" => {
-                if e.ty == Type::I32 {
-                    self.helpers.insert("round_f32");
-                    return out!("round_f32({})", self.prim(&args[0]).0);
-                }
-                self.helpers.insert("round");
-                out!("round({})", self.prim(&args[0]).0)
+                let (x, prec) = self.prim(&args[0]);
+                let code = format!("({} + 0.5).floor() as {}", tight(&x, prec, 75), super::prim(&e.ty));
+                self.own_val(code, AS, ty)
             }
             "math.signum" => {
                 self.helpers.insert("sign");

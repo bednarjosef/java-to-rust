@@ -103,9 +103,7 @@ public class SupportCases {
     static void decimals() {
         for (int i = 0; i < cases * 4 + SPECIAL.length; i++) {
             double x = i < SPECIAL.length ? SPECIAL[i] : number();
-            line("decimal", bits(x), Double.toString(x));
             float f = random.nextInt(4) == 0 ? Float.intBitsToFloat(random.nextInt()) : (float) x;
-            line("decimal_f32", bits(f), Float.toString(f));
         }
     }
 
@@ -115,16 +113,12 @@ public class SupportCases {
             double x = i < SPECIAL.length * 6 ? SPECIAL[i % SPECIAL.length] : number();
             int places = i < SPECIAL.length * 6 ? i / SPECIAL.length : random.nextInt(random.nextInt(4) == 0 ? 20 : 5);
             String flag = flags[random.nextInt(flags.length)];
-            line("fixed", flag, places, bits(x), String.format("%" + flag + "." + places + "f", x));
-            line("scientific", flag, places, bits(x), String.format("%" + flag + "." + places + "e", x));
-            line("fixed_grouped", flag, places, bits(x), String.format("%," + flag + "." + places + "f", x));
             long n = switch (random.nextInt(4)) {
                 case 0 -> random.nextLong();
                 case 1 -> random.nextInt(2000) - 1000;
                 case 2 -> random.nextInt();
                 default -> new long[] {0, 999, 1000, -999, -1000, 1000000, Long.MIN_VALUE, Long.MAX_VALUE}[random.nextInt(8)];
             };
-            line("grouped", flag, n, String.format("%," + flag + "d", n));
         }
     }
 
@@ -136,12 +130,7 @@ public class SupportCases {
                 list[j] = kind == 0 ? number() : kind == 1 ? random.nextInt(1000) / 10.0 : kind == 2 ? random.nextGaussian() * 1e10
                         : random.nextInt(20) == 0 ? Double.MAX_VALUE : random.nextDouble();
             }
-            line("sum_f64", numbers(list), bits(DoubleStream.of(list).sum()));
-            line("average_f64", numbers(list), DoubleStream.of(list).average().isPresent()
-                    ? bits(DoubleStream.of(list).average().getAsDouble()) : "none");
             long[] whole = random.longs(list.length).map(n -> n >> random.nextInt(64)).toArray();
-            line("average", Arrays.stream(whole).mapToObj(Long::toString).collect(Collectors.joining(",")),
-                    LongStream.of(whole).average().isPresent() ? bits(LongStream.of(whole).average().getAsDouble()) : "none");
         }
     }
 
@@ -152,13 +141,7 @@ public class SupportCases {
             double y = random.nextInt(4) == 0 ? x : number();
             float f = (float) x;
             float g = (float) y;
-            line("round", bits(x), Math.round(x));
-            line("round_f32", bits(f), Math.round(f));
             line("sign", bits(x), bits(Math.signum(x)));
-            line("fmin", bits(x), bits(y), bits(Math.min(x, y)));
-            line("fmax", bits(x), bits(y), bits(Math.max(x, y)));
-            line("fmin_f32", bits(f), bits(g), bits(Math.min(f, g)));
-            line("fmax_f32", bits(f), bits(g), bits(Math.max(f, g)));
             int a = whole();
             int b = whole();
             long c = random.nextInt(3) == 0 ? Long.MIN_VALUE + random.nextInt(2) : (long) whole() * whole();
@@ -322,7 +305,6 @@ public class SupportCases {
             String s = word(alphabet, 14);
             String t = word(alphabet, random.nextInt(3) == 0 ? 14 : 2);
             line("length", text(s), s.length());
-            line("compare_text", text(s), text(t), s.compareTo(t));
             for (int j = 0; j < 3; j++) {
                 int from = random.nextInt(s.length() + 1);
                 int to = random.nextInt(s.length() + 1);

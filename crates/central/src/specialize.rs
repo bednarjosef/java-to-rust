@@ -30,6 +30,8 @@ pub struct Closed {
     /// The values that the program needs where they are, and what the failure says if one is
     /// missing, if it says anything: an empty text where that is not known.
     pub needed: HashMap<ExprId, Option<String>>,
+    /// The casts to a type variable, which test nothing of what the variable stands for.
+    pub untested: HashSet<ExprId>,
 }
 
 pub type MethodKey = (String, String);
@@ -173,6 +175,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
             break;
         }
     }
+    s.name_objects();
     s.complete()?;
     s.inline_accessors();
     s.order_statics();
@@ -336,6 +339,36 @@ impl<'a> Specializer<'a> {
             }
         }
         k
+    }
+
+    /// The text of an object whose class does not say it is the name of its class.
+    fn name_objects(&mut self) {
+        for c in self.out.created.clone() {
+            let class = &self.out.classes[&c];
+            let constant = class.supers.iter().any(
+                |s| matches!(s, Type::Class(n, _) if self.out.classes.get(n).is_some_and(|k| k.kind == ClassKind::Enum)),
+            );
+            if matches!(class.kind, ClassKind::Enum | ClassKind::Exception)
+                || constant
+                || self.out.implementation(&c, "toString/0").is_some()
+            {
+                continue;
+            }
+            let name = crate::simplify::simple(class.source.as_ref().unwrap_or(&class.name)).to_string();
+            self.next += 1;
+            let text = Expr { id: self.next, ty: Type::Str, line: 0, kind: ExprKind::Str(name) };
+            let made = Method {
+                name: "toString/0".into(),
+                short: "toString".into(),
+                kind: MethodKind::Instance,
+                params: Vec::new(),
+                ret: Type::Str,
+                body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(text)) }]),
+                tparams: Vec::new(),
+                line: 0,
+            };
+            self.out.methods.insert((c, made.name.clone()), made);
+        }
     }
 
     /// Whether the class gives fields of its own their first values.
@@ -872,6 +905,9 @@ impl<'a> Specializer<'a> {
             other => other.clone(),
         };
         self.next += 1;
+        if matches!((&e.kind, &e.ty), (ExprKind::Cast(_), Type::Var(_))) {
+            self.out.untested.insert(self.next);
+        }
         Expr { id: self.next, ty, line: e.line, kind }
     }
 
