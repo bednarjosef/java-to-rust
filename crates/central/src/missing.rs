@@ -32,6 +32,7 @@ const FINDS: [(&str, &str); 6] = [
 /// never negative.
 pub fn improve(p: &Closed, known: impl FnOnce() -> Positions) -> Option<Closed> {
     let mut places = Flows::new(p).maybe();
+    let mut asked = HashSet::new();
     let searches = p.methods.values().any(|m| {
         let mut found = false;
         walk(
@@ -61,6 +62,8 @@ pub fn improve(p: &Closed, known: impl FnOnce() -> Positions) -> Option<Closed> 
             inner: false,
             known: HashSet::new(),
             bad: HashSet::new(),
+            asked: &asked,
+            demanded: HashSet::new(),
             next: p.exprs,
             needed: Vec::new(),
             changed: false,
@@ -68,12 +71,13 @@ pub fn improve(p: &Closed, known: impl FnOnce() -> Positions) -> Option<Closed> 
         for (k, m) in &mut out.methods {
             w.enter(k, m);
         }
-        if !w.bad.is_empty() {
-            let bad = std::mem::take(&mut w.bad);
-            places.retain(|p| !bad.contains(p));
+        if !w.bad.is_empty() || !w.demanded.is_empty() {
+            let (bad, demanded) = (std::mem::take(&mut w.bad), std::mem::take(&mut w.demanded));
+            places.retain(|p| !bad.contains(p) && !demanded.contains(p));
+            asked.extend(demanded);
             continue;
         }
-        if !w.changed {
+        if !w.changed && places.is_empty() {
             return None;
         }
         let (next, needed) = (w.next, w.needed);
@@ -286,7 +290,12 @@ impl<'a> Flows<'a> {
 
     /// Whether the program itself gives the place its first value: a number is 0 without one.
     fn is_set(&self, place: &Place) -> bool {
-        let Place::Field(class, name) = place else { return true };
+        let (class, name) = match place {
+            Place::Field(class, name) => (class, name),
+            // Others can give their own instead.
+            Place::Return(k) => return self.alone.get(k) == Some(k),
+            Place::Local(..) => return true,
+        };
         let sets = |s: &Stmt| {
             matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. })
                 if matches!(&target.kind, ExprKind::Field { obj, name: n, .. }
@@ -294,6 +303,34 @@ impl<'a> Flows<'a> {
         };
         let mut makes = self.p.methods.iter().filter(|(k, m)| k.0 == *class && m.kind == MethodKind::Ctor);
         makes.all(|(_, m)| m.body.as_ref().is_some_and(|b| b.iter().any(sets)))
+    }
+}
+
+/// `x < 0`, `x == -1`, `x >= 0` and the like: whether it says that there is a number.
+fn asks(op: BinOp, than: &Expr) -> Option<bool> {
+    let ExprKind::Int(n) = than.kind else { return None };
+    match (op, n) {
+        (BinOp::Lt, 0) | (BinOp::Le | BinOp::Eq, -1) => Some(false),
+        (BinOp::Ge, 0) | (BinOp::Gt | BinOp::Ne, -1) => Some(true),
+        _ => None,
+    }
+}
+
+/// The operation that asks what the comparison of a search with a number does, and whether the
+/// answer is the same.
+fn asks_for(search: &str, op: BinOp, than: &Expr) -> Option<(&'static str, bool)> {
+    let test = match search {
+        "str.index_of" | "str.last_index_of" => "str.contains",
+        "list.index_of" | "list.last_index_of" => "has",
+        _ => return None,
+    };
+    if let Some(there) = asks(op, than) {
+        return Some((test, there));
+    }
+    match (search, op, &than.kind) {
+        ("str.index_of", BinOp::Eq, ExprKind::Int(0)) => Some(("str.starts_with", true)),
+        ("str.index_of", BinOp::Ne, ExprKind::Int(0)) => Some(("str.starts_with", false)),
+        _ => None,
     }
 }
 
@@ -335,6 +372,77 @@ fn key(e: &Expr) -> Option<String> {
     }
 }
 
+/// Whether the statements end the program, whatever happens, where the local is -1, and never ask
+/// whether it is.
+fn needs(body: &[Stmt], name: &str) -> bool {
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let mut other = false;
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Binary { op, l, r } if !matches!(op, BinOp::Add | BinOp::Sub) => {
+                other |= is_it(l) || is_it(r);
+            }
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => other |= is_it(target),
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    if other {
+        return false;
+    }
+    for s in body {
+        let mut leaves = false;
+        walk_stmt(s, &mut |_| {}, &mut |s| {
+            leaves |= matches!(
+                s.kind,
+                StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_)
+            );
+        });
+        let e = match &s.kind {
+            StmtKind::Let { init: Some(e), .. }
+            | StmtKind::Expr(e)
+            | StmtKind::Return(Some(e))
+            | StmtKind::Throw(e)
+            | StmtKind::If { c: e, .. }
+            | StmtKind::Each { over: e, .. } => Some(e),
+            _ => None,
+        };
+        if e.is_some_and(|e| ends_at(e, &is_it)) {
+            return true;
+        }
+        if leaves {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `e` indexes something with the number in any case.
+fn ends_at(e: &Expr, is_it: &impl Fn(&Expr) -> bool) -> bool {
+    let index = |e: &Expr| match &e.kind {
+        ExprKind::Binary { op: BinOp::Sub, l, r } => is_it(l) && matches!(r.kind, ExprKind::Int(0..)),
+        _ => is_it(e),
+    };
+    match &e.kind {
+        ExprKind::Logic { l, .. } => ends_at(l, is_it),
+        ExprKind::Cond { c, .. } => ends_at(c, is_it),
+        ExprKind::Match { subject, .. } => ends_at(subject, is_it),
+        ExprKind::Lambda { .. } => false,
+        ExprKind::Index { index: i, .. } if index(i) => true,
+        ExprKind::Op(name, args)
+            if positions::indexes_of(name).iter().any(|i| args.get(*i).is_some_and(index)) =>
+        {
+            true
+        }
+        _ => {
+            let mut found = false;
+            children(e, &mut |e| found |= ends_at(e, is_it), &mut |_| {});
+            found
+        }
+    }
+}
+
 struct Known<'a> {
     positions: &'a Positions,
     method: &'a MethodKey,
@@ -372,6 +480,10 @@ struct Writer<'a> {
     /// What holds a number here, by `key`.
     known: HashSet<String>,
     bad: HashSet<Place>,
+    /// Locals whose number has to be there where they get it.
+    asked: &'a HashSet<Place>,
+    /// More of them.
+    demanded: HashSet<Place>,
     next: ExprId,
     needed: Vec<ExprId>,
     changed: bool,
@@ -385,12 +497,10 @@ impl Writer<'_> {
         for p in &mut m.params {
             if self.places.contains(&Place::Local(k.clone(), p.name.clone())) {
                 p.ty = optional(&p.ty);
-                self.changed = true;
             }
         }
         if self.places.contains(&Place::Return(k.clone())) {
             m.ret = optional(&m.ret);
-            self.changed = true;
         }
         if let Some(body) = &mut m.body {
             self.stmts(body);
@@ -542,16 +652,6 @@ impl Writer<'_> {
         }
     }
 
-    /// `x < 0`, `x == -1`, `x >= 0` and the like: whether it says that there is a number.
-    fn asks(op: BinOp, than: &Expr) -> Option<bool> {
-        let ExprKind::Int(n) = than.kind else { return None };
-        match (op, n) {
-            (BinOp::Lt, 0) | (BinOp::Le | BinOp::Eq, -1) => Some(false),
-            (BinOp::Ge, 0) | (BinOp::Gt | BinOp::Ne, -1) => Some(true),
-            _ => None,
-        }
-    }
-
     /// A comparison with a number that can be missing. Says whether it was one.
     fn compared(&mut self, e: &mut Expr) -> bool {
         let line = e.line;
@@ -571,7 +671,21 @@ impl Writer<'_> {
             std::mem::swap(l, r);
             *op = turned;
         }
-        if let Some(there) = Self::asks(*op, r) {
+        // `s.indexOf(x) >= 0` asks whether it is in there, and `== 0` whether it is at the start.
+        if let ExprKind::Op(name, args) = &mut l.kind
+            && let Some(asks) = asks_for(name, *op, r)
+        {
+            self.changed = true;
+            args.iter_mut().for_each(|a| self.expr(a));
+            let test = ExprKind::Op(asks.0.into(), std::mem::take(args));
+            e.kind = if asks.1 {
+                test
+            } else {
+                ExprKind::Unary { op: UnOp::Not, e: Box::new(self.new(test, Type::Bool, line)) }
+            };
+            return true;
+        }
+        if let Some(there) = asks(*op, r) {
             self.read(l);
             *op = if there { BinOp::Ne } else { BinOp::Eq };
             (r.kind, r.ty) = (ExprKind::Null, Type::Null);
@@ -747,7 +861,18 @@ impl Writer<'_> {
 
     /// Goes through the statements. Says whether the code after them is reached.
     fn stmts(&mut self, body: &mut [Stmt]) -> bool {
-        for s in body.iter_mut() {
+        for i in 0..body.len() {
+            let (s, rest) = body[i..].split_first_mut().expect("one more");
+            if let StmtKind::Let { name, init: Some(init), .. } = &s.kind
+                && self.ends
+                && matches!(&init.kind, ExprKind::Op(op, _) if finds(op).is_some())
+                && needs(rest, name)
+            {
+                let p = Place::Local(self.method.clone(), name.clone());
+                if self.places.contains(&p) {
+                    self.demanded.insert(p);
+                }
+            }
             self.stmt(s);
         }
         !crate::generate::diverges(body)
@@ -760,12 +885,13 @@ impl Writer<'_> {
                 self.known.remove(name);
                 if self.places.contains(&p) {
                     *ty = optional(ty);
-                    self.changed = true;
                     if let Some(e) = init
                         && self.into(e, &p)
                     {
                         self.known.insert(name.clone());
                     }
+                } else if self.asked.contains(&p) {
+                    init.iter_mut().for_each(|e| self.number(e));
                 } else {
                     init.iter_mut().for_each(|e| self.expr(e));
                 }

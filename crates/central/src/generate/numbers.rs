@@ -228,6 +228,12 @@ impl Gen<'_> {
             _ if self.is_size(e) => {
                 let v = self.val_there(e, false);
                 let v = self.solid(v, false);
+                // `s[from..].find(x).unwrap() + from`: the sum outside.
+                if let Some((found, by)) =
+                    v.code.strip_suffix(").unwrap()").and_then(|c| c.rsplit_once(".map(|i| i + "))
+                {
+                    return (format!("{found}.unwrap() + {by}"), super::expr::level(BinOp::Add));
+                }
                 (v.code, v.prec)
             }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),

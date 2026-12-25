@@ -136,19 +136,22 @@ impl Gen<'_> {
             let count = if wide { format!(".map(|i| {base}[..i].chars().count())") } else { String::new() };
             return format!("{base}.{find}({x}){count}");
         };
-        if !wide && self.natural(from) {
-            if name == "str.find_from" {
-                let (i, prec) = self.index_code(from);
-                return format!("{base}[{i}..].find({x}).map(|i| i + {})", tight(&i, prec, 61));
+        let by_char = x.starts_with('\'') || matches!(args[1].ty, Type::Char | Type::I32);
+        // The last one before a position: `s[..end].rfind(x)`.
+        let before = match &from.kind {
+            ExprKind::Binary { op: BinOp::Sub, l, r } if matches!(r.kind, ExprKind::Int(1)) => Some(l),
+            _ => None,
+        };
+        if name == "str.find_from" && !wide && self.natural(from) {
+            let (i, prec) = self.index_code(from);
+            return format!("{base}[{i}..].find({x}).map(|i| i + {})", tight(&i, prec, 61));
+        }
+        if name == "str.rfind_from" && !wide && by_char {
+            if let Some(end) = before.filter(|e| self.natural(e)) {
+                return format!("{base}[..{}].rfind({x})", self.index_code(end).0);
             }
-            if x.starts_with('\'') || matches!(args[1].ty, Type::Char | Type::I32) {
-                let end = match &from.kind {
-                    ExprKind::Binary { op: BinOp::Sub, l, r } if matches!(r.kind, ExprKind::Int(1)) => {
-                        self.index_code(l).0
-                    }
-                    _ => format!("={}", self.index_code(from).0),
-                };
-                return format!("{base}[..{end}].rfind({x})");
+            if self.natural(from) {
+                return format!("{base}[..={}].rfind({x})", self.index_code(from).0);
             }
         }
         let helper = if name == "str.find_from" { "index_of_from" } else { "last_index_of_from" };
