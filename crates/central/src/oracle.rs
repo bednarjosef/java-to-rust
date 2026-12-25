@@ -8,7 +8,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, first, hashes, holders, maker, methods, named, root, stacks, syntax, unfolded,
+    alike, arms, certain, first, hashes, holders, maker, methods, named, outright, root, stacks, syntax,
+    unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -219,7 +220,14 @@ pub fn settle(
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
+    let main = oracle.outright(main, &support)?;
+    let main = oracle.by_function(main, &support, &certain::certain)?;
+    passed_step("what is there for certain");
     let main = oracle.made(main, &support)?;
+    let usual = usual::usual(&main).map(|other| (other, support.clone()));
+    let (main, support) = oracle.accepted(usual, main, support)?;
+    let whole = whole::whole(&main).map(|other| (other, support.clone()));
+    let (main, support) = oracle.accepted(whole, main, support)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -569,6 +577,59 @@ impl Oracle<'_> {
             return Ok((main, support));
         }
         Ok((draft.written.main, draft.support))
+    }
+
+    /// The program with names for what is there, but where rustc has something against one.
+    fn outright(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        let mut refused = HashSet::new();
+        for _ in 0..12 {
+            let Some(text) = outright::outright(&main, &refused) else { break };
+            let written = Written { main: text, ..Written::default() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok(outright::unmarked(&draft.written.main));
+            }
+            let known = refused.len();
+            for e in &checked.errors {
+                self.say(|| format!("without this name: {}", e.rendered));
+                let places: Vec<_> = e.about.iter().chain(&e.spans).copied().collect();
+                refused.extend(outright::refuses(&draft.written.main, &places).into_iter().flatten());
+            }
+            if refused.len() == known {
+                break;
+            }
+        }
+        Ok(main)
+    }
+
+    /// The program written another way, but in the functions where rustc has something against it.
+    fn by_function(
+        &self,
+        main: String,
+        support: &Option<String>,
+        other: &dyn Fn(&str, &HashSet<String>) -> Option<String>,
+    ) -> Result<String, Refusal> {
+        let mut refused = HashSet::new();
+        for _ in 0..8 {
+            let Some(text) = other(&main, &refused) else { break };
+            let written = Written { main: text, ..Written::default() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok(draft.written.main);
+            }
+            let functions = arms::Functions::of(&draft.written.main);
+            let known = refused.len();
+            for e in &checked.errors {
+                self.say(|| format!("not in this function: {}", e.rendered));
+                refused.extend(e.about.iter().chain(&e.spans).filter_map(|p| functions.at(p.0)));
+            }
+            if refused.len() == known {
+                break;
+            }
+        }
+        Ok(main)
     }
 
     /// The program with a function that makes what it shares, if rustc accepts one.

@@ -488,6 +488,7 @@ whole-program/MachineCellsAndLife
 whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
+whole-program/ManyFieldsMostlyEmpty
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -570,6 +571,7 @@ whole-program/SwitchOnBoxes
 whole-program/TestsForThere
 whole-program/TextLayout
 whole-program/TheSameEverywhere
+whole-program/ThereForCertain
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TwoCastsAtOnce
