@@ -25,6 +25,7 @@ mod counts;
 mod dissolve;
 mod elements;
 mod endings;
+mod entries;
 mod even;
 mod facts;
 mod failures;
@@ -446,7 +447,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [passed::improve, layout::improve] {
+    for improve in [entries::looked_up, passed::improve, layout::improve] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
         {

@@ -13,6 +13,7 @@ pub fn simplify(p: &mut Closed) {
     crate::counts::counts(p);
     crate::walks::walks(p);
     crate::grown::grown(p);
+    crate::entries::entries(p);
     let caught = caught(p, "Cast");
     let strict = strict(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();

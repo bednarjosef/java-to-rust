@@ -379,6 +379,7 @@ features/YieldThroughFinally
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
+whole-program/AskedThenLookedUp
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
 whole-program/BigNumberBits
@@ -463,6 +464,7 @@ whole-program/ObjectsFoundAndChanged
 whole-program/OneOfAFew
 whole-program/OneOfTwoLoans
 whole-program/OneOrTheOther
+whole-program/OneStepAtAKey
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrdersAndGroups
