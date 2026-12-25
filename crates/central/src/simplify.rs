@@ -1070,7 +1070,7 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             // Nothing but null has the type of a class that no object is made of.
             let never = |x: &Expr| {
                 matches!(&x.ty, Type::Class(c, _) if p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
-                    && !p.created.iter().any(|m| p.extends(m, c)))
+                    && !p.has_objects(c))
                     && pure(x)
             };
             let same = match (&l.kind, &r.kind) {

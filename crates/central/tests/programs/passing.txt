@@ -552,6 +552,7 @@ whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
+whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/PartsCopied

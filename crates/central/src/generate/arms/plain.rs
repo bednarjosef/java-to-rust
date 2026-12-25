@@ -498,6 +498,10 @@ impl Function<'_> {
                 Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Index(_) => {
                     value.to_string()
                 }
+                Expr::Reference(r) if matches!(&*r.expr, Expr::Path(_) | Expr::Field(_) | Expr::Index(_)) => {
+                    let way = if r.mutability.is_some() { "as_mut" } else { "as_ref" };
+                    format!("{}.{way}()", self.at(&*r.expr))
+                }
                 _ => format!("({value})"),
             };
             let new = format!("{value}.{how}{})", self.at(failure));
