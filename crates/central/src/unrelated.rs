@@ -856,14 +856,7 @@ impl Apart {
         }
         let locals = locals(&m);
         if let Some(body) = &mut m.body {
-            // Code from a constructor above can still say `this` as one of its class.
-            let own = Type::Class(k.0.clone(), Vec::new());
-            rewrite_stmts(body, &mut |e| {
-                if matches!(e.kind, ExprKind::This) && self.told(&own, &e.ty) {
-                    e.ty = own.clone();
-                }
-                self.expr(p, e, &locals);
-            });
+            rewrite_stmts(body, &mut |e| self.expr(p, e, &locals));
         }
         m
     }
@@ -1039,8 +1032,28 @@ pub fn every(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Stmt)) {
     }
 }
 
+/// Code that was put into a method from one above it, or from what another object does with this one,
+/// can still have `this` as one of what that said: it is of the method's own class.
+fn own_this(p: &mut Closed) {
+    let all = p.clone();
+    for (k, m) in p.methods.iter_mut().filter(|(_, m)| m.kind != MethodKind::Static) {
+        let own = Type::Class(k.0.clone(), Vec::new());
+        let Some(body) = &mut m.body else { continue };
+        rewrite_stmts(body, &mut |e| match &mut e.kind {
+            ExprKind::This => e.ty = own.clone(),
+            ExprKind::Call { class, on, recv: Some(r), direct: false, .. }
+                if matches!(r.kind, ExprKind::This) && *class != k.0 && all.extends(&k.0, class) =>
+            {
+                (*class, *on) = (k.0.clone(), Some(own.clone()));
+            }
+            _ => {}
+        });
+    }
+}
+
 /// Takes classes apart that have the same one above them, where no place has objects of both.
 pub fn apart(p: &mut Closed) -> bool {
+    own_this(p);
     let mut changed = false;
     // What one class has can be of another one that goes its own way next.
     for _ in 0..4 {
