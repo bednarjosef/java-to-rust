@@ -388,6 +388,7 @@ whole-program/ConcatOfNeverCast
 whole-program/ConstantArguments
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
+whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers

@@ -1232,6 +1232,11 @@ impl<'a> Find<'a> {
             }
         };
         if let Some((to, ty)) = self.elements(to) {
+            // What is copied as a whole has the type that it had.
+            let from = matches!(name, "array.copy" | "array.copy_of" | "array.copy_range" | "array.clone")
+                .then(|| self.elements(&args[0]))
+                .flatten();
+            self.together.extend(from.map(|(from, _)| (to.clone(), from)));
             flows.into_iter().for_each(|f| self.flow(to.clone(), &ty, f));
         }
     }

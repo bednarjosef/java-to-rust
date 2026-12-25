@@ -295,8 +295,13 @@ fn replaced(code: &str, object: &str, name: &str) -> String {
         let after = &rest[i + object.len()..];
         let whole = !after.starts_with(['.', '[']);
         let before = &rest[..i];
-        let before = if whole { before.strip_suffix("&mut ").or(before.strip_suffix('&')) } else { None };
-        out.push_str(before.unwrap_or(&rest[..i]));
+        let lent = if whole { before.strip_suffix("&mut ").or(before.strip_suffix('&')) } else { None };
+        out.push_str(lent.unwrap_or(before));
+        // What is compared is the object, not the loan.
+        let compared = [" == ", " != "].iter().any(|s| before.ends_with(s) || after.starts_with(s));
+        if whole && lent.is_none() && compared {
+            out.push('*');
+        }
         out.push_str(name);
         rest = after;
     }
