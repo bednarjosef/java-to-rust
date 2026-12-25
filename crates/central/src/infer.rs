@@ -114,6 +114,7 @@ struct Infer<'a> {
     yields: Vec<Ty>,
     /// The steps of loops that go no further than a letter.
     letters: HashSet<ExprId>,
+    there: crate::there::There,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -143,6 +144,7 @@ pub fn infer(p: &Closed) -> Facts {
         returns: Vec::new(),
         yields: Vec::new(),
         letters: HashSet::new(),
+        there: crate::there::find(p),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -605,9 +607,11 @@ impl Infer<'_> {
 
     fn arguments(&mut self, target: &MethodKey, args: &[Ty]) {
         let Some(m) = self.p.methods.get(target) else { return };
-        for (p, a) in m.params.iter().zip(args) {
+        for (i, (p, a)) in m.params.iter().zip(args).enumerate() {
             let to = self.f.locals[&(target.clone(), p.name.clone())];
-            self.flow(*a, to);
+            let demanded = self.there.demanded.contains(&(target.clone(), i));
+            let from = if demanded { self.present(*a) } else { *a };
+            self.flow(from, to);
         }
     }
 
@@ -781,7 +785,15 @@ impl Infer<'_> {
         }
         let t = self.typed(e);
         self.f.exprs[e.id as usize] = Some(t);
-        t
+        match &e.kind {
+            _ if !self.there.values.contains(&e.id) => t,
+            // What a map or a queue holds can be a missing value in its place.
+            ExprKind::Op(name, args) => {
+                let held = self.arg(self.f.of(&args[0]), usize::from(name == "map.get"));
+                self.view(held)
+            }
+            _ => self.present(t),
+        }
     }
 
     fn typed(&mut self, e: &Expr) -> Ty {

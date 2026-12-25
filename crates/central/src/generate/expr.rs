@@ -1592,6 +1592,12 @@ impl Gen<'_> {
     fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty) -> Val {
         let test = self.cond(c, t);
         let null = self.f.null(ty);
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            self.leave(test.1);
+            let v = self.val(if test.0 == "true" { t } else { other }, false);
+            return if v.null == null { v } else { Val { code: self.adapt_ref(&v, null), null, ..v } };
+        }
         if self.is_copy(ty) {
             let a = self.own_as(t, null, false);
             self.leave(test.1);

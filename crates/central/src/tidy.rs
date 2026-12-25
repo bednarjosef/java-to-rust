@@ -52,7 +52,7 @@ fn names_in(e: &Expr, names: &mut BTreeSet<String>) {
 }
 
 /// The failures of the machine that something in the program catches.
-fn caught(p: &Closed) -> BTreeSet<&'static str> {
+pub fn caught(p: &Closed) -> BTreeSet<&'static str> {
     let mut around: BTreeSet<String> = BTreeSet::new();
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
@@ -156,17 +156,13 @@ fn bare(e: &Expr) -> Stmt {
     Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }
 }
 
-/// Whether `e` reads a field of what is in the place.
+/// Whether `e` uses what is in the place, other than to test whether it is there.
 fn reads_through(e: &Expr, place: &Expr) -> bool {
-    let mut found = false;
-    walk_expr(
-        e,
-        &mut |x| {
-            found |= matches!(&x.kind, ExprKind::Field { obj, .. } if crate::generate::same_place(obj, place))
-        },
-        &mut |_| {},
-    );
-    found
+    use crate::generate::same_place;
+    let mut parts = Vec::new();
+    children(e, &mut |x| parts.push(x), &mut |_| {});
+    let tests = matches!(&e.kind, ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, .. });
+    parts.into_iter().any(|x| same_place(x, place) && !tests || reads_through(x, place))
 }
 
 /// The character that two comparisons test, and the name of the characters that they let through.
