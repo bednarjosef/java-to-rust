@@ -341,8 +341,8 @@ impl Gen<'_> {
                 self.adapt_ref(&v, true)
             };
             let base = tight(&lent, if lent == v.code { v.prec } else { ATOM }, ATOM);
-            let inner = self.piece(there);
-            if self.is_text(v.ty) && matches!(&inner, Piece::Code(c, s) if c == "it" && s.is_empty()) {
+            let pieces = self.text_parts(there);
+            if self.is_text(v.ty) && matches!(&pieces[..], [Piece::Code(c, _)] if c == "it") {
                 let base = match lent.strip_suffix(".as_ref()") {
                     Some(place) => format!("{place}.as_deref()"),
                     None => base,
@@ -354,7 +354,12 @@ impl Gen<'_> {
                     format!("{base}.map_or(\"null\", |it| it)")
                 });
             }
-            let code = self.code_of("format!", "", &[inner]);
+            if let [Piece::Code(name, _)] = &pieces[..]
+                && name == "it.name()"
+            {
+                return plain(format!("{base}.map_or(\"null\", |it| {name})"));
+            }
+            let code = self.code_of("format!", "", &pieces);
             return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
         }
         match &shape {
@@ -486,7 +491,7 @@ impl Gen<'_> {
                 prec: if copy { UNARY } else { ATOM },
                 mode: if copy {
                     Mode::Own
-                } else if new.is_some() {
+                } else if new.is_some() || g.f.null(t) {
                     Mode::Place
                 } else {
                     Mode::Ref
@@ -588,6 +593,13 @@ impl Gen<'_> {
             && (is_name(bare) || bare.ends_with(')') && !bare.contains(' '))
         {
             return format!("{bare}.to_string()");
+        }
+        if name == "format!"
+            && let [Piece::Code(code, spec)] = pieces
+            && spec.is_empty()
+            && (code.starts_with("format!(") || code.contains(".map_or_else(|| \"null\".to_string(), "))
+        {
+            return code.clone();
         }
         if name == "format!" && args.is_empty() && pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
             let whole: String =

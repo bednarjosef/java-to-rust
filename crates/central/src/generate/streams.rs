@@ -438,10 +438,10 @@ impl Gen<'_> {
         let v = Val {
             code: "it".into(),
             prec: ATOM,
-            mode: if s.mode == Mode::Own && !copy {
-                Mode::Place
-            } else if copy {
+            mode: if copy {
                 Mode::Own
+            } else if s.mode == Mode::Own || self.f.null(s.elem) {
+                Mode::Place
             } else {
                 Mode::Ref
             },
@@ -450,7 +450,17 @@ impl Gen<'_> {
             boxed: false,
         };
         let pieces = self.text_parts(v);
-        let one = self.code_of("format!", "", &pieces);
+        // What is a text already is put between the others as it is.
+        let one = match &pieces[..] {
+            [Piece::Code(c, spec)]
+                if spec.is_empty()
+                    && (copy || s.mode != Mode::Own)
+                    && (c == "it.name()" || c.contains("(\"null\"")) =>
+            {
+                c.clone()
+            }
+            _ => self.code_of("format!", "", &pieces),
+        };
         whole(format!("{}.map(|it| {one})", s.code))
     }
 
