@@ -5474,7 +5474,14 @@ impl Gen<'_> {
     pub fn join(&mut self, sep: &Expr, of: &Expr, ty: Ty) -> Val {
         let sep = self.text_of(sep);
         if let ExprKind::Items(items) = &of.kind {
-            let items: Vec<String> = items.iter().map(|i| self.text_of(i)).collect();
+            let mut items: Vec<String> = items.iter().map(|i| self.text_of(i)).collect();
+            // All of them are texts of their own, or none is.
+            let made =
+                |i: &str| i.starts_with('&') && (i.ends_with(".to_string()") || i.contains("format!("));
+            let whole = items.iter().all(|i| made(i));
+            for i in items.iter_mut().filter(|i| made(i)) {
+                *i = if whole { i[1..].to_string() } else { format!("{}.as_str()", &i[1..]) };
+            }
             return self.own_val(format!("[{}].join({sep})", items.join(", ")), ATOM, ty);
         }
         let t = self.f.of(of);

@@ -460,6 +460,7 @@ whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OneOfAFew
 whole-program/OneOfTwoLoans
+whole-program/OneOrTheOther
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrdersAndGroups

@@ -118,6 +118,22 @@ fn expr(e: &mut Expr) {
             let sum = Expr { id: 0, ty: at.clone(), line: value.line, kind: sum };
             e.kind = ExprKind::Assign { target: target.clone(), value: Box::new(sum) };
         }
+        // `String.join(", ", a, b)` is `a + ", " + b`.
+        ExprKind::Op(name, args) if name == "str.join" => {
+            if let [sep, Expr { kind: ExprKind::Items(items), .. }] = &mut args[..]
+                && let ExprKind::Str(_) = &sep.kind
+                && !items.is_empty()
+            {
+                let mut parts = Vec::new();
+                for item in items.drain(..) {
+                    if !parts.is_empty() {
+                        parts.push(sep.clone());
+                    }
+                    parts.push(item);
+                }
+                e.kind = ExprKind::Concat(parts);
+            }
+        }
         // `c ? true : d` is `c || d`.
         ExprKind::Cond { c, t, e: other } => {
             let kind = match (&t.kind, &other.kind) {

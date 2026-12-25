@@ -1276,6 +1276,9 @@ impl Gen<'_> {
             }
             ExprKind::Cond { c, t, e: other } if !self.is_copy(self.f.of(e)) => {
                 self.top = false;
+                if let Some(v) = self.whichever(c, t, other, self.f.of(e)) {
+                    return self.to_own_in(v, None, null, boxed, dynamic);
+                }
                 let c = self.cond(c, t);
                 let a = self.own_in(t, null, boxed, dynamic);
                 self.leave(c.1);
@@ -2201,7 +2204,69 @@ impl Gen<'_> {
         (format!("char::from_u32({code} as {cut}u32).unwrap()"), ATOM)
     }
 
+    /// `x == null ? d : x` is `x.unwrap_or(d)`.
+    fn whichever(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty) -> Option<Val> {
+        let is = |there: bool, e: &Expr| {
+            super::present::tested(c, there).is_some_and(|p| super::moves::same_spot(p, e))
+        };
+        let (place, or) = if is(true, t) {
+            (t, other)
+        } else if is(false, other) {
+            (other, t)
+        } else {
+            return None;
+        };
+        let index = |e: &Expr| {
+            crate::infer::pure(e)
+                || matches!(&e.kind, ExprKind::Index { array, index } if crate::infer::pure(array) && crate::infer::pure(index))
+        };
+        if !index(place) || matches!(or.kind, ExprKind::Null) {
+            return None;
+        }
+        let kept = (self.pre.len(), self.errors.len());
+        let (v, d) = (self.val(place, false), self.val(or, false));
+        if !v.null || d.null || v.code == "None" || (self.pre.len(), self.errors.len()) != kept {
+            return None;
+        }
+        let literal = matches!(or.kind, ExprKind::Str(_));
+        let taken = matches!(place.kind, ExprKind::Local(_)) && self.movable(Some(place), &v);
+        let empty = crate::infer::fresh_empty(or)
+            || matches!(&or.kind, ExprKind::NewArray(dims) if matches!(dims[0].kind, ExprKind::Int(0)));
+        if empty
+            && matches!(self.f.shape(ty), Shape::List | Shape::Array)
+            && v.mode == Mode::Place
+            && !v.boxed
+            && !self.is_copy(ty)
+        {
+            // An empty slice.
+            let code = format!("{}.as_deref().unwrap_or_default()", tight(&v.code, v.prec, ATOM));
+            return Some(Val { mode: Mode::Ref, ..self.own_val(code, ATOM, ty) });
+        }
+        if (d.mode != Mode::Own || literal) && !self.is_copy(ty) && !taken {
+            let d = if literal { self.text_of(or) } else { self.adapt_ref(&d, false) };
+            let v = self.adapt_ref(&v, true);
+            let code = format!("{}.unwrap_or({d})", tight(&v, ATOM, ATOM));
+            return Some(Val { mode: Mode::Ref, ..self.own_val(code, ATOM, ty) });
+        }
+        let dynamic = self.f.dynamic(ty);
+        let (v, d) = (self.own_as(place, true, dynamic), self.own_as(or, false, dynamic).0);
+        let steps = d.contains(';') && !(d.starts_with("vec![") && d.matches(';').count() == 1);
+        if steps || d.contains('?') || d.contains("return") {
+            return None;
+        }
+        let v = tight(&v.0, v.1, ATOM);
+        let cheap = !d.contains(['(', '[']) || d.ends_with("::new()");
+        Some(self.own_val(
+            if cheap { format!("{v}.unwrap_or({d})") } else { format!("{v}.unwrap_or_else(|| {d})") },
+            ATOM,
+            ty,
+        ))
+    }
+
     fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
+        if !write && let Some(v) = self.whichever(c, t, other, ty) {
+            return v;
+        }
         let test = self.cond(c, t);
         let null = self.f.null(ty);
         // One that what is known of the objects decides.

@@ -7,7 +7,7 @@ use super::expr::{same_place, tight};
 use super::*;
 
 /// The place that the test finds missing, or there if `there`.
-fn tested(e: &Expr, there: bool) -> Option<&Expr> {
+pub fn tested(e: &Expr, there: bool) -> Option<&Expr> {
     let ExprKind::Binary { op, l, r } = &e.kind else { return None };
     if *op != if there { BinOp::Ne } else { BinOp::Eq } {
         return None;
