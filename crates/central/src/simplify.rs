@@ -19,6 +19,7 @@ pub fn simplify(p: &mut Closed) {
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
+        crate::again::again(&p.methods[&k].params, &mut body);
         subjects(&mut body);
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);
@@ -40,17 +41,32 @@ pub fn simplify(p: &mut Closed) {
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     crate::tidy::tidy(p);
+    number(p);
+    prune(p);
+}
+
+/// Gives each expression a number of its own: new ones have none, and a copy has that of the one it
+/// was made from, of which other things can be known where that is.
+fn number(p: &mut Closed) {
     let mut next = p.exprs;
+    let mut taken = vec![false; next as usize + 1];
+    taken[0] = true;
+    let (needed, untested) = (&mut p.needed, &mut p.untested);
     for m in p.methods.values_mut() {
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
-            if e.id == 0 {
-                next += 1;
-                e.id = next;
+            if !std::mem::replace(&mut taken[e.id as usize], true) {
+                return;
             }
+            next += 1;
+            for marked in [&mut *needed, &mut *untested] {
+                if marked.contains(&e.id) {
+                    marked.insert(next);
+                }
+            }
+            e.id = next;
         });
     }
     p.exprs = next + 1;
-    prune(p);
 }
 
 /// `if (level() instanceof Server s && ..)` tests an object that has no name before it has its
@@ -864,6 +880,19 @@ fn only<'a>(p: &'a Closed, t: &Type) -> Option<&'a String> {
     made.next().is_none().then_some(one)
 }
 
+/// Whether `e` asks what class an object is of.
+fn classed(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Op(name, args) if name == "class_of" && pure(&args[0]))
+}
+
+/// The class that `getClass()` gives for the object of the method, if it can only be one.
+fn of_this(p: &Closed, e: &Expr) -> Option<Type> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    let this = name == "class_of" && matches!(args[0].kind, ExprKind::This);
+    let class = only(p, &args.first().filter(|_| this)?.ty)?;
+    Some(Type::Class(class.clone(), Vec::new()))
+}
+
 /// The classes whose `equals` finds nothing equal that is not of their own.
 fn strict(p: &Closed) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -987,6 +1016,21 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 Some(ExprKind::Logic { and: true, l, r: Box::new(make(Type::Bool, e.line, no)) })
             }
         }
+        // `getClass() != other.getClass()`: `equals` is also given what is of another class.
+        ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r }
+            if equals && (of_this(p, l).is_some() && classed(r) || of_this(p, r).is_some() && classed(l)) =>
+        {
+            let (class, of) = match of_this(p, l) {
+                Some(class) => (class, r),
+                None => (of_this(p, r).expect("checked"), l),
+            };
+            let ExprKind::Op(_, args) = &mut of.kind else { unreachable!("checked") };
+            let is = ExprKind::Is { e: Box::new(args.remove(0)), class };
+            Some(match op {
+                BinOp::Eq => is,
+                _ => ExprKind::Unary { op: UnOp::Not, e: Box::new(make(Type::Bool, e.line, is)) },
+            })
+        }
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => {
             // Nothing but null has the type of a class that no object is made of.
             let never = |x: &Expr| {
@@ -1046,6 +1090,14 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             {
                 Some(take(r).kind)
             }
+            // `start + count - start`
+            (ExprKind::Binary { op: BinOp::Add, l: x, r: y }, _, BinOp::Sub)
+                if e.ty.is_int()
+                    && [&l.ty, &r.ty, &x.ty, &y.ty].iter().all(|t| **t == e.ty)
+                    && (pure(x) && crate::fill::same(x, r) || pure(y) && crate::fill::same(y, r)) =>
+            {
+                Some(if crate::fill::same(x, r) { y.kind.clone() } else { x.kind.clone() })
+            }
             // `i + 1 + 1`
             (
                 ExprKind::Binary { op: first @ (BinOp::Add | BinOp::Sub), l: x, r: a },
@@ -1092,9 +1144,15 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             (_, ExprKind::Bool(b)) if b == and => Some(std::mem::replace(&mut l.kind, ExprKind::Null)),
             _ => None,
         },
-        ExprKind::Cond { c, t, e } => match c.kind {
-            ExprKind::Bool(true) => Some(std::mem::replace(&mut t.kind, ExprKind::Null)),
-            ExprKind::Bool(false) => Some(std::mem::replace(&mut e.kind, ExprKind::Null)),
+        ExprKind::Cond { c, t, e: other } => match c.kind {
+            ExprKind::Bool(yes) => {
+                let one = take(if yes { t } else { other });
+                // What makes an object says by its type which one.
+                if matches!((&one.ty, &e.ty), (Type::Class(..), Type::Class(..))) {
+                    e.ty = one.ty;
+                }
+                Some(one.kind)
+            }
             _ => None,
         },
         ExprKind::Lambda { body, .. } => {

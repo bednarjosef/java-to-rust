@@ -218,6 +218,10 @@ struct State {
     first: HashMap<String, Expr>,
     /// The others, in the order in which they got their values.
     set: Vec<(String, Expr)>,
+    /// The whole object that the chain starts with.
+    base: Option<Expr>,
+    /// The fields that have what a field of that object has, and which.
+    kept: Vec<(String, String)>,
 }
 
 /// A constructor for what a chain sets.
@@ -225,6 +229,8 @@ struct Ctor {
     method: Method,
     /// What it gives the parameters of the one it is made from that it does not have.
     fixed: Vec<(usize, Expr)>,
+    /// What it takes from the object that it is given, as in [`State`].
+    kept: Vec<(String, String)>,
 }
 
 struct Made<'a> {
@@ -287,7 +293,7 @@ impl Made<'_> {
                         _ => return None,
                     }
                 }
-                Some(State { class: class.clone(), first, set: Vec::new() })
+                Some(State { class: class.clone(), first, set: Vec::new(), base: None, kept: Vec::new() })
             }
             ExprKind::Call { class, method, recv, args, .. } => {
                 let key = (self.p.implementation(class, method)?, method.clone());
@@ -299,6 +305,7 @@ impl Made<'_> {
                     let mut state = self.state(recv, depth + 1)?;
                     for (field, value) in sets {
                         let value = self.with(value, None, &m.params, args)?;
+                        state.kept.retain(|(f, _)| f != field);
                         if let Some(i) = state.set.iter().position(|(f, _)| f == field) {
                             // What it had before was worked out for nothing.
                             if !pure(&state.set[i].1) {
@@ -321,6 +328,20 @@ impl Made<'_> {
                     return None;
                 };
                 let mut state = self.state(chain, depth + 1)?;
+                // What the object has that the chain is asked of stays with it.
+                let own = |e: &Expr| match &e.kind {
+                    ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                if recv.is_some() && args.is_empty() && state.base.is_none() {
+                    state.base = recv.as_deref().cloned();
+                    let (kept, set) = state.set.into_iter().partition(|(_, v)| own(v).is_some());
+                    state.set = set;
+                    let kept: Vec<(String, Expr)> = kept;
+                    state.kept = kept.into_iter().filter_map(|(f, v)| Some((f, own(&v)?))).collect();
+                }
                 for (_, value) in &mut state.set {
                     *value = self.with(value, recv.as_deref(), &m.params, args)?;
                 }
@@ -408,12 +429,12 @@ impl Made<'_> {
     fn construct(&mut self, of: &str, ctor: &str, args: &[Expr], state: &State, e: &Expr) -> Option<Expr> {
         let old = self.p.methods.get(&(of.to_string(), ctor.to_string()))?;
         let body = old.body.as_ref()?;
-        if self.p.classes[of].kind == ClassKind::Exception
-            || old.params.len() != args.len()
-            || old.params.iter().any(|q| assigns(body, &q.name))
-        {
+        if self.p.classes[of].kind == ClassKind::Exception || old.params.len() != args.len() {
             return None;
         }
+        // What the constructor gives another value first has to be a local of it.
+        let worked: HashSet<&str> =
+            old.params.iter().map(|q| q.name.as_str()).filter(|n| assigns(body, n)).collect();
         // What each field of the builder is called in the constructor, and what each parameter is
         // that always gets the same.
         let mut given: HashMap<String, Param> = HashMap::new();
@@ -450,7 +471,7 @@ impl Made<'_> {
                 return None;
             }
             for (name, ty) in fields {
-                if state.set.iter().any(|(f, _)| *f == name) {
+                if state.set.iter().any(|(f, _)| *f == name) || state.kept.iter().any(|(f, _)| *f == name) {
                     if !given.contains_key(&name) {
                         let param = Param { name: own_name(&name, old), ty };
                         given.insert(name, param);
@@ -466,6 +487,31 @@ impl Made<'_> {
             fixed.sort_by_key(|x| x.0);
         }
         let (mut params, mut values) = (Vec::new(), Vec::new());
+        let mut lets: Vec<(Param, Expr)> = Vec::new();
+        let mut from_base: HashMap<String, Expr> = HashMap::new();
+        if let Some(base) = &state.base {
+            let param = Param { name: own_name("base", old), ty: base.ty.clone() };
+            let Type::Class(class, _) = &base.ty else { return None };
+            for (f, g) in &state.kept {
+                let Some(q) = given.get(f) else { continue };
+                let owner = self.p.declaring(class, g)?.to_string();
+                let obj = Expr { id: 0, kind: ExprKind::Local(param.name.clone()), ..base.clone() };
+                let kind = ExprKind::Field { obj: Box::new(obj), class: owner, name: g.clone() };
+                let value = Expr { id: 0, ty: q.ty.clone(), line: e.line, kind };
+                if worked.contains(q.name.as_str()) {
+                    lets.push((q.clone(), value));
+                } else {
+                    from_base.insert(q.name.clone(), value);
+                }
+            }
+            params.push(param);
+            values.push(base.clone());
+        }
+        for (i, v) in &fixed {
+            if let Some(q) = old.params.get(*i).filter(|q| worked.contains(q.name.as_str())) {
+                lets.push((q.clone(), v.clone()));
+            }
+        }
         for (f, v) in &state.set {
             match given.get(f) {
                 Some(q) => {
@@ -479,7 +525,8 @@ impl Made<'_> {
         let named: Vec<&str> = params.iter().map(|q| q.name.split('#').next().unwrap_or("")).collect();
         let mut name = format!("{ctor}:{}", named.join(","));
         let same = |c: &Ctor| {
-            c.fixed.len() == fixed.len()
+            c.kept == state.kept
+                && c.fixed.len() == fixed.len()
                 && c.fixed.iter().zip(&fixed).all(|(a, b)| a.0 == b.0 && same_value(&a.1, &b.1))
         };
         while self.ctors.get(&(of.to_string(), name.clone())).is_some_and(|c| !same(c)) {
@@ -491,11 +538,13 @@ impl Made<'_> {
             let numbers = &mut *self.numbers;
             let fields = &self.p.classes[&state.class].fields;
             let always = |i: usize| fixed.iter().find(|x| x.0 == i).map(|x| x.1.clone());
-            rewrite_stmts(method.body.as_mut()?, &mut |x| {
+            let body = method.body.as_mut()?;
+            rewrite_stmts(body, &mut |x| {
                 match &x.kind {
+                    ExprKind::Local(n) if worked.contains(n.as_str()) => {}
                     ExprKind::Local(n) => {
                         let i = old.params.iter().position(|q| q.name == *n);
-                        if let Some(a) = i.and_then(always) {
+                        if let Some(a) = from_base.get(n).cloned().or_else(|| i.and_then(always)) {
                             *x = a;
                         }
                     }
@@ -517,9 +566,14 @@ impl Made<'_> {
                 x.id = numbers.id();
                 numbers.copy(id, x.id);
             });
+            for (q, mut value) in lets.into_iter().rev() {
+                rewrite(&mut value, &mut |x| x.id = numbers.id());
+                let kind = StmtKind::Let { name: q.name, ty: q.ty, init: Some(value) };
+                body.insert(0, Stmt { line: e.line, kind });
+            }
             method.params = params;
             method.name = name.clone();
-            self.ctors.insert(key, Ctor { method, fixed });
+            self.ctors.insert(key, Ctor { method, fixed, kept: state.kept.clone() });
         }
         Some(Expr { kind: ExprKind::New { ctor: name, args: values }, id: self.numbers.id(), ..e.clone() })
     }
@@ -532,7 +586,7 @@ fn known(e: &Expr, state: &State, locals: &HashMap<String, Expr>) -> Option<Expr
         ExprKind::This => Some(e.clone()),
         ExprKind::Local(n) => locals.get(n).cloned(),
         ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => {
-            if state.set.iter().any(|(f, _)| f == name) {
+            if state.set.iter().any(|(f, _)| f == name) || state.kept.iter().any(|(f, _)| f == name) {
                 Some(e.clone())
             } else {
                 state.first.get(name).cloned()

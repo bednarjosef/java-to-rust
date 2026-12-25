@@ -184,6 +184,30 @@ pub fn diverges(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether working the value out does nothing that anything else sees.
+fn idle(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Op(name, args) => {
+            let made = matches!(
+                name.as_str(),
+                "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of"
+            );
+            (made || name.ends_with(".new") && !name.starts_with("input") || name.contains(".new_hash"))
+                && args.iter().all(idle)
+                || crate::infer::pure(e)
+        }
+        ExprKind::Items(items) => items.iter().all(idle),
+        _ => crate::infer::pure(e),
+    }
+}
+
+/// What a loop goes on for, and its body, where each round starts with
+/// `let Some(line) = next() else { break; };`.
+fn taking(code: &str) -> Option<(&str, &str)> {
+    let (head, rest) = code.split_once(" else {\nbreak;\n};\n")?;
+    (head.starts_with("let Some(") && !head.contains(['\n', '{', ';'])).then_some((head, rest))
+}
+
 fn endless(cond: Option<&Expr>) -> bool {
     cond.is_none_or(|c| matches!(c.kind, ExprKind::Bool(true)))
 }
@@ -632,7 +656,7 @@ impl Gen<'_> {
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
         let whole = region.len() == body.len();
-        let rust = if is_name && whole { v.code.clone() } else { self.free_name(&snake(name)) };
+        let rust = if is_name && whole { v.code.clone() } else { self.name_in(place, &snake(name)) };
         if taken {
             let word = self.mut_word(&key);
             let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };
@@ -761,6 +785,21 @@ impl Gen<'_> {
     }
 
     pub fn declare(&mut self, core: &str, mut l: Local) -> String {
+        // What a variable is from now on hides what it was, where nothing else stands for a part of it.
+        let old = crate::again::before(core).and_then(|n| self.locals.get(n)).map(|l| l.rust.clone());
+        let hidden = |g: &Self, old: &String| {
+            let within = |l: &Local| l.rust != *old && super::expr::mentions(&l.rust, old);
+            super::ops::is_name(old)
+                && !g.locals.values().chain(g.narrow.values()).chain(g.built.values()).any(within)
+                && !g.aliases.iter().any(|(_, l)| super::expr::mentions(&l.rust, old))
+        };
+        if let Some(old) = old.filter(|old| hidden(self, old)) {
+            l.rust = old.clone();
+            l.size |= self.is_size_type(l.ty);
+            l.boxed |= matches!(l.mode, Mode::Own | Mode::Place) && self.in_box(l.ty, l.null);
+            self.locals.insert(core.to_string(), l);
+            return old;
+        }
         let base = self.local_name(core);
         let taken = |g: &Self, n: &str| {
             g.locals.iter().any(|(k, l)| k != core && l.rust == n)
@@ -775,7 +814,8 @@ impl Gen<'_> {
         }
         l.rust = name.clone();
         l.size |= self.is_size_type(l.ty);
-        l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
+        // The name of a place is one of the whole `Option` there.
+        l.boxed |= matches!(l.mode, Mode::Own | Mode::Place) && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name
     }
@@ -898,11 +938,7 @@ impl Gen<'_> {
         if !self.reads.contains(core) && !self.assigned(core) {
             // Nothing reads it.
             self.declare_local(core, ty, null, true);
-            return if crate::infer::pure(e) {
-                (String::new(), 0)
-            } else {
-                (format!("let _ = {};", v.code), 0)
-            };
+            return if idle(e) { (String::new(), 0) } else { (format!("let _ = {};", v.code), 0) };
         }
         if let Some(t) = otherwise {
             let (code, mode, null_from) = if lent {
@@ -1634,7 +1670,10 @@ impl Gen<'_> {
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         let code = if endless(cond) {
             let (name, code) = self.looped(label, &[], body, update);
-            format!("{name}loop {{\n{code}}}")
+            match taking(&code) {
+                Some((head, rest)) => format!("{name}while {head} {{\n{rest}}}"),
+                None => format!("{name}loop {{\n{code}}}"),
+            }
         } else if after {
             let cond = cond.expect("an endless loop has none");
             // The condition can use what the body declares only by Rust's rules, not by the program's.
@@ -2382,6 +2421,7 @@ impl Gen<'_> {
             items.code = format!("{}.flatten()", stepped(items.code, items.mode));
         }
         let null = self.f.null(items.elem) && there.is_none();
+        let boxed = there.is_some() && self.in_box(items.elem, true);
         let body = there.as_deref().unwrap_or(body);
         // A loan is enough for the fields of an object.
         let looks = copy
@@ -2412,6 +2452,7 @@ impl Gen<'_> {
             name,
             Local {
                 null,
+                boxed,
                 declared: true,
                 item,
                 string: (mode == Mode::Ref && !owned && !lent).then_some(!items.strs),
@@ -2586,9 +2627,9 @@ impl Gen<'_> {
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
+        let (take, back) = taken_out(&v.code);
         format!(
-            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
-            v.code, v.code
+            "let {word}{lifted} = {take};\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{back} = {lifted};",
         )
     }
 
@@ -3567,11 +3608,20 @@ fn numbered(
 
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
+    let ended = [
+        ".iter()",
+        ".iter_mut()",
+        ".into_iter()",
+        ".rev()",
+        ".values()",
+        ".values_mut()",
+        ".copied()",
+        ".cloned()",
+    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
-        format!("{list}.iter_mut()")
+        format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
-        format!("{list}.iter()")
+        format!("{}.iter()", list.trim_start_matches('*'))
     } else if ended.iter().any(|e| walked.ends_with(e)) {
         walked
     } else {
@@ -3741,4 +3791,12 @@ fn taken_first<'e>(s: &'e Stmt, queue: &Expr) -> Option<&'e Expr> {
         _ => return None,
     };
     seek(e, queue).ok()?
+}
+
+/// What takes a list out of its place, and the place as what is given it back.
+pub fn taken_out(place: &str) -> (String, String) {
+    if place.ends_with(".unwrap()") {
+        return (format!("std::mem::take({place})"), format!("*{place}"));
+    }
+    (format!("std::mem::take(&mut {place})"), place.to_string())
 }

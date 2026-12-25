@@ -13,9 +13,12 @@
 //!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
 //!    list. Then steps 3 to 5 begin again.
 
+mod afresh;
+mod again;
 mod ahead;
 mod among;
 mod apart;
+mod asked;
 mod begun;
 mod bounds;
 mod built;
@@ -31,6 +34,7 @@ mod facts;
 mod failures;
 mod fill;
 mod generate;
+mod given;
 mod grown;
 mod handed;
 mod infer;
@@ -43,9 +47,12 @@ mod layout;
 pub mod left;
 mod matchers;
 mod missing;
+mod nobody;
+mod only;
 mod opened;
 mod oracle;
 mod other;
+mod parts;
 mod passed;
 mod patterns;
 mod plan;
@@ -234,7 +241,7 @@ const MANY: usize = 400;
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
 /// Says, to someone who wants the explanations, how long everything up to here has taken.
-fn passed_step(step: &str) {
+pub(crate) fn passed_step(step: &str) {
     if let Some(start) = CLOCK.get() {
         eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
     }
@@ -359,12 +366,27 @@ fn accepted(
     options: &Options,
 ) -> Result<Output, Refusal> {
     let mut tries = other::Tries::default();
-    let mut closed = first.clone();
     // In a large program, each draft takes long: what is known of one holds for the next.
-    let large = closed.methods.len() > MANY;
+    let large = first.methods.len() > MANY;
+    if large && let Some(with) = only::flat(&first, |p, class| only::holders(p, class) > 1) {
+        first = with;
+        if options.explain {
+            eprintln!("only one: {}", first.lone.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+        }
+        passed_step("what there is one of");
+    }
+    let mut closed = first.clone();
     let mut known = HashSet::new();
+    let mut followed = false;
     loop {
         let mut facts = infer::infer(&closed);
+        // What has a new name may be what a method finds by itself then.
+        if std::mem::take(&mut followed)
+            && let Some(with) = passed::improve(&closed, &facts)
+        {
+            closed = with;
+            facts = infer::infer(&closed);
+        }
         facts.positions = positions::find(&closed, &facts);
         if let Some(with) = simplify::decided(&closed, &facts.positions) {
             closed = with;
@@ -412,7 +434,7 @@ fn accepted(
         }
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),
-            (_, Some(next)) => closed = next,
+            (_, Some(next)) => (closed, followed) = (next, true),
             // Rust may still take the program as it was.
             (Err(_), None) if tries.give_up() => closed = first.clone(),
             (Err(e), None) => return Err(e),
@@ -449,7 +471,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [entries::looked_up, passed::improve, layout::improve] {
+    for improve in
+        [given::improve, entries::looked_up, passed::improve, layout::improve, asked::improve, parts::improve]
+    {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
         {
@@ -460,7 +484,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    passed_step("  passed, layout");
+    passed_step("  passed, layout, asked, parts");
     let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
     passed_step("  missing");
     simplify::there_first(&mut out);

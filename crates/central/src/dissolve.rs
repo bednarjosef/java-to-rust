@@ -14,7 +14,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
     let steps = [
-        applied, inline, in_place, literals, parameters, constants, fields, results, receivers, unread,
+        crate::nobody::without,
+        applied,
+        inline,
+        in_place,
+        literals,
+        parameters,
+        constants,
+        fields,
+        results,
+        receivers,
+        unread,
         stores,
     ];
     steps.iter().fold(false, |any, step| step(p) | any)
@@ -101,7 +111,7 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
 }
 
 /// Whether the operation makes a new container and does nothing else.
-fn made_empty(name: &str) -> bool {
+pub fn made_empty(name: &str) -> bool {
     matches!(
         name,
         "list.new"
@@ -321,6 +331,7 @@ fn inline(p: &mut Closed) -> bool {
             // rustc refuses a division by a zero that it sees.
             || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
+                || walks(value)
                 || times == 1 && weight(m, value) <= 10 && !branches(value))
         {
             continue;
@@ -515,6 +526,12 @@ fn is_access(m: &Method, value: &Expr) -> bool {
         _ => bare(value),
     };
     plain && weight(m, value) <= 4
+}
+
+/// Whether the value goes through what is in a field: where that is asked for, a loop can say it.
+fn walks(value: &Expr) -> bool {
+    matches!(value.ty, Type::Iter(_))
+        && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
 }
 
 /// Whether the value goes on only if there is something in the local.
@@ -1527,7 +1544,7 @@ fn parameters(p: &mut Closed) -> bool {
 }
 
 /// Every statement under `body`, those in functions and matches left out.
-fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
+pub fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
     for s in body {
         f(s);
         match &mut s.kind {

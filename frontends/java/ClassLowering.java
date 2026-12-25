@@ -677,6 +677,10 @@ final class ClassLowering {
                     return op(v.type, at, "big.of", List.of(of));
                 }
             }
+            if (owner.getQualifiedName().contentEquals("java.lang.System") && v.name.contentEquals("in")) {
+                // What reads it is what the program has of it.
+                return expr("\"Str\"", at, Json.tuple("Str", Json.string("")));
+            }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
         Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
@@ -740,7 +744,9 @@ final class ClassLowering {
         if (references && (b.hasTag(JCTree.Tag.EQ) || b.hasTag(JCTree.Tag.NE))) {
             if (!b.lhs.type.hasTag(TypeTag.BOT) && !b.rhs.type.hasTag(TypeTag.BOT)
                     && (!JavaFrontend.types.unboxedType(b.lhs.type).hasTag(TypeTag.NONE) || isString(b.lhs.type))) {
-                return unsupported(b, "== on two " + b.lhs.type.tsym.name + " objects, which compares their identity");
+                // Which object holds a text or a number says nothing about it: the program means the value.
+                String same = op("\"Bool\"", b, "equals", List.of(value(b.lhs), value(b.rhs)));
+                return b.hasTag(JCTree.Tag.EQ) ? same : expr("\"Bool\"", b, Json.node("Unary", "op", "\"Not\"", "e", same));
             }
             return expr("\"Bool\"", b, Json.node("Binary", "op", Json.string(OPERATORS.get(b.getTag())), "l", value(b.lhs), "r", value(b.rhs)));
         }
@@ -930,6 +936,19 @@ final class ClassLowering {
             return op("\"Void\"", m, stream + "." + name, args);
         }
         String owner = sym.owner.getQualifiedName().toString();
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
+                && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
+            return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
+        }
+        if (sym.name.contentEquals("getChars") && site != null && isString(site.type)
+                && TreeInfo.skipParens(m.args.head) instanceof JCExpression from && (from instanceof JCIdent || from instanceof JCLiteral)) {
+            // The same as copying from the text's characters.
+            Type number = JavaFrontend.symbols.intType;
+            JCExpression end = m.args.get(1);
+            String chars = op("{\"Array\":\"Char\"}", m, "str.chars", List.of(needed(value(site), site)));
+            String count = expr("\"I32\"", m, Json.node("Binary", "op", "\"Sub\"", "l", value(end, number), "r", value(from, number)));
+            return op("\"Void\"", m, "array.copy", List.of(chars, value(from, number), value(m.args.get(2)), value(m.args.get(3), number), count));
+        }
         if (owner.equals("java.util.Map") && sym.name.contentEquals("ofEntries") && m.args.stream().allMatch(ClassLowering::isEntry)) {
             List<String> args = new ArrayList<>();
             for (JCExpression a : m.args) {
@@ -980,6 +999,11 @@ final class ClassLowering {
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
         return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
+    }
+
+    private static boolean utf8(JCExpression charset) {
+        String name = charset.toString().replaceAll("[\"\\s]", "");
+        return name.matches("(.*\\.)?(UTF_8|US_ASCII|defaultCharset\\(\\))|(?i:utf-?8|us-ascii)");
     }
 
     /** Whether the argument only says what is always so: that text is UTF-8, or no language's in particular. */
@@ -1349,7 +1373,8 @@ final class ClassLowering {
             case "java.math.BigInteger" -> args.size() == 1 && isString(first) ? "big.parse" : null;
             case "java.io.InputStreamReader", "java.io.StringReader" -> "same_value";
             case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
-            case "java.io.BufferedReader" -> JavaFrontend.reads ? null : "lines.of";
+            case "java.io.BufferedReader" -> !JavaFrontend.reads ? "lines.of"
+                    : TreeInfo.skipParens(n.args.head) instanceof JCIdent ? "input.new" : null;
             case "java.util.ArrayList", "java.util.Stack", "java.util.Vector" ->
                     first == null ? "list.new" : sized ? "list.sized" : "list.copy";
             case "java.util.LinkedList", "java.util.ArrayDeque" ->
@@ -1370,7 +1395,7 @@ final class ClassLowering {
             case "java.util.TreeSet" -> first == null ? "set.new_tree" : compared ? "set.new_tree_by" : "set.copy_tree";
             case "java.lang.StringBuilder", "java.lang.StringBuffer" -> first == null || sized ? "sb.new" : "sb.from";
             case "java.lang.String" -> first == null ? null : first.hasTag(TypeTag.ARRAY)
-                    ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() == 1 ? "str.from_bytes" : null : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
+                    ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() < 3 ? "str.from_bytes" : null : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
             case "java.util.Random" -> first == null ? "rand.new" : "rand.seeded";
             case "java.util.AbstractMap.SimpleEntry", "java.util.AbstractMap.SimpleImmutableEntry" ->
                     args.size() == 2 ? "entry.new" : null;
@@ -1381,7 +1406,10 @@ final class ClassLowering {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
-        if (operation.equals("same_value") || operation.equals("lines.of")) {
+        if (operation.equals("str.from_bytes") && args.size() == 2 && !utf8(n.args.get(1))) {
+            return unsupported(n, "a text in another encoding than UTF-8");
+        }
+        if (operation.equals("same_value") || operation.equals("lines.of") || operation.equals("str.from_bytes")) {
             args = args.subList(0, 1);
         }
         if (sized && operation.endsWith(".new_hash")) {

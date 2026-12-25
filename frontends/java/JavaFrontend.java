@@ -62,6 +62,8 @@ public class JavaFrontend {
     static boolean asks;
     /** Whether the program reads its standard input. */
     static boolean reads;
+    /** How much javac last found wrong with the program. */
+    private static int refused;
 
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
@@ -265,6 +267,7 @@ public class JavaFrontend {
         }
         boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
         library.use(units);
+        Iterators.rewrite(units);
         task.addTaskListener(new TaskListener() {
             @Override
             public void finished(TaskEvent e) {
@@ -290,6 +293,21 @@ public class JavaFrontend {
                     broken.computeIfAbsent(member, k -> new ArrayList<>()).add(text);
                 }
             }
+        }
+        refused = errors.length() + broken.size();
+        if (refused > 0 && library.flows() && !library.settled) {
+            int before = refused;
+            library.settled = true;
+            library.streams = false;
+            errors.setLength(0);
+            String program = lower(files, mainClass, classpath, processors, errors);
+            library.streams = true;
+            if (refused >= before) {
+                errors.setLength(0);
+                program = lower(files, mainClass, classpath, processors, errors);
+            }
+            library.settled = false;
+            return program;
         }
         if (!errors.isEmpty()) {
             return null;

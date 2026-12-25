@@ -18,20 +18,36 @@ import java.util.stream.*;
  * for classes that no other method of the library takes or gives, but for the summaries of numbers:
  * what gives one is a call of theirs. An abstract class here stands for
  * the library's only where a class of the program extends it.
+ *
+ * <p>The classes of {@code java.io} are the exception: most programs read lines and whole files, for
+ * which there are operations. Those that write to a {@code Writer}, or read single characters, get
+ * the classes here, unless javac finds that another method of the library takes or gives one.
  */
 final class Library {
     static final String PREFIX = "library.";
+    /** Stands beside iterators of the program's own. Nothing names it either. */
+    private static final String WALK = "java.util.ListWalk";
+    private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<");
     /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
     private static final String PLAIN = "java.lang.Object";
 
     /** The files, by the name of the class they stand for. */
     private final Map<String, Path> files = new TreeMap<>();
     private final Path plain;
+    private final Path walk;
     private final Pattern names;
     /** The summaries of numbers. */
     private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
+    /** Whether the program can have the classes of {@code java.io} here, and whether that is settled. */
+    boolean streams = true;
+    boolean settled;
+    /** Which of them it has. */
+    private final Set<String> flowing = new HashSet<>();
+    private static final String IO = "java.io.";
+    private static final Set<String> SOURCES = Set.of("Reader", "StringReader", "BufferedReader", "InputStream", "ByteArrayInputStream", "InputStreamReader");
+    private static final Pattern READS = Pattern.compile("\\.read\\(|\\.readAllBytes\\(\\)|extends (Reader|InputStream)\\b");
     private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
 
     Library(Path directory) {
@@ -44,12 +60,18 @@ final class Library {
             }
         }
         plain = files.remove(PLAIN);
+        walk = files.remove(WALK);
         names = Pattern.compile("\\b(" + files.keySet().stream().map(Library::simple).collect(Collectors.joining("|")) + ")\\b");
     }
 
     /** The library's own name of a class that stands for one of its. */
     static String original(String name) {
         return name.startsWith(PREFIX) ? name.substring(PREFIX.length()) : name;
+    }
+
+    /** Whether the program has one of the classes of {@code java.io} here. */
+    boolean flows() {
+        return flowing.stream().anyMatch(name -> name.startsWith(IO));
     }
 
     private static String simple(String name) {
@@ -76,16 +98,27 @@ final class Library {
                 found.addAll(SUMMARIES);
             }
         }
+        flowing.clear();
+        boolean reads = false;
+        for (File f : program) {
+            reads |= READS.matcher(Files.readString(f.toPath())).find();
+        }
         Set<Path> needed = new LinkedHashSet<>();
         Deque<Path> work = new ArrayDeque<>();
-        files.forEach((name, file) -> {
-            if (found.contains(simple(name))) {
-                work.add(file);
+        for (var e : files.entrySet()) {
+            String name = simple(e.getKey());
+            if (found.contains(name) && (!e.getKey().startsWith(IO) || streams && (reads || !SOURCES.contains(name)))) {
+                work.add(e.getValue());
+                flowing.add(e.getKey());
             }
-        });
+        }
         for (File f : program) {
-            if (plain != null && Files.readString(f.toPath()).contains("new Object()")) {
+            String text = Files.readString(f.toPath());
+            if (plain != null && text.contains("new Object()")) {
                 needed.add(plain);
+            }
+            if (walk != null && ITERATES.matcher(text).find()) {
+                needed.add(walk);
             }
         }
         while (!work.isEmpty()) {
@@ -119,8 +152,12 @@ final class Library {
             for (JCTree def : unit.defs) {
                 if (def instanceof JCClassDecl c) {
                     declared.add(own + "." + c.name);
-                    if (own.startsWith(PREFIX)) {
-                        ((c.mods.flags & Flags.ABSTRACT) != 0 ? bases : here).add(original(own + "." + c.name));
+                    String name = original(own + "." + c.name);
+                    if (own.startsWith(PREFIX) && name.startsWith(IO)) {
+                        // Those that only others here name are not the program's.
+                        here.addAll(flowing.contains(name) ? List.of(name) : List.of());
+                    } else if (own.startsWith(PREFIX)) {
+                        ((c.mods.flags & Flags.ABSTRACT) != 0 ? bases : here).add(name);
                     }
                 }
             }
@@ -178,6 +215,16 @@ final class Library {
 
             @Override
             public void visitSelect(JCFieldAccess s) {
+                if (standard(s.selected) != null) {
+                    // `System.out.println`: what the program prints needs no object.
+                    result = s;
+                    return;
+                }
+                String stream = flows() ? standard(s) : null;
+                if (stream != null) {
+                    result = qualified(tree, PREFIX + IO + stream, s.pos);
+                    return;
+                }
                 super.visitSelect(s);
                 if (here.contains(s.toString()) && !s.toString().equals(PLAIN)) {
                     // `java.util.StringJoiner`, whole: the package goes under `library`.
@@ -248,7 +295,17 @@ final class Library {
         }
     }
 
-    private static JCExpression qualified(com.sun.tools.javac.tree.TreeMaker tree, String name, int pos) {
+    /** What stands for one of the three streams that every program has. */
+    private static String standard(JCExpression e) {
+        return switch (e.toString()) {
+            case "System.out" -> "PrintStream.OUT";
+            case "System.err" -> "PrintStream.ERR";
+            case "System.in" -> "StandardInput.IN";
+            default -> null;
+        };
+    }
+
+    static JCExpression qualified(com.sun.tools.javac.tree.TreeMaker tree, String name, int pos) {
         JCExpression out = null;
         for (String part : name.split("\\.")) {
             var n = JavaFrontend.table.fromString(part);

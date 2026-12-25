@@ -696,8 +696,8 @@ impl Gen<'_> {
             self.tell();
             self.guards = true;
             self.helpers.insert("guard");
-            let kinds = self.guard_kinds(panics);
-            format!("guard(&[{kinds}], || -> Result<{ty}, Error> {{\n{code}}})")
+            let (starts, errors) = self.guard_kinds(panics);
+            format!("guard(&[{starts}], &[{errors}], || -> Result<{ty}, Error> {{\n{code}}})")
         };
         Attempt { result, option: false, exits, done, fails }
     }
@@ -865,13 +865,14 @@ impl Gen<'_> {
     }
 
     /// How a guard knows the panics that Rust's own code raises, by what they begin with.
-    fn guard_kinds(&mut self, panics: &BTreeSet<String>) -> String {
-        let mut out = Vec::new();
+    fn guard_kinds(&mut self, panics: &BTreeSet<String>) -> (String, String) {
+        let (mut starts, mut errors) = (Vec::new(), Vec::new());
         let mut known = |g: &mut Self, start: &str, class: &str| {
             let kind = g.kind_variant(class);
             let made = g.as_error(class);
             let made = made.strip_prefix(".map_err(").and_then(|m| m.strip_suffix(')')).unwrap_or(&kind);
-            out.push(format!("(\"{start}\", {made})"));
+            starts.push(format!("\"{start}\""));
+            errors.push(made.to_string());
         };
         let bare = |g: &Self, class: &String| panics.contains(class) && g.failures.bare.contains(class);
         if let Some(class) = self.bare_index().filter(|c| bare(self, c)) {
@@ -888,7 +889,7 @@ impl Gen<'_> {
                 known(self, "Cannot ", &class);
             }
         }
-        out.join(", ")
+        (starts.join(", "), errors.join(", "))
     }
 
     /// The failures that leave `body` as values and as panics, of those that `catches` or

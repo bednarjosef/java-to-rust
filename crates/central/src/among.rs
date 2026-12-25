@@ -201,11 +201,15 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str, missing: &dyn Fn(&Met
     for e in &among.enums {
         let name = holder(p, e);
         let above = above(p, e);
-        // What nothing asks of an object of the interface goes again.
+        // What nothing asks of an object of the interface goes again. That it has the text, and is
+        // the same as another one, by what it holds, a record does by itself.
+        let itself = ["toString/0", "equals/1", "hashCode/0"];
         let methods: BTreeMap<String, Method> = p
             .methods
             .iter()
-            .filter(|((c, key), m)| c == e && m.kind == MethodKind::Instance && key != "toString/0")
+            .filter(|((c, key), m)| {
+                c == e && { c == e && m.kind == MethodKind::Instance && !itself.contains(&key.as_str()) }
+            })
             .map(|((_, key), m)| (key.clone(), m.clone()))
             .collect();
         let source = p.classes.get_mut(e).expect("an enum of the program");

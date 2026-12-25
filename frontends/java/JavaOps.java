@@ -364,7 +364,7 @@ final class JavaOps {
             isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
-            readAllLines/1=fs.read_lines list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
+            readAllLines/v=fs.read_lines readAllBytes/1=fs.read_bytes list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
             createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
     }
 

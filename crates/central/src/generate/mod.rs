@@ -22,6 +22,7 @@ mod lent;
 mod library;
 mod literal;
 mod made;
+pub mod maker;
 mod matches;
 pub mod methods;
 mod moves;
@@ -70,7 +71,6 @@ use hashbrown::{HashMap, HashSet};
 pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::rc::Rc;
 
 /// How a piece of Rust gives its value.
@@ -229,6 +229,7 @@ pub struct Gen<'a> {
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
+    mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
     names: HashMap<usize, String>,
     taken: HashMap<String, HashMap<String, String>>,
@@ -318,10 +319,17 @@ pub struct Gen<'a> {
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
     names_used: HashSet<String>,
+    /// The parameters that lend what the method made itself, each with the local that keeps it, and
+    /// whether that one gets several values.
+    homes: Vec<(String, String, bool)>,
+    /// The classes whose empty object is being written.
+    without: Vec<String>,
     /// The two sides of the last comparison that was written, if they can be copied, and its code.
     compared: Option<(String, String, String)>,
     /// How many failures have been handed on as the `Result` that they were in.
     handed: usize,
+    /// Whether a new function has to say its type, as nothing around it does.
+    names_functions: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -334,6 +342,8 @@ pub struct Gen<'a> {
     queues_order: bool,
     /// The elements of which streams around here make streams of their own.
     flattened: Vec<String>,
+    /// A step of the stream that is written now changes the world.
+    beside: bool,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -477,6 +487,7 @@ impl<'a> Gen<'a> {
             errors: BTreeSet::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
+            mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),
             taken: HashMap::new(),
@@ -528,15 +539,19 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            homes: Vec::new(),
+            without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
             handed: 0,
+            names_functions: false,
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             lent_copies: HashSet::new(),
             queued: BTreeMap::new(),
             queues_order: false,
             flattened: Vec::new(),
+            beside: false,
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
@@ -624,10 +639,11 @@ impl<'a> Gen<'a> {
         if self.d.has(&r) {
             return String::new();
         }
-        let n = self.marks.iter().position(|m| *m == r).unwrap_or_else(|| {
+        let next = self.marks.len();
+        let n = *self.mark_of.entry(r.clone()).or_insert(next);
+        if n == next {
             self.marks.push(r);
-            self.marks.len() - 1
-        });
+        }
         format!("/*~{n}~*/")
     }
 
@@ -764,8 +780,9 @@ impl<'a> Gen<'a> {
             return n.clone();
         }
         let words = self.words_for(ty);
-        let one = words.ends_with("ss") || words.ends_with("us") || words.ends_with("is");
-        let mut name = if words.ends_with('s') && !one && words != words_of(ty) {
+        let one = ["ss", "us", "is", "as"].iter().any(|end| words.ends_with(end));
+        // What a class is called can be many already: `HitPoints`, `UnitData`.
+        let mut name = if words.ends_with('s') && !one || words.ends_with("data") {
             words
         } else if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
             format!("{words}es")
@@ -791,7 +808,9 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.ids.get(ty) {
             return n.clone();
         }
-        let base = if ty.contains('<') { camel(&self.words_for(ty)) } else { ty.to_string() };
+        // A type that is no name, such as `[i32; 2]`, is called what the program calls such objects.
+        let named = ty.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let base = if named { ty.to_string() } else { camel(&self.words_for(ty)) };
         let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
         let mut name = format!("{base}Id");
         while taken(&name) {
@@ -1035,6 +1054,23 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// Writes some of the functions, for what that decides: the text itself is of no use.
+    pub fn some(mut self, groups: &HashSet<MethodKey>) {
+        self.name_pools();
+        let wanted = std::mem::take(&mut self.d.found.borrow_mut().wanted);
+        for w in &wanted {
+            let group = match w {
+                Wanted::Method(k) => self.group_of(k),
+                Wanted::Dispatch(family, method) => (format!("family {family}"), method.clone()),
+                _ => continue,
+            };
+            if groups.contains(&group) {
+                self.write(w.clone());
+            }
+        }
+        self.d.found.borrow_mut().wanted = wanted;
+    }
+
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
@@ -1060,6 +1096,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.gate();
+        self.d.found.borrow_mut().wanted = self.seen.iter().cloned().collect();
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
@@ -1121,29 +1158,7 @@ pub struct Written {
     pub pools: Vec<ids::Pool>,
 }
 
-impl Written {
-    /// The functions of the methods, by where they stand in the text.
-    pub fn places(&self) -> Vec<(Range<usize>, &MethodKey)> {
-        let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut at = 0;
-        for line in self.main.split_inclusive('\n') {
-            lines.entry(line.trim_end()).or_default().push(at);
-            at += line.len();
-        }
-        let mut out = Vec::new();
-        for (k, text) in &self.texts {
-            let first = text.split_inclusive('\n').next().unwrap_or_default().trim_end();
-            for &at in lines.get(first).into_iter().flatten() {
-                if self.main[at..].starts_with(text.as_str()) {
-                    out.push((at..at + text.len(), k));
-                }
-            }
-        }
-        out
-    }
-}
-
-fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
+pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
     let instance = p.methods.get(k).is_none_or(|m| m.kind == MethodKind::Instance);
     if instance && plan.family_of.contains_key(&k.0) {
         (format!("family {}", plan.family(&k.0).name), k.1.clone())

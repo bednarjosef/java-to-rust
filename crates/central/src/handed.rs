@@ -10,7 +10,7 @@ use crate::infer::{Facts, infer};
 use crate::ir::*;
 use crate::plan::{Decisions, Plan, Repair};
 use crate::specialize::{Closed, MethodKey, assigns};
-use crate::still::{AllDeeds, mentions, path, used};
+use crate::still::{AllDeeds, holds_elements, mentions, path, used};
 use hashbrown::HashSet;
 use std::cell::RefCell;
 
@@ -136,12 +136,21 @@ impl Follower<'_> {
         let mut out: Vec<Stmt> = Vec::new();
         let mut rest: Vec<Stmt> = body;
         rest.reverse();
-        while let Some(s) = rest.pop() {
+        while let Some(mut s) = rest.pop() {
+            // What a statement makes for its call stands before it if that lets it be named.
+            let whole = if self.changed { None } else { self.made_first(&s, &rest) }.map(|(first, then)| {
+                rest.push(then);
+                std::mem::replace(&mut s, first)
+            });
             if !self.changed
                 && let Some(lets) = self.read_before(&s, &mut rest, &own)
             {
                 self.changed = true;
                 out.extend(lets);
+            }
+            if !self.changed && self.by_place(&s, &mut rest) {
+                self.changed = true;
+                continue;
             }
             let mut later: Vec<Stmt> = Vec::new();
             let mut homes = Vec::new();
@@ -176,13 +185,104 @@ impl Follower<'_> {
                 rest.reverse();
                 later.extend(position);
             }
+            if let Some(whole) = whole
+                && !self.changed
+            {
+                rest.pop();
+                s = whole;
+            }
             if let StmtKind::Let { name, ty, .. } = &s.kind {
                 own.push((name.clone(), ty.clone()));
             }
-            out.push(if self.changed { s } else { self.within(s) });
+            out.push(if self.changed { s } else { self.within(s, &own) });
             out.extend(later);
         }
         out
+    }
+
+    /// `visit(queries, new Chain(queries));` as `let chain = Chain::new(queries);` and the call, so
+    /// that the call finds its queries in the chain. `rest`: what follows, the next last.
+    fn made_first(&mut self, s: &Stmt, rest: &[Stmt]) -> Option<(Stmt, Stmt)> {
+        let (p, known) = (self.p, self.known);
+        let mut then = s.clone();
+        let e = match &mut then.kind {
+            StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
+            StmtKind::Expr(e) => match &mut e.kind {
+                ExprKind::Assign { target, value } if path(target) => value,
+                _ => e,
+            },
+            _ => return None,
+        };
+        let called = self.runs(e)?;
+        let ExprKind::Call { recv, args, .. } = &mut e.kind else { return None };
+        let makes = |e: &Expr| known.deeds.only_makes(p, known.f, e);
+        for j in 0..args.len() {
+            if !makes(&args[j]) || j == 0 && recv.as_ref().is_some_and(|r| !makes(r)) {
+                return None;
+            }
+            if !matches!(&args[j].ty, Type::Class(..))
+                || !matches!(args[j].kind, ExprKind::New { .. } | ExprKind::Call { .. })
+            {
+                continue;
+            }
+            let ty = args[j].ty.clone();
+            let place = Expr { id: 0, ty: ty.clone(), line: s.line, kind: ExprKind::Local(String::new()) };
+            let mut homes = Vec::new();
+            self.parts(&args[j], &place, &mut homes);
+            let others = recv
+                .iter()
+                .map(|r| &**r)
+                .chain(args.iter().enumerate().filter(|(i, _)| *i != j).map(|(_, a)| a));
+            let others: Vec<Stmt> =
+                others.map(|a| Stmt { line: s.line, kind: StmtKind::Expr(a.clone()) }).collect();
+            if !homes.iter().any(|(x, _)| mentions(&others, x) || mentions(rest, x)) {
+                continue;
+            }
+            let short = called.1.params[j].name.clone();
+            let mut name = short.clone();
+            for n in 2.. {
+                if !self.names.contains(&name) {
+                    break;
+                }
+                name = format!("{short}{n}");
+            }
+            self.names.insert(name.clone());
+            let named = self.new(ExprKind::Local(name.clone()), ty.clone(), s.line);
+            let made = std::mem::replace(&mut args[j], named);
+            return Some((Stmt { line: s.line, kind: StmtKind::Let { name, ty, init: Some(made) } }, then));
+        }
+        None
+    }
+
+    /// `List<String> calls = this.calls;`: the container is used where it is, by the way that leads to
+    /// it. `rest`: what follows, the next last.
+    fn by_place(&mut self, s: &Stmt, rest: &mut Vec<Stmt>) -> bool {
+        let StmtKind::Let { name, ty, init: Some(e) } = &s.kind else { return false };
+        if !(holds_elements(ty) || *ty == Type::Builder)
+            || !matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+            || !path(e)
+            || self.captured.contains(name)
+        {
+            return false;
+        }
+        let after: Vec<Stmt> = rest.iter().rev().cloned().collect();
+        let named = used(&after, name);
+        if named.is_empty()
+            || assigns(named, name)
+            || self.is_value(name, ty, named)
+            || !self.known.deeds.same(self.p, self.known.f, named, e)
+        {
+            return false;
+        }
+        rewrite_stmts(rest, &mut |x| {
+            if matches!(&x.kind, ExprKind::Local(n) if n == name) {
+                let id = x.id;
+                *x = e.clone();
+                rewrite(x, &mut |e| self.number(e));
+                x.id = id;
+            }
+        });
+        true
     }
 
     /// `queue.add(task); return task.name;`: what is only read of an object after it was given away
@@ -280,14 +380,19 @@ impl Follower<'_> {
         Expr { id: self.next - 1, ty, line, kind }
     }
 
-    /// The statement with the blocks in it done.
-    fn within(&mut self, mut s: Stmt) -> Stmt {
+    /// The statement with the blocks in it done. `own`: the locals of the block that it is in.
+    fn within(&mut self, mut s: Stmt, own: &[(String, Type)]) -> Stmt {
+        if let StmtKind::If { t, e, .. } = &mut s.kind {
+            for b in [t, e] {
+                // Nothing comes after a block that ends the method: it has all that is left of them.
+                let ends =
+                    matches!(b.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+                *b = self.block(std::mem::take(b), if ends { own.to_vec() } else { Vec::new() });
+            }
+            return s;
+        }
         let mut go = |b: &mut Vec<Stmt>| *b = self.block(std::mem::take(b), Vec::new());
         match &mut s.kind {
-            StmtKind::If { t, e, .. } => {
-                go(t);
-                go(e);
-            }
             StmtKind::Loop { body, .. }
             | StmtKind::Each { body, .. }
             | StmtKind::Block(body)
@@ -358,6 +463,65 @@ impl Follower<'_> {
                     let kind = ExprKind::Field { obj: Box::new(object), class: owner, name: field };
                     self.parts(a, &Expr { id: 0, ty, line: e.line, kind }, out);
                 }
+            }
+            ExprKind::Call { recv, args, .. } => {
+                let Some((key, m)) = self.runs(e) else { return };
+                if self.into.borrow().contains(&key) {
+                    return;
+                }
+                let body = m.body.as_deref().unwrap_or_default();
+                let mut returns: Vec<&Expr> = Vec::new();
+                walk(body, &mut |_| {}, &mut |s| {
+                    if let StmtKind::Return(Some(e)) = &s.kind {
+                        returns.push(e);
+                    }
+                });
+                self.into.borrow_mut().push(key);
+                if let (Some(r), true) =
+                    (recv, returns.iter().all(|e| matches!(e.kind, ExprKind::This)) && !returns.is_empty())
+                {
+                    // A method that gives the object back which it runs on.
+                    let mut homes = Vec::new();
+                    self.parts(r, at, &mut homes);
+                    let same = |home: &Home| {
+                        let (Home::At(place) | Home::Last(place)) = home;
+                        self.known.deeds.same(self.p, self.known.f, body, place)
+                    };
+                    out.extend(homes.into_iter().filter(|(_, home)| same(home)));
+                } else if let ([made], Some(StmtKind::Return(_))) =
+                    (&returns[..], body.last().map(|s| &s.kind))
+                {
+                    let mut homes = Vec::new();
+                    // It may be made first and then get the rest of what it has.
+                    let (made, after) = match &made.kind {
+                        ExprKind::Local(y) => {
+                            let at_let =
+                                |s: &Stmt| matches!(&s.kind, StmtKind::Let { name, .. } if name == y);
+                            let i = body.iter().position(at_let).filter(|i| !assigns(&body[i + 1..], y));
+                            match i.map(|i| (&body[i].kind, &body[i + 1..])) {
+                                Some((StmtKind::Let { init: Some(init), .. }, after)) => (Some(init), after),
+                                _ => (None, &body[..0]),
+                            }
+                        }
+                        _ => (Some(*made), &body[..0]),
+                    };
+                    if let Some(made) = made {
+                        self.parts(made, at, &mut homes);
+                    }
+                    homes.retain(|(_, home)| {
+                        let (Home::At(place) | Home::Last(place)) = home;
+                        self.known.deeds.same(self.p, self.known.f, after, place)
+                    });
+                    for (x, home) in homes {
+                        let given = m.params.iter().position(|q| q.name == x).and_then(|i| args.get(i));
+                        if let Some(ExprKind::Local(own)) = given.map(|a| &a.kind)
+                            && !assigns(body, &x)
+                        {
+                            out.push((own.clone(), home));
+                        }
+                    }
+                }
+                self.into.borrow_mut().pop();
             }
             ExprKind::Items(items) => {
                 let (Type::Array(elem) | Type::List(elem)) = &at.ty else { return };
@@ -431,19 +595,26 @@ impl Follower<'_> {
         None
     }
 
-    /// The locals that a method keeps which it is called with, by the names that the caller has.
-    fn taken(&self, call: &Expr, out: &mut Vec<(String, Home)>) {
-        let ExprKind::Call { class, method, recv, args, direct, .. } = &call.kind else { return };
+    /// The one method that the call can run.
+    fn runs(&self, call: &Expr) -> Option<(MethodKey, &'_ Method)> {
+        let ExprKind::Call { class, method, direct, .. } = &call.kind else { return None };
         let owner = if *direct {
             class.clone()
         } else {
             let mut all: Vec<String> = self.p.targets(class, method).into_iter().map(|(_, o)| o).collect();
             all.dedup();
-            let [owner] = &all[..] else { return };
+            let [owner] = &all[..] else { return None };
             owner.clone()
         };
         let key = (owner, method.clone());
-        let Some(m) = self.p.methods.get(&key) else { return };
+        let m = self.p.methods.get(&key)?;
+        Some((key, m))
+    }
+
+    /// The locals that a method keeps which it is called with, by the names that the caller has.
+    fn taken(&self, call: &Expr, out: &mut Vec<(String, Home)>) {
+        let ExprKind::Call { recv, args, .. } = &call.kind else { return };
+        let Some((key, m)) = self.runs(call) else { return };
         // What a method gives itself is told by its other calls.
         if self.into.borrow().contains(&key) {
             return;

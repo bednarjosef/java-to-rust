@@ -61,8 +61,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
         "regex.compile" => "Pattern",
-        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
-        | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
+        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
+        | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
@@ -399,6 +399,13 @@ const MACHINE: [&str; 7] = ["ArrayIndex", "Index", "TextIndex", "Arithmetic", "N
 /// The failures of the machine that something in the program catches: a handler that is there for
 /// them, or one for all kinds of failures near a place that can have one.
 pub fn of_machine(p: &Closed) -> BTreeSet<&'static str> {
+    if p.methods.len() > crate::MANY {
+        return p.machine.get_or_init(|| seen(p)).clone();
+    }
+    seen(p)
+}
+
+fn seen(p: &Closed) -> BTreeSet<&'static str> {
     let mut out: BTreeSet<&'static str> =
         MACHINE.into_iter().filter(|k| !p.failures.contains_key(*k)).collect();
     let mut functions: Option<Reach> = None;
@@ -406,7 +413,8 @@ pub fn of_machine(p: &Closed) -> BTreeSet<&'static str> {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
             let StmtKind::Try { resources, body, catches, last } = &s.kind else { return };
             let mut around: Set = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
-            if !last.is_empty() || !resources.is_empty() {
+            // A resource is closed all the same: the program ends.
+            if shows(last) {
                 around.insert(ANY.to_string());
             }
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);

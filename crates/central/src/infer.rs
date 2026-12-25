@@ -198,7 +198,8 @@ pub fn infer(p: &Closed) -> Facts {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
         // A number or a truth value without a first value is zero or false.
-        let empty = i.there.empty.contains(&(s.class.clone(), s.name.clone()));
+        let key = (s.class.clone(), s.name.clone());
+        let empty = i.there.empty.contains(&key) || p.given.contains(&key);
         if s.init.is_none() && !s.ty.is_prim() && !empty {
             i.mark(ty.null);
         }
@@ -493,9 +494,10 @@ impl Infer<'_> {
             let mut owners: Vec<String> = p.targets(class, method).into_iter().map(|(_, o)| o).collect();
             owners.push(class.clone());
             for c in p.all_supers(class) {
-                // An interface that has no code of its own still brings its classes together.
+                // An interface that has no code of its own still brings its classes together, and
+                // every object has a text, whether its class says so or not.
                 if c != class
-                    && p.declares(c, method)
+                    && (p.declares(c, method) || crate::ir::ASKED.contains(&method.as_str()))
                     && p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
                 {
                     owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
@@ -616,7 +618,16 @@ impl Infer<'_> {
         if into.mixed || from.mixed || self.unlike(a, b) {
             return self.mix(a, b);
         }
+        let both = match (&self.f.nodes[a as usize].shape, &from.shape) {
+            (Shape::Class(x), Shape::Class(y)) if !self.p.extends(x, y) && !self.p.extends(y, x) => {
+                self.above(x, y)
+            }
+            _ => None,
+        };
         let into = &mut self.f.nodes[a as usize];
+        if let Some(both) = both {
+            into.shape = Shape::Class(both);
+        }
         match (&into.shape, &from.shape) {
             (Shape::Unknown, _) => {
                 into.shape = from.shape.clone();
@@ -640,6 +651,13 @@ impl Infer<'_> {
         for (x, y) in args.iter().zip(&from.args) {
             self.same(*x, *y);
         }
+    }
+
+    /// The class of the program that both extend, the nearest one.
+    fn above(&self, x: &str, y: &str) -> Option<String> {
+        let both = |c: &&String| self.p.extends(x, c) && self.p.extends(y, c);
+        let all: Vec<&String> = self.p.classes.keys().filter(both).collect();
+        all.iter().find(|c| all.iter().all(|other| self.p.extends(c, other))).map(|c| c.to_string())
     }
 
     /// Whether no value can be both what `a` holds and what `b` holds.

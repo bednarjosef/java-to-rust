@@ -1,6 +1,7 @@
 //! `world.units[id]` for an object that others know by its id: the list of the objects is indexed
 //! by the id itself, in programs that do so often enough for the few lines that it takes.
 
+use super::expr::mentions;
 use super::given::closing;
 
 /// How often a program finds an object of a list by its id for that to have a form of its own.
@@ -89,7 +90,7 @@ pub fn indexed(program: &str, pools: &[Pool]) -> Option<String> {
             found = true;
             continue;
         }
-        if times < OFTEN || program.contains("Index") {
+        if times < OFTEN || ["Index", "IndexMut"].iter().any(|n| mentions(program, n)) {
             continue;
         }
         let own = format!(

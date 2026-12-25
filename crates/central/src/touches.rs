@@ -29,14 +29,12 @@ pub struct Deeds {
     acts: bool,
     /// It prints.
     prints: bool,
-    /// It runs a function value, which can be any.
-    unknown: bool,
 }
 
 impl Deeds {
     /// Adds what the other does, and says whether that is anything new.
     fn join(&mut self, other: &Deeds) -> bool {
-        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints, d.unknown);
+        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints);
         let before = flags(self);
         let mut new = self.places.join(&other.places);
         new |= self.given.join(&other.given);
@@ -45,23 +43,22 @@ impl Deeds {
         self.looks |= other.looks;
         self.acts |= other.acts;
         self.prints |= other.prints;
-        self.unknown |= other.unknown;
         new || flags(self) != before
     }
 
     /// Whether it does something that others can tell.
     pub fn acts(&self) -> bool {
-        self.acts || self.unknown
+        self.acts
     }
 
     /// Whether it can give the field or static another value.
     pub fn gives(&self, class: &str, name: &str) -> bool {
-        self.unknown || self.given.contains(&(class.to_string(), name.to_string()))
+        self.given.contains(&(class.to_string(), name.to_string()))
     }
 
     /// Whether it can change what is in a container.
     pub fn changes_elements(&self) -> bool {
-        self.unknown || self.changes_any || !self.changed.is_empty()
+        self.changes_any || !self.changed.is_empty()
     }
 
     /// Whether `other` can see what this changes. A container is the same one after a change: only
@@ -76,6 +73,24 @@ impl Deeds {
 struct Found {
     deeds: Deeds,
     calls: HashSet<MethodKey>,
+    /// It runs a function that is kept in a value, which can be any of the program's.
+    any: bool,
+}
+
+/// What stands for all functions that are kept in values.
+fn functions() -> MethodKey {
+    (String::new(), "functions".to_string())
+}
+
+impl Found {
+    /// Adds what running `e` does, if it is a function.
+    fn keep(&mut self, p: &Closed, e: &Expr) {
+        let ExprKind::Lambda { body, .. } = &e.kind else { return };
+        let found = look(p, body);
+        self.deeds.join(&found.deeds);
+        self.calls.extend(found.calls);
+        self.any |= found.any;
+    }
 }
 
 /// What each method does.
@@ -85,7 +100,16 @@ pub struct Touches(HashMap<MethodKey, Deeds>);
 impl Touches {
     pub fn find(p: &Closed) -> Touches {
         let (mut does, mut calls) = (HashMap::new(), HashMap::new());
+        let mut add = |k: MethodKey, mut found: Found| {
+            if found.any {
+                found.calls.insert(functions());
+            }
+            does.insert(k.clone(), found.deeds);
+            calls.insert(k, found.calls);
+        };
         let parts = for_subclasses(p);
+        // What the functions kept in values do, together.
+        let mut kept = Found::default();
         for (k, m) in &p.methods {
             let body = m.body.as_deref().unwrap_or_default();
             let mut found = look(p, body);
@@ -93,11 +117,14 @@ impl Touches {
             if m.kind == MethodKind::Ctor && !parts.contains(k) {
                 found.deeds.given = given_to_others(body);
             }
-            does.insert(k.clone(), found.deeds);
-            calls.insert(k.clone(), found.calls);
+            add(k.clone(), found);
+            walk(body, &mut |e| kept.keep(p, e), &mut |_| {});
         }
-        does.insert(unsaid(), Deeds::default());
-        calls.insert(unsaid(), p.unsaid().cloned().collect());
+        for e in p.statics.iter().filter_map(|s| s.init.as_ref()) {
+            walk_expr(e, &mut |e| kept.keep(p, e), &mut |_| {});
+        }
+        add(functions(), kept);
+        add(unsaid(), Found { calls: p.unsaid().cloned().collect(), ..Found::default() });
         spread(&mut does, &calls, Deeds::join);
         Touches(does)
     }
@@ -114,8 +141,7 @@ impl Touches {
 
     /// Whether running `body` can touch the field.
     pub fn touched(&self, p: &Closed, body: &[Stmt], place: &Place) -> bool {
-        let deeds = self.deeds(p, body);
-        deeds.unknown || deeds.places.contains(place)
+        self.deeds(p, body).places.contains(place)
     }
 
     /// Whether the program can tell in which order the two are worked out.
@@ -132,14 +158,14 @@ impl Touches {
         if assigns_local_of(one, other) || assigns_local_of(other, one) {
             return true;
         }
-        a.unknown || b.unknown || a.acts && b.acts || a.shows_in(&b) || b.shows_in(&a)
+        a.acts && b.acts || a.shows_in(&b) || b.shows_in(&a)
     }
 
     /// Whether running `body` can change what working out `e` gives.
     pub fn changes(&self, p: &Closed, body: &[Stmt], e: &Expr) -> bool {
         let deeds = self.deeds(p, body);
         let of = self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
-        deeds.unknown || of.unknown || deeds.shows_in(&of)
+        deeds.shows_in(&of)
     }
 
     /// Whether working out `value` gives another container to the field that `at` says.
@@ -167,12 +193,13 @@ impl Touches {
             let fixed = || p.statics.iter().find(|s| &s.class == class && &s.name == name).map(|s| &s.ty);
             field.map(|f| &f.ty).or_else(fixed).is_none_or(|t| !t.is_prim() && kinds.contains(&t))
         };
-        !deeds.acts && !deeds.unknown && !deeds.places.any(holds)
+        !deeds.acts && !deeds.places.any(holds)
     }
 
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
         let mut f = look(p, body);
-        for c in &f.calls {
+        let any = f.any.then(functions);
+        for c in f.calls.iter().chain(&any) {
             if let Some(more) = self.0.get(c) {
                 f.deeds.join(more);
             }
@@ -195,7 +222,7 @@ pub fn for_subclasses(p: &Closed) -> HashSet<MethodKey> {
 }
 
 /// The fields and statics that `body` itself gives another value, but for those of `this`.
-fn given_to_others(body: &[Stmt]) -> Places {
+pub fn given_to_others(body: &[Stmt]) -> Places {
     let mut out = Places::default();
     walk(
         body,
@@ -304,7 +331,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
             ExprKind::Op(name, args) => {
                 let function =
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
-                deeds.unknown |= name == "call" || args.iter().any(function);
+                out.any |= name == "call" || args.iter().any(function);
                 deeds.looks = true;
                 let prints = name.starts_with("out.") || name.starts_with("err.");
                 deeds.prints |= prints;
