@@ -442,6 +442,7 @@ whole-program/ChainsInTables
 whole-program/CharacterSteps
 whole-program/ChecksWithMessages
 whole-program/ClassNameOfNoObject
+whole-program/ClosedForNothing
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
