@@ -1451,6 +1451,8 @@ impl Gen<'_> {
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
             let mode = if own {
                 Mode::Own
+            } else if self.f.null(elem) {
+                Mode::Place
             } else if write {
                 Mode::Mut
             } else {
@@ -1468,7 +1470,7 @@ impl Gen<'_> {
             let get = match mode {
                 Mode::Own if copy => format!("{base}[{at}]"),
                 Mode::Own => format!("{base}[{at}].clone()"),
-                Mode::Mut => format!("{mark}&mut {base}[{at}]"),
+                _ if write => format!("{mark}&mut {base}[{at}]"),
                 _ => format!("{mark}&{base}[{at}]"),
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
@@ -1508,6 +1510,9 @@ impl Gen<'_> {
             ("", Mode::Own)
         } else if copy && !write {
             ("&", Mode::Own)
+        } else if self.f.null(items.elem) {
+            // The name is a loan of the whole `Option`, not an `Option` of a loan.
+            ("", Mode::Place)
         } else {
             ("", items.mode)
         };
