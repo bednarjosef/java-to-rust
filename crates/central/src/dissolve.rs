@@ -401,6 +401,12 @@ fn is_short(m: &Method, value: &Expr) -> bool {
         ExprKind::Index { array, index } => {
             bare(index) && matches!(&array.kind, ExprKind::Field { obj, .. } if bare(obj))
         }
+        // `text.charAt(position)`: what the program is at has a name for a reason.
+        ExprKind::Op(_, args)
+            if args.iter().filter(|a| matches!(a.kind, ExprKind::Field { .. })).count() > 1 =>
+        {
+            false
+        }
         // The same thing made of the same constants has a name for a reason.
         ExprKind::New { args, .. } | ExprKind::Call { args, .. } => args
             .iter()

@@ -2417,6 +2417,37 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
 }
 
+/// Whether the character is one of a text that nothing in the loop can change: `to.charAt(0)`.
+fn stays(e: &Expr, body: &[Stmt]) -> bool {
+    let ExprKind::Op(name, args) = &e.kind else { return false };
+    let [text, Expr { kind: ExprKind::Int(_), .. }] = &args[..] else { return false };
+    if name != "str.char_at" {
+        return false;
+    }
+    match &text.kind {
+        ExprKind::Local(n) => !crate::specialize::assigns(body, n),
+        ExprKind::Field { obj, class, name } if matches!(obj.kind, ExprKind::This) => {
+            let mut changes = false;
+            walk(
+                body,
+                &mut |e| {
+                    changes |= match &e.kind {
+                        ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::Lambda { .. } => true,
+                        ExprKind::Op(op, _) => op == "call",
+                        ExprKind::Assign { target, .. } => {
+                            matches!(&target.kind, ExprKind::Field { class: c, name: n, .. } if c == class && n == name)
+                        }
+                        _ => false,
+                    }
+                },
+                &mut |_| {},
+            );
+            !changes
+        }
+        _ => false,
+    }
+}
+
 /// `for (char c = 'a'; c <= 'z'; c++)`: a loop over the characters from one to another.
 pub struct Letters<'a> {
     pub name: &'a str,
@@ -2457,7 +2488,8 @@ pub fn letters(body: &[Stmt]) -> Option<Letters<'_>> {
         }
     }
     let (it, last) = (char_of(l)?, char_of(r)?);
-    let given = matches!(last.kind, ExprKind::Char(0..128)) && !crate::specialize::assigns(body, name);
+    let given = (matches!(last.kind, ExprKind::Char(0..128)) || stays(last, body))
+        && !crate::specialize::assigns(body, name);
     let ExprKind::Int(by @ 1..) = value.kind else { return None };
     if !given || !is_it(it) || !is_it(target) {
         return None;

@@ -36,6 +36,8 @@ pub struct Kinds {
     /// The enum that the field `kind` of a struct has.
     kind_of: HashMap<String, String>,
     accessors: HashMap<(String, String), Accessor>,
+    /// The methods that only look at their object, and need nothing else for it.
+    looks: HashSet<String>,
 }
 
 /// What is still done to a function that rustc had something against.
@@ -247,7 +249,18 @@ impl Kinds {
             copies: HashSet::new(),
             kind_of: HashMap::new(),
             accessors: HashMap::new(),
+            looks: HashSet::new(),
         };
+        let mut acts = HashSet::new();
+        for (_, _, sig, block) in all_functions(file) {
+            let lent = sig.receiver().is_some_and(|r| r.mutability.is_none() && r.reference.is_some());
+            let mut words = HashSet::new();
+            names_in(block.to_token_stream(), &mut words);
+            let silent = !["print", "println", "eprint", "eprintln"].iter().any(|w| words.contains(*w));
+            let to = if lent && silent && sig.inputs.len() == 1 { &mut kinds.looks } else { &mut acts };
+            to.insert(sig.ident.to_string());
+        }
+        kinds.looks.retain(|name| !acts.contains(name));
         for item in &file.items {
             match item {
                 syn::Item::Enum(e) => {

@@ -2500,6 +2500,18 @@ impl Gen<'_> {
                 let v = self.val(r, write);
                 let v = self.solid(v, write);
                 let mut place = tight(&v.code, v.prec, ATOM);
+                // An object within what is shared cannot be lent to a method that changes all of
+                // that, nor be changed by one that looks at it.
+                let within =
+                    v.mode != Mode::Own && place.trim_start_matches(['&', '*', '(']).starts_with("world.");
+                if within
+                    && !self.pooled(class)
+                    && (level == 2 || level == 1 && write)
+                    && !self.is_value(v.ty)
+                    && let Some(r) = self.sharing(v.ty)
+                {
+                    self.d.repair(r);
+                }
                 // The place of an object in a pool goes by value: it is read before the arguments.
                 if !self.pooled(class) && (write || mentions(&place, "world") && level == 2) {
                     let parts: Vec<&Expr> = args.iter().collect();

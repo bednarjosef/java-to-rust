@@ -36,6 +36,120 @@ impl Function<'_> {
             .or_else(|| self.shadowed(item))
             .or_else(|| self.shown(item))
             .or_else(|| self.lent_once(item))
+            .or_else(|| self.among(item))
+            .or_else(|| self.each_done(item))
+            .or_else(|| self.copied_there(item))
+    }
+
+    /// `x.peek() == '+' || x.peek() == '-'`: `matches!(x.peek(), '+' | '-')`.
+    fn among(&self, item: Item) -> Option<String> {
+        for e in all(item) {
+            let Expr::Binary(b) = e else { continue };
+            let any = matches!(b.op, syn::BinOp::Or(_));
+            if !any && !matches!(b.op, syn::BinOp::And(_)) {
+                continue;
+            }
+            let mut parts = Vec::new();
+            chained(e, any, &mut parts);
+            let tests: Vec<Option<(&Expr, &Expr)>> = parts.iter().map(|p| self.one_test(p, any)).collect();
+            let mut from = 0;
+            while from < tests.len() {
+                let Some((what, _)) = tests[from] else {
+                    from += 1;
+                    continue;
+                };
+                let same = |t: &&Option<(&Expr, &Expr)>| t.is_some_and(|(w, _)| self.at(w) == self.at(what));
+                let many = tests[from..].iter().take_while(same).count();
+                let enough = if matches!(what, Expr::Path(_)) { 3 } else { 2 };
+                if many >= enough {
+                    let run = &tests[from..from + many];
+                    let mut shown: Vec<&str> = run.iter().flatten().map(|(_, c)| self.at(*c)).collect();
+                    let mut known = HashSet::new();
+                    shown.retain(|c| known.insert(*c));
+                    let not = if any { "" } else { "!" };
+                    let code = format!("{not}matches!({}, {})", self.at(what), shown.join(" | "));
+                    let mut edits = Edits::new(&self.text);
+                    let run = at(parts[from]).start..at(parts[from + many - 1]).end;
+                    let around = all(item).into_iter().find_map(|e| match e {
+                        Expr::Paren(p) if at(&*p.expr) == run => Some(at(e)),
+                        _ => None,
+                    });
+                    edits.instead(around.unwrap_or(run), code);
+                    return self.edited(&edits);
+                }
+                from += many;
+            }
+        }
+        None
+    }
+
+    /// What a comparison asks about, and the constant.
+    fn one_test<'e>(&self, e: &'e Expr, any: bool) -> Option<(&'e Expr, &'e Expr)> {
+        let Expr::Binary(b) = e else { return None };
+        let fits = if any { matches!(b.op, syn::BinOp::Eq(_)) } else { matches!(b.op, syn::BinOp::Ne(_)) };
+        let known = |e: &Expr| match e {
+            Expr::Lit(l) => matches!(l.lit, syn::Lit::Char(_) | syn::Lit::Int(_) | syn::Lit::Byte(_)),
+            Expr::Unary(u) => matches!(u.op, syn::UnOp::Neg(_)) && matches!(&*u.expr, Expr::Lit(_)),
+            Expr::Path(p) => {
+                let last = p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+                p.path.segments.len() > 1 && last.starts_with(char::is_uppercase)
+            }
+            _ => false,
+        };
+        (fits && known(&b.right) && !known(&b.left) && self.looks(&b.left)).then_some((&b.left, &b.right))
+    }
+
+    /// Whether the expression gives the same when it is worked out again right away.
+    fn looks(&self, e: &Expr) -> bool {
+        match e {
+            Expr::MethodCall(c) => {
+                self.kinds.looks.contains(&c.method.to_string())
+                    && c.args.is_empty()
+                    && self.looks(&c.receiver)
+            }
+            Expr::Field(f) => self.looks(&f.base),
+            Expr::Paren(p) => self.looks(&p.expr),
+            Expr::Cast(c) => self.looks(&c.expr),
+            Expr::Unary(u) => self.looks(&u.expr),
+            Expr::Index(i) => self.looks(&i.expr) && self.looks(&i.index),
+            _ => reads(e),
+        }
+    }
+
+    /// `if let Some(id) = ids.get(&key).copied()`: `Some(&id) = ids.get(&key)`.
+    fn copied_there(&self, item: Item) -> Option<String> {
+        struct Lets(Vec<(&'static Pat, &'static Expr)>);
+        impl Visit<'static> for Lets {
+            fn visit_expr_let(&mut self, l: &'static syn::ExprLet) {
+                self.0.push((&l.pat, &l.expr));
+                visit::visit_expr_let(self, l);
+            }
+            fn visit_local(&mut self, l: &'static syn::Local) {
+                if let Some(i) = l.init.as_ref().filter(|i| i.diverge.is_some()) {
+                    self.0.push((&l.pat, &i.expr));
+                }
+                visit::visit_local(self, l);
+            }
+        }
+        let mut lets = Lets(Vec::new());
+        lets.visit_block(&item.block);
+        for (pat, value) in lets.0 {
+            if let Pat::TupleStruct(t) = pat
+                && t.path.is_ident("Some")
+                && let Some(Pat::Ident(name)) = t.elems.first()
+                && name.mutability.is_none()
+                && name.by_ref.is_none()
+                && name.subpat.is_none()
+                && let Expr::MethodCall(copied) = value
+                && copied.method == "copied"
+            {
+                let mut edits = Edits::new(&self.text);
+                edits.instead(at(&copied.receiver).end..at(copied).end, "");
+                edits.put(at(name).start..at(name).start, "&");
+                return self.edited(&edits);
+            }
+        }
+        None
     }
 
     /// `if let Some(x) = &filter`, where `filter` is a loan already.
@@ -349,6 +463,54 @@ impl Function<'_> {
         None
     }
 
+    /// `Ok(match kind { A => 1, _ => { return Err(e); } })`: each of the arms says how it went.
+    fn each_done(&self, item: Item) -> Option<String> {
+        for (block, tail) in self.blocks(item) {
+            let Some(Stmt::Expr(last, None)) = block.stmts.last().filter(|_| tail) else { continue };
+            let Expr::Call(c) = last else { continue };
+            let done = matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Ok"));
+            let (true, 1, Expr::Match(m)) = (done, c.args.len(), bare(c.args.first()?)) else { continue };
+            let mut edits = Edits::new(&self.text);
+            let mut left = false;
+            for arm in &m.arms {
+                // The value of the arm, behind the statements that come first in it.
+                let value = match &*arm.body {
+                    Expr::Block(b) if b.label.is_none() => match b.block.stmts.last() {
+                        Some(Stmt::Expr(e, semi)) if semi.is_none() || matches!(e, Expr::Return(_)) => e,
+                        Some(Stmt::Macro(m)) if super::fails(&m.mac) => continue,
+                        _ => return None,
+                    },
+                    e => e,
+                };
+                match value {
+                    Expr::Return(r) => {
+                        left = true;
+                        let end = at(value).end;
+                        let semi = usize::from(self.text[end..].starts_with(';'));
+                        edits.instead(
+                            at(value).start..end + semi,
+                            r.expr.as_ref().map_or("()", |e| self.at(&**e)),
+                        );
+                    }
+                    Expr::Macro(m) if super::fails(&m.mac) => {}
+                    Expr::If(_) | Expr::Match(_) => return None,
+                    e => {
+                        edits.put(at(e).start..at(e).start, "Ok(");
+                        edits.put(at(e).end..at(e).end, ")");
+                    }
+                }
+            }
+            if !left {
+                continue;
+            }
+            let whole = edits.rendered(&at(m));
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(last), whole);
+            return self.edited(&edits);
+        }
+        None
+    }
+
     /// `let x = value; x`, `let x = value; Ok(x)` and `let x = value?; Ok(x)`.
     fn with_value(&self, item: Item) -> Option<String> {
         for (block, _) in self.blocks(item) {
@@ -588,6 +750,19 @@ fn nth_place(text: &str, n: usize) -> Option<usize> {
         open = at;
     }
     found.get(n).copied()
+}
+
+/// The parts of `a || b || c`, or of `a && b && c`.
+fn chained<'e>(e: &'e Expr, any: bool, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Binary(b)
+            if any && matches!(b.op, syn::BinOp::Or(_)) || !any && matches!(b.op, syn::BinOp::And(_)) =>
+        {
+            chained(&b.left, any, out);
+            chained(&b.right, any, out);
+        }
+        e => out.push(e),
+    }
 }
 
 /// The parts of a condition, in the order in which they are tested.
