@@ -195,6 +195,11 @@ impl Gen<'_> {
         if used == 0 || used + 1 != count(rest) {
             return None;
         }
+        // A constructor can use it for a field, which is not among these statements.
+        let all = self.p.methods.get(&self.method).and_then(|m| m.body.as_deref()).unwrap_or_default();
+        if count(all) > used + 1 {
+            return None;
+        }
         let kept = (self.locals.clone(), self.pre.clone(), self.errors.clone());
         let write = [name.clone(), format!("{name}?")]
             .into_iter()

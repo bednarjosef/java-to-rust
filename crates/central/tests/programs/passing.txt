@@ -141,6 +141,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
 features/GenericFailures
