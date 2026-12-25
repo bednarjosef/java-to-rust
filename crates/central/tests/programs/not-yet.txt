@@ -1,7 +1,6 @@
 # The programs that do not do as Java does yet, and the first thing that stands in their way.
 programs/ParallelMatrixRows: java.lang.Thread.start/0
 programs/PropertyBag: exit 0, Java 0; 
-projects/library: error[E0609]: no field `value` on type `Item`
 projects/local_enums_and_interfaces: a second reference to a builder that changes
 projects/missing_class_unused: error: cannot find symbol
 projects/missing_class_used: a class that is missing

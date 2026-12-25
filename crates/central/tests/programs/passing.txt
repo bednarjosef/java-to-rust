@@ -423,6 +423,7 @@ features/WildcardReferenceMessages
 features/WrapperSizes
 features/WrittenInto
 features/YieldThroughFinally
+projects/library
 projects/protected_accessors
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
@@ -469,6 +470,7 @@ whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
+whole-program/EmptyRows
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls

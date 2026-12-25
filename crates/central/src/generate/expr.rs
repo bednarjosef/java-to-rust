@@ -488,7 +488,15 @@ impl Gen<'_> {
         let null = self.f.null(elem);
         let boxed = self.in_box(elem, null);
         if matches!(fate, Fate::Bare | Fate::End) {
-            let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
+            let list = tight(&a.code, a.prec, ATOM);
+            // A vector is borrowed before the index is worked out, an array after it.
+            let lent = write && self.f.length(a.ty).is_none() && conflicts(&format!("{list}["), &at);
+            if lent && !null && !boxed && !self.is_copy(elem) {
+                let name = self.free_name("at");
+                let code = format!("({{ let {name} = {at}; &mut {list}[{name}] }})");
+                return Val { code, prec: ATOM, mode: Mode::Mut, ty: elem, null, boxed };
+            }
+            let code = format!("{list}[{at}]");
             return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed };
         }
         let (before, at) = if write && conflicts(&a.code, &at) {
