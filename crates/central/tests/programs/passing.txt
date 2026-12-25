@@ -423,6 +423,7 @@ whole-program/ClassNameOfNoObject
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
+whole-program/ComparedRows
 whole-program/ConcatOfNeverCast
 whole-program/ConstantArguments
 whole-program/ConstantBodyObjectFields

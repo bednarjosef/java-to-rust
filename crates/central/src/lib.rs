@@ -419,11 +419,15 @@ fn accepted(
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
+                Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
-            if let Ask::Unread(fields) = ask
-                && next.is_some()
-            {
-                first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
+            if next.is_some() {
+                let less = match ask {
+                    Ask::Unread(fields) => dissolve::without(&first, fields),
+                    Ask::Unasked(looked_at, asked) => dissolve::unasked(&first, looked_at, asked),
+                    _ => None,
+                };
+                first = less.unwrap_or_else(|| first.clone());
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };

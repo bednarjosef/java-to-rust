@@ -1712,30 +1712,64 @@ fn fields(p: &mut Closed) -> bool {
 /// The program without the fields that rustc says nothing reads.
 pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     let mut out = p.clone();
-    // Methods that the library would call are kept for it: those that read such a field are not
-    // called, or rustc would know.
-    let targets = Targets::new(p);
-    let called: HashSet<&MethodKey> = targets.0.values().flatten().collect();
-    out.methods.retain(|k, m| {
-        let mut reads = false;
-        walk(
-            m.body.as_deref().unwrap_or_default(),
-            &mut |e| {
-                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
-                    if unread.iter().any(|(c, f)| c == class && f == name));
-            },
-            &mut |_| {},
-        );
-        !reads || !UNSAID.contains(&k.1.as_str()) || called.contains(k)
-    });
-    without_fields(&mut out, unread.iter().cloned().collect()).then(|| {
+    let unread: HashSet<(String, String)> = unread.iter().cloned().collect();
+    // Those that read such a field are not called, or rustc would know.
+    without_unsaid(&mut out, &unread, &HashSet::new());
+    without_fields(&mut out, unread).then(|| {
         crate::simplify::simplify(&mut out);
         crate::specialize::dissolved(&mut out);
         out
     })
 }
 
-/// Takes away those of the fields that the code only gives values.
+/// The program without the fields that nothing reads, given the classes whose objects are looked at as
+/// a whole and the methods that something asks for.
+pub fn unasked(p: &Closed, looked_at: &HashSet<String>, asked: &HashSet<MethodKey>) -> Option<Closed> {
+    let fields = |p: &Closed| -> HashSet<(String, String)> {
+        let all = p.classes.iter().filter(|(name, c)| {
+            matches!(c.kind, ClassKind::Class | ClassKind::Record) && !looked_at.contains(*name)
+        });
+        let own = |(name, c): (&String, &Class)| -> Vec<(String, String)> {
+            c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
+        };
+        all.flat_map(own).collect()
+    };
+    let mut out = p.clone();
+    without_unsaid(&mut out, &fields(p), asked);
+    let mut any = false;
+    loop {
+        let all = fields(&out);
+        if !without_fields(&mut out, all) {
+            return any.then_some(out);
+        }
+        any = true;
+        crate::simplify::simplify(&mut out);
+        crate::specialize::dissolved(&mut out);
+    }
+}
+
+/// Takes away the methods that are kept because the library would call them, but that nothing asks for,
+/// if they read one of the fields.
+fn without_unsaid(p: &mut Closed, fields: &HashSet<(String, String)>, asked: &HashSet<MethodKey>) {
+    let targets = Targets::new(p);
+    let called: HashSet<MethodKey> = targets.0.values().flatten().cloned().collect();
+    p.methods.retain(|k, m| {
+        if !UNSAID.contains(&k.1.as_str()) || called.contains(k) || asked.contains(k) {
+            return true;
+        }
+        let mut reads = false;
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
+                    if fields.contains(&(class.clone(), name.clone())));
+            },
+            &mut |_| {},
+        );
+        !reads
+    });
+}
+
 fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
     let wanted = wanted(p);
     // The places that are given something: by where they are, since a copy can have the same number.

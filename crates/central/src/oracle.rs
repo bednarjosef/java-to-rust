@@ -90,6 +90,9 @@ pub enum Ask<'a> {
     Pool(Option<&'a str>, &'a [&'a MethodKey]),
     /// Fields, by class and name, that nothing reads.
     Unread(&'a [(String, String)]),
+    /// The classes whose objects are compared or shown, and the methods that something asks for: what
+    /// else is there, nothing may read.
+    Unasked(&'a HashSet<String>, &'a HashSet<MethodKey>),
     /// All the complaints about a draft have been gone through.
     Whole,
 }
@@ -235,7 +238,11 @@ pub fn settle(
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    let whole = closed.whole.as_deref();
+    // What holds all is called after the object that `main` works with, or else after the one that
+    // had the most of it.
+    let had = |c: &&String| closed.statics.iter().filter(|s| s.class == **c).count();
+    let most = closed.lone.iter().max_by_key(|c| (had(c), std::cmp::Reverse(c.len())));
+    let whole = closed.whole.as_ref().or(most).map(String::as_str);
     let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
@@ -398,6 +405,28 @@ impl Oracle<'_> {
         Err(Refusal::mistake("the decisions about the program do not settle"))
     }
 
+    /// The classes whose objects the draft looks at as a whole, and the methods that it asks for.
+    fn asked(&self, draft: &Draft) -> (HashSet<String>, HashSet<MethodKey>) {
+        let decisions = draft.decisions.as_ref().expect("those of a large program are kept");
+        let plan = Plan::new(self.closed, self.facts, decisions);
+        let known = decisions.known();
+        let mut families = HashSet::new();
+        let mut methods = HashSet::new();
+        for w in &known.wanted {
+            match w {
+                Wanted::Method(k) => _ = methods.insert(k.clone()),
+                Wanted::Display(f)
+                | Wanted::Order(f)
+                | Wanted::Equal(f)
+                | Wanted::Hash(f)
+                | Wanted::HashCode(f) => _ = families.insert(*f),
+                _ => {}
+            }
+        }
+        let classes = plan.family_of.iter().filter(|(_, f)| families.contains(*f));
+        (classes.map(|(c, _)| c.clone()).collect(), methods)
+    }
+
     /// Moves decisions, but none of `banned`, until rustc accepts the program.
     fn repaired(
         &self,
@@ -423,9 +452,8 @@ impl Oracle<'_> {
             }
             if self.large && round == 0 {
                 // What rustc would find in the end, and only then.
-                let unasked = unasked(&draft.written);
-                if !unasked.is_empty() && instead(Ask::Unread(&unasked)) == Answer::Yes {
-                    self.say(|| format!("nothing asks for {unasked:?}"));
+                let (looked_at, asked) = self.asked(&draft);
+                if instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes {
                     return Ok(Repaired::Instead(draft.repairs));
                 }
             }
@@ -468,6 +496,16 @@ impl Oracle<'_> {
             if found.iter().any(|(_, r)| light(r)) {
                 found.retain(|(_, r)| r.is_none() || light(r));
             }
+            let lines = |e: &Complaint| {
+                let text = &draft.written.main;
+                let line = |at: usize| {
+                    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+                    text[start..].lines().next().unwrap_or_default().to_string()
+                };
+                let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
+                at.dedup();
+                at.join("\n      and: ")
+            };
             for (e, r) in found {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
@@ -485,22 +523,16 @@ impl Oracle<'_> {
                 }
                 match r {
                     Some(r) => {
-                        self.say(|| format!("  {first} -> {r:?}"));
+                        self.say(|| match shares(&r) {
+                            Some(_) => format!("  {first} -> {r:?}\n    for: {}", lines(e)),
+                            None => format!("  {first} -> {r:?}"),
+                        });
                         if let Repair::Clone(_) = r {
                             repairs.extend(lent_with(&draft.written, &marks, e, &r));
                         }
                         moved |= repairs.insert(r);
                     }
-                    None => self.say(|| {
-                        let line = |at: usize| {
-                            let text = &draft.written.main;
-                            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-                            text[start..].lines().next().unwrap_or_default().to_string()
-                        };
-                        let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
-                        at.dedup();
-                        format!("  {first}\n    no remedy: {}", at.join("\n      and: "))
-                    }),
+                    None => self.say(|| format!("  {first}\n    no remedy: {}", lines(e))),
                 }
             }
             if instead(Ask::Whole) == Answer::Yes {
@@ -1506,56 +1538,6 @@ fn remedy(
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
     found.into_iter().min_by_key(|r| (cost(r), !used(r))).cloned()
-}
-
-/// The fields of structs that the code only fills, where nothing compares the structs either.
-fn unasked(written: &Written) -> Vec<(String, String)> {
-    let text = &written.main;
-    let word = |s: &str| s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
-    let mut asked: HashSet<&str> =
-        text.match_indices('.').map(|(i, _)| &text[i + 1..]).map(|rest| &rest[..word(rest)]).collect();
-    let mut plain: HashSet<&str> = HashSet::new();
-    let mut derived = "";
-    for line in text.lines() {
-        if line.starts_with("#[derive(") {
-            derived = line;
-        } else if let Some(name) = line.strip_prefix("struct ") {
-            if !["Eq", "Ord", "Hash"].iter().any(|t| derived.contains(t)) {
-                plain.insert(&name[..word(name)]);
-            }
-            derived = "";
-        } else if !line.starts_with("#[") {
-            derived = "";
-        }
-    }
-    // A pattern asks for what it names.
-    for (i, _) in text.match_indices(" {") {
-        let of = text[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next();
-        if of.is_some_and(|of| plain.contains(of))
-            && let Some(inside) = pattern(&text[i + 1..])
-        {
-            asked.extend(inside.split(|c: char| !(c.is_alphanumeric() || c == '_')));
-        }
-    }
-    let gone = written.fields.iter().filter(|((of, name), _)| {
-        plain.contains(of.as_str()) && !asked.contains(name.as_str()) && !name.starts_with("r#")
-    });
-    let mut gone: Vec<(String, String)> = gone.flat_map(|(_, from)| from).cloned().collect();
-    gone.sort();
-    gone.dedup();
-    gone
-}
-
-/// What is in the brackets that `text` starts with, if they are those of a pattern.
-fn pattern(text: &str) -> Option<&str> {
-    let mut depth = 0;
-    let end = text.bytes().position(|b| {
-        depth += i32::from(b == b'{') - i32::from(b == b'}');
-        depth == 0
-    })?;
-    let next = text[end + 1..].trim_start_matches([')', ' ']);
-    let binds = next.strip_prefix('=').is_some_and(|n| !n.starts_with('='));
-    (binds || next.starts_with("| ") || next.starts_with("if ")).then_some(&text[1..end])
 }
 
 /// The other arguments of a call that cannot be loans of the world where `r` says that one cannot:

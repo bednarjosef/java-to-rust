@@ -144,7 +144,8 @@ is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back. In a large program, a decision has only those functions written
+out not to be needed are taken back. In a large program, the first draft also says which fields nothing
+reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
 what each core found out can be joined. The ones that rustc still refuses after a few rounds without
@@ -160,8 +161,11 @@ once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of
 as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). A struct whose fields nearly all
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
-([`whole.rs`](../crates/central/src/generate/whole.rs)). Each step is kept only where rustc takes it.
-rustfmt and clippy's own suggestions come last, if they are installed.
+([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
+`bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)). Each
+step is kept only where rustc takes it: it is asked about several at once, and about each only if it has
+something against them together. rustfmt and clippy's own suggestions come last, if they are installed.
 
 A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
 that the program uses. Most programs have none.
