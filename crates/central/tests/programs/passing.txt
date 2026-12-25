@@ -372,6 +372,7 @@ whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
+whole-program/BigNumberBits
 whole-program/BitSetsAndTokens
 whole-program/BoundReceivers
 whole-program/CaseInLocaleNullMessages

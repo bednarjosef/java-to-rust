@@ -68,9 +68,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "map.at" | "map.take" | "set.take_out" => "Key",
         "list.place_of" | "str.place_of" | "list.take_out" | "or_empty" | "float.in_domain" => "Argument",
         "math.floor_div" | "math.floor_mod" | "float.quotient" | "int.quotient" | "math.add_exact"
-        | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact" | "math.narrow_exact" => {
-            "Arithmetic"
-        }
+        | "math.mul_exact" | "big.exact_i32" | "big.exact_i64" | "math.sub_exact" | "math.neg_exact"
+        | "math.abs_exact" | "math.narrow_exact" => "Arithmetic",
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         "input.next_line" | "input.next_word" => "Missing",
         "iter.remove" | "iter.set" => "State",
@@ -112,6 +111,9 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             }
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
+                out.push("Arithmetic")
+            }
             "math.floor_mod" | "math.floor_div" if e.ty.is_int() && zero(&args[1]) => out.push("Arithmetic"),
             _ => out.extend(ranges(name)),
         },

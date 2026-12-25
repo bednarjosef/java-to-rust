@@ -1,5 +1,6 @@
 //! JSON documents, paths and files: what `serde_json` and `std` have for them.
 
+use super::exceptions::Fate;
 use super::expr::tight;
 use super::ops::Items;
 use super::{ATOM, Gen, Mode, UNARY, Val};
@@ -18,7 +19,7 @@ fn literal(e: &Expr) -> Option<&str> {
 
 impl Gen<'_> {
     /// The document or the path that `e` is, to call something on.
-    fn on(&mut self, e: &Expr) -> String {
+    pub fn on(&mut self, e: &Expr) -> String {
         let v = self.val(e, false);
         let v = self.solid(v, false);
         base(&v)
@@ -414,6 +415,31 @@ impl Gen<'_> {
             "big.rem" => "%",
             _ => "",
         };
+        let fate = if matches!(name, "big.div" | "big.rem" | "big.mod")
+            && crate::failures::apart_from_null(e).contains(&"Arithmetic")
+        {
+            let class = self.failure_class("Arithmetic");
+            self.fate(&class, true)
+        } else {
+            Fate::Bare
+        };
+        if !matches!(fate, Fate::Bare | Fate::End) {
+            let class = self.failure_class("Arithmetic");
+            let message = "\"BigInteger divide by zero\"".to_string();
+            if name == "big.div" {
+                let (a, b) = (self.on(&args[0]), self.big_operand(&args[1], false));
+                let b = if b.starts_with('&') { b } else { format!("&{b}") };
+                let code = self.or_failure(format!("{a}.checked_div({b})"), fate, &class, Some(message));
+                return self.own_val(code, ATOM, ty);
+            }
+            let (a, b) = (self.on(&args[0]), self.val(&args[1], false));
+            let b = self.adapt_ref(&b, false);
+            let how = if name == "big.mod" { "a.mod_floor(b)" } else { "a % b" };
+            let found = format!("Some({b}).filter(|b| **b != BigInt::ZERO)");
+            let divisor = self.or_failure(found, fate, &class, Some(message));
+            let how = how.replace("a", &a).replace("b", &divisor);
+            return self.own_val(how, 80, ty);
+        }
         if !sign.is_empty() {
             let (a, b) = (self.big_operand(&args[0], false), self.big_operand(&args[1], true));
             return self.own_val(format!("{a} {sign} {b}"), if "+-".contains(sign) { 75 } else { 80 }, ty);
@@ -426,7 +452,8 @@ impl Gen<'_> {
             }
             "big.of" => {
                 let v = self.prim(&args[0]).0;
-                own(self, format!("BigInt::from({v})"))
+                let wide = v.replace('_', "").parse::<i64>().is_ok_and(|n| i32::try_from(n).is_err());
+                own(self, format!("BigInt::from({v}{})", if wide { "_i64" } else { "" }))
             }
             "big.mod" => {
                 let (a, b) = (self.on(&args[0]), self.val(&args[1], false));
@@ -455,6 +482,68 @@ impl Gen<'_> {
                 let v = self.val(&args[0], false);
                 let v = self.adapt_ref(&v, false);
                 own(self, format!("{}::try_from({v}).unwrap()", &name[4..]))
+            }
+            "big.exact_i32" | "big.exact_i64" => {
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                let kind = &name[10..];
+                let of = if kind == "i32" { "int" } else { "long" };
+                let Some(class) = self.seen("Arithmetic") else {
+                    self.panics = true;
+                    return own(self, format!("{kind}::try_from({v}).unwrap()"));
+                };
+                let error = self.library_error(&class, Some(format!("\"BigInteger out of {of} range\"")));
+                let code = self.unfold(format!("{kind}::try_from({v}).map_err(|_| {error})"));
+                self.own_val(code.0, code.1, ty)
+            }
+            "big.shl" | "big.shr" => {
+                let a = self.big_operand(&args[0], false);
+                let n = self.prim(&args[1]);
+                let sign = if name == "big.shl" { "<<" } else { ">>" };
+                self.own_val(format!("{a} {sign} {}", tight(&n.0, n.1, 71)), 70, ty)
+            }
+            "big.and" | "big.or" | "big.xor" => {
+                let (sign, prec) = match name {
+                    "big.and" => ("&", 65),
+                    "big.xor" => ("^", 60),
+                    _ => ("|", 55),
+                };
+                let (a, b) = (self.big_operand(&args[0], false), self.big_operand(&args[1], false));
+                self.own_val(format!("{a} {sign} {b}"), prec, ty)
+            }
+            "big.not" => {
+                let a = self.big_operand(&args[0], false);
+                self.own_val(format!("!{a}"), UNARY, ty)
+            }
+            "big.bit" => {
+                let a = self.on(&args[0]);
+                let n = self.prim(&args[1]);
+                own(self, format!("{a}.bit({} as u64)", tight(&n.0, n.1, super::AS)))
+            }
+            "big.gcd" => {
+                let [a, b] = [0, 1].map(|i| {
+                    let v = self.val(&args[i], false);
+                    self.adapt_ref(&v, false)
+                });
+                own(self, format!("Integer::gcd({a}, {b})"))
+            }
+            "big.mod_pow" => {
+                let a = self.on(&args[0]);
+                let [n, m] = [1, 2].map(|i| {
+                    let v = self.val(&args[i], false);
+                    self.adapt_ref(&v, false)
+                });
+                own(self, format!("{a}.modpow({n}, {m})"))
+            }
+            "big.sqrt" => {
+                self.panics = true;
+                let a = self.on(&args[0]);
+                own(self, format!("{a}.sqrt()"))
+            }
+            "big.to_radix" => {
+                let a = self.on(&args[0]);
+                let radix = self.radix(&args[1]);
+                own(self, format!("{a}.to_str_radix({radix})"))
             }
             "big.f64" => {
                 self.panics = true;

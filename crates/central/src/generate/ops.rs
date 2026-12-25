@@ -1828,7 +1828,7 @@ impl Gen<'_> {
     }
 
     /// A base, or a digit, as Rust takes it.
-    fn radix(&mut self, e: &Expr) -> String {
+    pub fn radix(&mut self, e: &Expr) -> String {
         let (code, prec) = self.prim(e);
         match e.kind {
             ExprKind::Int(_) => code,

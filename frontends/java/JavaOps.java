@@ -332,7 +332,9 @@ final class JavaOps {
             valueOf/1=big.of add/1=big.add subtract/1=big.sub multiply/1=big.mul divide/1=big.div remainder/1=big.rem
             mod/1=big.mod pow/1=big.pow negate/0=big.neg abs/0=big.abs signum/0=big.sign compareTo/1=compare
             longValue/0=big.i64 intValue/0=big.i32 doubleValue/0=big.f64 bitLength/0=big.bits equals/1=equals
-            hashCode/0=hash toString/0=text min/1=big.min max/1=big.max""");
+            hashCode/0=hash toString/0=text min/1=big.min max/1=big.max shiftLeft/1=big.shl shiftRight/1=big.shr
+            gcd/1=big.gcd longValueExact/0=big.exact_i64 intValueExact/0=big.exact_i32 modPow/2=big.mod_pow sqrt/0=big.sqrt
+            and/1=big.and or/1=big.or xor/1=big.xor not/0=big.not testBit/1=big.bit toString/1=big.to_radix""");
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with

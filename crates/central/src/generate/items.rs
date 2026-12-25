@@ -1879,7 +1879,7 @@ impl Gen<'_> {
                 out = format!("use num_traits::{named};\n{out}");
             }
         }
-        if code.contains(".mod_floor(") {
+        if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
         if mentions(code, "BigInt") {

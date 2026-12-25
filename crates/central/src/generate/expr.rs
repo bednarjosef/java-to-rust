@@ -1664,6 +1664,15 @@ impl Gen<'_> {
                 return self.own_val(v.0, v.1, ty);
             }
         }
+        // `n.signum() < 0` is `n < 0`.
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+            && matches!(r.kind, ExprKind::Int(0))
+            && let ExprKind::Op(name, args) = &l.kind
+            && name == "big.sign"
+        {
+            let a = self.on(&args[0]);
+            return self.own_val(format!("{a} {} BigInt::ZERO", sign(op)), 50, ty);
+        }
         // `compare(a, b) < 0` is `a < b`.
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
             && matches!(r.kind, ExprKind::Int(0))
