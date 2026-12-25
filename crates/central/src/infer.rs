@@ -98,6 +98,8 @@ pub struct Facts {
     pub errors: Vec<String>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// Whether a text of the program holds a character that takes two of Java's `char`s.
+    pub paired: bool,
 }
 
 struct Infer<'a> {
@@ -127,6 +129,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        paired: false,
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
@@ -791,6 +794,7 @@ impl Infer<'_> {
                 {
                     self.mark(t.wide);
                 }
+                self.f.paired |= matches!(&e.kind, ExprKind::Str(s) if s.chars().any(|c| c > '\u{ffff}'));
                 t
             }
             ExprKind::Local(n) => {

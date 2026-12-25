@@ -788,6 +788,26 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
         (BinOp::Sub, BinOp::Gt | BinOp::Ge) => false,
         _ => return None,
     };
+    // `i < n - i` moves with the counter.
+    let mut own = false;
+    walk_expr(r, &mut |e| own |= is_i(e), &mut |_| {});
+    // The step from the last round has to stay in the type: past its end the count begins again.
+    let past = match r.kind {
+        ExprKind::Int(n) => {
+            let last = i128::from(n) - i128::from(matches!(test, BinOp::Lt | BinOp::Ne));
+            let last = last + i128::from(*test == BinOp::Gt);
+            let next = if up { last + i128::from(by) } else { last - i128::from(by) };
+            let (least, most) = match start.ty {
+                Type::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+                _ => (i128::from(i32::MIN), i128::from(i32::MAX)),
+            };
+            next < least || next > most
+        }
+        _ => false,
+    };
+    if own || past {
+        return None;
+    }
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
 }
 

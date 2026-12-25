@@ -1154,6 +1154,11 @@ impl Gen<'_> {
         if !self.steady(c.bound, c.body) {
             return None;
         }
+        // A range that goes down names its bound first, but the start is worked out first.
+        let begin = Stmt { line: c.start.line, kind: StmtKind::Expr(c.start.clone()) };
+        if !c.up && !self.steady(c.bound, &[begin]) {
+            return None;
+        }
         // Past the bound, `i != b` holds for ever.
         if c.test == BinOp::Ne && !(matches!(c.start.kind, ExprKind::Int(0)) && self.natural(c.bound)) {
             return None;
@@ -1196,7 +1201,10 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        if let Some(code) = self.each_position(label, name, start, r, body, by, up) {
+        // With `<=` there is a round more than there are characters.
+        if test != BinOp::Le
+            && let Some(code) = self.each_position(label, name, start, r, body, by, up)
+        {
             self.locals = locals;
             return Some(code);
         }
@@ -1248,12 +1256,12 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        if reads == 0 || !crate::infer::pure(text) || !self.steady(text, body) {
+        if reads == 0 || !crate::infer::pure(text) || !self.steady(text, body) || self.edited(body, text) {
             return None;
         }
         let v = self.val(text, false);
         let v = self.solid(v, false);
-        if self.f.wide(self.f.of(text)) && others > reads {
+        if self.f.wide(self.f.of(text)) && (others > reads || self.f.paired) {
             return None;
         }
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
@@ -1318,7 +1326,11 @@ impl Gen<'_> {
 
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
-        if !crate::infer::pure(e) && !matches!(e.kind, ExprKind::Binary { .. }) {
+        // A quotient is not pure, since it can fail, but it is the same each time.
+        fn calm(e: &Expr) -> bool {
+            crate::infer::pure(e) || matches!(&e.kind, ExprKind::Binary { l, r, .. } if calm(l) && calm(r))
+        }
+        if !calm(e) {
             return false;
         }
         let mut ok = true;
@@ -1340,12 +1352,36 @@ impl Gen<'_> {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
                     ok &= !self.resized(body, self.f.root(t.node));
                 }
+                // `setValue` puts another one there.
+                ExprKind::Op(name, _) if name == "entry.value" => ok = false,
                 ExprKind::Call { .. } => ok = false,
                 _ => {}
             },
             &mut |_| {},
         );
         ok
+    }
+
+    /// Whether `body` itself changes the characters of the builder `text`.
+    fn edited(&self, body: &[Stmt], text: &Expr) -> bool {
+        let of = self.f.of(text);
+        if *self.f.shape(of) != Shape::Builder {
+            return false;
+        }
+        let mut found = false;
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Op(name, args) = &e.kind
+                    && name.starts_with("sb.")
+                    && let Some(t) = args.first().and_then(|a| self.f.exprs[a.id as usize])
+                {
+                    found |= self.f.root(t.node) == self.f.root(of.node);
+                }
+            },
+            &mut |_| {},
+        );
+        found
     }
 
     /// Whether running `body` can change how many elements a container of this kind has.
@@ -1486,6 +1522,8 @@ impl Gen<'_> {
         } else {
             ("", items.mode)
         };
+        // The loan of an element that can be missing is one of the `Option` itself, as of a field.
+        let lent = mode == Mode::Ref && !items.strs && self.f.null(items.elem);
         let mut again = String::new();
         let item = matches!(over.kind, ExprKind::Local(_))
             && matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque);
@@ -1495,7 +1533,17 @@ impl Gen<'_> {
                 null: self.f.null(items.elem),
                 declared: true,
                 item,
-                ..Local::new("", if owned { Mode::Own } else { mode }, ty)
+                ..Local::new(
+                    "",
+                    if owned {
+                        Mode::Own
+                    } else if lent {
+                        Mode::Place
+                    } else {
+                        mode
+                    },
+                    ty,
+                )
             },
         );
         let word = self.mut_word(name);
