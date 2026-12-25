@@ -482,6 +482,7 @@ whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
+whole-program/LocksAndReferences
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
