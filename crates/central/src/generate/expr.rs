@@ -1,6 +1,26 @@
 //! Expressions: each becomes the leanest Rust that gives its value, and the places that hold a
 //! value of their own, or take a loan, ask for the form they need.
 
+/// The code as something that a method can be called on.
+fn receiver(code: &str) -> String {
+    match syn::parse_str::<syn::Expr>(code) {
+        Ok(
+            syn::Expr::Lit(_)
+            | syn::Expr::Path(_)
+            | syn::Expr::Field(_)
+            | syn::Expr::Call(_)
+            | syn::Expr::MethodCall(_)
+            | syn::Expr::Index(_)
+            | syn::Expr::Paren(_)
+            | syn::Expr::Macro(_),
+        ) => code.to_string(),
+        _ => format!("({code})"),
+    }
+}
+
+/// How a value is written for a field that is of a wider type.
+type Turn = fn(&str) -> String;
+
 use super::exceptions::Fate;
 use super::*;
 use crate::positions::Numbers;
@@ -1441,6 +1461,7 @@ impl Gen<'_> {
         if self.is_exception(c) || self.family(c).shared {
             return;
         }
+        self.d.copied.insert(self.family(c).name.clone());
         if !self.plan.recursive(c) {
             let family = self.family(c);
             if self.d.share
@@ -1498,6 +1519,7 @@ impl Gen<'_> {
     /// The object of the method for something that keeps it, where its objects are shared.
     pub fn this_counted(&mut self) -> Option<String> {
         let class = self.this_class.clone();
+        self.d.copied.insert(self.family(&class).name.clone());
         if self.is_exception(&class) || !self.is_shared(&class) {
             return None;
         }
@@ -2724,9 +2746,9 @@ impl Gen<'_> {
             if family == Form::Flat {
                 parts.push(format!("kind: {name}Kind::{}", self.variant(class)));
             }
-            for (field, i) in &fields {
+            for (field, i, turn) in &fields {
                 let f = self.field_name(super::items::owner_of(self.p, class, field), field);
-                let value = &codes[*i].1;
+                let value = &turn(&codes[*i].1);
                 parts.push(if super::items::bare(value) == f {
                     value.clone()
                 } else {
@@ -2757,7 +2779,7 @@ impl Gen<'_> {
 
     /// The fields that a constructor fills with its parameters, if that is all it does. Such an
     /// object is written as a struct where it is made: always for records and variants.
-    fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize)>> {
+    fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize, Turn)>> {
         let fields: usize =
             super::items::lineage(self.p, &key.0).iter().map(|c| self.p.classes[c].fields.len()).sum();
         let form = self.family(&key.0).form;
@@ -2778,7 +2800,7 @@ impl Gen<'_> {
             let ExprKind::Local(n) = &value.kind else { return None };
             let i = m.params.iter().position(|p| p.name == *n)?;
             let owner = super::items::owner_of(self.p, &key.0, name).to_string();
-            if out.iter().any(|(_, j)| *j == i)
+            if out.iter().any(|(_, j, _)| *j == i)
                 || self.plan.boxed.contains(&(owner.clone(), name.to_string()))
             {
                 return None;
@@ -2786,17 +2808,24 @@ impl Gen<'_> {
             let at = (key.clone(), i.to_string());
             let ty = self.f.locals[&(key.clone(), n.clone())];
             let (to, null) = self.repr_of_field(&owner, name);
-            if self.f.null(ty) != null
-                || *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to)
-            {
-                return None;
-            }
+            // What the field needs that the value does not have: only where nothing but the literal
+            // is a place for it.
+            let text = *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to);
+            let turn: Turn = match (self.f.null(ty) != null, text) {
+                (false, false) => |code| code.to_string(),
+                _ if !crate::dissolve::takes_fields(&key.1) || self.f.null(ty) || text && self.f.dynamic(ty) => {
+                    return None;
+                }
+                (true, false) => |code| format!("Some({code})"),
+                (false, true) => |code| format!("{}.to_string()", receiver(code)),
+                (true, true) => |code| format!("Some({}.to_string())", receiver(code)),
+            };
             if !self.is_copy(ty) {
                 self.d.changed |= self.d.owned_params.insert(at);
             }
-            out.push((name.to_string(), i));
+            out.push((name.to_string(), i, turn));
         }
-        out.sort_by_key(|(_, i)| *i);
+        out.sort_by_key(|(_, i, _)| *i);
         Some(out)
     }
 

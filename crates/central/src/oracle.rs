@@ -224,6 +224,15 @@ impl Oracle<'_> {
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
                 let written = written?;
+                // A copy that some text asked for can be gone from the last one.
+                let (copied, tried) = (&decisions.copied, &decisions.alone);
+                let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);
+                let alone: Vec<String> = decisions.shared.iter().filter(alone).cloned().collect();
+                if !alone.is_empty() {
+                    decisions.shared.retain(|c| !alone.contains(c));
+                    decisions.alone.extend(alone);
+                    continue;
+                }
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
                 let repairs = decisions.repairs.clone();

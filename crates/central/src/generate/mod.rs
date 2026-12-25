@@ -443,6 +443,7 @@ impl<'a> Gen<'a> {
     pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
+        d.copied.clear();
         let group = |k: &MethodKey| group_of(p, &plan, k);
         d.calls.take();
         let groups: Vec<MethodKey> = p.methods.keys().map(group).collect();

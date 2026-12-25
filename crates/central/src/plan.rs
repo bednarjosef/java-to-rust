@@ -125,6 +125,9 @@ pub struct Decisions {
     pub unsettled: HashSet<u32>,
     /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
     pub shared: HashSet<String>,
+    /// Those that the last text copies in fact, and those that have been owned again since no text did.
+    pub copied: HashSet<String>,
+    pub alone: HashSet<String>,
     /// Whether objects may be shared like that.
     pub share: bool,
     /// Families whose objects something else holds before they are whole: they need a place.
