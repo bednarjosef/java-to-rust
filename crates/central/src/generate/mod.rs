@@ -277,6 +277,8 @@ pub struct Gen<'a> {
     built: HashMap<String, Local>,
     /// Whether something changes the object under construction.
     this_changed: bool,
+    /// The functions that are called like something in the support library.
+    like_helpers: BTreeSet<String>,
     names_used: HashSet<String>,
     /// How many failures have been handed on as the `Result` that they were in.
     handed: usize,
@@ -464,6 +466,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            like_helpers: BTreeSet::new(),
             handed: 0,
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),

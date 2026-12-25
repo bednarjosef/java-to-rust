@@ -1838,7 +1838,7 @@ impl Gen<'_> {
     }
 
     /// What the program names from elsewhere.
-    fn uses(&self, code: &str) -> String {
+    fn uses(&mut self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
         for c in ["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"] {
@@ -1914,6 +1914,11 @@ impl Gen<'_> {
         }
         if self.f.uses_library("Json") && mentions(code, "Value") {
             out = format!("use serde_json::Value;\n{out}");
+        }
+        for name in crate::support::names(&self.helpers) {
+            if self.like_helpers.contains(name) {
+                self.d.changed |= self.d.clashing.insert(name.to_string());
+            }
         }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()

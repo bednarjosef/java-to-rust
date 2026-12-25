@@ -247,7 +247,7 @@ impl Gen<'_> {
                 let a = self.in_size(t);
                 self.leave(test.1);
                 let b = self.in_size(e);
-                (format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0), BLOCK)
+                (expr::two_ways(&test.0, &a.0, &b.0), BLOCK)
             }
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);

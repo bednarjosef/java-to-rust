@@ -1024,7 +1024,7 @@ impl Gen<'_> {
                 let a = self.write_text(t);
                 self.leave(c.1);
                 let b = self.write_text(other);
-                format!("if {} {{ {a} }} else {{ {b} }}", c.0)
+                super::expr::two_ways(&c.0, &a, &b)
             }
             ExprKind::Str(_) | ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
             ExprKind::Op(name, _) if name == "str.format" || name == "text" => {

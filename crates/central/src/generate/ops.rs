@@ -754,7 +754,7 @@ impl Gen<'_> {
                 let a = self.ordering(t);
                 self.leave(c.1);
                 let b = self.ordering(other);
-                (format!("if {} {{ {} }} else {{ {} }}", c.0, a.0, b.0), BLOCK)
+                (super::expr::two_ways(&c.0, &a.0, &b.0), BLOCK)
             }
             // `a - b` is how some compare numbers.
             ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() => {

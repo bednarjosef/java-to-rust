@@ -1095,7 +1095,7 @@ impl Gen<'_> {
                 let a = self.size_or_none(t);
                 self.leave(c.1);
                 let b = self.size_or_none(other);
-                return (format!("if {} {{ {} }} else {{ {} }}", c.0, a.0, b.0), BLOCK);
+                return (two_ways(&c.0, &a.0, &b.0), BLOCK);
             }
             ExprKind::Cast(inner)
                 if crate::positions::whole(&inner.ty) && matches!(inner.ty, Type::Boxed(_)) =>
@@ -1142,7 +1142,7 @@ impl Gen<'_> {
                 let a = self.own_in(t, null, boxed, dynamic);
                 self.leave(c.1);
                 let b = self.own_in(other, null, boxed, dynamic);
-                return (format!("if {} {{ {} }} else {{ {} }}", c.0, a.0, b.0), BLOCK);
+                return (two_ways(&c.0, &a.0, &b.0), BLOCK);
             }
             _ => {}
         }
@@ -1977,8 +1977,7 @@ impl Gen<'_> {
             {
                 return Val { null, ..self.own_val(format!("{place}.unwrap_or({})", b.0), ATOM, ty) };
             }
-            let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
-            return Val { null, ..self.own_val(code, BLOCK, ty) };
+            return Val { null, ..self.own_val(two_ways(&test.0, &a.0, &b.0), BLOCK, ty) };
         }
         let a = self.val(t, write);
         let temp = |g: &Self, v: &Val, e: &Expr| {
@@ -1996,11 +1995,10 @@ impl Gen<'_> {
             let a = self.own_as(t, null, dynamic);
             self.leave(test.1);
             let b = self.own_as(other, null, dynamic);
-            let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
-            return self.made_as(code, BLOCK, ty, null);
+            return self.made_as(two_ways(&test.0, &a.0, &b.0), BLOCK, ty, null);
         }
         let other = lend(self, b);
-        let code = format!("if {} {{ {lent} }} else {{ {other} }}", test.0);
+        let code = two_ways(&test.0, &lent, &other);
         let mode = if write { Mode::Mut } else { Mode::Ref };
         Val { null, mode, ..self.own_val(code, BLOCK, ty) }
     }
@@ -2697,6 +2695,9 @@ impl Gen<'_> {
             MethodKind::Static if self.is_free(k) => {
                 let mut base = snake(&short);
                 if crate::support::helper(&base, self.p.traps) {
+                    self.like_helpers.insert(base.clone());
+                }
+                if self.d.clashing.contains(&base) {
                     // A name of the support library's: what it works on tells it apart.
                     let on = self.p.methods[k]
                         .params
@@ -3357,4 +3358,41 @@ pub fn reads(e: &Expr, target: &Expr) -> bool {
 /// Whether the code gives a value that has no name yet: that of a call.
 fn fresh(code: &str) -> bool {
     code.ends_with(')') || code.starts_with("if ")
+}
+
+/// `if test { a } else { b }`, where `b` can be such an expression itself.
+pub fn two_ways(test: &str, a: &str, b: &str) -> String {
+    if b.starts_with("if ") && whole_if(b) {
+        return format!("if {test} {{ {a} }} else {b}");
+    }
+    format!("if {test} {{ {a} }} else {{ {b} }}")
+}
+
+/// Whether the text, which starts with an `if`, is that expression and nothing more.
+fn whole_if(code: &str) -> bool {
+    let mut depth = 0;
+    let mut quoted = None;
+    let mut chars = code.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match (quoted, c) {
+            (Some(_), '\\') => _ = chars.next(),
+            (Some(q), c) if c == q => quoted = None,
+            (Some(_), _) => {}
+            (None, '"') => quoted = Some('"'),
+            // A character, and not the name of a lifetime.
+            (None, '\'') if code[i + 1..].starts_with('\\') || code[i + 1..].chars().nth(1) == Some('\'') => {
+                quoted = Some('\'');
+            }
+            (None, '{' | '(' | '[') => depth += 1,
+            (None, '}' | ')' | ']') => {
+                depth -= 1;
+                let rest = code[i + 1..].trim_start();
+                if depth == 0 && c == '}' && !rest.is_empty() && !rest.starts_with("else") {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }

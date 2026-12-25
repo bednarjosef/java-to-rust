@@ -130,6 +130,8 @@ pub struct Decisions {
     pub errors: BTreeMap<String, Raised>,
     /// Something tells the failures apart: they are more than a text.
     pub kinds: bool,
+    /// The functions that need another name than one of the support library's.
+    pub clashing: BTreeSet<String>,
     pub changed: bool,
 }
 
