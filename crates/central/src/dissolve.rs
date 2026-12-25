@@ -288,6 +288,7 @@ fn inline(p: &mut Closed) -> bool {
             // rustc refuses a division by a zero that it sees.
             || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
+                || walks(value)
                 || times == 1 && weight(m, value) <= 10 && !branches(value))
         {
             continue;
@@ -482,6 +483,12 @@ fn is_access(m: &Method, value: &Expr) -> bool {
         _ => bare(value),
     };
     plain && weight(m, value) <= 4
+}
+
+/// Whether the value goes through what is in a field: where that is asked for, a loop can say it.
+fn walks(value: &Expr) -> bool {
+    matches!(value.ty, Type::Iter(_))
+        && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
 }
 
 /// Whether the value goes on only if there is something in the local.

@@ -936,6 +936,19 @@ final class ClassLowering {
             return op("\"Void\"", m, stream + "." + name, args);
         }
         String owner = sym.owner.getQualifiedName().toString();
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
+                && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
+            return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
+        }
+        if (sym.name.contentEquals("getChars") && site != null && isString(site.type)
+                && TreeInfo.skipParens(m.args.head) instanceof JCExpression from && (from instanceof JCIdent || from instanceof JCLiteral)) {
+            // The same as copying from the text's characters.
+            Type number = JavaFrontend.symbols.intType;
+            JCExpression end = m.args.get(1);
+            String chars = op("{\"Array\":\"Char\"}", m, "str.chars", List.of(needed(value(site), site)));
+            String count = expr("\"I32\"", m, Json.node("Binary", "op", "\"Sub\"", "l", value(end, number), "r", value(from, number)));
+            return op("\"Void\"", m, "array.copy", List.of(chars, value(from, number), value(m.args.get(2)), value(m.args.get(3), number), count));
+        }
         if (owner.equals("java.util.Map") && sym.name.contentEquals("ofEntries") && m.args.stream().allMatch(ClassLowering::isEntry)) {
             List<String> args = new ArrayList<>();
             for (JCExpression a : m.args) {

@@ -63,6 +63,8 @@ Those whose names do not say enough are explained at `Op` in `ir.rs`.
 A class of the library that is more than a few operations can be written in the language itself: Java's
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
+So is an iterator that is kept or handed on where the program has iterators of its own besides the
+library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
 
 | | from the start | from either end, or rounding down |
@@ -73,7 +75,8 @@ Where languages differ in meaning, the names do too, and the front end takes the
 **What objects are asked for has fixed names.** The methods `toString/0`, `equals/1`, `hashCode/0`
 and `compareTo/1` are what texts, comparisons and collections ask of an object, and `literal/0` is
 its text in a container. Python's `__str__`, `__eq__`, `__hash__` and `__repr__` get these names, and
-so do the methods that `@dataclass` makes. `Record` is the kind of a class that is compared by its
+so do the methods that `@dataclass` makes. `equals/1` takes an object of its own class, and says
+with `Is` or `class_of` where another one is not equal. `Record` is the kind of a class that is compared by its
 fields.
 
 **What it cannot say, it refuses**, with the construct and its line. A front end never guesses.

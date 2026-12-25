@@ -267,6 +267,7 @@ public class JavaFrontend {
         }
         boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
         library.use(units);
+        Iterators.rewrite(units);
         task.addTaskListener(new TaskListener() {
             @Override
             public void finished(TaskEvent e) {

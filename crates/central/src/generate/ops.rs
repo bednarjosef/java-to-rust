@@ -325,6 +325,14 @@ impl Gen<'_> {
         if self.unlike(a, b) && calm(a) && calm(b) {
             return (not.to_string(), ATOM);
         }
+        let one = self.f.of(a);
+        if let Some(class) = self.own_equals(one) {
+            let v = self.val(a, false);
+            let it = tight(&v.code, v.prec, ATOM);
+            let v = self.val(b, false);
+            let equals = self.asks_equals(&class, &it, &tight(&v.code, v.prec, ATOM), v.null);
+            return if not { (format!("!{equals}"), UNARY) } else { (equals, ATOM) };
+        }
         if let Some(equality) = self.equal_elements(a, b, false, not) {
             return equality;
         }
@@ -362,6 +370,32 @@ impl Gen<'_> {
         Self::compared(operands, false)
     }
 
+    /// The class of objects that are places in a pool, and equal where their own `equals` says so.
+    fn own_equals(&self, t: Ty) -> Option<String> {
+        let Shape::Class(c) = self.f.shape(t) else { return None };
+        let family = self.family(c);
+        let own = |m: &String| self.p.implementation(m, "equals/1").is_some();
+        (family.storage == Storage::Pooled && !self.f.null(t) && family.members.iter().any(own))
+            .then(|| c.clone())
+    }
+
+    /// `it.equals(other, world)`, for two places in a pool.
+    fn asks_equals(&mut self, class: &str, it: &str, other: &str, missing: bool) -> String {
+        let (_, owner) = self.p.targets(class, "equals/1").into_iter().next().expect("one that has it");
+        let key = (owner, "equals/1".to_string());
+        let level = self.world_of(&key);
+        let param = self.f.locals[&(key.clone(), self.p.methods[&key].params[0].name.clone())];
+        let name = self.text_call(class, "equals/1", 0);
+        let name = name.trim_end_matches("()");
+        let world = if level > 0 { ", world" } else { "" };
+        self.world(level);
+        match (missing, self.f.null(param)) {
+            (false, true) => format!("{it}.{name}(Some({other}){world})"),
+            (true, false) => format!("{other}.is_some_and(|other| {it}.{name}(other{world}))"),
+            _ => format!("{it}.{name}({other}{world})"),
+        }
+    }
+
     /// The comparison of two containers one by one where their elements, or the values of maps, are
     /// places in a pool that are equal if what is there is equal.
     fn equal_elements(&mut self, a: &Expr, b: &Expr, arrays: bool, not: bool) -> Option<(String, u8)> {
@@ -375,6 +409,35 @@ impl Gen<'_> {
         let elements = [self.f.arg(s, at), self.f.arg(t, at)];
         let apart = |g: &Self, t: Ty| g.contents_apart(t) || arrays && g.pooled_node(t);
         let deeper = |t: &Ty| self.f.node(*t).args.iter().any(|a| apart(self, *a));
+        if !maps
+            && !self.f.null(s)
+            && !self.f.null(t)
+            && let Some(class) = self.own_equals(elements[0])
+            && self.own_equals(elements[1]).is_some()
+        {
+            let [x, y] = [a, b].map(|e| {
+                let v = self.container(e, false);
+                (tight(&v.code, v.prec, ATOM), v)
+            });
+            let same = self.asks_equals(&class, "x", "y", false);
+            let mut first = String::new();
+            // What is made for the comparison is asked twice.
+            let [x, y] = [(x.0, a, "items"), (y.0, b, "others")].map(|(code, e, name)| {
+                if place(e) {
+                    return code;
+                }
+                let name = self.free_name(name);
+                first.push_str(&format!("let {name} = {code};\n"));
+                name
+            });
+            let all = format!("{x}.len() == {y}.len() && {x}.iter().zip({y}.iter()).all(|(&x, &y)| {same})");
+            return Some(match (first.is_empty(), not) {
+                (true, false) => (all, 40),
+                (true, true) => (format!("!({all})"), UNARY),
+                (false, false) => (format!("{{\n{first}{all}\n}}"), BLOCK),
+                (false, true) => (format!("{{\n{first}!({all})\n}}"), BLOCK),
+            });
+        }
         if self.f.null(s)
             || self.f.null(t)
             || !elements.iter().any(|t| apart(self, *t))
@@ -2345,12 +2408,13 @@ impl Gen<'_> {
                 let l = self.container(&args[0], true);
                 let base = tight(&l.code, l.prec, ATOM);
                 let elem = self.f.arg(l.ty, 0);
-                let test = self.equals_element(&args[1], elem);
+                let (lets, test) = self.sought(&args[1], elem);
                 if self.is_queue(l.ty) {
                     let (first, _) = self.leave_queue(l.ty, &base, &test);
                     return first;
                 }
-                format!("if let Some(i) = {base}.iter().position({test}) {{ {base}.remove(i); }}")
+                let gone = format!("if let Some(i) = {base}.iter().position({test}) {{ {base}.remove(i); }}");
+                if lets.is_empty() { gone } else { format!("{{\n{lets}{gone}\n}}") }
             }
             "for_each" | "stream.for_each" | "iter.for_each" => {
                 let write = self.changes_param(&args[1], 0);
@@ -2395,7 +2459,7 @@ impl Gen<'_> {
                 code
             }
             "sb.set_len" => {
-                let v = self.val(&args[0], true);
+                let v = self.container(&args[0], true);
                 let base = tight(&v.code, v.prec, ATOM);
                 if matches!(args[1].kind, ExprKind::Int(0)) {
                     return format!("{base}.clear()");
@@ -2557,6 +2621,19 @@ impl Gen<'_> {
             _ => format!("{place}.push({x})"),
         };
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
+    }
+
+    /// `|it| it == x`, and what has to be done before the search: to make what is sought.
+    fn sought(&mut self, x: &Expr, elem: Ty) -> (String, String) {
+        let Some(class) = self.own_equals(elem) else { return (String::new(), self.equals_element(x, elem)) };
+        let v = self.val(x, false);
+        let (mut lets, mut other) = (String::new(), tight(&v.code, v.prec, ATOM));
+        if !crate::infer::pure(x) {
+            let name = self.free_name("other");
+            lets = format!("let {name} = {};\n", v.code);
+            other = name;
+        }
+        (lets, format!("|it| {}", self.asks_equals(&class, "it", &other, v.null)))
     }
 
     /// `|it| it == x`, for elements that are lent to it.
@@ -2881,7 +2958,7 @@ impl Gen<'_> {
                         let v = out!("{b}.contains{}({k})", if map { "_key" } else { "" });
                         in_block(&lets, v)
                     }
-                    _ if self.is_copy(elem) && !self.f.null(elem) => {
+                    _ if self.is_copy(elem) && !self.f.null(elem) && self.own_equals(elem).is_none() => {
                         self.need_eq(elem);
                         let text = *self.f.shape(elem) == Shape::Str && self.f.dynamic(self.f.of(&args[1]));
                         let k = match text {
@@ -2898,13 +2975,13 @@ impl Gen<'_> {
                         out!("{b}.contains(&{k})")
                     }
                     _ => {
-                        let test = self.equals_element(&args[1], elem);
+                        let (lets, test) = self.sought(&args[1], elem);
                         let items = if self.is_queue(v.ty) {
                             self.queue_iter(v.ty, &b)
                         } else {
                             format!("{b}.iter()")
                         };
-                        out!("{items}.any({test})")
+                        in_block(&lets, out!("{items}.any({test})"))
                     }
                 }
             }
@@ -3411,13 +3488,13 @@ impl Gen<'_> {
                 let v = self.container(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
-                let test = self.equals_element(&args[1], elem);
+                let (lets, test) = self.sought(&args[1], elem);
                 if self.is_queue(v.ty) {
                     let (code, gone) = self.leave_queue(v.ty, &b, &test);
                     return self.own_val(format!("{{\n{code}\n{gone}\n}}"), BLOCK, ty);
                 }
                 let i = self.free_name("i");
-                out!("{b}.iter().position({test}).map(|{i}| {b}.remove({i})).is_some()")
+                in_block(&lets, out!("{b}.iter().position({test}).map(|{i}| {b}.remove({i})).is_some()"))
             }
             "set.remove" => {
                 let v = self.container(&args[0], true);
@@ -3429,13 +3506,14 @@ impl Gen<'_> {
             "list.index_of" | "list.last_index_of" => {
                 let v = self.container(&args[0], false);
                 let elem = self.f.arg(v.ty, 0);
-                let test = self.equals_element(&args[1], elem);
+                let (lets, test) = self.sought(&args[1], elem);
                 let position = if name == "list.index_of" { "position" } else { "rposition" };
-                out!(
+                let found = out!(
                     "{}.iter().{position}({test}).map_or(-1, |i| i as {})",
                     tight(&v.code, v.prec, ATOM),
                     super::prim(&e.ty)
-                )
+                );
+                in_block(&lets, found)
             }
             "list.binary_search" | "list.binary_search_by" | "list.binary_search_range" => {
                 let v = self.container(&args[0], false);
@@ -4582,9 +4660,9 @@ impl Gen<'_> {
             "list.position" | "list.rposition" => {
                 let v = self.container(&args[0], false);
                 let elem = self.f.arg(v.ty, 0);
-                let test = self.equals_element(&args[1], elem);
+                let (lets, test) = self.sought(&args[1], elem);
                 let code = format!("{}.iter().{}({test})", tight(&v.code, v.prec, ATOM), &name[5..]);
-                Val { null: true, ..self.own_val(code, ATOM, self.f.size(ty)) }
+                in_block(&lets, Val { null: true, ..self.own_val(code, ATOM, self.f.size(ty)) })
             }
             "str.find" | "str.rfind" | "str.find_from" | "str.rfind_from" => {
                 let code = self.search(name, args);
@@ -4780,7 +4858,10 @@ impl Gen<'_> {
                 let code = format!("{}.to_lowercase().cmp(&{}.to_lowercase()) as i32", text!(0), text!(1));
                 self.own_val(code, AS, ty)
             }
-            "str.bytes" => out!("{}.bytes().map(|b| b as i8).collect::<Vec<i8>>()", text!(0)),
+            "str.bytes" => {
+                let text = text!(0);
+                self.made(format!("{text}.bytes().map(|b| b as i8).collect::<Vec<i8>>()"), ty)
+            }
             "str.from_bytes" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
@@ -4790,7 +4871,10 @@ impl Gen<'_> {
                     "String::from_utf8_lossy(&{bytes}.iter().map(|&b| b as u8).collect::<Vec<_>>()).into_owned()"
                 )
             }
-            "str.chars" => out!("{}.chars().collect::<Vec<char>>()", text!(0)),
+            "str.chars" => {
+                let text = text!(0);
+                self.made(format!("{text}.chars().collect::<Vec<char>>()"), ty)
+            }
             "str.join" => self.join(&args[0], &args[1], ty),
             "str.equals_ignore_case" if self.f.null(self.f.of(&args[1])) => {
                 // Nothing is equal to a missing text. What the text itself does comes first.
@@ -4961,12 +5045,12 @@ impl Gen<'_> {
                 }
             }
             "sb.set_len" => {
-                let v = self.val(&args[0], true);
+                let v = self.container(&args[0], true);
                 let n = self.index(&args[1]);
                 out!("{}.truncate({n})", tight(&v.code, v.prec, ATOM))
             }
             "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => {
-                let v = self.val(&args[0], true);
+                let v = self.container(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
                 let i = self.index_code(&args[1]);
                 if name == "sb.delete_at" {

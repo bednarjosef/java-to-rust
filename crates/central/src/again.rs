@@ -69,7 +69,8 @@ fn round(body: &mut [Stmt], at: usize) -> Option<(usize, String)> {
     };
     let ExprKind::Assign { target, value } = &first(cond)?.kind else { return None };
     let name = named(target)?.clone();
-    let mut again = false;
+    // `while (x.next instanceof Item next)` asks what the value is before the variable has it.
+    let mut again = value.ty != target.ty;
     walk_expr(value, &mut |e| again |= named(e) == Some(&name), &mut |_| {});
     if again || update.iter().any(|s| reads(s, &name)) {
         return None;
@@ -110,11 +111,19 @@ fn in_list(mut own: Vec<(String, Type)>, body: &mut [Stmt], shared: &HashSet<Str
         let Some((name, value)) = given(&body[i]) else { continue };
         let Some(at) = own.iter().position(|(n, _)| n == name && !shared.contains(n)) else { continue };
         // `name = name + "!"` puts more behind what is there.
-        let more = match &value.kind {
+        let mut more = match &value.kind {
             ExprKind::Binary { l, .. } => named(l) == Some(name),
             ExprKind::Concat(parts) => parts.first().and_then(named) == Some(name),
             _ => false,
         };
+        // `x = x++ + x++`
+        let mut changes = |e: &Expr| match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                more |= named(target) == Some(name);
+            }
+            _ => {}
+        };
+        walk_expr(value, &mut changes, &mut |_| {});
         if more || !body[i + 1..].iter().any(|s| reads(s, name)) {
             continue;
         }

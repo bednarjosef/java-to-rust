@@ -24,12 +24,16 @@ import java.util.stream.*;
  */
 final class Library {
     static final String PREFIX = "library.";
+    /** Stands beside iterators of the program's own. Nothing names it either. */
+    private static final String WALK = "java.util.ListWalk";
+    private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<");
     /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
     private static final String PLAIN = "java.lang.Object";
 
     /** The files, by the name of the class they stand for. */
     private final Map<String, Path> files = new TreeMap<>();
     private final Path plain;
+    private final Path walk;
     private final Pattern names;
     /** Whether the program can have the classes of {@code java.io} here, and whether that is settled. */
     boolean streams = true;
@@ -51,6 +55,7 @@ final class Library {
             }
         }
         plain = files.remove(PLAIN);
+        walk = files.remove(WALK);
         names = Pattern.compile("\\b(" + files.keySet().stream().map(Library::simple).collect(Collectors.joining("|")) + ")\\b");
     }
 
@@ -99,8 +104,12 @@ final class Library {
             }
         }
         for (File f : program) {
-            if (plain != null && Files.readString(f.toPath()).contains("new Object()")) {
+            String text = Files.readString(f.toPath());
+            if (plain != null && text.contains("new Object()")) {
                 needed.add(plain);
+            }
+            if (walk != null && ITERATES.matcher(text).find()) {
+                needed.add(walk);
             }
         }
         while (!work.isEmpty()) {
@@ -256,7 +265,7 @@ final class Library {
         };
     }
 
-    private static JCExpression qualified(com.sun.tools.javac.tree.TreeMaker tree, String name, int pos) {
+    static JCExpression qualified(com.sun.tools.javac.tree.TreeMaker tree, String name, int pos) {
         JCExpression out = null;
         for (String part : name.split("\\.")) {
             var n = JavaFrontend.table.fromString(part);

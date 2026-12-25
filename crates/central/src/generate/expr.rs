@@ -2607,6 +2607,18 @@ impl Gen<'_> {
         top: bool,
     ) -> Val {
         let ty = self.f.of(e);
+        // An interface of the library asks for a method, and the object is known to be one of a class.
+        let class = match recv.map(|r| &r.ty) {
+            Some(Type::Class(own, _))
+                if !direct
+                    && self.p.classes.contains_key(own)
+                    && self.p.extends(own, class)
+                    && self.type_name(own) != self.type_name(class) =>
+            {
+                own
+            }
+            _ => class,
+        };
         let mut owners: Vec<String> = if direct {
             vec![class.to_string()]
         } else {
