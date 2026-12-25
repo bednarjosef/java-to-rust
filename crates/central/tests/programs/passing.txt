@@ -142,6 +142,7 @@ features/GenericArraysPassedOn
 features/GenericBridges
 features/GenericFailures
 features/GenericInnerClassOfGenericClass
+features/GenericIntersectionBounds
 features/GenericVarargs
 features/GenericsReal
 features/GenericsRealInference
@@ -290,6 +291,7 @@ features/StackObjects
 features/StackObjectsMovedPastArgumentCopies
 features/StackObjectsMovedToTheHeap
 features/StackObjectsOfSameNamedVariables
+features/StackReceivers
 features/StatementForms
 features/StaticFields
 features/StaticInit
@@ -374,6 +376,7 @@ whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
 whole-program/BitSetsAndTokens
 whole-program/BoundReceivers
+whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
 whole-program/CharacterSteps
@@ -443,6 +446,7 @@ whole-program/PassedAlong
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PickedElements
+whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
@@ -452,6 +456,7 @@ whole-program/RangesAndCollectors
 whole-program/ReceiverFirst
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
+whole-program/RunningEffects
 whole-program/SameNamedAnonymousClasses
 whole-program/ScannerLooksAhead
 whole-program/ScopesInTheirOwner
@@ -459,6 +464,7 @@ whole-program/SmallResultsAcrossCrates
 whole-program/SortedCopies
 whole-program/SplitParts
 whole-program/Spreadsheet
+whole-program/StackObjectsMovedIntoCollections
 whole-program/StartsWithNullArguments
 whole-program/StepsAndTables
 whole-program/StringArraySortsAsObjectArrays
@@ -473,5 +479,6 @@ whole-program/UnboxedMethodReferenceResult
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
+whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WholeObjectParameterNamedObj

@@ -217,6 +217,7 @@ impl Oracle<'_> {
         };
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
         let last = self.last.take().filter(goes_on).unwrap_or_default();
+        let mut before = pools(&repairs);
         let mut decisions = Decisions { repairs, share, found, ..last };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
@@ -224,6 +225,14 @@ impl Oracle<'_> {
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
                 let written = written?;
+                if pools(&decisions.repairs) != before {
+                    // The text asked for more pools itself: what it decided before that is not what
+                    // it needs now.
+                    before = pools(&decisions.repairs);
+                    let (repairs, found) = (decisions.repairs, decisions.found);
+                    decisions = Decisions { repairs, share, found, ..Decisions::default() };
+                    continue;
+                }
                 // A copy that some text asked for can be gone from the last one.
                 let (copied, tried) = (&decisions.copied, &decisions.alone);
                 let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);
