@@ -572,6 +572,7 @@ whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
 whole-program/Preferences
+whole-program/PrintsRows
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects

@@ -1,6 +1,6 @@
 //! Failures that are only handed on. A function that throws what it is given, so that the compiler
 //! need not be told what that can be, is a `throw` where it is called; and to catch a failure only
-//! to throw it again is not to catch it.
+//! to throw it again is not to catch it. Nor is there one to catch where nothing is done.
 
 use crate::dissolve::Targets;
 use crate::infer::pure;
@@ -50,6 +50,13 @@ fn in_list(
                 list.truncate(i);
             }
             StmtKind::Try { resources, body, catches, last } => {
+                // Nothing fails where nothing is done.
+                if resources.is_empty() && body.is_empty() {
+                    let last = std::mem::take(last);
+                    list.splice(i - 1..i, last);
+                    *changed = true;
+                    continue;
+                }
                 let before = catches.len();
                 while catches.last().is_some_and(throws_on) {
                     catches.pop();
@@ -69,15 +76,29 @@ fn in_list(
 
 /// Which of its parameters the method throws, if it does nothing else, and whether it needs it.
 fn hands_on(m: &Method, needed: &HashSet<ExprId>) -> Option<(usize, bool)> {
-    let [Stmt { kind: StmtKind::Throw(e), .. }] = m.body.as_deref()? else { return None };
-    let mut e = e;
-    let mut needs = needed.contains(&e.id);
-    while let ExprKind::Cast(of) = &e.kind {
-        e = of;
+    let (last, names) = m.body.as_deref()?.split_last()?;
+    let StmtKind::Throw(e) = &last.kind else { return None };
+    let mut needs = false;
+    // The local that a value is, as whatever class.
+    let mut local = |e: &Expr| {
+        let mut e = e;
         needs |= needed.contains(&e.id);
+        while let ExprKind::Cast(of) = &e.kind {
+            e = of;
+            needs |= needed.contains(&e.id);
+        }
+        if let ExprKind::Local(n) = &e.kind { Some(n.clone()) } else { None }
+    };
+    let mut thrown = local(e)?;
+    // `E same = (E) e; throw same;`
+    for s in names.iter().rev() {
+        let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return None };
+        let of = local(init)?;
+        if *name == thrown {
+            thrown = of;
+        }
     }
-    let ExprKind::Local(n) = &e.kind else { return None };
-    Some((m.params.iter().position(|q| q.name == *n)?, needs))
+    Some((m.params.iter().position(|q| q.name == thrown)?, needs))
 }
 
 /// What a call of such a method throws.

@@ -4,6 +4,7 @@
 //! leaves out, what a method gives back.
 
 use crate::dissolve::{Targets, each_expr, given_again, is_fixed, made_empty};
+use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
@@ -27,6 +28,34 @@ pub fn always(p: &mut Closed) {
             }
         };
         walk(body, &mut look, &mut |_| {});
+    }
+    // `Objects.requireNonNull(x)`, too.
+    let mut tested: HashSet<ExprId> = HashSet::new();
+    for (k, m) in &p.methods {
+        let Some(body) = &m.body else { continue };
+        let locals = known.locals(k, m);
+        let mut look = |e: &Expr| {
+            if let ExprKind::Op(name, args) = &e.kind
+                && name == "non_null"
+                && e.id > 0
+                && args[1..].iter().all(pure)
+                && known.is_there(&args[0], &locals)
+            {
+                tested.insert(e.id);
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+    }
+    for m in p.methods.values_mut() {
+        let Some(body) = &mut m.body else { continue };
+        rewrite_stmts(body, &mut |e| {
+            if tested.contains(&e.id)
+                && let ExprKind::Op(name, args) = &mut e.kind
+                && name == "non_null"
+            {
+                *e = args.swap_remove(0);
+            }
+        });
     }
     p.needed.retain(|id| !sure.contains(id));
 }
