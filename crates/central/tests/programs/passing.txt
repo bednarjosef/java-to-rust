@@ -536,6 +536,7 @@ whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
 whole-program/ManyFieldsMostlyEmpty
+whole-program/ManyVariables
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
