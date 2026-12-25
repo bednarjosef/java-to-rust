@@ -506,9 +506,13 @@ impl Gen<'_> {
             tight(&v.code, v.prec, ATOM)
         };
         let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name));
+        let shared = self.is_shared(c);
         let (pattern, subject) = if v.null {
             let mark = if self.is_copy(v.ty) { "" } else { "&" };
-            (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
+            let subject = if shared { self.lend_counted(of, v.clone()) } else { self.adapt_ref(&v, true) };
+            (format!("Some({mark}{pattern})"), subject)
+        } else if shared && !flat {
+            (pattern, self.behind_count(of, &v))
         } else if v.mode == Mode::Ref || v.mode == Mode::Mut {
             (pattern, format!("*{base}"))
         } else {
@@ -674,7 +678,9 @@ impl Gen<'_> {
             && let ExprKind::Local(n) = &place.kind
         {
             // What a look-up found, under the local's own name.
-            if self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
+            let taken = self.d.moved_names.contains(&name)
+                && !self.d.has(&Repair::Lend(name.0.clone(), name.1.clone()));
+            if taken || self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
                 let dynamic = self.f.dynamic(v.ty);
                 return (self.to_own(v, None, true, dynamic).0, Mode::Own);
             }
@@ -2477,7 +2483,8 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let mode = match (owned, write) {
+        let copied = !write && self.is_copy(elem);
+        let mode = match (owned || copied, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
             _ => Mode::Ref,
@@ -2490,7 +2497,14 @@ impl Gen<'_> {
         if owned {
             self.not_apart(elem);
         }
-        let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let again =
+            if owned && !copied { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
+        let rust = match (copied, word.is_empty()) {
+            (true, true) => format!("&{rust}"),
+            // `&mut x` would be another pattern.
+            (true, false) => format!("&({word}{rust})"),
+            _ => rust,
+        };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
@@ -2687,8 +2701,11 @@ impl Gen<'_> {
             }
             _ => base.clone(),
         };
+        let shared = class.as_ref().is_some_and(|c| self.is_shared(c));
         let text = match (&class, form) {
             (Some(_), Some(Form::Constants)) => v.code.clone(),
+            (Some(_), _) if shared && has_null => self.lend_counted(subject, v.clone()),
+            (Some(_), Some(form)) if shared && form != Form::Flat => self.behind_count(subject, &v),
             (Some(_), Some(Form::Flat)) if !has_null => format!("{object}.kind"),
             (Some(_), _) if has_null => self.adapt_ref(&v, true),
             (Some(_), _) if v.mode == Mode::Ref || v.mode == Mode::Mut => format!("*{base}"),
@@ -3081,6 +3098,9 @@ impl Gen<'_> {
     /// kind. `fields`: those that are lent there, by their names in Rust.
     pub fn level_mark(&mut self, class: &str, fields: &[String]) -> String {
         let family = self.family(class).name.clone();
+        if self.pooled(class) && !self.members_of(&family).iter().any(|m| self.holds_one(m)) {
+            return self.mark(Repair::Parts(family));
+        }
         fields.iter().map(|f| self.mark(Repair::Level(family.clone(), f.clone()))).collect()
     }
 

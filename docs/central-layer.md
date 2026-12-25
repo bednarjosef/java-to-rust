@@ -93,7 +93,9 @@ used with.
 that only read a field or hand their arguments on, parameters that always get the same value, fields
 that nothing reads, classes that hold one thing. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`.
+"none" is an `Option`. A visitor is a `match` on what it visits
+([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
+builds, written out ([`built.rs`](../crates/central/src/built.rs)).
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
@@ -104,8 +106,9 @@ heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair tha
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
-([`keyed.rs`](../crates/central/src/keyed.rs)). Only objects that several places hold and change go to
-a list of their own, and are known by an index into it.
+([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
+are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
+known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions

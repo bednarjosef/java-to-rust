@@ -368,6 +368,8 @@ pub enum Wanted {
     Accessor(String, String),
     /// The field, to change what it holds.
     MutAccessor(String, String),
+    /// The struct with what one kind of objects has, and whether it is changed.
+    Part(String, bool),
     Display(usize),
     Order(usize),
     Equal(usize),
@@ -441,7 +443,7 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-const TAKEN: [&str; 21] = [
+pub const TAKEN: [&str; 21] = [
     "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
     "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
 ];
@@ -450,6 +452,7 @@ impl<'a> Gen<'a> {
     pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
+        d.copied.clear();
         let group = |k: &MethodKey| group_of(p, &plan, k);
         d.calls.take();
         let groups: Vec<MethodKey> = p.methods.keys().map(group).collect();

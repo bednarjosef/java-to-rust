@@ -157,10 +157,10 @@ fn shows_itself(ty: &Type) -> bool {
 }
 
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
-struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
+pub struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
 
 impl Targets {
-    fn new(p: &Closed) -> Targets {
+    pub fn new(p: &Closed) -> Targets {
         let mut out = HashMap::new();
         each_expr(p, &mut |e| {
             if let ExprKind::Call { class, method, direct, .. } = &e.kind {
@@ -178,7 +178,7 @@ impl Targets {
         Targets(out)
     }
 
-    fn of(&self, e: &Expr) -> Vec<MethodKey> {
+    pub fn of(&self, e: &Expr) -> Vec<MethodKey> {
         match &e.kind {
             ExprKind::Call { class, method, direct, .. } => {
                 self.0.get(&(class.clone(), method.clone(), *direct)).cloned().unwrap_or_default()
@@ -232,7 +232,7 @@ fn sites(p: &Closed, targets: &Targets) -> HashMap<MethodKey, usize> {
 }
 
 /// Whether something other than a call in the program can run the method.
-fn is_fixed(p: &Closed, k: &MethodKey) -> bool {
+pub fn is_fixed(p: &Closed, k: &MethodKey) -> bool {
     *k == p.entry || UNSAID.contains(&k.1.as_str()) || p.classes[&k.0].kind == ClassKind::Exception
 }
 
@@ -287,7 +287,7 @@ impl Numbers {
         });
     }
 
-    fn copy(&mut self, from: ExprId, to: ExprId) {
+    pub fn copy(&mut self, from: ExprId, to: ExprId) {
         if self.needed.contains(&from) {
             self.needed.insert(to);
         }
@@ -447,7 +447,7 @@ fn filled(
 
 /// Whether a value of the type `from` can stand where one of the type `to` is expected.
 fn fits(from: &Type, to: &Type) -> bool {
-    from == to || matches!((from, to), (Type::Class(..), Type::Class(..)))
+    from == to || matches!((from, to), (Type::Class(..), Type::Class(..)) | (_, Type::Any))
 }
 
 /// Whether the value is one of several, which has a better place in a function than in a line.
@@ -870,7 +870,7 @@ fn is_brief(body: &[Stmt]) -> bool {
 }
 
 /// Calls `f` on every list of statements in `body` whose returns are the method's own.
-fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+pub fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     for s in body.iter_mut() {
         match &mut s.kind {
             StmtKind::If { t, e, .. } => {
@@ -1027,6 +1027,16 @@ fn run_here(
         });
     }
     body.extend(result.map(|e| Stmt { line: s.line, kind: StmtKind::Return(Some(e)) }));
+    // An argument can be the caller's own object, which is another one than the method's.
+    if let Some(r) = receiver {
+        let own = "this's";
+        rewrite_stmts(&mut body, &mut |x| {
+            if matches!(x.kind, ExprKind::This) {
+                (x.kind, x.ty) = (ExprKind::Local(own.into()), r.ty.clone());
+            }
+        });
+        names.insert(own.into(), r.kind);
+    }
     // A new object is of its own class, whatever the parameter is of.
     rewrite_stmts(&mut body, &mut |x| {
         if let ExprKind::Local(n) = &x.kind
@@ -1037,9 +1047,6 @@ fn run_here(
     });
     rename(&mut body, &names);
     rewrite_stmts(&mut body, &mut |x| {
-        if let (ExprKind::This, Some(r)) = (&x.kind, &receiver) {
-            (x.kind, x.ty) = (r.kind.clone(), r.ty.clone());
-        }
         numbers.next += 1;
         numbers.copy(x.id, numbers.next);
         x.id = numbers.next;
@@ -1069,13 +1076,15 @@ fn run_here(
 }
 
 /// The constructor that takes the values of all fields and does nothing else.
-const FIELDS: &str = "fields/all";
+pub const FIELDS: &str = "fields/all";
 
 /// A constructor that works out the fields and does nothing else.
 struct Literal {
     params: Vec<Param>,
     values: Vec<Expr>,
     fields: Vec<Param>,
+    /// The fields in the order in which the constructor is given their values.
+    order: Vec<usize>,
 }
 
 /// Makes the objects of a constructor that only works out its fields, and that is called once or
@@ -1087,10 +1096,10 @@ fn literals(p: &mut Closed) -> bool {
     for (k, m) in &p.methods {
         let class = &p.classes[&k.0];
         if m.kind != MethodKind::Ctor
-            || class.kind != ClassKind::Class
+            || class.kind != ClassKind::Class && !(of_builder(k) && class.kind == ClassKind::Record)
             || is_fixed(p, k)
-            || sites.get(k) != Some(&1)
-            || k.1 == FIELDS
+            || sites.get(k).is_none_or(|n| *n > if of_builder(k) { 3 } else { 1 })
+            || takes_fields(&k.1)
             || k.0.contains("$Lambda")
             || !stands_alone(p, &k.0)
         {
@@ -1098,7 +1107,8 @@ fn literals(p: &mut Closed) -> bool {
         }
         let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
         let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
-        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > 4 {
+        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > if of_builder(k) { 8 } else { 4 }
+        {
             continue;
         }
         // The fields in the order in which they get their values, then those that get none.
@@ -1131,41 +1141,68 @@ fn literals(p: &mut Closed) -> bool {
         }
         let (fields, values): (Vec<&Field>, Vec<Expr>) = fields.into_iter().unzip();
         let fields = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
-        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields });
+        // The order in which the class names its fields, where that is not when they are worked out.
+        let mut order: Vec<usize> = (0..values.len()).collect();
+        if of_builder(k) {
+            let at = |i: &usize| {
+                m.params.iter().position(|q| matches!(&values[*i].kind, ExprKind::Local(n) if *n == q.name))
+            };
+            order.sort_by_key(|i| at(i).unwrap_or(usize::MAX));
+        }
+        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order });
     }
     if made.is_empty() {
         return false;
     }
     let mut numbers = Numbers::take(p);
     let mut changed = false;
-    let mut wanted: BTreeSet<MethodKey> = BTreeSet::new();
-    let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
-    for k in keys {
+    let mut wanted: BTreeSet<(MethodKey, String)> = BTreeSet::new();
+    let mut name = |e: &mut Expr, again: &HashSet<String>| {
+        let to = targets.of(e);
+        let Some(l) = to.first().and_then(|k| made.get(k)) else { return };
+        let ExprKind::New { ctor, args } = &mut e.kind else { return };
+        let given: Vec<(String, Expr)> =
+            l.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
+        if !args.iter().zip(&l.params).all(|(a, to)| fits(&a.ty, &to.ty)) {
+            return;
+        }
+        // All fields together stand for the object while the arguments are put in.
+        let mut whole = |values: Vec<Expr>| {
+            let whole = Expr { id: 0, ty: Type::Void, line: e.line, kind: ExprKind::Items(values) };
+            let s = Short { params: l.params.clone(), value: whole, void: false };
+            match filled(&s, given.clone(), &mut numbers, again)?.kind {
+                ExprKind::Items(values) => Some(values),
+                _ => None,
+            }
+        };
+        let (name, values) = match whole(l.values.clone()) {
+            Some(values) => (FIELDS.to_string(), values),
+            None => {
+                let Some(values) = whole(l.order.iter().map(|i| l.values[*i].clone()).collect()) else {
+                    return;
+                };
+                (ordered(&l.order), values)
+            }
+        };
+        wanted.extend(to.into_iter().map(|k| (k, name.clone())));
+        (*ctor, *args) = (name, values);
+        changed = true;
+    };
+    for k in p.methods.keys().cloned().collect::<Vec<_>>() {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
         let again = given_again(&body);
-        rewrite_stmts(&mut body, &mut |e| {
-            let to = targets.of(e);
-            let Some(Literal { params, values, .. }) = to.first().and_then(|k| made.get(k)) else { return };
-            let ExprKind::New { ctor, args } = &mut e.kind else { return };
-            let given: Vec<(String, Expr)> =
-                params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
-            if !args.iter().zip(params).all(|(a, to)| fits(&a.ty, &to.ty)) {
-                return;
-            }
-            // All fields together stand for the object while the arguments are put in.
-            let whole = Expr { id: 0, ty: Type::Void, line: e.line, kind: ExprKind::Items(values.clone()) };
-            let s = Short { params: params.clone(), value: whole, void: false };
-            if let Some(Expr { kind: ExprKind::Items(values), .. }) = filled(&s, given, &mut numbers, &again)
-            {
-                (*ctor, *args) = (FIELDS.to_string(), values);
-                wanted.extend(to);
-                changed = true;
-            }
-        });
+        rewrite_stmts(&mut body, &mut |e| name(e, &again));
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
-    for k in wanted {
-        let fields = made[&k].fields.clone();
+    for init in p.statics.iter_mut().filter_map(|s| s.init.as_mut()) {
+        rewrite(init, &mut |e| name(e, &HashSet::new()));
+    }
+    for (k, name) in wanted {
+        let Literal { fields, order, .. } = &made[&k];
+        let fields: Vec<Param> = match name == FIELDS {
+            true => fields.clone(),
+            false => order.iter().map(|i| fields[*i].clone()).collect(),
+        };
         let mut make = |ty: &Type, kind| {
             numbers.next += 1;
             Expr { id: numbers.next, ty: ty.clone(), line: 0, kind }
@@ -1183,10 +1220,27 @@ fn literals(p: &mut Closed) -> bool {
         let mut m = p.methods[&k].clone();
         m.params = fields;
         m.body = Some(body);
-        p.methods.insert((k.0, FIELDS.to_string()), m);
+        p.methods.insert((k.0, name), m);
     }
     numbers.give_back(p);
     changed
+}
+
+/// The name of a constructor that takes all fields in another order.
+fn ordered(order: &[usize]) -> String {
+    let order: Vec<String> = order.iter().map(usize::to_string).collect();
+    format!("{FIELDS}/{}", order.join(","))
+}
+
+/// Whether the constructor takes the values of all fields and does nothing else.
+pub fn takes_fields(ctor: &str) -> bool {
+    ctor.starts_with(FIELDS)
+}
+
+/// Whether the constructor is made of what a chain of calls gave a builder: the words that said what
+/// each value is belong to where the object is made.
+fn of_builder(k: &MethodKey) -> bool {
+    k.1.contains(':')
 }
 
 /// Whether the objects of a class have nothing to do with those of another one.
@@ -1337,7 +1391,7 @@ fn parameters(p: &mut Closed) -> bool {
             let constant = same
                 && !g.iter().any(record)
                 && !moved
-                && first.1 != FIELDS
+                && !takes_fields(&first.1)
                 && !zero
                 && !never
                 && setting
@@ -1462,7 +1516,7 @@ fn constants(p: &mut Closed) -> bool {
     let mut kept: HashSet<(String, String)> = HashSet::new();
     // What the constructors that take all fields are given is what the fields get.
     let mut passed: HashSet<ExprId> = HashSet::new();
-    for (_, m) in p.methods.iter().filter(|(k, _)| k.1 == FIELDS) {
+    for (_, m) in p.methods.iter().filter(|(k, _)| takes_fields(&k.1)) {
         let mut pass = |e: &Expr| {
             passed.insert(e.id);
         };
@@ -1470,7 +1524,7 @@ fn constants(p: &mut Closed) -> bool {
     }
     each_expr(p, &mut |e| {
         if let ExprKind::New { ctor, args } = &e.kind
-            && ctor == FIELDS
+            && takes_fields(ctor)
             && let Type::Class(c, _) = &e.ty
             && let Some(m) = p.methods.get(&(c.clone(), ctor.clone()))
         {
@@ -1522,7 +1576,7 @@ fn constants(p: &mut Closed) -> bool {
         // An object holds it from its beginning on if every constructor starts by giving it.
         let starts = |(k, m): (&MethodKey, &Method)| {
             let body = m.body.as_deref().unwrap_or_default();
-            k.1 == FIELDS
+            takes_fields(&k.1)
                 || body.first().and_then(constructs).is_some_and(|k| k.0 == key.0)
                 || crate::construct::plan(body)
                     .parts

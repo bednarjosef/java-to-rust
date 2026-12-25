@@ -580,7 +580,15 @@ impl Gen<'_> {
                 self.need_eq(x.ty);
             } else if family.storage != Storage::Pooled && !self.is_exception(&c) {
                 // Objects that nothing copies are the same where their addresses are.
-                let (a, b) = (self.object_ref(&x), self.object_ref(&y));
+                let counted = |g: &Self, e: &Expr, v: &Val| {
+                    let mark = if v.mode == Mode::Ref { "" } else { "&" };
+                    (!v.null && g.is_shared(&c) && !g.is_bare_loan(e)).then(|| format!("{mark}{}", v.code))
+                };
+                if let (Some(a), Some(b)) = (counted(self, a, &x), counted(self, b, &y)) {
+                    let not = if not { "!" } else { "" };
+                    return (format!("{not}Rc::ptr_eq({a}, {b})"), if not.is_empty() { ATOM } else { UNARY });
+                }
+                let (a, b) = (self.object_ref(a, &x), self.object_ref(b, &y));
                 let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
                 let raw = |code: &str, null: bool| match null {
                     true => format!("{code}.map(ptr::from_ref)"),
@@ -610,7 +618,16 @@ impl Gen<'_> {
     }
 
     /// A reference to the object, or an `Option` of one where it may be missing.
-    fn object_ref(&mut self, v: &Val) -> String {
+    fn object_ref(&mut self, e: &Expr, v: &Val) -> String {
+        if let Shape::Class(c) = self.f.shape(v.ty)
+            && self.is_shared(c)
+            && !self.is_bare_loan(e)
+        {
+            return match v.null {
+                true => self.lend_counted(e, v.clone()),
+                false => format!("&{}", self.behind_count(e, v)),
+            };
+        }
         let code = self.adapt_ref(v, v.null);
         match code.strip_prefix('&') {
             Some(boxed) if v.boxed && !v.null => format!("&*{boxed}"),
@@ -671,6 +688,14 @@ impl Gen<'_> {
             }
             let equal = own(self, "equals/1");
             let record = family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record);
+            if equal.is_none() && !record && family.shared {
+                self.derives.entry(index).or_default().insert(if what == "Hash" {
+                    "same Hash"
+                } else {
+                    "same"
+                });
+                return;
+            }
             if equal.is_none() && !record {
                 // Objects that are only ever equal to themselves.
                 self.d.repair(Repair::Pool(family.name.clone()));
@@ -1304,7 +1329,10 @@ impl Gen<'_> {
                     _ => {
                         let t = self.this_class.clone();
                         let family = self.family(&t).clone();
-                        if family.storage == Storage::Value && self.this == This::Borrowed {
+                        if let Some(this) = self.this_counted() {
+                            lets.push_str(&format!("let this = {this};\n"));
+                            self.this = This::Built;
+                        } else if family.storage == Storage::Value && self.this == This::Borrowed {
                             lets.push_str("let this = self.clone();\n");
                             self.this = This::Built;
                         } else {
@@ -1359,7 +1387,7 @@ impl Gen<'_> {
     }
 
     /// A function lent to a call.
-    pub fn lend_function(&mut self, e: &Expr, null: bool) -> String {
+    pub fn lend_function(&mut self, e: &Expr, null: bool, changing: bool) -> String {
         if let ExprKind::Lambda { .. } = &e.kind {
             let ty = self.f.of(e);
             let code = self.closure(e, false);
@@ -1370,7 +1398,10 @@ impl Gen<'_> {
             };
             return if null { format!("Some({code})") } else { code };
         }
-        let v = self.val(e, false);
+        let mut v = self.val(e, false);
+        if changing {
+            v = self.apart_from_world(v);
+        }
         if v.null && null {
             return self.lend_counted(e, v);
         }
@@ -1397,7 +1428,14 @@ impl Gen<'_> {
     /// Whether a loan is one of the value itself, not of the `Rc` that holds it: parameters lend
     /// what is behind it.
     pub fn is_bare_loan(&self, e: &Expr) -> bool {
-        let ExprKind::Local(n) = &e.kind else { return false };
+        let ExprKind::Local(n) = &e.kind else {
+            let class = &self.this_class;
+            return matches!(e.kind, ExprKind::This)
+                && !self.is_exception(class)
+                && self.is_shared(class)
+                && self.this == This::Borrowed
+                && !self.by_count(class, &self.group);
+        };
         self.narrow.get(n).or_else(|| self.locals.get(n)).is_some_and(|l| l.param.is_some() && !l.owned)
     }
 
@@ -2509,6 +2547,18 @@ impl Gen<'_> {
             let code = self.text_ref(&v);
             let code = code.strip_prefix('&').map_or(code.clone(), str::to_string);
             return format!("|it| *it == {code}");
+        }
+        if null && !self.is_copy(elem) && !v.boxed && v.code != "None" {
+            // The elements are loans of an `Option`, and so may what is looked for be.
+            let behind = self.is_counted(elem) && self.is_bare_loan(x);
+            return match v.mode {
+                Mode::Own | Mode::Place if v.null => format!("|it| *it == {}", v.code),
+                _ => format!(
+                    "|it| it.{}() == {}",
+                    if behind { "as_deref" } else { "as_ref" },
+                    self.adapt_ref(&v, true)
+                ),
+            };
         }
         let code = if self.is_copy(elem) {
             self.adapt_ref(&v, null)
@@ -5258,13 +5308,17 @@ impl Gen<'_> {
             }
             // ---- functions
             "call" => {
-                let vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                let mut vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
                 if let ExprKind::Op(made, _) = &args[0].kind
                     && (made.starts_with("fn.") || made.starts_with("cmp."))
                 {
                     return self.applied(&args[0], &vals);
                 }
-                let v = self.val(&args[0], false);
+                let mut v = self.val(&args[0], false);
+                if self.world_of_functions(self.f.root(v.ty.node)) == Some(2) {
+                    v = self.apart_from_world(v);
+                    vals = vals.into_iter().map(|v| self.apart_from_world(v)).collect();
+                }
                 let v = self.solid(v, false);
                 let callee =
                     if matches!(args[0].kind, ExprKind::Local(_)) { v.code } else { format!("({})", v.code) };

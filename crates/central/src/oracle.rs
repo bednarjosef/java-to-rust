@@ -210,7 +210,14 @@ impl Oracle<'_> {
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let (share, found) = (self.share.get(), self.found.clone());
         // What a repair needs of the other decisions is found again only where few have to be.
-        let last = self.last.take().filter(|_| self.goes_on.get()).unwrap_or_default();
+        // Where other objects are shared than before, what the methods need of them is another matter.
+        let pools = |repairs: &HashSet<Repair>| {
+            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_));
+            repairs.iter().filter(pools).cloned().collect::<HashSet<_>>()
+        };
+        let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
+        let last = self.last.take().filter(goes_on).unwrap_or_default();
+        let mut before = pools(&repairs);
         let mut decisions = Decisions { repairs, share, found, ..last };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
@@ -218,6 +225,23 @@ impl Oracle<'_> {
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
                 let written = written?;
+                if pools(&decisions.repairs) != before {
+                    // The text asked for more pools itself: what it decided before that is not what
+                    // it needs now.
+                    before = pools(&decisions.repairs);
+                    let (repairs, found) = (decisions.repairs, decisions.found);
+                    decisions = Decisions { repairs, share, found, ..Decisions::default() };
+                    continue;
+                }
+                // A copy that some text asked for can be gone from the last one.
+                let (copied, tried) = (&decisions.copied, &decisions.alone);
+                let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);
+                let alone: Vec<String> = decisions.shared.iter().filter(alone).cloned().collect();
+                if !alone.is_empty() {
+                    decisions.shared.retain(|c| !alone.contains(c));
+                    decisions.alone.extend(alone);
+                    continue;
+                }
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
                 let repairs = decisions.repairs.clone();
@@ -1062,7 +1086,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) | Repair::Changing(_) => 1,
-        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,
