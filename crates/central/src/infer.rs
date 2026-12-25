@@ -1620,7 +1620,7 @@ impl Infer<'_> {
             "list.of" | "set.of" => {
                 let r = out(self);
                 let to = self.arg(r, 0);
-                if let ExprKind::Items(_) = args.first().map_or(&ExprKind::Null, |a| &a.kind) {
+                if let [Expr { kind: ExprKind::Items(_), .. }] = args {
                     let from = self.arg(t[0], 0);
                     self.flow(from, to);
                 } else {
@@ -1658,6 +1658,14 @@ impl Infer<'_> {
                 self.write(&args[0], t[0]);
                 let (from, to) = (self.arg(t[1], 0), self.arg(t[0], 0));
                 self.flow(from, to);
+                out(self)
+            }
+            "list.insert_all" => {
+                self.write(&args[0], t[0]);
+                let (from, to) = (self.arg(t[2], 0), self.arg(t[0], 0));
+                self.flow(from, to);
+                self.node(t[2]).ordered = true;
+                self.order_of_views(&args[2]);
                 out(self)
             }
             "list.insert" | "list.set" => {

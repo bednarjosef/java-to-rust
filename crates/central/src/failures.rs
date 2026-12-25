@@ -106,9 +106,8 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
         ExprKind::NewArray(dims) if dims.iter().any(|d| !counts(d)) => out.push("Size"),
         ExprKind::Op(name, args) => match name.as_str() {
             "int.div_unsigned" | "int.rem_unsigned" if zero(&args[1]) => out.push("Arithmetic"),
-            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" | "list.sub" => {
-                out.push("Index")
-            }
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert"
+            | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
             "array.empty" if !counts(&args[0]) => out.push("Size"),

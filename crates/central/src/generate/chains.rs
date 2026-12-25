@@ -70,7 +70,7 @@ enum End<'a> {
     Rows(&'a [Stmt]),
 }
 
-fn is_local(e: &Expr, name: &str) -> bool {
+pub fn is_local(e: &Expr, name: &str) -> bool {
     matches!(&e.kind, ExprKind::Local(n) if n == name)
 }
 

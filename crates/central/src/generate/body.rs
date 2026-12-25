@@ -1,7 +1,7 @@
 //! Statements. What a body gives in the end is written as Rust writes it: as the value of its last
 //! expression.
 
-use super::chains::Round;
+use super::chains::{Round, is_local};
 use super::exceptions::Fate;
 use super::expr::*;
 use super::ops::Items;
@@ -1540,7 +1540,8 @@ impl Gen<'_> {
                 let b = self.block(e, tail);
                 self.leave(test.1);
                 let a = self.block(t, tail);
-                return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test.0)), 0);
+                let (test, b) = super::renewed::renewed(&test.0, &b).unwrap_or((test.0, b));
+                return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test)), 0);
             }
             self.leave(test.1);
         }
@@ -1557,8 +1558,9 @@ impl Gen<'_> {
             let code = if names && !rest.is_empty() { format!("{{\n{code}}}") } else { code };
             return (code.trim_end().to_string(), after);
         }
+        let (test, a) = super::renewed::renewed(&test.0, &a).unwrap_or((test.0, a));
         if e.is_empty() {
-            return (format!("if {} {{\n{a}}}", headed(&test.0)), 0);
+            return (format!("if {} {{\n{a}}}", headed(&test)), 0);
         }
         let b = self.block(e, tail);
         // What it looks up first is a part of its test.
@@ -1568,9 +1570,9 @@ impl Gen<'_> {
         });
         let chained = tests && b.starts_with("if ");
         if chained {
-            return (format!("if {} {{\n{a}}} else {}", headed(&test.0), b.trim_end()), 0);
+            return (format!("if {} {{\n{a}}} else {}", headed(&test), b.trim_end()), 0);
         }
-        (format!("if {} {{\n{a}}} else {{\n{b}}}", headed(&test.0)), 0)
+        (format!("if {} {{\n{a}}} else {{\n{b}}}", headed(&test)), 0)
     }
 
     // ---- loops
@@ -2094,13 +2096,13 @@ impl Gen<'_> {
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
-                    ok &= !self.resized(body, self.f.root(t.node));
+                    ok &= !self.resized(body, self.f.root(t.node), &args[0]);
                 }
                 ExprKind::Op(name, args)
                     if name == "array.len" && matches!(args[0].kind, ExprKind::Index { .. }) =>
                 {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
-                    ok &= !self.resized(body, self.f.root(t.node));
+                    ok &= !self.resized(body, self.f.root(t.node), &args[0]);
                 }
                 // `setValue` puts another one there.
                 ExprKind::Op(name, _) if name == "entry.value" => ok = false,
@@ -2134,8 +2136,45 @@ impl Gen<'_> {
         found
     }
 
-    /// Whether running `body` can change how many elements a container of this kind has.
-    pub fn resized(&self, body: &[Stmt], node: u32) -> bool {
+    /// Whether the local only ever has containers that the method makes for it, which nothing else is.
+    fn made_apart(&self, local: &str) -> bool {
+        let Some(m) = self.p.methods.get(&self.method) else { return false };
+        let (mut made, mut other) = (false, m.params.iter().any(|p| p.name == local));
+        let mut see = |value: &Expr| match crate::touches::fresh(value) {
+            true => made = true,
+            false => other = true,
+        };
+        let mut given = Vec::new();
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| match &e.kind {
+                ExprKind::Assign { target, value } if is_local(target, local) => given.push(&**value),
+                _ => {}
+            },
+            &mut |s| match &s.kind {
+                StmtKind::Let { name, init: Some(e), .. } if name == local => see(e),
+                _ => {}
+            },
+        );
+        given.into_iter().for_each(see);
+        made && !other
+    }
+
+    /// Whether the two locals cannot be the same container: one is made here, and the other one was
+    /// there before, or is made here too.
+    fn unlike_locals(&self, a: &Expr, b: &Expr) -> bool {
+        let (ExprKind::Local(a), ExprKind::Local(b)) = (&a.kind, &b.kind) else { return false };
+        let given = |n: &str| {
+            let m = self.p.methods.get(&self.method)?;
+            let assigned = crate::specialize::assigns(m.body.as_deref().unwrap_or_default(), n);
+            Some(m.params.iter().any(|p| p.name == n) && !assigned)
+        };
+        a != b && self.made_apart(a) && (given(b) == Some(true) || self.made_apart(b))
+    }
+
+    /// Whether running `body` can change how many elements the container `of` has, or another one of
+    /// its kind `node` that it could be.
+    pub fn resized(&self, body: &[Stmt], node: u32, of: &Expr) -> bool {
         let mut found = false;
         walk(
             body,
@@ -2144,7 +2183,7 @@ impl Gen<'_> {
                     && crate::plan::resizes(name)
                     && let Some(t) = args.first().and_then(|a| self.f.exprs[a.id as usize])
                 {
-                    found |= self.f.root(t.node) == node;
+                    found |= self.f.root(t.node) == node && !self.unlike_locals(&args[0], of);
                 }
                 found |= crate::plan::exchanged(self.f, e) == Some(node);
             },

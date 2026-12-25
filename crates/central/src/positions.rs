@@ -2214,8 +2214,9 @@ fn added(op: &str) -> Option<usize> {
 pub fn indexes_of(op: &str) -> &'static [usize] {
     match op {
         "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove" | "str.sub_from"
-        | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat" | "sb.insert" | "sb.set_len"
-        | "array.copy_of" | "list.repeated" | "str.zero_filled" | "stream.limit" | "stream.skip" => &[1],
+        | "sb.set_char" | "sb.delete_at" | "list.insert" | "list.insert_all" | "str.repeat" | "sb.insert"
+        | "sb.set_len" | "array.copy_of" | "list.repeated" | "str.zero_filled" | "stream.limit"
+        | "stream.skip" => &[1],
         "list.copies" | "array.empty" => &[0],
         "str.starts_with_from" => &[2],
         "sb.push_range" => &[2, 3],

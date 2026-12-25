@@ -377,6 +377,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+whole-program/AddedLists
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
@@ -455,6 +456,7 @@ whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
 whole-program/MadeEntries
 whole-program/MadeWhereMissing
+whole-program/Merges
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements

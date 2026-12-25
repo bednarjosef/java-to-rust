@@ -16,6 +16,7 @@ use crate::touches::Touches;
 use hashbrown::HashSet;
 use std::collections::BTreeSet;
 
+mod merges;
 mod streams;
 
 struct Ahead<'a> {
@@ -31,7 +32,7 @@ struct Ahead<'a> {
 pub fn improve(p: &mut Closed) {
     let asks = |e: &Expr| {
         matches!(&e.kind, ExprKind::Op(name, _)
-            if name == "map.compute_if_absent" || name == "for_each" || name == "array.stream" || name.starts_with("stream"))
+            if name == "map.compute_if_absent" || name == "map.merge" || name == "for_each" || name == "array.stream" || name.starts_with("stream"))
     };
     let mut some = Vec::new();
     for (k, m) in &p.methods {
@@ -142,6 +143,12 @@ impl Ahead<'_> {
                 _ => {}
             }
             inner_bodies(&mut body[i], &mut |b| self.list(b, numbers));
+            if let Some(merged) = self.merged(&body[i], numbers) {
+                let n = merged.len();
+                body.splice(i..=i, merged);
+                i += n;
+                continue;
+            }
             while let Some(id) = self.first(&body[i]) {
                 let (before, whole) = self.taken(&mut body[i], id, numbers);
                 let n = before.len();

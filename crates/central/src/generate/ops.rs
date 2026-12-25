@@ -1594,6 +1594,27 @@ impl Gen<'_> {
         (patterns.join(", "), out)
     }
 
+    /// The local or the field with a list whose elements go into another one: the list itself if
+    /// nothing needs it afterwards, or a loan of it.
+    fn whole_list(&mut self, e: &Expr, elem: Ty) -> Option<(String, bool)> {
+        let of = self.f.of(e);
+        let listed = matches!(self.f.shape(of), Shape::List | Shape::Array);
+        if !listed || !matches!(e.kind, ExprKind::Local(_) | ExprKind::Field { .. }) {
+            return None;
+        }
+        let inner = self.f.arg(of, 0);
+        // The elements as they are.
+        let same = self.f.null(inner) == self.f.null(elem) && self.f.dynamic(inner) == self.f.dynamic(elem);
+        let v = self.val(e, false);
+        if v.null || !same || !self.is_value(inner) {
+            return None;
+        }
+        if self.movable(Some(e), &v) && !self.d.has(&Repair::Clone(e.id)) {
+            return Some((format!("{}{}", self.mark(Repair::Clone(e.id)), v.code), false));
+        }
+        Some((self.adapt_ref(&v, false), true))
+    }
+
     /// Whether `e` is a part of a text that is made for it alone, and gone after it.
     fn passing(&mut self, e: &Expr) -> bool {
         let ExprKind::Op(_, args) = &e.kind else { return false };
@@ -2860,6 +2881,16 @@ impl Gen<'_> {
                     self.need_key(t);
                 }
                 let elem = self.f.arg(t, 0);
+                if !self.is_queue(t)
+                    && let Some(given) = self.whole_list(&args[1], elem)
+                    && !conflicts(&b, &given.0)
+                {
+                    let slice = given.1 && *self.f.shape(t) == Shape::List;
+                    if slice || !given.1 {
+                        let how = if slice { "extend_from_slice" } else { "extend" };
+                        return out!("{b}.{how}({})", given.0);
+                    }
+                }
                 let mut code = self.owned_items(from, elem);
                 if self.is_queue(t) {
                     code = self.all_queued(t, &code);
@@ -3112,15 +3143,9 @@ impl Gen<'_> {
             }
             "list.of" | "set.of" => {
                 let elem = self.f.arg(ty, 0);
-                let items: Option<Vec<&Expr>> = match args.first().map(|a| &a.kind) {
-                    Some(ExprKind::Items(items)) => Some(items.iter().collect()),
-                    Some(_)
-                        if args.len() == 1
-                            && matches!(args[0].ty, Type::Array(_))
-                            && !matches!(self.f.shape(elem), Shape::Array) =>
-                    {
-                        None
-                    }
+                let items: Option<Vec<&Expr>> = match args {
+                    [Expr { kind: ExprKind::Items(items), .. }] => Some(items.iter().collect()),
+                    [Expr { ty: Type::Array(_), .. }] if !matches!(self.f.shape(elem), Shape::Array) => None,
                     _ => Some(args.iter().collect()),
                 };
                 let code = match items {
@@ -3170,6 +3195,36 @@ impl Gen<'_> {
             "set.add" => {
                 let code = self.push(name, args);
                 self.own_val(code, ATOM, ty)
+            }
+            "list.insert_all" => {
+                let i = self.index(&args[1]);
+                let from = self.stream_of(&args[2]);
+                let (b, t) = base!(&args[0], true);
+                let elem = self.f.arg(t, 0);
+                let mut code = self.owned_items(from, elem);
+                let mut before = String::new();
+                if conflicts(&b, &code) || conflicts(&b, &i) {
+                    before = format!("let more: Vec<_> = {code}.collect();\n");
+                    code = "more".to_string();
+                }
+                let mut at = i;
+                if !before.is_empty() && !at.chars().all(|c| c.is_ascii_digit()) {
+                    before.insert_str(0, &format!("let at = {at};\n"));
+                    at = "at".to_string();
+                }
+                let (fate, class) = self.index_fate("Index", false);
+                if fate != Fate::End && at != "0" {
+                    let place = self.within(&b, &at, "=", fate, &class, "Index: {}, Size: {}");
+                    before.push_str(&format!("let at = {place};\n"));
+                    at = "at".to_string();
+                }
+                let code = code.strip_suffix(".into_iter()").unwrap_or(&code);
+                let code = format!("{b}.splice({at}..{at}, {code});");
+                match (top, before.is_empty()) {
+                    (true, true) => out!("{}", code.trim_end_matches(';')),
+                    (true, false) => self.own_val(format!("{{\n{before}{code}\n}}"), BLOCK, ty),
+                    _ => self.own_val(format!("{{\n{before}{code}\ntrue\n}}"), BLOCK, ty),
+                }
             }
             "list.insert" => {
                 let t = self.f.of(&args[0]);
@@ -3494,10 +3549,7 @@ impl Gen<'_> {
                 let p = p.trim_start_matches('&');
                 if self.is_copy(elem) {
                     return self.own_val(
-                        format!(
-                            "for {p} in {b}.iter_mut() {{ *{p} = {}; }}",
-                            replace_word(&body.code, p, &format!("*{p}"))
-                        ),
+                        format!("for {p} in {b}.iter_mut() {{ *{p} = {}; }}", reached(&body.code, p)),
                         BLOCK,
                         ty,
                     );
@@ -3789,7 +3841,7 @@ impl Gen<'_> {
                     let (p, made) =
                         self.inline(&args[2], &[(kt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
                     let v = p.rsplit(", ").next().unwrap_or("v").trim_start_matches('&').to_string();
-                    let code = replace_word(&made.code, &v, &format!("*{v}"));
+                    let code = reached(&made.code, &v);
                     return self.own_val(
                         format!("if let Some({v}) = {b}.get_mut({k}) {{ *{v} = {code}; }}"),
                         BLOCK,
@@ -3880,8 +3932,7 @@ impl Gen<'_> {
                 let mut names = p.split(", ").map(|n| n.trim_start_matches('&').to_string());
                 let (old, new) = (names.next().unwrap_or("_".into()), names.next().unwrap_or("_".into()));
                 let copy = self.is_copy(vt);
-                let old_code =
-                    if copy { replace_word(&made.code, &old, &format!("*{old}")) } else { made.code.clone() };
+                let old_code = if copy { reached(&made.code, &old) } else { made.code.clone() };
                 let new = if new == "_" { "new".to_string() } else { new };
                 let bind = if copy { String::new() } else { format!("let {new} = &{new}; ") };
                 let kept = if copy { new.clone() } else { format!("{new}.clone()") };
@@ -3904,8 +3955,7 @@ impl Gen<'_> {
                     self.inline(&args[1], &[(kt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
                 let v = p.rsplit(", ").next().unwrap_or("v").trim_start_matches('&').to_string();
                 let k = p.split(", ").next().unwrap_or("_").to_string();
-                let code =
-                    if self.is_copy(vt) { replace_word(&made.code, &v, &format!("*{v}")) } else { made.code };
+                let code = if self.is_copy(vt) { reached(&made.code, &v) } else { made.code };
                 self.own_val(
                     format!(
                         "for ({k}, {v}) in {}.iter_mut() {{ *{v} = {code}; }}",
@@ -5755,6 +5805,15 @@ fn as_size(code: &str) -> Option<String> {
     let size = size.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(size);
     let plain = !size.contains([' ', '-', '+', '*']);
     (plain && (size.ends_with(".len()") || size.ends_with(".count()"))).then(|| size.to_string())
+}
+
+/// The code, where the name is now a loan of the value that it was.
+pub fn reached(code: &str, name: &str) -> String {
+    let through = replace_word(code, name, &format!("*{name}"));
+    // In the text of a format a loan does as well.
+    through
+        .replace(&format!("*{name}."), &format!("(*{name})."))
+        .replace(&format!("{{*{name}"), &format!("{{{name}"))
 }
 
 pub fn replace_word(code: &str, word: &str, with: &str) -> String {
