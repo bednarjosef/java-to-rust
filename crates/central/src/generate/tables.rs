@@ -79,6 +79,19 @@ impl Gen<'_> {
         matches!(&e.kind, ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.strs))
     }
 
+    /// The value and the type of a constant array: `[[1, 2], [2, 1]]`, `[[i32; 2]; 2]`.
+    pub fn constant_table(&mut self, e: &Expr, ty: Ty) -> (String, String) {
+        let (mut elem, mut row, mut lengths) = (ty, e, Vec::new());
+        while let ExprKind::Items(items) = &row.kind {
+            elem = self.f.arg(elem, 0);
+            lengths.push(items.len());
+            row = &items[0];
+        }
+        let code = self.table_code(e, elem);
+        let ty = self.ty(elem).replace("&'static str", "&str");
+        (code, lengths.into_iter().rev().fold(ty, |ty, n| format!("[{ty}; {n}]")))
+    }
+
     fn table_code(&mut self, e: &Expr, elem: Ty) -> String {
         let ExprKind::Items(items) = &e.kind else { return self.own(e, elem) };
         let items: Vec<String> = items.iter().map(|i| self.table_code(i, elem)).collect();
@@ -87,7 +100,7 @@ impl Gen<'_> {
 }
 
 /// How deep the literal nests, if all of its rows are as long as one another.
-fn levels(e: &Expr) -> Option<usize> {
+pub fn levels(e: &Expr) -> Option<usize> {
     let ExprKind::Items(items) = &e.kind else { return None };
     let rows = |e: &Expr| matches!(&e.kind, ExprKind::Items(_));
     let first = items.first()?;

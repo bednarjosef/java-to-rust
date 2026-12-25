@@ -812,19 +812,22 @@ impl Gen<'_> {
         if literal(init) && !self.f.null(ty) && self.is_copy(ty) {
             return Some(false);
         }
-        if let ExprKind::Items(items) = &init.kind
-            && !self.f.null(ty)
-            && !self.f.node(ty).written
-            && *self.f.shape(ty) == Shape::Array
-            && !self.pooled_node(ty)
-        {
-            let elem = self.f.arg(ty, 0);
-            let one_use = !self.f.null(elem) && self.is_copy(elem);
-            if one_use && items.iter().all(literal) {
-                return Some(true);
-            }
+        // An array, or rows of the same length, that nothing changes.
+        fn all_literal(e: &Expr) -> bool {
+            if let ExprKind::Items(items) = &e.kind { items.iter().all(all_literal) } else { literal(e) }
         }
-        None
+        let mut elem = ty;
+        for _ in 0..super::tables::levels(init)? {
+            let still = *self.f.shape(elem) == Shape::Array
+                && !self.f.null(elem)
+                && !self.f.node(elem).written
+                && !self.pooled_node(elem);
+            if !still {
+                return None;
+            }
+            elem = self.f.arg(elem, 0);
+        }
+        (!self.f.null(elem) && self.is_copy(elem) && all_literal(init)).then_some(true)
     }
 
     // ---- forms

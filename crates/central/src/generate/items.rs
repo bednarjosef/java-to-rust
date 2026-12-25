@@ -1408,15 +1408,8 @@ impl Gen<'_> {
                 let init = s.init.as_ref().expect("a constant has a value");
                 let name = shout(&name);
                 if array {
-                    let ExprKind::Items(items) = &init.kind else { unreachable!("checked") };
-                    let elem = self.f.arg(ty, 0);
-                    let codes: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
-                    let elem = self.ty(elem).replace("&'static str", "&str");
-                    constants.push_str(&format!(
-                        "const {name}: [{elem}; {}] = [{}];\n",
-                        items.len(),
-                        codes.join(", ")
-                    ));
+                    let (code, ty) = self.constant_table(init, ty);
+                    constants.push_str(&format!("const {name}: {ty} = {code};\n"));
                 } else {
                     let code = self.own(init, ty);
                     let ty = self.ty(ty).replace("&'static str", "&str");
