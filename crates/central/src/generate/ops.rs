@@ -3346,8 +3346,26 @@ impl Gen<'_> {
                     "array.sort_range_by" => args.get(3),
                     _ => None,
                 };
-                let code = self.sorting(by, elem);
-                out!("{b}.{code}")
+                // An order that a method makes is made once, before the list is lent.
+                let made = by.filter(|by| matches!(by.kind, ExprKind::Call { .. })).map(|by| {
+                    let ty = self.f.of(by);
+                    let order = self.own(by, ty);
+                    let name = self.free_name("order");
+                    self.names_used.insert(name.clone());
+                    let core = "(order)".to_string();
+                    let local = Local { declared: true, ..Local::new(&name, Mode::Own, ty) };
+                    self.locals.insert(core.clone(), local);
+                    (format!("let {name} = {order};\n"), Expr { kind: ExprKind::Local(core), ..by.clone() })
+                });
+                let code = self.sorting(made.as_ref().map(|(_, order)| order).or(by), elem);
+                match made {
+                    Some((order, _)) if top => {
+                        self.pre.push_str(&order);
+                        out!("{b}.{code}")
+                    }
+                    Some((order, _)) => self.own_val(format!("{{ {order}{b}.{code} }}"), BLOCK, ty),
+                    None => out!("{b}.{code}"),
+                }
             }
             "list.rotate" => {
                 let by = self.operand(&args[1]);

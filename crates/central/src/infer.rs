@@ -266,11 +266,32 @@ pub fn infer(p: &Closed) -> Facts {
         }
     }
     i.solve();
+    i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
     i.f
 }
 
 impl Facts {
+    /// A set that a hash map or another set has as a key is sorted: Rust's hash sets have no hash.
+    fn sort_keys(&mut self) {
+        let keys: Vec<u32> = (0..self.nodes.len() as u32)
+            .filter(|n| self.root(*n) == *n)
+            .filter(|n| matches!(self.nodes[*n as usize].shape, Shape::Set | Shape::Map))
+            .map(|n| self.root(self.nodes[n as usize].args[0].node))
+            .collect();
+        for mut key in keys {
+            while matches!(self.nodes[key as usize].shape, Shape::Set) {
+                let inner = self.root(self.nodes[key as usize].args[0].node);
+                let ordered =
+                    matches!(&self.nodes[inner as usize].shape, Shape::Prim(_) | Shape::Str | Shape::Set);
+                if ordered && !self.nodes[key as usize].made.contains(&Made::Linked) {
+                    self.nodes[key as usize].made.insert(Made::Tree);
+                }
+                key = inner;
+            }
+        }
+    }
+
     pub fn root(&self, mut n: u32) -> u32 {
         while self.nodes[n as usize].parent != n {
             n = self.nodes[n as usize].parent;
@@ -691,6 +712,14 @@ impl Infer<'_> {
             self.edge(x.null, y.null);
             self.edge(y.null, x.null);
             self.alike(*x, *y);
+        }
+    }
+
+    /// A set that is looked for among others is one of their kind.
+    fn sought(&mut self, among: Ty, set: Ty) {
+        let Some(of) = self.node(among).args.first().copied() else { return };
+        if self.node(of).shape == Shape::Set && self.node(set).shape == Shape::Set {
+            self.unify(of.node, set.node);
         }
     }
 
@@ -1450,7 +1479,11 @@ impl Infer<'_> {
                 self.write(&args[0], t[0]);
                 out(self)
             }
-            "has" | "has_all" => out(self),
+            "has" => {
+                self.sought(t[0], t[1]);
+                out(self)
+            }
+            "has_all" => out(self),
             "add_all" | "map.put_all" | "remove_all" | "retain_all" => {
                 self.write(&args[0], t[0]);
                 if name.ends_with("_all") && !matches!(name, "remove_all" | "retain_all") {
@@ -1642,6 +1675,7 @@ impl Infer<'_> {
             }
             "list.remove" | "deque.remove" | "set.remove" => {
                 self.write(&args[0], t[0]);
+                self.sought(t[0], t[1]);
                 out(self)
             }
             "list.index_of" | "list.last_index_of" | "list.frequency" => out(self),
@@ -1755,8 +1789,13 @@ impl Infer<'_> {
                 self.freeze(r);
                 self.made(r, Made::Hash)
             }
-            "map.has" | "map.has_value" => out(self),
+            "map.has_value" => out(self),
+            "map.has" => {
+                self.sought(t[0], t[1]);
+                out(self)
+            }
             "map.get" | "map.known" | "map.remove" => {
+                self.sought(t[0], t[1]);
                 if name == "map.remove" {
                     self.write(&args[0], t[0]);
                 }

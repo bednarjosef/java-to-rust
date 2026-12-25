@@ -447,6 +447,7 @@ whole-program/OneOfAFew
 whole-program/OneOfTwoLoans
 whole-program/OptionalTexts
 whole-program/OrderInTexts
+whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
 whole-program/OutOfField
 whole-program/OverloadsByArrays
