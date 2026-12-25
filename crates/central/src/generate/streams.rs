@@ -254,6 +254,16 @@ impl Gen<'_> {
         }
         match name.as_str() {
             "stream" | "array.stream" => self.source(&args[0]),
+            "opt.stream" => {
+                let v = self.val(&args[0], false);
+                // An element that is given to the function is the function's.
+                let given = matches!(&args[0].kind, ExprKind::Local(n) if self.flattened.last() == Some(n)
+                    && self.locals.get(n).is_some_and(|l| matches!(l.mode, Mode::Own | Mode::Place)));
+                let own = v.mode == Mode::Own || given;
+                let how = if own { "into_iter" } else { "iter" };
+                let mode = if own { Mode::Own } else { Mode::Ref };
+                of(format!("{}.{how}()", tight(&v.code, v.prec, ATOM)), elem, mode)
+            }
             "fs.list" => {
                 self.doing.push(e.id);
                 let listed = self.path(e, name, args);
@@ -453,8 +463,12 @@ impl Gen<'_> {
                 }
                 let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
                 self.flattened.truncate(around);
+                let whole = made.code.strip_suffix(".into_iter()").is_some_and(|of| of == p);
                 Items {
-                    code: format!("{}.flat_map({})", s.code, self.step(&p, &made.code)),
+                    code: match whole {
+                        true => format!("{}.flatten()", s.code),
+                        false => format!("{}.flat_map({})", s.code, self.step(&p, &made.code)),
+                    },
                     elem: made.ty,
                     mode: made.mode,
                     temp: false,

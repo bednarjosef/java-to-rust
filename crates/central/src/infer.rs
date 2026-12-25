@@ -1630,9 +1630,9 @@ impl Infer<'_> {
                 let found = out(self);
                 self.missing(found)
             }
-            "list.binary_search" | "list.binary_search_by" => {
+            "list.binary_search" | "list.binary_search_by" | "list.binary_search_range" => {
                 let a = self.arg(t[0], 0);
-                match t.get(2) {
+                match t.get(2).filter(|_| name == "list.binary_search_by") {
                     Some(by) => _ = self.call(*by, &[a, a]),
                     None => self.node(a).ordered = true,
                 }
@@ -1643,6 +1643,14 @@ impl Infer<'_> {
                 let a = self.arg(t[0], 0);
                 if !matches!(args[1].kind, ExprKind::Null) {
                     self.call(t[1], &[a, a]);
+                }
+                out(self)
+            }
+            "array.sort_range_by" => {
+                self.write(&args[0], t[0]);
+                let a = self.arg(t[0], 0);
+                if !matches!(args[3].kind, ExprKind::Null) {
+                    self.call(t[3], &[a, a]);
                 }
                 out(self)
             }
@@ -1868,6 +1876,12 @@ impl Infer<'_> {
                 let r = out(self);
                 let to = self.arg(r, 0);
                 let from = self.present(t[0]);
+                self.flow(from, to);
+                r
+            }
+            "opt.stream" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
                 self.flow(from, to);
                 r
             }
@@ -2389,7 +2403,6 @@ fn labelled_breaks(body: &[Stmt]) -> bool {
     found
 }
 
-/// Whether evaluating `e` does nothing but give its value, by its form alone.
 /// Whether a copy of the array with `n` elements has no more than the array has.
 pub fn no_longer(array: &Expr, n: &Expr) -> bool {
     match &n.kind {
@@ -2402,6 +2415,7 @@ pub fn no_longer(array: &Expr, n: &Expr) -> bool {
     }
 }
 
+/// Whether evaluating `e` does nothing but give its value, by its form alone.
 pub fn pure(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Null

@@ -57,7 +57,7 @@ pub struct Seen {
 /// Core's name of the failure that an operation raises when it cannot do its work.
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
-        "int.parse" | "int.parse_radix" | "float.parse" | "big.parse" => "Number",
+        "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
         | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
@@ -136,7 +136,11 @@ fn counts(e: &Expr) -> bool {
 pub fn ranges(op: &str) -> &'static [&'static str] {
     match op {
         "list.sub" => &["Index", "Argument"],
-        "array.fill_range" | "array.sort_range" | "array.copy_range" => &["ArrayIndex", "Argument"],
+        "array.fill_range"
+        | "array.sort_range"
+        | "array.sort_range_by"
+        | "array.copy_range"
+        | "list.binary_search_range" => &["ArrayIndex", "Argument"],
         "array.copy" => &["ArrayIndex"],
         "array.copy_of" => &["Size"],
         "sb.insert" | "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => &["TextIndex"],

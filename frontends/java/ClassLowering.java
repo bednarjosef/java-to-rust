@@ -987,6 +987,21 @@ final class ClassLowering {
                         "java.util.Locale.ENGLISH", "java.util.Locale.UK").contains(v.owner.getQualifiedName() + "." + v.name);
     }
 
+    /** The stream of numbers from a {@code Random}: how many, if that is said, and between which two. */
+    private String numbers(JCTree at, String name, String random, JCExpression site, List<String> args, List<JCExpression> given, Type result) {
+        List<String> each = new ArrayList<>(List.of(once(random, site, site.type)));
+        int bounds = args.size() - args.size() % 2;
+        for (int i = args.size() - bounds; i < args.size(); i++) {
+            each.add(once(args.get(i), given.get(i), JavaFrontend.symbols.intType));
+        }
+        Type number = name.equals("ints") ? JavaFrontend.symbols.intType : JavaFrontend.symbols.doubleType;
+        String next = op(number, at, name.equals("doubles") ? "rand.next_f64" : bounds == 0 ? "rand.next_i32" : "rand.between", each);
+        String make = expr(Json.tuple("Fn", "[]", type(number)), at, Json.node("Lambda", "params", "[]", "body",
+                Json.list(List.of(stmt(at, Json.tuple("Return", next))))));
+        String all = op(result, at, "stream.generate", List.of(make));
+        return args.size() == bounds ? all : op(result, at, "stream.limit", List.of(all, args.getFirst()));
+    }
+
     String invoke(JCTree at, MethodSymbol sym, Type instance, String receiver, Type siteType, JCExpression site,
             List<String> args, List<JCExpression> given, Type result, boolean direct) {
         ClassSymbol owner = (ClassSymbol) sym.owner;
@@ -1026,6 +1041,28 @@ final class ClassLowering {
                 && TreeInfo.skipParens(given.getFirst()) instanceof JCIdent) {
             return expr(type(result), at, Json.node("Cond", "c", op("\"Bool\"", at, "is_null", args.subList(0, 1)), "t", args.get(1), "e",
                     op(result, at, "text", args.subList(0, 1))));
+        }
+        if (name.equals("clone") && args.isEmpty() && siteType != null) {
+            String copy = switch (siteType.tsym.getQualifiedName().toString()) {
+                case "java.util.ArrayList", "java.util.Vector", "java.util.Stack" -> "list.copy";
+                case "java.util.ArrayDeque", "java.util.LinkedList" -> "deque.copy";
+                case "java.util.HashSet" -> "set.copy_hash";
+                case "java.util.LinkedHashSet" -> "set.copy_linked";
+                case "java.util.TreeSet" -> "set.copy_tree";
+                case "java.util.HashMap" -> "map.copy_hash";
+                case "java.util.LinkedHashMap" -> "map.copy_linked";
+                case "java.util.TreeMap" -> "map.copy_tree";
+                default -> null;
+            };
+            if (copy != null) {
+                return op(siteType, at, copy, List.of(receiver));
+            }
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Collections") && name.equals("shuffle") && args.size() == 1) {
+            return op(result, at, "list.shuffle", List.of(args.getFirst(), op("\"Random\"", at, "rand.new", List.of())));
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Random") && (name.equals("ints") || name.equals("doubles") && args.size() < 2)) {
+            return numbers(at, name, receiver, site, args, given, result);
         }
         if (owner.getQualifiedName().contentEquals("java.lang.Math") && name.equals("random")) {
             return op(result, at, "rand.next_f64", List.of(op("\"Random\"", at, "rand.new", List.of())));
@@ -1501,7 +1538,16 @@ final class ClassLowering {
                 formals = JavaFrontend.types.memberType(site, sym).getParameterTypes();
             }
             if (sym.isVarArgs() && r.varargsElement != null) {
-                return unsupported(r, "a reference to a method with a variable number of arguments");
+                // Those that the method takes any number of become an array.
+                int fixed = formals.size() - 1;
+                List<String> more = new ArrayList<>();
+                for (int i = fixed; i < args.size(); i++) {
+                    more.add(convert(args.get(i), rest.get(i), r.varargsElement, r));
+                }
+                args.subList(fixed, args.size()).clear();
+                args.add(expr(Json.tuple("Array", type(r.varargsElement)), r, Json.tuple("Items", Json.list(more))));
+                rest = new ArrayList<>(rest.subList(0, fixed));
+                rest.add(formals.getLast());
             }
             List<String> with = sym.type.getTypeArguments().isEmpty() ? converted(args, rest, formals, r) : args;
             // What the call gives: the method's own result, or where that is generic the wanted one.

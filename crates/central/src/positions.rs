@@ -2197,8 +2197,17 @@ pub fn indexes_of(op: &str) -> &'static [usize] {
         "list.copies" | "array.empty" => &[0],
         "str.starts_with_from" => &[2],
         "sb.push_range" => &[2, 3],
-        "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub" | "array.fill_range"
-        | "array.copy_range" | "array.sort_range" | "str.from_range" => &[1, 2],
+        "str.sub"
+        | "list.swap"
+        | "sb.delete"
+        | "sb.replace"
+        | "list.sub"
+        | "array.fill_range"
+        | "array.copy_range"
+        | "array.sort_range"
+        | "array.sort_range_by"
+        | "list.binary_search_range"
+        | "str.from_range" => &[1, 2],
         "array.copy" => &[1, 3, 4],
         _ => &[],
     }
@@ -2314,6 +2323,7 @@ fn keeps_elements(op: &str) -> bool {
                 | "array.sort"
                 | "array.sort_by"
                 | "array.sort_range"
+                | "array.sort_range_by"
                 | "array.equals"
                 | "array.stream"
                 | "array.copy"
@@ -2331,6 +2341,7 @@ fn keeps_elements(op: &str) -> bool {
                 | "list.position"
                 | "list.rposition"
                 | "list.binary_search"
+                | "list.binary_search_range"
                 | "list.reserve"
                 | "list.trim"
                 | "list.frequency"

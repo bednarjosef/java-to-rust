@@ -30,6 +30,13 @@ impl Items {
     }
 }
 
+/// The part of a list between two positions.
+fn part(list: &str, from: (String, u8), to: (String, u8)) -> String {
+    let from = if from.0 == "0" { String::new() } else { tight(&from.0, from.1, 36) };
+    let to = if to.0 == format!("{list}.len()") { String::new() } else { tight(&to.0, to.1, 36) };
+    if from.is_empty() && to.is_empty() { list.to_string() } else { format!("{list}[{from}..{to}]") }
+}
+
 /// The elements of a list or a set that is written out, if there are some.
 fn listed(e: &Expr) -> Option<&[Expr]> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
@@ -800,6 +807,13 @@ impl Gen<'_> {
                     && self.f.dynamic(a.ty) == self.f.dynamic(b.ty)
                 {
                     return (format!("{}.cmp(&{})", tight(&a.code, a.prec, ATOM), b.code), ATOM);
+                }
+                // A loan of a text that can be copied: another such loan, or through it.
+                if sides.0.starts_with('*') && a.mode == Mode::Own {
+                    return match sides.1.strip_prefix('*') {
+                        Some(b) if is_name(b) => (format!("{}.cmp({b})", a.code), ATOM),
+                        _ => (format!("({}).cmp({})", sides.0, self.exact_str(&b)), ATOM),
+                    };
                 }
                 let (a, b) = (self.exact_str(&a), self.exact_str(&b));
                 (format!("{}.cmp({b})", tight(&a, if a.starts_with('&') { UNARY } else { ATOM }, ATOM)), ATOM)
@@ -1836,7 +1850,6 @@ impl Gen<'_> {
         }
     }
 
-    /// The value of an `Option`, or the failure that its lack is.
     /// What `parse` gives for the text `from`, or the failure that it is no number.
     pub fn parsed(&mut self, name: &str, parse: String, from: &Expr, ty: Ty) -> Val {
         match self.seen(&self.failure_of(name)) {
@@ -1861,6 +1874,7 @@ impl Gen<'_> {
         }
     }
 
+    /// The value of an `Option`, or the failure that its lack is.
     pub fn or_fail(&mut self, option: String, kind: &str, message: Option<String>) -> String {
         let class = self.failure_class(kind);
         let fate = self.fate(&class, false);
@@ -2855,6 +2869,14 @@ impl Gen<'_> {
                         let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
                         return self.made(format!("VecDeque::from([{}])", items.join(", ")), ty);
                     }
+                    let source = self.f.of(&args[0]);
+                    if matches!(&args[0].kind, ExprKind::Local(_) | ExprKind::Field { .. })
+                        && self.container_ty(source) == self.container_ty(ty)
+                        && self.is_value(elem)
+                    {
+                        let v = self.container(&args[0], false);
+                        return self.made(format!("{}.clone()", tight(&v.code, v.prec, ATOM)), ty);
+                    }
                     let from = self.stream_of(&args[0]);
                     let code = self.owned_items(from, elem);
                     return self.made(format!("{code}.collect()"), ty);
@@ -3205,7 +3227,7 @@ impl Gen<'_> {
                     super::prim(&e.ty)
                 )
             }
-            "list.binary_search" | "list.binary_search_by" => {
+            "list.binary_search" | "list.binary_search_by" | "list.binary_search_range" => {
                 let v = self.container(&args[0], false);
                 let elem = self.f.arg(v.ty, 0);
                 let copy = self.is_copy(elem);
@@ -3217,14 +3239,31 @@ impl Gen<'_> {
                     null: self.f.null(elem),
                     boxed: false,
                 };
-                let key = self.val(&args[1], false);
-                let test = match args.get(2) {
+                let range = name == "list.binary_search_range";
+                let key = self.val(&args[if range { 3 } else { 1 }], false);
+                let test = match args.get(2).filter(|_| !range) {
                     Some(by) => self.order(by, it, key),
                     None => self.compare_vals(it, key),
                 };
+                // The order that the elements have by themselves needs no saying.
+                let own = !self.f.null(elem) && matches!(self.f.shape(elem), Shape::Prim(_));
+                let found = match test.0.strip_prefix("it.cmp(").and_then(|k| k.strip_suffix(')')) {
+                    Some(key) if own => format!("binary_search({key})"),
+                    _ => format!("binary_search_by(|it| {})", test.0),
+                };
                 // Where the element is, or `-1 - i` where it belongs at `i`.
-                let base = tight(&v.code, v.prec, ATOM);
-                out!("{base}.binary_search_by(|it| {}).map_or_else(|i| -1 - i as i32, |i| i as i32)", test.0)
+                let mut base = tight(&v.code, v.prec, ATOM);
+                if range {
+                    let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                    base = part(&base, from.clone(), to);
+                    if from.0 != "0" {
+                        let from = tight(&from.0, from.1, 75);
+                        return out!(
+                            "{base}.{found}.map_or_else(|i| -1 - ({from} + i) as i32, |i| ({from} + i) as i32)"
+                        );
+                    }
+                }
+                out!("{base}.{found}.map_or_else(|i| -1 - i as i32, |i| i as i32)")
             }
             "list.frequency" => {
                 let from = self.stream_of(&args[0]);
@@ -3239,7 +3278,12 @@ impl Gen<'_> {
                     ty,
                 )
             }
-            "list.sort" | "array.sort_by" | "list.sort_natural" | "array.sort" | "array.sort_range" => {
+            "list.sort"
+            | "array.sort_by"
+            | "list.sort_natural"
+            | "array.sort"
+            | "array.sort_range"
+            | "array.sort_range_by" => {
                 let v = self.container(&args[0], true);
                 let elem = self.f.arg(v.ty, 0);
                 let deque = *self.f.shape(v.ty) == Shape::Deque;
@@ -3247,11 +3291,15 @@ impl Gen<'_> {
                 if deque {
                     b = format!("{b}.make_contiguous()");
                 }
-                if name == "array.sort_range" {
+                if name.starts_with("array.sort_range") {
                     let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
-                    b = format!("{b}[{}..{}]", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36));
+                    b = part(&b, from, to);
                 }
-                let by = args.get(1).filter(|_| name == "list.sort" || name == "array.sort_by");
+                let by = match name {
+                    "list.sort" | "array.sort_by" => args.get(1),
+                    "array.sort_range_by" => args.get(3),
+                    _ => None,
+                };
                 let code = self.sorting(by, elem);
                 out!("{b}.{code}")
             }
@@ -4715,6 +4763,20 @@ impl Gen<'_> {
                     format!("{s}.parse::<{kind}>()")
                 };
                 self.parsed(name, parse, &args[0], ty)
+            }
+            "int.parse_unsigned" => {
+                let kind = super::prim(match &e.ty {
+                    Type::Boxed(t) => t,
+                    t => t,
+                });
+                let bits = kind.replace('i', "u");
+                let text = self.text_of(&args[0]);
+                let parse = match args.get(1) {
+                    Some(radix) => format!("{bits}::from_str_radix({text}, {})", self.radix(radix)),
+                    None => format!("{}.parse::<{bits}>()", text!(0)),
+                };
+                let v = self.parsed(name, parse, &args[0], ty);
+                self.own_val(format!("{} as {kind}", tight(&v.code, v.prec, AS)), AS, ty)
             }
             "bool.parse" => out!("{}.eq_ignore_ascii_case(\"true\")", text!(0)),
             "bool.xor" | "bool.and" | "bool.or" => {

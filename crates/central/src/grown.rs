@@ -936,6 +936,10 @@ impl Grow<'_> {
                     *name = "array.sort".into();
                     args.truncate(1);
                 }
+                "array.sort_range_by" if part(args) => {
+                    *name = "array.sort_by".into();
+                    args.drain(1..3);
+                }
                 "array.fill_range" if part(args) => {
                     *name = "array.fill".into();
                     args.drain(1..3);

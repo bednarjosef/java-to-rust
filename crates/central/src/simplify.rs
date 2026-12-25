@@ -930,6 +930,14 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             args.truncate(1);
             Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
         }
+        // The size of an array that is written out.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "len" | "array.len")
+                && matches!(&args[0].kind, ExprKind::Items(items) if items.iter().all(pure)) =>
+        {
+            let ExprKind::Items(items) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(items.len() as i64))
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"
