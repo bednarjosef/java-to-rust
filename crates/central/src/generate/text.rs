@@ -960,8 +960,16 @@ impl Gen<'_> {
             };
             match kind {
                 'd' if !null => {
+                    let written = match &arg.kind {
+                        ExprKind::Int(n) => Some(n),
+                        ExprKind::Cast(inner) => match &inner.kind {
+                            ExprKind::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     let code = match &arg.kind {
-                        ExprKind::Int(n) => n.to_string(),
+                        _ if let Some(n) = written => n.to_string(),
                         ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
                             self.length(name, &a[0])
                         }
@@ -973,7 +981,7 @@ impl Gen<'_> {
                             format!("grouped({}.to_string())", tight(&code, 0, ATOM)),
                             number_spec,
                         ));
-                    } else if number_spec.is_empty() && matches!(arg.kind, ExprKind::Int(_)) {
+                    } else if number_spec.is_empty() && written.is_some() {
                         out.push(Piece::Text(code));
                     } else {
                         out.push(Piece::Code(code, number_spec));

@@ -1381,7 +1381,7 @@ pub fn first_value(ty: &Type) -> Expr {
 // ---- parameters
 
 /// The methods that some call can run in each other's place.
-fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
+pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
     let mut of: BTreeMap<MethodKey, usize> = BTreeMap::new();
     let mut all: Vec<BTreeSet<MethodKey>> = Vec::new();
     for k in p.methods.keys() {

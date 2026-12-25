@@ -149,6 +149,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FormatsPassedOn
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -349,6 +350,7 @@ features/SwitchOnFieldThenMutate
 features/SwitchesThatReturn
 features/SynchronizedInFinally
 features/TailReturns
+features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/ThreeLevelConstructors
 features/ThrowAndCatch

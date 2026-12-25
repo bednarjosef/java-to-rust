@@ -34,6 +34,7 @@ mod even;
 mod facts;
 mod failures;
 mod fill;
+mod formats;
 mod generate;
 mod given;
 mod grown;
@@ -76,6 +77,7 @@ mod touches;
 mod trim;
 mod twice;
 mod unions;
+mod views;
 mod walks;
 
 use hashbrown::HashSet;
