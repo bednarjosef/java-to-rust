@@ -1,0 +1,370 @@
+//! The last look at the program: what clippy knows how to say more simply is said that way, if
+//! clippy is there. A change stays only if the program still builds with it.
+
+mod inferred;
+mod lifetimes;
+
+use crate::generate::{closing, split};
+use serde_json::Value;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Some changes that belong together, each in a file, at a place in it.
+#[derive(Clone)]
+struct Change(Vec<(bool, usize, usize, String)>);
+
+pub struct Texts {
+    pub main: String,
+    pub support: Option<String>,
+}
+
+/// Beyond what clippy looks at by itself.
+const MORE: &[&str] = &[
+    "bool_to_int_with_if",
+    "explicit_iter_loop",
+    "if_not_else",
+    "implicit_clone",
+    "manual_let_else",
+    "manual_midpoint",
+    "manual_string_new",
+    "map_unwrap_or",
+    "range_minus_one",
+    "range_plus_one",
+    "redundant_clone",
+    "redundant_closure_for_method_calls",
+    "redundant_else",
+    "semicolon_if_nothing_returned",
+    "single_match_else",
+    "uninlined_format_args",
+    "unnested_or_patterns",
+    "use_self",
+];
+
+/// What it proposes against what the program needs, or what is a matter of taste.
+const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
+
+/// What clippy proposes without being sure of it, and what the build settles.
+const MAYBE: &[&str] = &["ptr_arg"];
+
+pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
+    let mut maybe = Vec::new();
+    for _ in 0..6 {
+        let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
+        maybe = seen.maybe;
+        let changes = apart(seen.changes);
+        if changes.is_empty() {
+            break;
+        }
+        let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
+        texts = better;
+    }
+    maybe.extend(arrays(&texts.main));
+    let maybe = apart(maybe);
+    if !maybe.is_empty() {
+        texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
+    }
+    let texts = inferred::fewer(directory, texts, externs);
+    lifetimes::shorter(directory, texts, externs)
+}
+
+/// Where in the program each error of a report is, the place itself first, and what is said of it.
+fn errors(report: &str) -> Vec<Vec<(usize, String)>> {
+    let known: Vec<Value> = report.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let errors = known.iter().filter(|d| d["level"] == "error");
+    let mut out: Vec<Vec<(usize, String)>> = Vec::new();
+    let mut other = false;
+    for d in errors {
+        let mut all: Vec<&Value> = d["spans"].as_array().into_iter().flatten().collect();
+        // Those without a place count the others.
+        if all.is_empty() {
+            other = true;
+            continue;
+        }
+        all.sort_by_key(|s| s["is_primary"] != true);
+        let main =
+            all.into_iter().filter(|s| s["file_name"].as_str().is_some_and(|f| f.ends_with("main.rs")));
+        let label = |s: &Value| s["label"].as_str().unwrap_or_default().to_string();
+        out.push(main.filter_map(|s| Some((s["byte_start"].as_u64()? as usize, label(s)))).collect());
+    }
+    if out.is_empty() && other {
+        out.push(Vec::new());
+    }
+    out
+}
+
+/// How many elements a local array has at most.
+const FEW: usize = 64;
+
+/// What a slice can do, too.
+const OF_SLICES: [&str; 20] = [
+    "binary_search",
+    "chunks",
+    "concat",
+    "contains",
+    "fill",
+    "first",
+    "get",
+    "is_empty",
+    "iter",
+    "iter_mut",
+    "join",
+    "last",
+    "len",
+    "reverse",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "swap",
+    "windows",
+];
+
+/// `let costs = vec![3, 1, 2];` as an array, where the program only looks into it and lends it.
+fn arrays(main: &str) -> Vec<Change> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (at, _) in main.match_indices(" = vec![") {
+        let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
+        let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
+        let name = name.trim_start_matches("mut ");
+        let (name, ty) = name.split_once(": ").map_or((name, None), |(n, t)| (n, Some(t)));
+        let start = at + " = vec!".len();
+        let Some(end) = closing(&main[start..]).map(|n| start + n) else { continue };
+        let Some(items) = split(&main[start + 1..end]) else { continue };
+        let rest = &main[end + 1..];
+        // `vec![0; n]` has no commas and is of any length.
+        let several = main[start + 1..end].contains(',') && !items.iter().any(|i| i.contains(';'));
+        if !name.chars().all(is_name) || !several || items.len() > FEW || !rest.starts_with(';') {
+            continue;
+        }
+        let rest = &rest[..block(rest)];
+        let looks = rest.match_indices(name).all(|(i, _)| {
+            let (before, after) = (&rest[..i], &rest[i + name.len()..]);
+            if before.ends_with(is_name) || before.ends_with('.') || after.starts_with(is_name) {
+                return true;
+            }
+            match after.strip_prefix('.') {
+                Some(call) => OF_SLICES.contains(&call.split(|c| !is_name(c)).next().unwrap_or_default()),
+                None => {
+                    after.starts_with('[')
+                        || before.ends_with('&')
+                        || before.ends_with("&mut ")
+                        || before.ends_with(" in ")
+                }
+            }
+        });
+        if looks {
+            let mut change = vec![(true, at + " = ".len(), start + 1, "[".into())];
+            if let Some(ty) = ty {
+                let Some(of) = ty.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>')) else { continue };
+                change.push((true, at - ty.len(), at, format!("[{of}; {}]", items.len())));
+            }
+            out.push(Change(change));
+        }
+    }
+    out
+}
+
+/// Where the block that the text is in ends.
+fn block(text: &str) -> usize {
+    let mut end = text.len();
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            end = i;
+            break;
+        }
+    }
+    end
+}
+
+/// Whether what a lint makes of a part of the text is an improvement there.
+fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bool {
+    match lint {
+        // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
+        "assign_op_pattern" => settled(new),
+        // `if a != b` is as good as `if a == b`.
+        "if_not_else" => text[part].starts_with("if !"),
+        // The type of a field has its name.
+        "use_self" => {
+            let mut items = text[..part.start].rmatch_indices('\n').map(|(i, _)| &text[i + 1..]);
+            let item = items.find(|l| l.starts_with(|c: char| c.is_alphabetic())).unwrap_or(text);
+            !["struct ", "enum ", "pub struct ", "pub enum "].iter().any(|k| item.starts_with(k))
+        }
+        // An inner loop runs faster over a range without its end.
+        "range_plus_one" => {
+            let line = text[..part.start].rfind('\n').map_or(0, |n| n + 1);
+            let header = text[line..part.start].trim_start();
+            let Some(body) = text[part.end..].find('{').map(|n| part.end + n) else { return true };
+            if !header.starts_with("for ") || text[part.end..body].contains('\n') {
+                return true;
+            }
+            let body = &text[body + 1..];
+            let body = &body[..block(body)];
+            ["for ", "while ", "loop ", "println!"].iter().any(|k| body.contains(k))
+        }
+        _ => true,
+    }
+}
+
+/// Whether the expression runs no code of the program's.
+fn settled(code: &str) -> bool {
+    const PURE: [&str; 9] = ["abs", "cos", "exp", "len", "max", "min", "powi", "sin", "sqrt"];
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '!';
+    !code.contains('{')
+        && code.match_indices('(').all(|(i, _)| {
+            let name = code[..i].rsplit(|c| !word(c)).next().unwrap_or_default();
+            name.is_empty() || PURE.contains(&name)
+        })
+}
+
+/// What clippy says of a program.
+struct Seen {
+    builds: bool,
+    changes: Vec<Change>,
+    maybe: Vec<Change>,
+}
+
+/// The texts with the changes that they still build with.
+fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
+    let better = changed(texts, changes);
+    if look(directory, &better, externs)?.builds {
+        return Some(better);
+    }
+    if changes.len() == 1 {
+        return None;
+    }
+    // The later ones first: the places of those before them stay.
+    let (a, b) = changes.split_at(changes.len() / 2);
+    let half = tried(directory, texts, externs, b);
+    let texts = half.as_ref().unwrap_or(texts);
+    tried(directory, texts, externs, a).or(half)
+}
+
+fn changed(texts: &Texts, changes: &[Change]) -> Texts {
+    let mut parts: Vec<&(bool, usize, usize, String)> = changes.iter().flat_map(|c| &c.0).collect();
+    parts.sort_by_key(|p| std::cmp::Reverse((p.1, p.2)));
+    let mut out = Texts { main: texts.main.clone(), support: texts.support.clone() };
+    for (main, start, end, text) in parts {
+        let whole = if *main { Some(&mut out.main) } else { out.support.as_mut() };
+        if let Some(whole) = whole {
+            whole.replace_range(*start..*end, text);
+        }
+    }
+    out
+}
+
+/// Those that do not touch each other, in the order of the text.
+fn apart(mut changes: Vec<Change>) -> Vec<Change> {
+    changes.sort_by_key(|c| c.0.iter().map(|p| (!p.0, p.1)).min());
+    let mut taken: Vec<(bool, usize, usize)> = Vec::new();
+    changes.retain(|c| {
+        // All of what a change is about: another one in between would move with it.
+        let of = |main: bool| {
+            let mine = || c.0.iter().filter(move |p| p.0 == main);
+            Some((main, mine().map(|p| p.1).min()?, mine().map(|p| p.2).max()?))
+        };
+        let mine: Vec<_> = [of(true), of(false)].into_iter().flatten().collect();
+        let free = mine.iter().all(|m| taken.iter().all(|t| t.0 != m.0 || t.2 <= m.1 || m.2 <= t.1));
+        if free {
+            taken.extend(mine);
+        }
+        free
+    });
+    changes
+}
+
+/// What clippy has to say, a line of JSON for each thing. `None` where there is no clippy.
+fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+    let directory = directory.join("polish");
+    std::fs::create_dir_all(&directory).ok()?;
+    std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
+    std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
+    let mut run = Command::new("clippy-driver");
+    run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
+    run.arg(&directory).arg(directory.join("main.rs")).stdin(Stdio::null()).stdout(Stdio::null());
+    MORE.iter().for_each(|l| {
+        run.args(["-W", &format!("clippy::{l}")]);
+    });
+    LESS.iter().for_each(|l| {
+        run.args(["-A", &format!("clippy::{l}")]);
+    });
+    // Checks of the translator look at the same texts again and again.
+    let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
+        let mut h = std::hash::DefaultHasher::new();
+        (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
+        std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
+    });
+    Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+        Some(report) => report,
+        None => {
+            let run = run.output().ok()?;
+            let mut report = String::from_utf8_lossy(&run.stderr).into_owned();
+            if !run.status.success() {
+                report.push_str("{\"level\": \"error\"}\n");
+            }
+            if let Some(kept) = kept {
+                let part = kept.with_extension(std::process::id().to_string());
+                let _ = std::fs::write(&part, &report).and_then(|()| std::fs::rename(&part, &kept));
+            }
+            report
+        }
+    })
+}
+
+/// `None` where there is no clippy.
+fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
+    let report = report(directory, texts, externs)?;
+    let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
+    for line in report.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        if d["level"] == "error" {
+            return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
+        }
+        let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
+        for child in d["children"].as_array().into_iter().flatten() {
+            let spans: Vec<&Value> = child["spans"].as_array().into_iter().flatten().collect();
+            let sure = |s: &&Value| s["suggestion_applicability"] == "MachineApplicable";
+            let changes = match spans.iter().all(sure) {
+                _ if spans.is_empty() => continue,
+                true => &mut out.changes,
+                false if MAYBE.contains(&lint) => &mut out.maybe,
+                false => continue,
+            };
+            let part = |s: &Value| {
+                let file = s["file_name"].as_str()?;
+                let at = |k: &str| s[k].as_u64().map(|n| n as usize);
+                let main = file.ends_with("main.rs");
+                let known = main || file.ends_with("support.rs");
+                let text = s["suggested_replacement"].as_str()?.to_string();
+                known.then_some((main, at("byte_start")?, at("byte_end")?, text))
+            };
+            let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
+            let whole = |p: &(bool, usize, usize, String)| {
+                let text = if p.0 { &texts.main } else { texts.support.as_deref().unwrap_or_default() };
+                better(lint, text, p.1..p.2, &p.3)
+            };
+            if !parts.iter().all(whole) {
+                continue;
+            }
+            // `0..=(n as usize)`: nothing binds less than a range does.
+            parts.iter_mut().filter(|p| lint == "range_plus_one" && p.3.ends_with(')')).for_each(|p| {
+                if let Some(at) = p.3.find("..=(").map(|at| at + "..=".len())
+                    && closing(&p.3[at..]).is_some_and(|end| at + end + 1 == p.3.len())
+                {
+                    p.3.pop();
+                    p.3.remove(at);
+                }
+            });
+            changes.push(Change(parts));
+            break;
+        }
+    }
+    Some(out)
+}

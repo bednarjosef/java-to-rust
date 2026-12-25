@@ -1,0 +1,20 @@
+[package]
+name = "central"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+description = "The central layer: turns programs in Core, which any language's front end can write, into lean Rust"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["unbounded_depth"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
+
+[lints.clippy]
+# The generator's `to_own` and `to_char` write code, for which it changes, and the inference's `new`
+# makes a node for a type.
+wrong_self_convention = "allow"
+new_ret_no_self = "allow"

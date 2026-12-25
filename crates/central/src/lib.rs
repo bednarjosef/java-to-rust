@@ -1,0 +1,425 @@
+//! The central layer. A front end says what a program means, in Core ([`ir`]); this crate finds the
+//! leanest Rust that means the same. It knows nothing of the language the program was written in.
+//!
+//! 1. [`specialize`] closes the program over what can run and makes its generics concrete.
+//! 2. [`infer`] finds what each value can be.
+//!    [`unions`] gives the places that hold values of unlike kinds a family of their own.
+//!    [`passed`] drops the parameters that say nothing new.
+//!    [`layout`] finds better homes for some of what the program keeps.
+//! 3. [`plan`] chooses how each class and container is held.
+//! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
+//! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
+//!    Where objects would have to go to a pool, [`other`] first looks for another way to write the
+//!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
+//!    list. Then steps 3 to 5 begin again.
+
+mod ahead;
+mod among;
+mod bounds;
+mod constants;
+mod construct;
+mod dissolve;
+mod elements;
+mod endings;
+mod facts;
+mod failures;
+mod fill;
+mod generate;
+mod grown;
+mod handed;
+mod infer;
+pub mod ir;
+pub mod java;
+mod keyed;
+mod kinds;
+mod laid;
+mod layout;
+pub mod left;
+mod missing;
+mod oracle;
+mod other;
+mod passed;
+mod plan;
+mod polish;
+mod positions;
+mod printing;
+mod ranges;
+mod settled;
+mod simplify;
+mod specialize;
+mod spread;
+mod still;
+mod sunk;
+mod support;
+mod there;
+mod tidy;
+mod touches;
+mod trim;
+mod unions;
+mod walks;
+
+use left::Place;
+use oracle::{Answer, Ask};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+#[derive(Default, Clone)]
+pub struct Options {
+    /// Say on standard error what was decided and why.
+    pub explain: bool,
+    /// Do not ask rustc: the output may not compile.
+    pub unchecked: bool,
+    /// Refuse a program that has something without a counterpart, instead of leaving a `todo!`.
+    pub strict: bool,
+}
+
+/// Why there is no translation.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The places of the program that stand in the way, in order.
+    Program(Vec<Place>),
+    /// The translator itself fails, at these places if it is known; the program is not to blame.
+    Mistake(String, Vec<Place>),
+    /// Something around the translator: a file, a tool that is not there.
+    Around(String),
+}
+
+impl Refusal {
+    fn program(mut places: Vec<Place>) -> Refusal {
+        places.sort_by_cached_key(|p| {
+            let (file, rest) = p.text.split_once(':').unwrap_or(("", &p.text));
+            let line: u32 = rest.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            (file.to_string(), line, p.text.clone())
+        });
+        places.dedup_by(|a, b| a.text == b.text && a.methods == b.methods);
+        Refusal::Program(places)
+    }
+
+    fn mistake(what: impl Into<String>) -> Refusal {
+        Refusal::Mistake(what.into(), Vec::new())
+    }
+
+    fn places(&self) -> &[Place] {
+        match self {
+            Refusal::Program(places) | Refusal::Mistake(_, places) => places,
+            Refusal::Around(_) => &[],
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(what: String) -> Refusal {
+        Refusal::Around(what)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Refusal::Program(places) => {
+                let texts: Vec<&str> = places.iter().map(|p| p.text.as_str()).collect();
+                f.write_str(&texts.join("\n"))
+            }
+            Refusal::Mistake(what, _) | Refusal::Around(what) => f.write_str(what),
+        }
+    }
+}
+
+/// A finished translation.
+pub struct Output {
+    pub name: String,
+    pub main: String,
+    /// The helpers that the program uses, if any.
+    pub support: Option<String>,
+    /// The files that are part of the program, by their paths in the project.
+    pub files: Vec<(String, String)>,
+    pub overflow_checks: bool,
+    /// What it leaves open, in the order of the source.
+    pub open: Vec<left::Open>,
+}
+
+/// Those of the resources that the text of a program includes.
+fn included(resources: &std::collections::BTreeMap<String, String>, main: &str) -> Vec<(String, String)> {
+    let path = |name: &str| format!("resources/{}", name.trim_start_matches('/'));
+    let used = |path: &str| main.contains(&format!("include_str!(\"../{path}\")"));
+    resources.iter().map(|(name, text)| (path(name), text.clone())).filter(|(p, _)| used(p)).collect()
+}
+
+/// Writes the files into the directory.
+fn write_files(directory: &Path, files: &[(String, String)]) -> std::io::Result<()> {
+    for (path, text) in files {
+        let file = directory.join(path);
+        std::fs::create_dir_all(file.parent().expect("it is in the directory"))?;
+        std::fs::write(file, text)?;
+    }
+    Ok(())
+}
+
+/// Whether the directory is free for a project, or has one that was written here.
+pub fn can_write(directory: &Path) -> bool {
+    std::fs::read_to_string(directory.join("Cargo.toml")).map_or(true, |m| m.contains(MARK))
+}
+
+/// What the manifests that are written here say, and others do not.
+const MARK: &str = "the program this was written from";
+
+impl Output {
+    pub fn write(&self, directory: &Path) -> Result<(), String> {
+        let src = directory.join("src");
+        let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        let manifest = directory.join("Cargo.toml");
+        if !can_write(directory) {
+            return Err(format!("{} has a Cargo project that was not made here", directory.display()));
+        }
+        std::fs::create_dir_all(&src).map_err(fail)?;
+        std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
+        write_files(directory, &self.files).map_err(fail)?;
+        let support = src.join("support.rs");
+        match &self.support {
+            Some(text) => std::fs::write(support, text).map_err(fail)?,
+            None if support.exists() => std::fs::remove_file(support).map_err(fail)?,
+            None => {}
+        }
+        let checks = self.overflow_checks;
+        let text = format!(
+            "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             {}# Whole numbers {} at the end of their range, in every build, as in {MARK}.\n\
+             [profile.dev]\noverflow-checks = {checks}\n\n\
+             [profile.release]\noverflow-checks = {checks}\nlto = true\ncodegen-units = 1\n\n[workspace]\n",
+            self.name,
+            dependencies(&self.main),
+            if checks { "stop the program" } else { "wrap around" },
+        );
+        std::fs::write(manifest, text).map_err(fail)
+    }
+}
+
+/// The user's directory for what can be made again.
+pub fn cache() -> PathBuf {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CACHE_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("java-to-rust")
+}
+
+/// The crates that the program uses, as `Cargo.toml` names them.
+fn dependencies(text: &str) -> String {
+    let crates = kinds::crates(text);
+    if crates.is_empty() {
+        return String::new();
+    }
+    let lines: String = crates.iter().map(|(name, version)| format!("{name} = {version}\n")).collect();
+    format!("[dependencies]\n{lines}\n")
+}
+
+/// The size of a program's text from which on there is only one way to write it.
+const LARGE: usize = 500_000;
+
+/// How many methods a program has that is written with as few drafts as possible.
+const MANY: usize = 2000;
+
+/// When the translation started, where each step is to say when it was done.
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+/// Says, to someone who wants the explanations, how long everything up to here has taken.
+fn passed_step(step: &str) {
+    if let Some(start) = CLOCK.get() {
+        eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
+    }
+}
+
+/// Translates a program in Core's JSON form.
+pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
+    if options.explain {
+        CLOCK.get_or_init(Instant::now);
+    }
+    let mut reader = serde_json::Deserializer::from_str(json);
+    // Long expressions are deep ones.
+    reader.disable_recursion_limit();
+    let mut program = ir::Program::deserialize(&mut reader)
+        .and_then(|p| reader.end().map(|()| p))
+        .map_err(|e| format!("not a program in Core: {e}"))?;
+    for (i, c) in program.classes.iter_mut().enumerate() {
+        c.place = i as u32;
+    }
+    ranges::count(&mut program);
+    specialize::open(&mut program);
+    passed_step("read");
+    let mut closed = specialize::close(&program)?;
+    passed_step("closed");
+    if options.strict {
+        return written(&program, closed, options);
+    }
+    // What is refused becomes a marker, and all is worked out again without it.
+    loop {
+        match left::guarded(|| written(&program, closed.clone(), options)) {
+            Err(refusal) if left::leave(&mut closed, refusal.places()) => {
+                if options.explain {
+                    eprintln!("left open:\n{refusal}");
+                }
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Writes the program, or says all that stands in the way of that.
+fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
+    let first = improved(closed)?;
+    passed_step("improved");
+    // With the classes that are used by themselves as structs that the enums hold, if that is nicer.
+    let apart = parted(&first, options.explain).and_then(|p| {
+        passed_step("with structs of their own");
+        let done = left::guarded(|| accepted(program, p, options));
+        passed_step("written with structs of their own");
+        if let (Err(refusal), true) = (&done, options.explain) {
+            eprintln!("with structs of their own:\n{refusal}");
+        }
+        done.ok()
+    });
+    // Writing a large program twice to compare the two takes more than it brings.
+    let apart = match apart {
+        Some(large) if large.main.len() > LARGE => return Ok(large),
+        apart => apart,
+    };
+    let as_it_is = accepted(program, first, options);
+    passed_step("written as it is");
+    match (as_it_is, apart) {
+        (Ok(one), Some(other)) if !is_nicer(&other, &one) => Ok(one),
+        (_, Some(other)) => Ok(other),
+        (one, None) => one,
+    }
+}
+
+/// Whether the first of two ways to write a program is the one that a person would choose.
+fn is_nicer(one: &Output, other: &Output) -> bool {
+    let count = |of: &Output, what: &str| of.main.matches(what).count();
+    let ids = |of: &Output| count(of, "(usize);") + count(of, "unreachable!()");
+    let length = |of: &Output| of.main.chars().filter(|c| !c.is_whitespace()).count();
+    let most = if ids(one) < ids(other) { 13 } else { 11 };
+    ids(one) <= ids(other) && length(one) * 10 <= length(other) * most
+}
+
+/// The program with a struct of its own for each class that is used by itself, and that is also one
+/// of the kinds of objects of an interface.
+fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
+    let mut out: Option<specialize::Closed> = None;
+    for among in among::alone(p) {
+        let from = out.as_ref().unwrap_or(p);
+        let with = left::guarded(|| {
+            let apart = among::apart(from, &among)?;
+            let held = unions::hold_constants(&apart, &infer::infer(&apart), &among);
+            held.map_err(Refusal::program)
+        });
+        match with {
+            Ok(with) if infer::infer(&with).errors.is_empty() => out = Some(with),
+            Err(refusal) if explain => {
+                eprintln!("{:?} has no struct of its own:\n{refusal}", among.enums);
+            }
+            _ => {}
+        }
+    }
+    out.as_mut().into_iter().for_each(specialize::dissolved);
+    out
+}
+
+/// The program in the first way to keep its objects that Rust accepts.
+fn accepted(
+    program: &ir::Program,
+    mut first: specialize::Closed,
+    options: &Options,
+) -> Result<Output, Refusal> {
+    let mut tries = other::Tries::default();
+    let mut closed = first.clone();
+    // In a large program, each draft takes long: what is known of one holds for the next.
+    let large = closed.methods.len() > MANY;
+    let mut known = HashSet::new();
+    loop {
+        let mut facts = infer::infer(&closed);
+        facts.positions = positions::find(&closed, &facts);
+        facts.set_sizes();
+        facts.fixed = layout::fixed(&closed, &facts);
+        passed_step("facts");
+        let mut next = None;
+        let done = oracle::settle(program, &closed, &facts, options, &mut known, &mut |ask| {
+            next = match ask {
+                Ask::Pool(_, methods) if large => {
+                    let from = next.as_ref().unwrap_or(&closed);
+                    let Some(with) = tries.followed(from, &facts, methods) else { return Answer::No };
+                    next = Some(with);
+                    return Answer::Later;
+                }
+                Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
+                Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
+                Ask::Unread(fields) => dissolve::without(&closed, fields),
+            };
+            if let Ask::Unread(fields) = ask
+                && next.is_some()
+            {
+                first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
+            }
+            if next.is_some() { Answer::Yes } else { Answer::No }
+        });
+        if !large {
+            known.clear();
+        }
+        match (done, next) {
+            (Ok(Some(done)), _) => return Ok(done),
+            (_, Some(next)) => closed = next,
+            // Rust may still take the program as it was.
+            (Err(_), None) if tries.give_up() => closed = first.clone(),
+            (Err(e), None) => return Err(e),
+            (Ok(None), None) => unreachable!("another way was found"),
+        }
+    }
+}
+
+/// The program with a type for each place that holds values of unlike kinds, and with better homes
+/// for some of what it keeps.
+fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    constants::improve(&mut closed);
+    ahead::improve(&mut closed);
+    passed_step("  constants, ahead");
+    let mut facts = infer::infer(&closed);
+    match unions::make(&closed, &facts) {
+        Ok(None) => {}
+        Ok(Some(with)) => {
+            facts = infer::infer(&with);
+            closed = with;
+        }
+        Err(errors) => facts.errors = errors,
+    }
+    passed_step("  unions");
+    let among = among::find(&closed);
+    if facts.errors.is_empty() && !among.enums.is_empty() {
+        let all = among::apart(&closed, &among)?;
+        match unions::hold_constants(&all, &infer::infer(&all), &among) {
+            Ok(with) => {
+                facts = infer::infer(&with);
+                closed = with;
+            }
+            Err(errors) => facts.errors = errors,
+        }
+    }
+    passed_step("  among");
+    for improve in [passed::improve, layout::improve] {
+        if facts.errors.is_empty()
+            && let Some(with) = improve(&closed, &facts)
+        {
+            facts = infer::infer(&with);
+            closed = with;
+        }
+    }
+    if !facts.errors.is_empty() {
+        return Err(Refusal::program(facts.errors));
+    }
+    passed_step("  passed, layout");
+    let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
+    passed_step("  missing");
+    simplify::there_first(&mut out);
+    Ok(out)
+}

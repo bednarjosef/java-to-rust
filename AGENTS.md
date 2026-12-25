@@ -63,6 +63,29 @@ A typical session on an unfamiliar project: run with `--census`, read the reject
 user which are in their own code and which in libraries, then decide with them whether to change
 the Java, accept `--approximate-messages`, or stop.
 
+## Porting a program instead
+
+`crates/central` is the *porter*: it writes short Rust that reads as if it had been written by hand,
+to be kept and worked on. Use it when that is what someone wants, and the translator above when the
+program has to behave exactly as in Java.
+
+```bash
+cargo build --release -p central
+target/release/central Program.java --crate out/
+target/release/central src/ --main com.example.Main --crate out/
+```
+
+- What it cannot port becomes a `todo!("...")` with the reason, and stderr lists each one with its
+  file and line. Look for them before you call a port done. `--strict` makes them errors.
+- Where rustc refuses something outside of a function, there is no port: it ends with rustc's error,
+  which is a mistake of the porter.
+- Its output is meant to be edited: finish the `todo!`s and polish the result by hand.
+- Hash maps have Rust's order, floating-point numbers Rust's look, and messages for a missing value
+  are its own, so compare the output with Java's by what it says, not byte by byte.
+- The largest program that it ports whole has about 900 lines. Much larger ones do not build yet.
+
+How it works, and how to add a language: [docs/central-layer.md](docs/central-layer.md).
+
 ## What it does not do
 
 The full list, per area, is in [docs/supported-java.md](docs/supported-java.md). The ones agents
@@ -100,6 +123,9 @@ faithful form of Java's behaviour everywhere else. See [docs/architecture.md](do
 
 ## Working on java-to-rust
 
+- `crates/central` is the porter, with its front ends in `frontends/`; the rest of this list is about
+  both, `scripts/central-check.py NAME` runs its programs against Java, and
+  `CENTRAL_LISTS=write cargo test -p central --test programs` updates the list of those that pass.
 - `crates/translator` is the translator; `crates/runtime` is the library that translated
   programs use; `crates/translator/java` holds its Java helpers and its overlays and patches of
   the JDK ([docs/jdk-overlays.md](docs/jdk-overlays.md)).
@@ -115,9 +141,16 @@ faithful form of Java's behaviour everywhere else. See [docs/architecture.md](do
 - Files under `crates/runtime` and the Java listed in
   [crates/translator/java/LICENSE.md](crates/translator/java/LICENSE.md) become part of
   translated programs and are MIT OR Apache-2.0; the rest is GPL-3.0-or-later.
+- There is no CI, and none is wanted: checks run locally, with `scripts/check.sh`. Add no GitHub
+  Actions workflows.
 - `scripts/check-no-personal.sh` must pass: no home directory paths and no email addresses in
   committed files.
-- A commit message says what changed and why.
+- A commit message says what changed and why. It names no tool: no `Co-Authored-By` or session
+  lines, no "Generated with", in commits and pull requests alike.
+- Commits are authored by the person whose work they are, under their GitHub noreply address, also
+  when an agent makes them.
+- A branch is named after what it does (`central-layer`, `faster-checks`), not after who or what
+  works on it.
 
 ### Documentation
 

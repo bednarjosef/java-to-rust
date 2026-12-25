@@ -339,6 +339,13 @@ impl<'a> Gen<'a> {
             {
                 assigned.insert("this".to_string());
             }
+            // The same for an object in a variable, whose name is followed by a dot here: the
+            // variable itself is not changed.
+            ExprKind::MethodCall { receiver, resolved: Some(m), .. } if self.facts.mutating.contains(m) => {
+                if let ExprKind::Var(name) = &receiver.kind {
+                    assigned.insert(format!("{name}."));
+                }
+            }
             _ => {}
         });
         // An object given as it is runs its `toString` when the string is built, after every
@@ -419,8 +426,15 @@ impl<'a> Gen<'a> {
             }
             _ => {
                 let mut code = self.expr(e);
-                let copied = matches!(&e.kind, ExprKind::Field { object, .. } if matches!(object.kind, ExprKind::This));
-                if copied && assigned.contains("this") && (e.ty.is_numeric() || e.ty == Type::Boolean) {
+                let copied = match &e.kind {
+                    ExprKind::Field { object, .. } => match &object.kind {
+                        ExprKind::This => assigned.contains("this"),
+                        ExprKind::Var(name) => assigned.contains(&format!("{name}.")),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if copied && (e.ty.is_numeric() || e.ty == Type::Boolean) {
                     code = Code::atom(format!("{{ {} }}", code.text));
                 }
                 if let Some(literal) = code.literal

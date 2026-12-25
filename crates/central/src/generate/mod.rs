@@ -1,0 +1,1125 @@
+//! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
+//! is written when code that is written calls it.
+
+pub mod alike;
+mod arguments;
+pub mod arms;
+mod bindings;
+mod body;
+mod chains;
+mod edits;
+mod exceptions;
+mod expr;
+pub mod first;
+mod given;
+pub mod hashes;
+pub mod holders;
+pub mod ids;
+mod items;
+mod known;
+mod lasting;
+mod lent;
+mod library;
+mod literal;
+mod made;
+mod matches;
+pub mod methods;
+mod moves;
+pub mod named;
+pub mod narrowed;
+mod numbers;
+mod opened;
+mod ops;
+mod orders;
+pub mod parts;
+mod present;
+mod queues;
+pub mod root;
+mod scopes;
+mod shown;
+mod signed;
+pub mod stacks;
+mod streams;
+pub mod syntax;
+mod tables;
+mod text;
+mod tries;
+mod typed;
+mod types;
+pub mod unfolded;
+
+pub use body::frozen;
+pub use expr::mentions;
+pub use given::{closing, split};
+pub use ops::{adds, same_value, unwrapped};
+use tries::{Exit, Exits};
+
+use crate::Refusal;
+use crate::failures::Failures;
+use crate::infer::{Facts, Made, Shape, Ty};
+use crate::ir::*;
+use crate::left::Place;
+use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage, User};
+use crate::specialize::{Closed, MethodKey};
+pub use body::diverges;
+pub use expr::same_place;
+pub use items::lineage;
+use parts::Part;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+
+/// How a piece of Rust gives its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A value of its own.
+    Own,
+    /// A place that holds the value: it can be read, lent or moved out of.
+    Place,
+    /// A loan: `&T`, or `&str`.
+    Ref,
+    /// A loan to change it.
+    Mut,
+}
+
+/// A piece of Rust. A missing-able one is an `Option` of what `mode` says.
+#[derive(Clone, Debug)]
+pub struct Val {
+    pub code: String,
+    pub prec: u8,
+    pub mode: Mode,
+    pub ty: Ty,
+    pub null: bool,
+    /// It is in a `Box`, inside of its `Option` if it has one.
+    pub boxed: bool,
+}
+
+pub const ATOM: u8 = 100;
+pub const UNARY: u8 = 90;
+pub const AS: u8 = 85;
+pub const BLOCK: u8 = 0;
+
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub rust: String,
+    pub mode: Mode,
+    pub ty: Ty,
+    pub null: bool,
+    pub boxed: bool,
+    /// The key and the value, for an entry of a map that a loop took apart.
+    pub entry: Option<(Box<Local>, Box<Local>)>,
+    /// The parts of the tuple, for one that a pattern took apart.
+    pub parts: Vec<(usize, Local)>,
+    /// The fields of the object, for one that a pattern took apart.
+    pub fields: Option<HashMap<String, Local>>,
+    /// The parameter it is.
+    pub param: Option<usize>,
+    /// A parameter that its callers give away.
+    pub owned: bool,
+    /// It is a `usize`.
+    pub size: bool,
+    /// It is never negative.
+    pub natural: bool,
+    /// It has a value already: assigning it changes it.
+    pub declared: bool,
+    /// It is an element that a loop could take out of its list.
+    pub item: bool,
+    /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
+    pub strs: bool,
+    /// Whether it lends a `String`, which is no `&str` by itself, where that is known.
+    pub string: Option<bool>,
+    /// It lends the `Vec` of a list that can be missing, as a look-up does, and not its elements.
+    pub vec: bool,
+    /// It lends an object of a pool: it is not the place of one.
+    pub object: bool,
+}
+
+impl Local {
+    pub fn new(rust: &str, mode: Mode, ty: Ty) -> Local {
+        Local {
+            rust: rust.to_string(),
+            mode,
+            ty,
+            null: false,
+            boxed: false,
+            entry: None,
+            parts: Vec::new(),
+            fields: None,
+            param: None,
+            owned: false,
+            size: false,
+            natural: false,
+            declared: false,
+            item: false,
+            strs: false,
+            string: None,
+            vec: false,
+            object: false,
+        }
+    }
+}
+
+/// How the object that a method runs on is reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum This {
+    None,
+    /// `&self` or `&mut self`.
+    Borrowed,
+    /// `self`, copied.
+    Copied,
+    /// `&self`, of a type that is copied elsewhere.
+    Lent,
+    /// `self` is an index into the pool.
+    Index,
+    /// The object that a constructor is finishing, in a local.
+    Built,
+    /// The same, already in its pool.
+    BuiltIndex,
+    /// A constructor before the object exists: its fields are locals.
+    Fields,
+}
+
+/// Where a failure goes from here.
+#[derive(Clone, Debug)]
+pub enum Around {
+    /// A jump out has to run these first.
+    Finally(Vec<Stmt>),
+    /// The body of a function value: nothing outside sees a jump in it.
+    Function,
+    /// A closure that gives a `Result`. A jump out of it is what it gives.
+    Closure {
+        catches: BTreeSet<String>,
+        exits: Exits,
+    },
+    Labeled {
+        label: String,
+        rust: String,
+        used: bool,
+    },
+    /// `next` is the label of the loop's body, where a `continue` has steps to run after it.
+    Loop {
+        label: Option<String>,
+        rust: String,
+        used: bool,
+        next: Option<(String, bool)>,
+    },
+}
+
+/// How a map or a set is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    Tree,
+    Hash,
+    Linked,
+}
+
+pub struct Gen<'a> {
+    pub p: &'a Closed,
+    pub f: &'a Facts,
+    pub d: &'a mut Decisions,
+    pub plan: Plan,
+    known: known::Known,
+    pub failures: Rc<Failures>,
+    pub errors: BTreeSet<Place>,
+    /// The tests an arm still needs, for what its pattern cannot look at.
+    pub deeper: Vec<String>,
+    /// Whether to leave a mark at each place that has another form to fall back to.
+    pub marks: Vec<Repair>,
+    pub helpers: BTreeSet<&'static str>,
+    names: HashMap<usize, String>,
+    taken: HashMap<String, HashMap<String, String>>,
+    /// The functions, by where they go and where they were in the program.
+    written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
+    functions: BTreeMap<MethodKey, String>,
+    /// The names of the positions that loops have come to, by what each calls the element there.
+    counters: HashMap<String, String>,
+    /// Implementations of Rust's traits.
+    impls: BTreeMap<(usize, &'static str), String>,
+    /// The body of `main`, and whether it can fail.
+    main: Option<(String, bool)>,
+    work: Vec<Wanted>,
+    seen: HashSet<Wanted>,
+    pub pools: BTreeMap<String, String>,
+    /// What the containers in them are called, by their types.
+    pool_words: HashMap<String, String>,
+    /// The types that say which object of a pool is meant, by what the pool holds.
+    ids: BTreeMap<String, String>,
+    pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
+    pub statics_used: BTreeSet<(String, String)>,
+    /// Enums whose constants are listed somewhere.
+    pub enum_tables: BTreeSet<usize>,
+    /// The exceptions that the program can make or tell apart.
+    pub kinds: BTreeSet<String>,
+    /// The builder that the next statement empties.
+    pub cleared: Option<String>,
+    /// Which names of a failure's class the program asks for: the short one (false), the whole one.
+    pub error_names: BTreeSet<bool>,
+    /// The names that the messages of caught failures have where they were taken out of them, and
+    /// whether the message can be missing.
+    pub messages: HashMap<String, (String, bool)>,
+    /// The program shows the text of a failure, which begins with its class.
+    pub errors_shown: bool,
+    /// The expressions being written, and which failures of each have a form that was chosen for
+    /// what sees them.
+    doing: Vec<u32>,
+    chosen: std::cell::RefCell<std::collections::HashSet<(u32, String)>>,
+    begun: std::collections::HashSet<MethodKey>,
+    /// Places that the condition at hand has shown to be there.
+    there: Vec<Expr>,
+    /// Whether the operation at hand has been tested for a part that is not there.
+    pub ranged: bool,
+    /// Exceptions whose message the program can see: the classes that it asks for theirs.
+    pub told: BTreeSet<String>,
+    /// Whether some failure ends the program.
+    pub panics: bool,
+    /// Whether it asks for one of its files by a name that only a run tells.
+    pub asks: bool,
+    /// Whether something catches what the machine raises.
+    pub guards: bool,
+
+    // the function being written
+    method: MethodKey,
+    group: MethodKey,
+    locals: HashMap<String, Local>,
+    /// Locals that a test has shown to be there, as they are called since.
+    narrow: HashMap<String, Local>,
+    /// The same for fields.
+    aliases: Vec<(Expr, Local)>,
+    this: This,
+    this_class: String,
+    ret: body::Ret,
+    around: Vec<Around>,
+    /// The matches around that give a value: the label, whether it is used, the type, and how much
+    /// is around the match.
+    yields: Vec<(String, bool, Ty, usize)>,
+    /// Texts whose characters a loop walks: the text, the position, and the character there.
+    chars: Vec<(Expr, String, Local)>,
+    /// What the counters of the loops around keep to.
+    limits: Vec<numbers::Limit>,
+    line: u32,
+    temps: u32,
+    /// Fields of the object under construction that have their value, as locals.
+    built: HashMap<String, Local>,
+    /// Whether something changes the object under construction.
+    this_changed: bool,
+    /// The functions that are called like something in the support library.
+    like_helpers: BTreeSet<String>,
+    names_used: HashSet<String>,
+    /// The two sides of the last comparison that was written, if they can be copied, and its code.
+    compared: Option<(String, String, String)>,
+    /// How many failures have been handed on as the `Result` that they were in.
+    handed: usize,
+    /// The program can print many lines: they are written many at a time.
+    buffered: bool,
+    /// The locals that the parts of a text after the one at hand give other values.
+    given_later: HashSet<String>,
+    /// The sorted copies that need no more than loans of what they sort.
+    lent_copies: HashSet<ExprId>,
+    /// The types that wrap the elements of queues, by the element and the order.
+    queued: BTreeMap<(String, String), String>,
+    /// The elements of which streams around here make streams of their own.
+    flattened: Vec<String>,
+    /// Whether what is written now is all of a statement, so that others can go before it.
+    top: bool,
+    /// Those statements.
+    pre: String,
+    /// The locals that the method reads, and how often it assigns each.
+    reads: HashSet<String>,
+    assignments: HashMap<String, usize>,
+    /// The kind of function value whose body is being written.
+    function: Option<u32>,
+    /// Whether the elements of the stream at hand are pairs of loans.
+    pair: bool,
+    /// How the parts of those elements come, if they are tuples that are made on the way.
+    parts: Vec<Part>,
+    /// Places that are given their next value before anything looks at them again: what the
+    /// statement at hand reads of them, it can move out.
+    emptied: Vec<Expr>,
+    /// What is read once of an object that a name took out of its place: it moves out of it.
+    parting: HashSet<ExprId>,
+    /// The lists that explicit iterators walk.
+    cursors: HashMap<String, Expr>,
+    /// What the loop that is written next is for, and the value that it was written as.
+    goal: Option<chains::Goal>,
+    worth: Option<chains::Worth>,
+    /// The value of a local that gets its name from the test for whether there is one.
+    offered: Option<(String, Val)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Wanted {
+    Method(MethodKey),
+    /// The method that finds an object's class and runs that class's own.
+    Dispatch(String, String),
+    /// Reads a field that only some classes of an enum have.
+    Accessor(String, String),
+    /// The field, to change what it holds.
+    MutAccessor(String, String),
+    Display(usize),
+    Order(usize),
+    Equal(usize),
+    Hash(usize),
+    HashCode(usize),
+    /// The name of an object's class: in full or its last part.
+    ClassName(usize, bool),
+}
+
+pub fn snake(name: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = name.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_uppercase() {
+            let after_lower = i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit());
+            let before_lower =
+                i > 0 && chars[i - 1].is_uppercase() && chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if (after_lower || before_lower) && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else if c.is_alphanumeric() || *c == '_' {
+            out.push(*c);
+        }
+    }
+    let out = out.trim_start_matches('_').to_string();
+    match out.as_str() {
+        "" => "unnamed".into(),
+        "type" => "kind".into(),
+        "move" => "mv".into(),
+        "self" => "this_".into(),
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
+        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
+        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
+        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
+        | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
+        _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
+        _ => out,
+    }
+}
+
+/// The words of a type, as a name in snake case: `vec_i32`.
+fn words_of(ty: &str) -> String {
+    let words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
+    words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
+}
+
+pub fn camel(name: &str) -> String {
+    let shouted = name.chars().all(|c| !c.is_lowercase());
+    let mut out = String::new();
+    for word in name.split(|c: char| !c.is_alphanumeric()) {
+        let mut chars = word.chars();
+        if let Some(c) = chars.next() {
+            out.extend(c.to_uppercase());
+            if shouted {
+                out.extend(chars.flat_map(char::to_lowercase));
+            } else {
+                out.extend(chars);
+            }
+        }
+    }
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("N{out}") } else { out }
+}
+
+pub fn shout(name: &str) -> String {
+    if name.chars().all(|c| !c.is_lowercase()) {
+        name.to_string()
+    } else {
+        snake(name).trim_end_matches('_').to_uppercase()
+    }
+}
+
+/// Names of types that Rust programs take for granted.
+const TAKEN: [&str; 21] = [
+    "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
+    "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
+];
+
+impl<'a> Gen<'a> {
+    pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
+        let plan = Plan::new(p, f, d);
+        d.changed = false;
+        let group = |k: &MethodKey| group_of(p, &plan, k);
+        d.calls.take();
+        let groups: Vec<MethodKey> = p.methods.keys().map(group).collect();
+        let known = d.found.borrow().failures.as_ref().filter(|(g, _)| *g == groups).map(|(_, f)| f.clone());
+        let failures = known.unwrap_or_else(|| {
+            let of = crate::failures::Program { p, f, group: &group };
+            Rc::new(crate::failures::find(&of))
+        });
+        d.found.borrow_mut().failures = Some((groups, failures.clone()));
+        let mut g = Gen {
+            p,
+            f,
+            d,
+            plan,
+            known: known::Known::default(),
+            failures,
+            errors: BTreeSet::new(),
+            deeper: Vec::new(),
+            marks: Vec::new(),
+            helpers: BTreeSet::new(),
+            names: HashMap::new(),
+            taken: HashMap::new(),
+            written: BTreeMap::new(),
+            functions: BTreeMap::new(),
+            counters: HashMap::new(),
+            impls: BTreeMap::new(),
+            main: None,
+            work: Vec::new(),
+            seen: HashSet::new(),
+            pools: BTreeMap::new(),
+            pool_words: HashMap::new(),
+            ids: BTreeMap::new(),
+            derives: BTreeMap::new(),
+            statics_used: BTreeSet::new(),
+            enum_tables: BTreeSet::new(),
+            kinds: BTreeSet::new(),
+            cleared: None,
+            error_names: BTreeSet::new(),
+            errors_shown: false,
+            messages: HashMap::new(),
+            doing: Vec::new(),
+            chosen: Default::default(),
+            begun: Default::default(),
+            there: Vec::new(),
+            ranged: false,
+            told: exceptions::told(p),
+            panics: false,
+            asks: false,
+            guards: false,
+            method: MethodKey::default(),
+            group: MethodKey::default(),
+            locals: HashMap::new(),
+            narrow: HashMap::new(),
+            aliases: Vec::new(),
+            this: This::None,
+            this_class: String::new(),
+            ret: body::Ret::Nothing,
+            around: Vec::new(),
+            yields: Vec::new(),
+            chars: Vec::new(),
+            limits: Vec::new(),
+            line: 0,
+            temps: 0,
+            built: HashMap::new(),
+            this_changed: false,
+            names_used: HashSet::new(),
+            compared: None,
+            like_helpers: BTreeSet::new(),
+            handed: 0,
+            buffered: crate::printing::much(p),
+            given_later: HashSet::new(),
+            lent_copies: HashSet::new(),
+            queued: BTreeMap::new(),
+            flattened: Vec::new(),
+            top: false,
+            pre: String::new(),
+            reads: HashSet::new(),
+            assignments: HashMap::new(),
+            function: None,
+            pair: false,
+            parts: Vec::new(),
+            cursors: HashMap::new(),
+            goal: None,
+            worth: None,
+            offered: None,
+            emptied: Vec::new(),
+            parting: HashSet::new(),
+        };
+        g.name_families();
+        g
+    }
+
+    fn name_families(&mut self) {
+        let mut used: HashMap<String, usize> = HashMap::new();
+        let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
+        order.retain(|i| !self.plan.families[*i].members.is_empty());
+        order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
+        let library: Vec<&str> =
+            [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..]), ("Big", &["BigInt"][..])]
+                .into_iter()
+                .filter(|(kind, _)| self.f.uses_library(kind))
+                .flat_map(|(_, names)| names.iter().copied())
+                .collect();
+        for i in order {
+            let family = &self.plan.families[i];
+            let class = &self.p.classes[&family.name];
+            let base = camel(&class.short);
+            let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
+            let arguments = || -> String {
+                let inside = family.name.split_once('<').map_or("", |x| x.1);
+                inside
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.len() > 1)
+                    .map(|w| camel(w.rsplit('.').next().unwrap_or(w)))
+                    .collect()
+            };
+            let mut name = base.clone();
+            if taken(&name) || used.contains_key(&name) {
+                name = format!("{base}{}", arguments());
+            }
+            if taken(&name) || used.contains_key(&name) {
+                // The class around it tells two of the same name apart.
+                let around = family
+                    .name
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .rsplit('.')
+                    .nth(1)
+                    .unwrap_or("The")
+                    .to_string();
+                name = format!("{}{name}", camel(&around));
+            }
+            let mut n = 2;
+            while taken(&name) || used.contains_key(&name) {
+                name = format!("{base}{n}");
+                n += 1;
+            }
+            used.insert(name.clone(), i);
+            self.names.insert(i, name);
+        }
+    }
+
+    pub fn error(&mut self, what: impl Into<String>) -> String {
+        let place = if self.line > 0 {
+            format!("{}: ", self.p.place(&self.method.0, self.line))
+        } else {
+            String::new()
+        };
+        let what = what.into();
+        let text = format!("{place}{what}");
+        self.errors.insert(Place { text, what, methods: vec![self.method.clone()], line: self.line });
+        "unreachable!()".to_string()
+    }
+
+    /// Writes the marks that lead rustc's complaints back to a decision. A `!` after its number
+    /// says that the decision only answers complaints about just what follows the mark.
+    pub fn mark(&mut self, r: Repair) -> String {
+        if self.d.has(&r) {
+            return String::new();
+        }
+        let n = self.marks.iter().position(|m| *m == r).unwrap_or_else(|| {
+            self.marks.push(r);
+            self.marks.len() - 1
+        });
+        format!("/*~{n}~*/")
+    }
+
+    pub fn family_index(&self, class: &str) -> usize {
+        self.plan.family_of[class]
+    }
+
+    pub fn family(&self, class: &str) -> &Family {
+        self.plan.family(class)
+    }
+
+    /// The Rust type of a class's objects, not of references to them.
+    pub fn type_name(&self, class: &str) -> String {
+        if self.is_exception(class) {
+            return self.error_type().to_string();
+        }
+        // No object of the class is ever made: a type that has no values.
+        self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| "Infallible".to_string())
+    }
+
+    pub fn is_exception(&self, class: &str) -> bool {
+        self.p.classes.get(class).is_some_and(|c| c.kind == ClassKind::Exception)
+    }
+
+    pub fn pooled(&self, class: &str) -> bool {
+        self.family(class).storage == Storage::Pooled
+    }
+
+    /// The name that a method shares with those it overrides: decisions are theirs together.
+    pub fn group_of(&self, k: &MethodKey) -> MethodKey {
+        group_of(self.p, &self.plan, k)
+    }
+
+    /// A name for a local that hides nothing.
+    pub fn local_name(&mut self, core: &str) -> String {
+        snake(core.split('#').next().unwrap_or(core))
+    }
+
+    pub fn is_copy(&self, t: Ty) -> bool {
+        self.plan.is_copy(self.f, self.d, t)
+    }
+
+    /// Whether a second copy of the value would mean the same as the value.
+    pub fn is_value(&self, t: Ty) -> bool {
+        self.plan.is_value(self.f, self.d, t, 0)
+    }
+
+    pub fn is_container(&self, t: Ty) -> bool {
+        matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+    }
+
+    /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
+    pub fn pooled_node(&self, t: Ty) -> bool {
+        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input | Shape::Lines))
+            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+    }
+
+    /// This function reads the world, or changes it.
+    pub fn world(&mut self, level: u8) {
+        let known = match self.function {
+            Some(node) => self.d.fn_world.entry(node).or_insert(0),
+            None => self.d.world.entry(self.group.clone()).or_insert(0),
+        };
+        if *known < level {
+            *known = level;
+            self.d.changed = true;
+        }
+    }
+
+    pub fn world_of(&self, k: &MethodKey) -> u8 {
+        let group = self.group_of(k);
+        let level = self.d.world.get(&group).copied().unwrap_or(0);
+        self.calls(User::Method(group));
+        level
+    }
+
+    /// The same for the functions in values of the kind; `None` where they do without it.
+    pub fn world_of_functions(&self, node: u32) -> Option<u8> {
+        self.calls(User::Function(node));
+        self.d.fn_world.get(&node).copied()
+    }
+
+    fn calls(&self, what: User) {
+        let from = self.function.map_or_else(|| User::Method(self.group.clone()), User::Function);
+        self.d.calls.borrow_mut().insert((from, what));
+    }
+
+    /// What the containers of a type that are in a pool are called, in small letters.
+    fn words_for(&self, ty: &str) -> String {
+        self.pool_words.get(ty).cloned().unwrap_or_else(|| words_of(ty))
+    }
+
+    /// Names the pools of containers as the program does: by the methods that give them, the fields
+    /// that keep them, and the locals that name them.
+    fn name_pools(&mut self) {
+        let mut places: Vec<(u32, String, Ty)> = Vec::new();
+        let short = |k: &MethodKey| k.1.split(['/', '<']).next().unwrap_or_default().to_string();
+        places.extend(self.f.returns.iter().map(|(k, t)| (5, short(k), *t)));
+        places.extend(self.f.fields.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.extend(self.f.statics.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.extend(self.f.locals.iter().map(|((_, n), t)| (2, n.clone(), *t)));
+        places.retain(|p| self.is_container(p.2) && self.pooled_node(p.2));
+        places.sort_by(|a, b| (&a.1, a.2.node).cmp(&(&b.1, b.2.node)));
+        fn depth(f: &Facts, t: Ty, left: u8) -> u8 {
+            let inner = f.node(t).args.iter().map(|a| if left == 0 { 0 } else { depth(f, *a, left - 1) });
+            1 + inner.max().unwrap_or(0)
+        }
+        // The types of those that hold others name the types of these.
+        for level in 1..=8 {
+            let mut votes: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
+            for (weight, name, t) in places.iter().filter(|p| depth(self.f, p.2, 7) == level) {
+                let name = snake(name.split('#').next().unwrap_or(name));
+                let short = ["get_", "find_", "new_"].iter().find_map(|w| name.strip_prefix(w));
+                let name = short.unwrap_or(&name).trim_end_matches('_');
+                let vague = ["list", "map", "set", "array", "values", "result", "value", "this"];
+                if name.len() > 2 && !vague.contains(&name) {
+                    let ty = self.container_ty(*t);
+                    *votes.entry(ty).or_default().entry(name.to_string()).or_default() += weight;
+                }
+            }
+            for (ty, names) in votes {
+                let best = names.into_iter().max_by_key(|(n, v)| (*v, std::cmp::Reverse(n.clone())));
+                self.pool_words.extend(best.map(|(n, _)| (ty, n)));
+            }
+        }
+        // Only those that the program then uses are in the world.
+        self.pools.clear();
+        self.ids.clear();
+    }
+
+    /// The field of the world that holds the objects of a type.
+    pub fn pool(&mut self, ty: &str) -> String {
+        if let Some(n) = self.pools.get(ty) {
+            return n.clone();
+        }
+        let words = self.words_for(ty);
+        let one = words.ends_with("ss") || words.ends_with("us") || words.ends_with("is");
+        let mut name = if words.ends_with('s') && !one && words != words_of(ty) {
+            words
+        } else if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
+            format!("{words}es")
+        } else if words.ends_with('y') && !words.ends_with("ay") && !words.ends_with("ey") {
+            format!("{}ies", &words[..words.len() - 1])
+        } else {
+            format!("{words}s")
+        };
+        // The program's own statics are beside it.
+        if self.p.statics.iter().any(|s| snake(&s.name) == name) {
+            name.insert_str(0, "all_");
+        }
+        while self.pools.values().any(|v| *v == name) {
+            name.push('_');
+        }
+        self.pools.insert(ty.to_string(), name.clone());
+        name
+    }
+
+    /// The type that says which object of a pool is meant: `NodeId`.
+    pub fn id_name(&mut self, ty: &str) -> String {
+        self.pool(ty);
+        if let Some(n) = self.ids.get(ty) {
+            return n.clone();
+        }
+        let base = if ty.contains('<') { camel(&self.words_for(ty)) } else { ty.to_string() };
+        let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
+        let mut name = format!("{base}Id");
+        while taken(&name) {
+            name = format!("{name}x");
+        }
+        self.ids.insert(ty.to_string(), name.clone());
+        name
+    }
+
+    /// The object of a pool that `index` says.
+    pub fn slot(pool: &str, index: &str, prec: u8) -> String {
+        let index = index.strip_prefix('*').filter(|_| prec == UNARY).unwrap_or(index);
+        let prec = if prec == UNARY && !index.starts_with(['&', '*', '-', '!']) { ATOM } else { prec };
+        format!("world.{pool}[{}.0]", expr::tight(index, prec, ATOM))
+    }
+
+    /// What puts an object into the pool of its type, and the place that it has there then.
+    pub fn add_to_pool(&mut self, ty: &str, object: &str) -> (String, String) {
+        let (pool, id) = (self.pool(ty), self.id_name(ty));
+        (format!("world.{pool}.push({object});\n"), format!("{id}(world.{pool}.len() - 1)"))
+    }
+
+    /// The declaration of a pool's `NodeId`.
+    pub fn id_type(&self, ty: &str) -> String {
+        let Some(id) = self.ids.get(ty) else { return String::new() };
+        format!("#[derive(Clone, Copy, PartialEq, Eq, Hash)]\nstruct {id}(usize);\n\n")
+    }
+
+    // ---- types
+
+    /// The type of a value of its own.
+    pub fn ty(&mut self, t: Ty) -> String {
+        self.ty_with(t, self.f.null(t))
+    }
+
+    pub fn ty_with(&mut self, t: Ty, null: bool) -> String {
+        let inner = self.ty_there(t);
+        if self.in_box(t, null) {
+            return format!("Option<{}<{inner}>>", self.pointer_to(t));
+        }
+        if null { format!("Option<{inner}>") } else { inner }
+    }
+
+    /// The type of the container itself, wherever it is kept.
+    pub fn container_ty(&mut self, t: Ty) -> String {
+        let n = self.f.node(t).clone();
+        let args: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
+        match n.shape {
+            Shape::Random | Shape::Input | Shape::Lines => {
+                let name = match n.shape {
+                    Shape::Random => "Random",
+                    Shape::Lines => return "Lines<'_>".to_string(),
+                    _ => "Input",
+                };
+                self.helpers.insert(name);
+                name.to_string()
+            }
+            Shape::Array | Shape::List => match self.f.length(t) {
+                Some(n) => format!("[{}; {n}]", args[0]),
+                None => format!("Vec<{}>", args[0]),
+            },
+            Shape::Deque if n.made.contains(&Made::Heap) => match self.queue_of(t).as_str() {
+                "" => format!("BinaryHeap<{}>", args[0]),
+                "Reverse" => format!("BinaryHeap<Reverse<{}>>", args[0]),
+                wrap => format!("BinaryHeap<{wrap}>"),
+            },
+            Shape::Deque => format!("VecDeque<{}>", args[0]),
+            Shape::Map | Shape::Set => {
+                let map = n.shape == Shape::Map;
+                let name = match (self.map_kind(t), map) {
+                    (MapKind::Tree, true) => "BTreeMap",
+                    (MapKind::Tree, false) => "BTreeSet",
+                    (MapKind::Hash, true) => "HashMap",
+                    (MapKind::Hash, false) => "HashSet",
+                    (MapKind::Linked, true) => "IndexMap",
+                    (MapKind::Linked, false) => "IndexSet",
+                };
+                format!("{name}<{}>", args.join(", "))
+            }
+            _ => unreachable!("a container"),
+        }
+    }
+
+    /// Which map a map is: one of Rust's hash maps, unless something can tell that its keys are
+    /// sorted, or in the order in which they came.
+    pub fn map_kind(&mut self, t: Ty) -> MapKind {
+        let n = self.f.node(t);
+        if n.made.contains(&Made::Tree) {
+            if n.by {
+                self.error("a sorted map or set with an order of its own");
+            }
+            if n.ordered && n.made.contains(&Made::Linked) {
+                self.error("one variable that holds both a sorted map and one in insertion order");
+            }
+            return MapKind::Tree;
+        }
+        if n.ordered && n.made.contains(&Made::Linked) { MapKind::Linked } else { MapKind::Hash }
+    }
+
+    pub fn ty_there(&mut self, t: Ty) -> String {
+        let n = self.f.node(t).clone();
+        match &n.shape {
+            Shape::Prim(p) => prim(p).to_string(),
+            Shape::Void | Shape::Unknown => "()".to_string(),
+            Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
+            Shape::Builder => "String".to_string(),
+            Shape::Lib(name) => match crate::kinds::kind(name) {
+                Some(kind) => kind.owned.to_string(),
+                None => self.error(format!("the type {name}")),
+            },
+            Shape::Class(c) => {
+                let name = self.type_name(c);
+                if self.is_exception(c) {
+                    self.helpers.insert("Error");
+                }
+                if self.pooled(c) {
+                    self.id_name(&name)
+                } else if self.is_shared(c) {
+                    format!("Rc<{name}>")
+                } else {
+                    name
+                }
+            }
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input
+            | Shape::Lines => {
+                let inner = self.container_ty(t);
+                if self.pooled_node(t) { self.id_name(&inner) } else { inner }
+            }
+            Shape::Entry => {
+                let parts: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
+                if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
+            }
+            Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
+            Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
+            Shape::Iter => "usize".to_string(),
+            Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
+        }
+    }
+
+    pub fn function_ty(&mut self, t: Ty) -> String {
+        let args = self.f.node(t).args.clone();
+        let (ret, params) = args.split_last().expect("a function has a result");
+        let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
+        let ret =
+            if *self.f.shape(*ret) == Shape::Void { String::new() } else { format!(" -> {}", self.ty(*ret)) };
+        let mut params = params;
+        if let Some(level) = self.d.fn_world.get(&self.f.root(t.node)) {
+            params.push(if *level == 2 { "&mut World" } else { "&World" }.to_string());
+        }
+        format!("dyn Fn({}){ret}", params.join(", "))
+    }
+
+    /// The type of a loan of the value, as parameters have.
+    pub fn param_ty(&mut self, t: Ty, exclusive: bool) -> String {
+        self.param_ty_as(t, self.f.null(t), exclusive)
+    }
+
+    pub fn param_ty_as(&mut self, t: Ty, null: bool, exclusive: bool) -> String {
+        if self.is_copy(t) {
+            return self.ty(t);
+        }
+        let exclusive_ = if exclusive { "mut " } else { "" };
+        let inner = match self.f.shape(t) {
+            Shape::Str => "&str".to_string(),
+            Shape::Lib(name) => {
+                let kind = crate::kinds::kind(name);
+                format!("&{exclusive_}{}", kind.map_or("()", |k| if exclusive { k.owned } else { k.lent }))
+            }
+            Shape::Builder if !exclusive => "&str".to_string(),
+            Shape::Fn => format!("&{}", self.function_ty(t)),
+            // An array keeps its length.
+            shape
+                if *shape == Shape::Array && !(exclusive && self.f.grows(t))
+                    || *shape == Shape::List && !exclusive =>
+            {
+                let a = self.f.arg(t, 0);
+                format!("&{exclusive_}[{}]", self.ty(a))
+            }
+            Shape::Class(c) if !self.is_exception(c) && self.is_shared(c) => {
+                format!("&{}", self.type_name(c))
+            }
+            _ => format!("&{exclusive_}{}", self.ty_there(t)),
+        };
+        if null { format!("Option<{inner}>") } else { inner }
+    }
+
+    pub fn repr_of_field(&mut self, class: &str, name: &str) -> (Ty, bool) {
+        let t = self.f.fields[&(class.to_string(), name.to_string())];
+        let null = self.f.null(t) || self.plan.optional.contains(&(class.to_string(), name.to_string()));
+        (t, null)
+    }
+
+    // ---- demand
+
+    pub fn want(&mut self, w: Wanted) {
+        if self.seen.insert(w.clone()) {
+            self.work.push(w);
+        }
+    }
+
+    /// The name of a function, unique in the type (or the module) that it is written in.
+    pub fn function_name(&mut self, scope: &str, key: &str, base: &str, more: &str) -> String {
+        let names = self.taken.entry(scope.to_string()).or_default();
+        if let Some((n, _)) = names.iter().find(|(_, k)| *k == key) {
+            return n.clone();
+        }
+        let mut name = base.to_string();
+        if names.contains_key(&name) {
+            name = format!("{}_{more}", base.trim_end_matches('_'));
+        }
+        let mut n = 2;
+        while names.contains_key(&name) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        names.insert(name.clone(), key.to_string());
+        name
+    }
+
+    pub fn finish(mut self) -> Result<Written, Refusal> {
+        let entry = self.p.entry.clone();
+        self.name_pools();
+        self.taken
+            .entry(String::new())
+            .or_default()
+            .insert("main".into(), format!("{}.{}", entry.0, entry.1));
+        self.want(Wanted::Method(entry));
+        crate::passed_step("    planned");
+        let main;
+        // Putting the program together can still ask for more, such as the text of an error.
+        loop {
+            while let Some(w) = self.work.pop() {
+                self.write(w);
+            }
+            crate::passed_step("    functions");
+            let text = self.assemble();
+            if self.work.is_empty() {
+                let before = self.written.clone();
+                self.name_objects();
+                main = if self.written == before { text } else { self.assemble() };
+                break;
+            }
+        }
+        self.gate();
+        if !self.errors.is_empty() {
+            return Err(Refusal::program(self.errors.into_iter().collect()));
+        }
+        let mut fields: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        for (i, family) in self.plan.families.clone().iter().enumerate() {
+            let Some(name) = self.names.get(&i).cloned() else { continue };
+            for c in self.from_above(&family.classes) {
+                for f in self.p.classes[&c].fields.clone().iter().filter(|f| !f.is_static) {
+                    let rust = self.field_name(&c, &f.name);
+                    let mut holders = vec![name.clone()];
+                    if family.form == Form::Enum {
+                        let within = family.members.iter().filter(|m| lineage(self.p, m).contains(&c));
+                        holders = within.map(|m| self.variant(m)).collect();
+                    }
+                    for holder in holders {
+                        fields.entry((holder, rust.clone())).or_default().push((c.clone(), f.name.clone()));
+                    }
+                }
+            }
+        }
+        let pools = self.pools.iter().filter_map(|(ty, name)| {
+            let id = self.ids.get(ty)?.clone();
+            Some(ids::Pool { name: name.clone(), id, of: ty.clone() })
+        });
+        let pools = pools.collect();
+        let methods = self.written.into_iter().map(|((.., k), text)| (k, text));
+        let mut texts: Vec<(MethodKey, String)> =
+            methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
+        let entry = main[main.find("\nfn main()").map_or(0, |i| i + 1)..].to_string();
+        texts.push((self.p.entry.clone(), entry));
+        let flat = |(i, f): (usize, &Family)| self.names.get(&i).filter(|_| f.form == Form::Flat).cloned();
+        let kinds: Vec<String> = self.plan.families.iter().enumerate().filter_map(flat).collect();
+        let mut written = Written {
+            functions: self.functions,
+            main,
+            helpers: self.helpers,
+            marks: self.marks,
+            texts,
+            fields,
+            pools,
+        };
+        written.one_for_all_kinds(&kinds);
+        Ok(written)
+    }
+}
+
+#[derive(Default)]
+pub struct Written {
+    /// What each method is called in Rust: `Shop::sell`.
+    pub functions: BTreeMap<MethodKey, String>,
+    pub main: String,
+    pub helpers: BTreeSet<&'static str>,
+    pub marks: Vec<Repair>,
+    /// The functions of the program's methods, as they are in the text.
+    pub texts: Vec<(MethodKey, String)>,
+    /// The fields of the program, by the name of the type or variant and the field's own.
+    pub fields: HashMap<(String, String), Vec<(String, String)>>,
+    /// The lists of the objects that others know by an id.
+    pub pools: Vec<ids::Pool>,
+}
+
+impl Written {
+    /// The functions of the methods, by where they stand in the text.
+    pub fn places(&self) -> Vec<(Range<usize>, &MethodKey)> {
+        let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut at = 0;
+        for line in self.main.split_inclusive('\n') {
+            lines.entry(line.trim_end()).or_default().push(at);
+            at += line.len();
+        }
+        let mut out = Vec::new();
+        for (k, text) in &self.texts {
+            let first = text.split_inclusive('\n').next().unwrap_or_default().trim_end();
+            for &at in lines.get(first).into_iter().flatten() {
+                if self.main[at..].starts_with(text.as_str()) {
+                    out.push((at..at + text.len(), k));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
+    let instance = p.methods.get(k).is_none_or(|m| m.kind == MethodKind::Instance);
+    if instance && plan.family_of.contains_key(&k.0) {
+        (format!("family {}", plan.family(&k.0).name), k.1.clone())
+    } else {
+        k.clone()
+    }
+}
+
+pub fn prim(t: &Type) -> &'static str {
+    match t {
+        Type::Bool => "bool",
+        Type::I8 => "i8",
+        Type::I16 => "i16",
+        Type::I32 => "i32",
+        Type::Size => "usize",
+        Type::I64 => "i64",
+        Type::Char => "char",
+        Type::F32 => "f32",
+        Type::F64 => "f64",
+        Type::Index => "usize",
+        _ => "()",
+    }
+}

@@ -1,0 +1,772 @@
+import com.sun.source.tree.*;
+import com.sun.source.util.*;
+import com.sun.tools.javac.api.JavacTaskImpl;
+import com.sun.tools.javac.code.Flags;
+import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.TypeTag;
+import com.sun.tools.javac.code.Types;
+import com.sun.tools.javac.tree.JCTree;
+import com.sun.tools.javac.tree.JCTree.*;
+import com.sun.tools.javac.tree.TreeInfo;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.stream.*;
+import javax.lang.model.element.ElementKind;
+import javax.tools.*;
+
+/**
+ * The Java front end: reads Java with javac and writes the program in Core, the central layer
+ * (docs/central-layer.md), as JSON on standard output.
+ *
+ * <p>Everything Java leaves implicit is made explicit here and nowhere else: numeric promotion,
+ * boxing, captured variables, the outer instance, overload resolution, switch fall-through. A call
+ * into the JDK becomes an operation of Core by {@link JavaOps}, never a translation of the JDK's
+ * code. What has no counterpart becomes a marker, the operation {@code todo} with a short text and
+ * the type of what stood there, and the port goes on around it. With {@code --strict} it is reported
+ * with its file and line instead, all of it in one run, and there is no program.
+ *
+ * <p>Only what {@code main} can reach is lowered ({@link Reachability}), so what the rest of a
+ * program or a library uses does no harm, not even a class that is missing.
+ *
+ * <p>The directory {@code library} has Java of our own for library classes that are neither a type
+ * of Core nor operations, such as {@code StringJoiner} ({@link Library}).
+ *
+ * <p>Usage: {@code java JavaFrontend [--library DIR] [--main CLASS] [--classpath PATH] [--processorpath PATH]
+ * [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
+ * run as in the program's own build, and what they generate or add is part of the program.
+ * {@code --survey} counts the constructs that stand in the way, the most common first, each with
+ * the first place that has it; with {@code --everything}, in every class and not only in what
+ * {@code main} can reach.
+ */
+public class JavaFrontend {
+    static Types types;
+    static com.sun.tools.javac.code.Symtab symbols;
+    static com.sun.tools.javac.model.JavacElements elements;
+    static com.sun.tools.javac.tree.TreeMaker maker;
+    static com.sun.tools.javac.util.Names table;
+    static final Map<String, Problem> problems = new LinkedHashMap<>();
+    static Library library = new Library(null);
+    static boolean survey;
+    /** Whether what has no counterpart stands in the way of the whole program. */
+    static boolean strict;
+    static boolean everything;
+    /** Where the files are that a class can ask for by name. */
+    static final Set<Path> roots = new LinkedHashSet<>();
+    /** Those that the program names, by the name it has for them. */
+    static final Map<String, String> resources = new TreeMap<>();
+    /** Whether the program asks for any. */
+    static boolean asks;
+    /** Whether the program reads its standard input. */
+    static boolean reads;
+
+    /** Notes the file that a text of the program names, if there is one. */
+    static void resource(String name) {
+        if (name.isBlank() || name.length() > 200 || name.contains("\n") || resources.containsKey(name)) {
+            return;
+        }
+        for (Path root : roots) {
+            try {
+                Path file = root.resolve(name.startsWith("/") ? name.substring(1) : name);
+                if (Files.isRegularFile(file) && !name.endsWith(".java")) {
+                    resources.put(name, Files.readString(file));
+                    return;
+                }
+            } catch (IOException | InvalidPathException e) {
+                // It is no name, or no text.
+            }
+        }
+    }
+
+    /** What stands in the way: how often, and the first place that has it. */
+    static final class Problem {
+        int count;
+        final String place;
+
+        Problem(String place) {
+            this.place = place;
+        }
+    }
+
+    static void problem(String place, String what) {
+        problems.computeIfAbsent(survey ? what : place + ": " + what, k -> new Problem(place)).count++;
+    }
+
+    /** What the program leaves out without a marker of its own, each with its place. */
+    static final Set<List<String>> open = new LinkedHashSet<>();
+
+    static void leftOut(String place, String what) {
+        if (strict) {
+            problem(place, what);
+        } else {
+            open.add(List.of(place, brief(what)));
+        }
+    }
+
+    /** What has no counterpart, as short as a person needs it: {@code Thread.start}. */
+    static String brief(String what) {
+        return what.replaceAll("\\b(?:[a-z][a-z0-9_]*\\.)+(?=[A-Z])", "").replaceAll("/\\d+\\b", "");
+    }
+
+    public static void main(String[] args) throws Exception {
+        String mainClass = null;
+        String classpath = null;
+        String processors = null;
+        String batch = null;
+        List<File> files = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--main" -> mainClass = args[++i];
+                case "--classpath" -> classpath = args[++i];
+                case "--library" -> library = new Library(Path.of(args[++i]));
+                case "--processorpath" -> processors = args[++i];
+                case "--strict" -> strict = true;
+                case "--survey" -> survey = strict = true;
+                case "--everything" -> everything = true;
+                case "--batch" -> batch = args[++i];
+                case "--resources" -> roots.add(Path.of(args[++i]));
+                default -> {
+                    Path source = Path.of(args[i]);
+                    if (Files.isDirectory(source)) {
+                        roots.add(source.resolveSibling("resources"));
+                        roots.add(source);
+                    }
+                    try (Stream<Path> walk = Files.walk(Path.of(args[i]))) {
+                        walk.filter(p -> p.toString().endsWith(".java") && !p.endsWith("module-info.java")
+                                && !p.endsWith("package-info.java")).sorted().forEach(p -> files.add(p.toFile()));
+                    }
+                }
+            }
+        }
+        if (batch != null) {
+            // Each file is a program of its own: `NAME.json`, or `NAME.err` with what stands in the way.
+            for (File f : files) {
+                String name = f.getName().replace(".java", "");
+                StringBuilder errors = new StringBuilder();
+                String program = null;
+                try {
+                    program = lower(List.of(f), null, classpath, null, errors);
+                } catch (Throwable t) {
+                    errors.append(failure(t));
+                }
+                Files.writeString(Path.of(batch, name + (program == null ? ".err" : ".json")), program == null ? errors : program);
+            }
+            return;
+        }
+        StringBuilder errors = new StringBuilder();
+        String program = null;
+        try {
+            program = lower(files, mainClass, classpath, processors, errors);
+        } catch (Throwable t) {
+            // The exit code tells a mistake of the front end from one of the program.
+            System.err.print(failure(t));
+            System.exit(3);
+        }
+        if (program == null) {
+            System.err.print(errors);
+            System.exit(1);
+        }
+        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, StandardCharsets.UTF_8);
+        out.print(program);
+        out.flush();
+    }
+
+    static String failure(Throwable t) {
+        String places = Arrays.stream(t.getStackTrace()).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
+        return "the front end fails: " + t + "\n" + places;
+    }
+
+    /**
+     * The member of a class that an error is in, the class where it is in none, or its file where
+     * that does not matter: an import, or an annotation. Null where nothing is known of its place.
+     */
+    static JCTree member(Collection<JCCompilationUnit> units, Diagnostic<? extends JavaFileObject> d) {
+        for (JCCompilationUnit unit : units) {
+            if (!unit.sourcefile.equals(d.getSource())) {
+                continue;
+            }
+            JCTree at = unit;
+            List<JCTree> defs = unit.defs;
+            while (true) {
+                JCTree next = null;
+                for (JCTree def : defs) {
+                    int start = TreeInfo.getStartPos(def);
+                    if (start <= d.getPosition() && (next == null || start >= TreeInfo.getStartPos(next))) {
+                        next = def;
+                    }
+                }
+                if (next == null || next instanceof JCImport || next instanceof JCPackageDecl) {
+                    return at;
+                }
+                if (inAnnotation(next, d.getPosition())) {
+                    return unit;
+                }
+                at = next;
+                if (!(next instanceof JCClassDecl c)) {
+                    return at;
+                }
+                defs = c.defs;
+            }
+        }
+        return null;
+    }
+
+    static boolean inAnnotation(JCTree tree, long position) {
+        boolean[] found = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            boolean inside;
+
+            @Override
+            public void scan(JCTree t) {
+                boolean outer = inside;
+                inside |= t instanceof JCAnnotation;
+                found[0] |= inside && t != null && (t.pos == position || t.getStartPosition() == position);
+                super.scan(t);
+                inside = outer;
+            }
+        }.scan(tree);
+        return found[0];
+    }
+
+    /** The program that the files make up, or null and why not. */
+    static String lower(List<File> files, String mainClass, String classpath, String processors, StringBuilder errors)
+            throws Exception {
+        problems.clear();
+        open.clear();
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        StandardJavaFileManager manager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
+        List<String> options = new ArrayList<>(List.of("-Xlint:none", "-XDshould-stop.at=FLOW"));
+        if (processors == null) {
+            options.add("-proc:none");
+        } else {
+            // What the processors write goes into a directory of its own, not among the sources.
+            String generated = Files.createTempDirectory("generated").toString();
+            options.addAll(List.of("-processorpath", processors, "-s", generated, "-d", generated));
+        }
+        if (classpath != null) {
+            options.addAll(List.of("-classpath", classpath));
+        }
+        List<File> sources = new ArrayList<>(files);
+        sources.addAll(library.needed(files));
+        JavacTask task = (JavacTask) compiler.getTask(null, manager, diagnostics, options, null,
+                manager.getJavaFileObjectsFromFiles(sources));
+        types = Types.instance(((JavacTaskImpl) task).getContext());
+        symbols = com.sun.tools.javac.code.Symtab.instance(((JavacTaskImpl) task).getContext());
+        elements = (com.sun.tools.javac.model.JavacElements) task.getElements();
+        maker = com.sun.tools.javac.tree.TreeMaker.instance(((JavacTaskImpl) task).getContext());
+        table = com.sun.tools.javac.util.Names.instance(((JavacTaskImpl) task).getContext());
+        // The files given, in their order, then those that annotation processors generated.
+        Set<JCCompilationUnit> units = new LinkedHashSet<>();
+        for (CompilationUnitTree unit : task.parse()) {
+            units.add((JCCompilationUnit) unit);
+        }
+        boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
+        library.use(units);
+        task.addTaskListener(new TaskListener() {
+            @Override
+            public void finished(TaskEvent e) {
+                if (e.getKind() == TaskEvent.Kind.ANALYZE && e.getCompilationUnit() instanceof JCCompilationUnit unit) {
+                    units.add(unit);
+                }
+            }
+        });
+        if (parsed) {
+            task.analyze();
+        }
+        // What javac says of code that can run stands in the way; the rest of the program may name
+        // classes that are not there.
+        Map<JCTree, List<String>> broken = new IdentityHashMap<>();
+        for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
+            if (d.getKind() == Diagnostic.Kind.ERROR) {
+                String text = (d.getSource() == null ? "" : d.getSource().getName()) + ":" + d.getLineNumber() + ": error: "
+                        + d.getMessage(Locale.ROOT).replace(Library.PREFIX, "");
+                JCTree member = parsed && d.getSource() != null ? member(units, d) : null;
+                if (member == null) {
+                    errors.append(text).append('\n');
+                } else {
+                    broken.computeIfAbsent(member, k -> new ArrayList<>()).add(text);
+                }
+            }
+        }
+        if (!errors.isEmpty()) {
+            return null;
+        }
+        Lowering lowering = new Lowering(List.copyOf(units), broken);
+        String program = lowering.program(mainClass);
+        if (problems.isEmpty()) {
+            return program;
+        }
+        problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
+                survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
+        return null;
+    }
+}
+
+/** JSON text, built bottom up. */
+final class Json {
+    static String string(String s) {
+        StringBuilder out = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                default -> {
+                    if (c < 0x20 || c > 0x7e) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.append('"').toString();
+    }
+
+    static String list(List<String> items) {
+        return "[" + String.join(",", items) + "]";
+    }
+
+    static String strings(List<String> items) {
+        return list(items.stream().map(Json::string).toList());
+    }
+
+    /** {@code {"name": {"key": value, ...}}}. */
+    static String node(String name, String... pairs) {
+        return "{" + string(name) + ":" + object(pairs) + "}";
+    }
+
+    static String object(String... pairs) {
+        StringBuilder out = new StringBuilder("{");
+        for (int i = 0; i < pairs.length; i += 2) {
+            out.append(i == 0 ? "" : ",").append(string(pairs[i])).append(":").append(pairs[i + 1]);
+        }
+        return out.append("}").toString();
+    }
+
+    static String tuple(String name, String... values) {
+        return "{" + string(name) + ":" + (values.length == 1 ? values[0] : list(List.of(values))) + "}";
+    }
+}
+
+/** A class that Core gets: one of the program's, or a library interface or exception it extends. */
+final class Lowering {
+    final List<JCCompilationUnit> units;
+    /** The program's classes, each with the unit it is in. */
+    final Map<ClassSymbol, JCClassDecl> classes = new LinkedHashMap<>();
+    final Map<ClassSymbol, JCCompilationUnit> unitOf = new HashMap<>();
+    /** Library interfaces that classes of the program implement, and library exceptions it names. */
+    final Set<ClassSymbol> library = new LinkedHashSet<>();
+    /** The library's types that Core has nothing for, by name, and how many type variables each has. */
+    final Map<String, Integer> absent = new LinkedHashMap<>();
+    /** The local variables that a local or anonymous class captures. */
+    final Map<ClassSymbol, List<VarSymbol>> captures = new HashMap<>();
+    final Map<ClassSymbol, Boolean> outer = new HashMap<>();
+    private final Map<MethodSymbol, MethodSymbol> roots = new HashMap<>();
+    private Set<MethodSymbol> hiding;
+    /** The names of the classes that Core speaks of: the program gets each of them. */
+    final Map<ClassSymbol, String> names = new LinkedHashMap<>();
+    final Reachability reached;
+    final StaticCode statics = new StaticCode(this);
+    /** The class with the program's {@code main}: its static code runs first. */
+    ClassSymbol start;
+
+    /** What javac refuses, by the member or class it is in. */
+    final Map<JCTree, List<String>> broken;
+
+    Lowering(List<JCCompilationUnit> units, Map<JCTree, List<String>> broken) {
+        this.units = units;
+        this.broken = broken;
+        for (JCCompilationUnit unit : units) {
+            new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitClassDef(JCClassDecl tree) {
+                    if (tree.sym != null) {
+                        classes.put(tree.sym, tree);
+                        unitOf.put(tree.sym, unit);
+                    }
+                    super.visitClassDef(tree);
+                }
+            }.scan(unit);
+        }
+        reached = new Reachability(classes, broken.keySet());
+        JavaFrontend.reads = false;
+        JavaFrontend.asks = false;
+        JavaFrontend.resources.clear();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
+                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                super.visitSelect(s);
+            }
+        }.scan(com.sun.tools.javac.util.List.from(classes.values()));
+        JavaOps.lines();
+    }
+
+    /** The library's interfaces that the classes of the program implement which objects are made of. */
+    void implemented() {
+        for (ClassSymbol c : reached.created) {
+            for (Type s : JavaFrontend.types.closure(c.type)) {
+                String name = ((ClassSymbol) s.tsym).getQualifiedName().toString();
+                if (JavaOps.USER_IMPLEMENTED.contains(name) && !(c.isAnonymous() && JavaOps.functional(s) != null)) {
+                    library.add((ClassSymbol) s.tsym);
+                }
+            }
+        }
+    }
+
+    boolean ours(Symbol c) {
+        return c instanceof ClassSymbol s && (classes.containsKey(s) || library.contains(s));
+    }
+
+    static boolean isException(Type t) {
+        for (Type at = t; at != null && at.tsym instanceof ClassSymbol c; at = JavaFrontend.types.supertype(at)) {
+            if (c.getQualifiedName().contentEquals("java.lang.Throwable")) {
+                return true;
+            }
+            if (at.hasTag(TypeTag.NONE)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    String name(ClassSymbol c) {
+        return names.computeIfAbsent(c, s -> {
+            if (s.isAnonymous() || s.owner.kind != com.sun.tools.javac.code.Kinds.Kind.PCK
+                    && s.owner.kind != com.sun.tools.javac.code.Kinds.Kind.TYP) {
+                return s.flatName().toString();
+            }
+            return Library.original(s.getQualifiedName().toString());
+        });
+    }
+
+    String shortName(ClassSymbol c) {
+        if (!c.isAnonymous()) {
+            return c.getSimpleName().toString();
+        }
+        Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
+        String flat = c.flatName().toString();
+        return "Anonymous" + base.tsym.getSimpleName() + flat.substring(flat.lastIndexOf('$') + 1);
+    }
+
+    /**
+     * The name that a method and all it overrides share: the name, the number of parameters, and
+     * their types where a class has another method of that shape, of its own or inherited.
+     */
+    String methodName(MethodSymbol m) {
+        MethodSymbol root = root(m);
+        String name = root.name + "/" + root.type.getParameterTypes().size();
+        if (!ours((ClassSymbol) root.owner) && root != m) {
+            return name;
+        }
+        int same = 0;
+        for (Symbol s : ((ClassSymbol) root.owner).members().getSymbolsByName(root.name)) {
+            if (s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()) {
+                same++;
+            }
+        }
+        boolean hiding = hiding().contains(root);
+        if (same > 1 || hiding) {
+            name += ":" + root.type.getParameterTypes().stream()
+                    .map(t -> JavaFrontend.types.erasure(t).tsym.getSimpleName().toString()
+                            + (t.hasTag(TypeTag.ARRAY) ? "[]" : "")).collect(Collectors.joining(","));
+        }
+        // Another class's method can have the very same signature.
+        return hiding && (root.isStatic() || root.isPrivate()) ? name + "@" + name((ClassSymbol) root.owner) : name;
+    }
+
+    /** The first method that `m` overrides, or `m`. */
+    private MethodSymbol root(MethodSymbol m) {
+        MethodSymbol known = roots.get(m);
+        if (known != null) {
+            return known;
+        }
+        MethodSymbol root = m;
+        ClassSymbol owner = (ClassSymbol) m.owner;
+        if (!m.isConstructor() && !m.isStatic() && !m.isPrivate()) {
+            for (Type t : JavaFrontend.types.closure(owner.type)) {
+                if (t.tsym == owner || !(t.tsym instanceof ClassSymbol c)) {
+                    continue;
+                }
+                for (Symbol s : c.members().getSymbolsByName(m.name)) {
+                    if (s instanceof MethodSymbol o && !o.isStatic() && m.overrides(o, owner, JavaFrontend.types, false)) {
+                        if (!ours(c)) {
+                            roots.put(m, o);
+                            return o;
+                        }
+                        root = o;
+                    }
+                }
+            }
+        }
+        roots.put(m, root);
+        return root;
+    }
+
+    /**
+     * The methods that some class has beside another of the same name and number of parameters, that
+     * comes from further up and that they do not override.
+     */
+    private Set<MethodSymbol> hiding() {
+        if (hiding != null) {
+            return hiding;
+        }
+        hiding = new HashSet<>();
+        for (ClassSymbol c : classes.keySet()) {
+            Map<String, List<MethodSymbol>> all = new HashMap<>();
+            for (Type t : JavaFrontend.types.closure(c.type).reverse()) {
+                if (!(t.tsym instanceof ClassSymbol above) || !ours(above)) {
+                    continue;
+                }
+                for (Symbol s : above.members().getSymbols(o -> o instanceof MethodSymbol o2 && !o2.isConstructor())) {
+                    MethodSymbol m = root((MethodSymbol) s);
+                    if (!ours((ClassSymbol) m.owner)) {
+                        continue;
+                    }
+                    List<MethodSymbol> others =
+                            all.computeIfAbsent(m.name + "/" + m.type.getParameterTypes().size(), k -> new ArrayList<>());
+                    if (others.stream().anyMatch(o -> o.owner != m.owner && !sameFor(c, o, m))) {
+                        hiding.add(m);
+                    }
+                    if (!others.contains(m)) {
+                        others.add(m);
+                    }
+                }
+            }
+        }
+        return hiding;
+    }
+
+    /** Whether one method of the class can stand for both. */
+    private static boolean sameFor(ClassSymbol c, MethodSymbol a, MethodSymbol b) {
+        if (a == b) {
+            return true;
+        }
+        boolean own = a.isStatic() || a.isPrivate() || b.isStatic() || b.isPrivate();
+        return !own && JavaFrontend.types.overrideEquivalent(
+                JavaFrontend.types.memberType(c.type, a), JavaFrontend.types.memberType(c.type, b));
+    }
+
+    /** The class's captured locals: those of enclosing methods that its body names. */
+    List<VarSymbol> captures(ClassSymbol c) {
+        List<VarSymbol> known = captures.get(c);
+        if (known != null) {
+            return known;
+        }
+        List<VarSymbol> found = new ArrayList<>();
+        captures.put(c, found);
+        JCClassDecl tree = classes.get(c);
+        if (tree == null || c.owner.kind == com.sun.tools.javac.code.Kinds.Kind.PCK) {
+            return found;
+        }
+        Set<VarSymbol> own = new HashSet<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                own.add(v.sym);
+                super.visitVarDef(v);
+            }
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                // The scanner reads the body first.
+                l.params.forEach(p -> own.add(p.sym));
+                super.visitLambda(l);
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                if (id.sym instanceof VarSymbol v && v.owner.kind != com.sun.tools.javac.code.Kinds.Kind.TYP
+                        && !own.contains(v) && !found.contains(v) && v.getConstValue() == null
+                        && !v.name.contentEquals("this") && !v.name.contentEquals("super")) {
+                    found.add(v);
+                }
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                super.visitNewClass(n);
+                if (n.type.tsym instanceof ClassSymbol k && classes.containsKey(k) && k != c) {
+                    for (VarSymbol v : captures(k)) {
+                        if (!own.contains(v) && !found.contains(v)) {
+                            found.add(v);
+                        }
+                    }
+                }
+            }
+        }.scan(tree.defs);
+        return found;
+    }
+
+    /** Whether the class's code uses the instance of the class around it. */
+    boolean usesOuter(ClassSymbol c) {
+        Boolean known = outer.get(c);
+        if (known != null) {
+            return known;
+        }
+        outer.put(c, false);
+        JCClassDecl tree = classes.get(c);
+        if (tree == null || !c.hasOuterInstance()) {
+            return false;
+        }
+        boolean[] uses = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitIdent(JCIdent id) {
+                if (id.sym != null && !id.sym.isStatic() && id.sym.owner instanceof ClassSymbol o
+                        && (id.sym instanceof VarSymbol || id.sym instanceof MethodSymbol)
+                        && !id.sym.isConstructor() && !c.isSubClass(o, JavaFrontend.types)
+                        && !id.name.contentEquals("this") && !id.name.contentEquals("super")
+                        && enclosing(c, o)) {
+                    uses[0] = true;
+                }
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                if (s.name.contentEquals("this") && s.selected.type.tsym != c) {
+                    uses[0] = true;
+                }
+                super.visitSelect(s);
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                super.visitNewClass(n);
+                if (n.type.tsym instanceof ClassSymbol k && k != c && n.encl == null && classes.containsKey(k)
+                        && usesOuter(k) && enclosing(c, (ClassSymbol) enclosingClass(k))) {
+                    uses[0] = true;
+                }
+            }
+        }.scan(tree.defs);
+        outer.put(c, uses[0]);
+        return uses[0];
+    }
+
+    static Symbol enclosingClass(ClassSymbol c) {
+        return c.owner.enclClass();
+    }
+
+    /** Whether {@code o}, or a class that extends it, is around {@code c}. */
+    static boolean enclosing(ClassSymbol c, ClassSymbol o) {
+        for (Symbol at = enclosingClass(c); at instanceof ClassSymbol k; at = enclosingClass(k)) {
+            if (k.isSubClass(o, JavaFrontend.types)) {
+                return true;
+            }
+            if (k.owner.kind == com.sun.tools.javac.code.Kinds.Kind.PCK) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    String program(String mainClass) {
+        MethodSymbol main = null;
+        for (var e : classes.entrySet()) {
+            for (Symbol s : e.getKey().members().getSymbols()) {
+                if (s instanceof MethodSymbol m && m.isStatic() && m.name.contentEquals("main") && main == null
+                        && (mainClass == null || e.getKey().getQualifiedName().contentEquals(mainClass)
+                        || e.getKey().flatName().contentEquals(mainClass))) {
+                    main = m;
+                }
+            }
+        }
+        if (main == null && !JavaFrontend.everything) {
+            JavaFrontend.problem("the program", "no main method" + (mainClass == null ? "" : " in " + mainClass));
+            return null;
+        }
+        String entry = null;
+        if (JavaFrontend.everything) {
+            reached.everything();
+            classes.keySet().stream().filter(reached.created::contains).forEach(this::name);
+        } else {
+            reached.from(main);
+            start = (ClassSymbol) main.owner;
+            entry = Json.list(List.of(Json.string(name((ClassSymbol) main.owner)), Json.string(methodName(main))));
+        }
+        implemented();
+        // A class gets into the program when code of another names it.
+        Map<ClassSymbol, String> lowered = new HashMap<>();
+        for (boolean more = true; more; ) {
+            more = false;
+            for (ClassSymbol c : List.copyOf(names.keySet())) {
+                if (classes.containsKey(c) && !lowered.containsKey(c)) {
+                    lowered.put(c, new ClassLowering(this, c, classes.get(c)).lower());
+                    more = true;
+                }
+            }
+        }
+        List<String> output = new ArrayList<>(classes.keySet().stream().filter(lowered::containsKey).map(lowered::get).toList());
+        // The exceptions that Core's own operations raise, by Core's names for them.
+        List<String> failures = new ArrayList<>();
+        for (var f : JavaOps.FAILURES.entrySet()) {
+            ClassSymbol c = JavaFrontend.elements.getTypeElement(f.getValue());
+            failures.add(f.getKey());
+            failures.add(Json.string(name(c)));
+            library.add(c);
+        }
+        for (ClassSymbol c : new ArrayList<>(library)) {
+            for (Type t = c.type; isException(t); t = JavaFrontend.types.supertype(t)) {
+                library.add((ClassSymbol) t.tsym);
+            }
+        }
+        for (ClassSymbol c : library) {
+            output.add(libraryClass(c));
+        }
+        absent.forEach((name, variables) -> output.add(Json.object("name", Json.string(name), "short",
+                Json.string(name.substring(name.lastIndexOf('.') + 1)), "kind", "\"Class\"", "params",
+                Json.strings(IntStream.range(0, variables).mapToObj(i -> "T" + i).toList()), "abstract", "false", "supers", "[]",
+                "fields", "[]", "methods", "[]", "constants", "[]", "absent", "true")));
+        List<String> kinds = new ArrayList<>();
+        JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
+        return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
+                Json.object("texts", "\"Bare\""), "entry", entry,
+                "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
+                "resources", Json.object(resources()),
+                "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
+    }
+
+    private static String[] resources() {
+        List<String> out = new ArrayList<>();
+        if (JavaFrontend.asks) {
+            JavaFrontend.resources.forEach((name, text) -> out.addAll(List.of(name, Json.string(text))));
+        }
+        return out.toArray(String[]::new);
+    }
+
+    /** A library interface (its abstract methods) or exception (its place among the others). */
+    String libraryClass(ClassSymbol c) {
+        List<String> methods = new ArrayList<>();
+        ClassLowering in = new ClassLowering(this, c, null);
+        boolean exception = isException(c.type);
+        if (!exception) {
+            for (Symbol s : c.members().getSymbols()) {
+                // javac calls a default method abstract, too.
+                if (s instanceof MethodSymbol m && (m.flags() & (Flags.ABSTRACT | Flags.DEFAULT)) == Flags.ABSTRACT) {
+                    List<String> params = new ArrayList<>();
+                    for (VarSymbol p : m.params()) {
+                        params.add(Json.object("name", Json.string(p.name.toString()), "ty", in.type(p.type)));
+                    }
+                    methods.add(Json.object("name", Json.string(m.name + "/" + m.params().size()), "short",
+                            Json.string(m.name.toString()), "kind", "\"Instance\"", "params", Json.list(params), "ret",
+                            in.type(m.getReturnType()), "body", "null", "tparams", "[]", "line", "0"));
+                }
+            }
+        }
+        List<String> supers = new ArrayList<>();
+        if (exception && !c.getQualifiedName().contentEquals("java.lang.Throwable")) {
+            supers.add(in.type(c.getSuperclass()));
+        }
+        return Json.object("name", Json.string(name(c)), "short", Json.string(c.getSimpleName().toString()), "kind",
+                exception ? "\"Exception\"" : "\"Interface\"", "params",
+                Json.strings(c.getTypeParameters().stream().map(t -> t.name.toString()).toList()), "abstract",
+                exception ? "false" : "true", "supers", Json.list(supers), "fields", "[]", "methods",
+                Json.list(methods), "constants", "[]", "file", "\"\"");
+    }
+}

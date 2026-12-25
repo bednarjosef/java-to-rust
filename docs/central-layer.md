@@ -1,0 +1,212 @@
+# The central layer
+
+`crates/central` turns programs into Rust that reads as if it had been written in Rust. It does not
+know the language that a program comes from: a *front end* reads the source and writes the program
+as **Core**, and everything after that works on Core alone. A new language needs a front end and
+nothing else. There are two: [`frontends/java`](../frontends/java), on javac's trees, and
+[`frontends/python`](../frontends/python), on Python's own `ast`.
+
+```
+Program.java ── frontends/java ───┐
+                                  ├─► Core (JSON) ─► crates/central ─► main.rs, support.rs
+program.py ──── frontends/python ─┘
+```
+
+It is a porter, not the exact translation that `crates/translator` makes: the Rust does what the
+program does, in the way that a Rust program would. Where a language leaves something open, or where
+only the look of the output is concerned, Rust's way is taken: the order of hash maps and sets, how a
+floating-point number is printed, its last digit. Texts count characters. Classes, methods and
+comments of the original are not carried over as such: what the program needs decides which types and
+functions there are.
+
+```bash
+cargo build --release -p central
+target/release/central Program.java                    # prints main.rs
+target/release/central src/ --main com.example.Main --crate out/   # writes a Cargo project
+target/release/central Program.java --run              # builds it and runs it
+```
+
+`--survey` counts what stands in the way of a large program without translating it, `--explain` says
+how the result came about, and `--help` lists the rest.
+
+## What a front end gives
+
+One JSON object, the `Program` of [`ir.rs`](../crates/central/src/ir.rs), which is the whole
+interface; its types are the reference. Python's:
+
+| Field | What it says | Python |
+|---|---|---|
+| `language` | a name, for messages | `"python"` |
+| `overflow` | what `+` does past the end of a number's range | `"Trap"`: `int` is `I64`, and the program stops where 64 bits do not do |
+| `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
+| `entry` | the class and the method to start with | the module's own statements, as `main/0` |
+| `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
+| `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
+| `names` | what the program calls plain types | `"I64": "int"` |
+| `classes` | the classes, with fields and methods | one for the module, one for each `class` |
+
+**Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
+size, a value that can be missing is `Boxed` if it is a number, and containers say what they hold.
+Python's front end infers what the annotations leave out ([`shapes.py`](../frontends/python/shapes.py));
+`Any` is for a place whose type follows from what flows into it.
+
+**Code is plain.** Statements are `Let`, `If`, `Loop`, `Each`, `Return`, `Throw`, `Try` and a few
+more; expressions are literals, locals, fields, calls, arithmetic, closures and *operations*. What
+exists in one language only, the front end takes apart: a comprehension is a stream with
+`stream.map` and `stream.filter`, the functions of a module are the static methods of a class.
+
+**The library is a set of operations.** `["Op", [name, arguments]]` names what every language's
+library has: `list.push`, `map.get`, `str.split`, `stream.sorted`, `math.max`, `out.println`. The
+front end maps its library onto them ([`calls.py`](../frontends/python/calls.py)), and the central
+layer writes each as Rust would: `str.words` is `split_whitespace()`, `stream.any` is `.any(..)`.
+Those whose names do not say enough are explained at `Op` in `ir.rs`.
+Where languages differ in meaning, the names do too, and the front end takes the one it means:
+
+| | from the start | from either end, or rounding down |
+|---|---|---|
+| element, part | `list.get`, `list.set`, `str.char_at`, `str.sub` | `list.at`, `list.put`, `str.at`, `list.slice`, `str.slice` |
+| division | `Binary` with `Div`, `Rem` | `math.floor_div`, `math.floor_mod` |
+
+**What objects are asked for has fixed names.** The methods `toString/0`, `equals/1`, `hashCode/0`
+and `compareTo/1` are what texts, comparisons and collections ask of an object, and `literal/0` is
+its text in a container. Python's `__str__`, `__eq__`, `__hash__` and `__repr__` get these names, and
+so do the methods that `@dataclass` makes. `Record` is the kind of a class that is compared by its
+fields.
+
+**What it cannot say, it refuses**, with the construct and its line. A front end never guesses.
+
+## What it need not think about
+
+Ownership, borrowing, lifetimes, `Option`, `Result`, `usize`, enums for class hierarchies, where a
+shared object lives, whether a loop becomes an iterator, which names a tuple's parts get, the names of
+types and functions in Rust. All of that is found from Core, and rustc checks the result before it is
+given out.
+
+## From Core to Rust
+
+**The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
+From the entry on, only what can run is kept, with a copy of each generic class for the types it is
+used with.
+
+**What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
+[`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
+that only read a field or hand their arguments on, parameters that always get the same value, fields
+that nothing reads, classes that hold one thing. Loops and tests take the shape that Rust has a word
+for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
+"none" is an `Option`.
+
+**Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
+[`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
+([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
+`Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
+heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+
+**Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
+subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
+or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
+([`keyed.rs`](../crates/central/src/keyed.rs)). Only objects that several places hold and change go to
+a list of their own, and are known by an index into it.
+
+**rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
+everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
+near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
+the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
+out not to be needed are taken back.
+
+**The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
+([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
+field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
+used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
+things are ([`named.rs`](../crates/central/src/generate/named.rs)). Each step is kept only where rustc
+takes it. rustfmt and clippy's own suggestions come last, if they are installed.
+
+A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
+that the program uses. Most programs have none.
+
+## What has no counterpart
+
+A construct that Core cannot say, or that the central layer cannot write, stands in the output as
+`todo!("java.lang.Thread.start")`, and the end of the run lists each with its file and line. The rest
+of the program is ported, so that what is left is a list of things to do by hand. `--strict` refuses
+such a program instead.
+
+Threads, reflection, and programs that need the inside of large libraries are left open that way. How
+far a program comes depends on how its objects are tied together: programs of a few hundred lines
+mostly come out whole; in one of tens of thousands, where most objects know each other, the
+borrow checker can have more complaints than the repairs above settle, and then the result does not
+build yet.
+
+## An example
+
+```python
+def last_word(text: str) -> str:
+    words = text.split()
+    return words[-1] if words else "nothing"
+
+
+print(last_word("the quick fox"))
+```
+
+is, in short, two static methods of the class `program`:
+
+```
+last_word/1(text: Str) -> Str
+    Let words: List<Str> = str.words(text)
+    Return not is_empty(words) ? list.at(words, -1) : "nothing"
+main/0()
+    out.println(program::last_word/1("the quick fox"))
+```
+
+and comes out as
+
+```rust
+fn last_word(text: &str) -> String {
+    let words = text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    if words.is_empty() { "nothing".to_string() } else { words[words.len() - 1].clone() }
+}
+
+fn main() {
+    println!("{}", last_word("the quick fox"));
+}
+```
+
+To see it for any program:
+
+```bash
+python3 frontends/python/python_frontend.py program.py > program.json
+target/debug/central program.json                 # prints main.rs
+target/debug/central program.json --crate out/    # writes a Cargo project
+```
+
+## Adding a language
+
+1. Write a program that prints Core for one source file, and takes `--batch DIR FILE...` to write
+   `DIR/NAME.json`, or `DIR/NAME.err` with the reason, for many.
+2. Put test programs into `corpus/LANGUAGE/`, and tell
+   [`scripts/central-check.py`](../scripts/central-check.py) of the set, the files' ending, and how
+   to run the front end (`SETS`, `ENDINGS`, `language`, `lower_new`). The check runs each
+   program in its own language and compares what the Rust does, by meaning: numbers by value,
+   and the text of containers whatever its quotes.
+3. Start with functions, numbers, texts, lists and maps, and refuse the rest.
+4. An operation that is missing is first put together from those that are there. One that Rust has a
+   better word for is added to the central layer, under a name that says what it does and not whose
+   it is.
+
+```bash
+scripts/central-check.py python              # the Python programs
+scripts/central-check.py targets programs    # Java programs
+```
+
+## How it is tested
+
+[`scripts/central-check.py`](../scripts/central-check.py) runs each test program in its own language
+and as Rust. A program passes if both print the same, or if what differs means the same: the order of
+a hash map, the last digit of a number. `cargo test -p central` runs it on the programs of `corpus/`
+and `targets/`: all of some sets have to pass but those in
+[`not-yet.txt`](../crates/central/tests/programs/not-yet.txt), which says what stands in their way, and
+of `corpus/features` and `corpus/whole-program`, which test the exact translator's whole reach, those in
+[`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
+and writes both lists anew.
+
+[`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
+programs of `corpus/benchmarks` as Java and as Rust.

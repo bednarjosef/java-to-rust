@@ -1,0 +1,8 @@
+{
+  "table": "moons",
+  "version": "1.0",
+  "rows": {
+    "Io": {"index": 0, "columns": {"Name": "Io", "Speed": 17}},
+    "Europa": {"index": 1, "class": "Ice", "global_id": 502, "columns": {}}
+  }
+}
