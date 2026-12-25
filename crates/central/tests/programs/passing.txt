@@ -47,6 +47,7 @@ features/AssignedInTryOrThrown
 features/AssignedReceiverMessages
 features/AssignmentInTernaryOr
 features/BegunRightAway
+features/BitsOfConditions
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
@@ -90,6 +91,7 @@ features/ConcatenationChangesThis
 features/ConditionalOfMixedTypes
 features/ConditionalPromotion
 features/ConditionalTextArguments
+features/ConditionsAsText
 features/ConstantConditionAssignments
 features/Constants
 features/ConstructorAssignmentOrder
@@ -101,6 +103,7 @@ features/ControlFlow
 features/ConversionNamesThatClash
 features/CountedByHand
 features/CountedDown
+features/CountedInConstructors
 features/CountingLoops
 features/CovariantArrayStoreValues
 features/CovariantReturns
@@ -145,6 +148,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
@@ -373,6 +377,7 @@ features/SynchronizedInFinally
 features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
+features/TextsOfOneCharacter
 features/ThreeLevelConstructors
 features/ThrowAndCatch
 features/ThrowMaybeNull
@@ -420,6 +425,7 @@ features/WildcardReferenceMessages
 features/WrapperSizes
 features/WrittenInto
 features/YieldThroughFinally
+projects/protected_accessors
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
@@ -465,6 +471,7 @@ whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
+whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
 whole-program/EnumConstructorsBuildCollections
@@ -492,8 +499,10 @@ whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FoundOrNoUse
 whole-program/FunctionsInPlace
+whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
+whole-program/FunctionsThatFail
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
@@ -512,6 +521,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KindsOfTheSameName
+whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
@@ -545,6 +555,8 @@ whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
+whole-program/MissingObjectsNobodyReads
+whole-program/MissingValuesFilled
 whole-program/MovedEntries
 whole-program/NamedInTests
 whole-program/NamesInSets
@@ -571,6 +583,7 @@ whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
+whole-program/OrdersWithClasses
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
@@ -642,6 +655,7 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TablesFilledAtStart
+whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout

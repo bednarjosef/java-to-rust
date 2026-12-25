@@ -34,6 +34,7 @@ mod drained;
 mod early;
 mod elements;
 mod endings;
+mod ends;
 mod entries;
 mod enums;
 mod even;
@@ -42,6 +43,7 @@ mod failures;
 mod files;
 mod fill;
 mod formats;
+mod functional;
 mod gathered;
 mod generate;
 mod given;
@@ -359,14 +361,27 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
         c.place = i as u32;
     }
     ranges::count(&mut program);
+    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
+    // With functions for the objects that are no more than that, if all of the program works out so.
+    if let Some(program) = functional::opened(&program) {
+        match left::guarded(|| made(program, options, true)) {
+            Err(refusal) if options.explain => eprintln!("no functions for objects:\n{refusal}"),
+            Err(_) => {}
+            done => return done.map(apart),
+        }
+    }
+    made(program, options, options.strict).map(apart)
+}
+
+/// The program in Rust, all of it or, unless it is to be `whole`, with markers for what is refused.
+fn made(mut program: ir::Program, options: &Options, whole: bool) -> Result<Output, Refusal> {
     specialize::open(&mut program);
     enums::improve(&mut program);
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");
-    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
-    if options.strict {
-        return written(&program, closed, options).map(apart);
+    if whole {
+        return written(&program, closed, options);
     }
     // What is refused becomes a marker, and all is worked out again without it.
     loop {
@@ -376,7 +391,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
                     eprintln!("left open:\n{refusal}");
                 }
             }
-            done => return done.map(apart),
+            done => return done,
         }
     }
 }
@@ -499,8 +514,13 @@ fn accepted(
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
+        facts.called = failures::called(&closed, &facts);
+        facts.within = failures::within(&closed);
         facts.orders = generate::orderly(&closed);
         passed_step("facts");
+        facts.stacks = ends::stacks(&closed, &facts);
+        let asked = ends::asked(&closed, &facts);
+        let written = asked.as_ref().unwrap_or(&closed);
         let mut next = None;
         let known_names = OnceCell::new();
         tries.go_on();
@@ -526,7 +546,7 @@ fn accepted(
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
         let done = left::guarded(|| {
-            oracle::settle(program, &closed, &facts, options, &mut known, &mut wanted, &mut write)
+            oracle::settle(program, written, &facts, options, &mut known, &mut wanted, &mut write)
         });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)

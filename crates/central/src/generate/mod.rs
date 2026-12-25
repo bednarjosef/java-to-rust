@@ -15,6 +15,7 @@ mod exceptions;
 mod expr;
 pub mod first;
 mod given;
+pub mod guards;
 pub mod hashes;
 pub mod holders;
 pub mod ids;
@@ -64,6 +65,7 @@ pub mod whole;
 pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
+pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
 pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
@@ -148,6 +150,10 @@ pub struct Local {
     pub vec: bool,
     /// It lends an object of a pool: it is not the place of one.
     pub object: bool,
+    /// It stands for an element, up to where its container changes.
+    pub part: bool,
+    /// It is a closure that is only called here and lent to others: nobody keeps it.
+    pub closure: bool,
 }
 
 impl Local {
@@ -171,6 +177,8 @@ impl Local {
             string: None,
             vec: false,
             object: false,
+            part: false,
+            closure: false,
         }
     }
 }
@@ -350,6 +358,8 @@ pub struct Gen<'a> {
     handed: usize,
     /// Whether a new function has to say its type, as nothing around it does.
     names_functions: bool,
+    /// The next function that is written is what a local begins with: nothing else says its type.
+    alone: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -564,6 +574,7 @@ impl<'a> Gen<'a> {
             compared: None,
             like_helpers: BTreeSet::new(),
             handed: 0,
+            alone: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -1004,8 +1015,16 @@ impl<'a> Gen<'a> {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
         let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
-        let ret =
-            if *self.f.shape(*ret) == Shape::Void { String::new() } else { format!(" -> {}", self.ty(*ret)) };
+        let nothing = *self.f.shape(*ret) == Shape::Void;
+        let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
+        let ret = if self.function_fails(self.f.root(t.node)) {
+            self.helpers.insert("Error");
+            format!(" -> Result<{ret}, {}>", self.error_type())
+        } else if nothing {
+            String::new()
+        } else {
+            format!(" -> {ret}")
+        };
         let mut params = params;
         if let Some(level) = self.d.fn_world.get(&self.f.root(t.node)) {
             params.push(if *level == 2 { "&mut World" } else { "&World" }.to_string());

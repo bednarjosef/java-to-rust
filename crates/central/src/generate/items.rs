@@ -459,7 +459,7 @@ impl Gen<'_> {
     }
 
     fn result_of(&mut self, ty: String) -> String {
-        if self.failures.fails.contains(&self.group) {
+        if self.failures.fails.contains(&self.failing()) {
             self.helpers.insert("Error");
             format!(" -> Result<{ty}, {}>", self.error_type())
         } else if ty == "()" {
@@ -491,9 +491,9 @@ impl Gen<'_> {
         lets.collect::<String>() + &code
     }
 
-    fn body_code(&mut self, body: &[Stmt]) -> String {
+    pub fn body_code(&mut self, body: &[Stmt]) -> String {
         if matches!(self.ret, Ret::Nothing)
-            && self.failures.fails.contains(&self.group)
+            && self.failures.fails.contains(&self.failing())
             && !super::body::diverges(body)
         {
             let code = self.block(body, &Tail::None);
@@ -1185,7 +1185,7 @@ impl Gen<'_> {
         }
         self.this = this;
         let subject = self.kind_of_this(i, loan, &bound);
-        let nothing = matches!(self.ret, Ret::Nothing) && !self.failures.fails.contains(&self.group);
+        let nothing = matches!(self.ret, Ret::Nothing) && !self.failures.fails.contains(&self.failing());
         super::matches::matched(&subject, shared, nothing)
     }
 

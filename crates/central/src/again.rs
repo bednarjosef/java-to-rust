@@ -1,10 +1,11 @@
 //! Variables that get another value and are something else from then on: `text = text.trim();` is
 //! `let text = text.trim();`. What the first value was asks nothing of the second then: it can be a
 //! loan where the other is a text of its own, or a list that others change where the other is a copy.
+//! `if (name == null) name = "none";` gives it such a value too, one that is always there.
 
 use crate::infer::pure;
 use crate::ir::*;
-use crate::tidy::not;
+use crate::tidy::{not, opposite};
 use hashbrown::HashSet;
 use std::collections::BTreeSet;
 
@@ -101,12 +102,67 @@ fn named(e: &Expr) -> Option<&String> {
 }
 
 /// `own`: the variables that are there where the list starts, and only for as long as it goes on.
-fn in_list(mut own: Vec<(String, Type)>, body: &mut [Stmt], shared: &HashSet<String>) {
-    for i in 0..body.len() {
+fn in_list(mut own: Vec<(String, Type)>, body: &mut Vec<Stmt>, shared: &HashSet<String>) {
+    let mut next = 0;
+    while next < body.len() {
+        let i = next;
+        next += 1;
         own_bodies(&mut body[i], &mut |b| in_list(Vec::new(), b, shared));
         inner_bodies(&mut body[i], &mut |b| in_list(Vec::new(), b, shared));
         if let StmtKind::Let { name, ty, init: Some(_) } = &body[i].kind {
             own.push((name.clone(), ty.clone()));
+            continue;
+        }
+        if let Some((name, test)) = filled(&body[i])
+            && let Some(at) = own.iter().position(|(n, _)| *n == name && !shared.contains(n))
+            && body[i + 1..].iter().any(|s| reads(s, &name))
+        {
+            let (old, ty) = own[at].clone();
+            let new = after(&old);
+            let line = body[i].line;
+            rewrite_stmts_in(&mut body[i + 1..], &old, &new);
+            let StmtKind::If { t: mut other, .. } =
+                std::mem::replace(&mut body[i].kind, StmtKind::Break(None))
+            else {
+                unreachable!("a test")
+            };
+            let is_there = local(&old, &ty, line);
+            if let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }), .. }] =
+                &mut other[..]
+            {
+                let value = std::mem::replace(&mut **value, local(&old, &ty, line));
+                let either = ExprKind::Cond { c: Box::new(test), t: Box::new(is_there), e: Box::new(value) };
+                let init = Some(Expr { id: 0, ty: ty.clone(), line, kind: either });
+                body[i].kind = StmtKind::Let { name: new.clone(), ty: ty.clone(), init };
+            } else {
+                // The new value has a name of its own there, and is what the statements end with.
+                let made = after(&new);
+                rewrite_stmts_in(&mut other, &old, &made);
+                let gives = |value: Expr| {
+                    let target = Box::new(local(&new, &ty, value.line));
+                    let kind = ExprKind::Assign { target, value: Box::new(value) };
+                    Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ty: ty.clone(), line, kind }) }
+                };
+                let at = other.iter().position(|s| given(s).is_some_and(|(to, _)| *to == made));
+                let at = at.expect("one has the value");
+                let StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) = &other[at].kind
+                else {
+                    unreachable!("an assignment")
+                };
+                let value = (**value).clone();
+                if at + 1 == other.len() {
+                    other[at] = gives(value);
+                } else {
+                    let init = Some(value);
+                    other[at].kind = StmtKind::Let { name: made.clone(), ty: ty.clone(), init };
+                    other.push(gives(local(&made, &ty, line)));
+                }
+                body[i].kind = StmtKind::Let { name: new.clone(), ty: ty.clone(), init: None };
+                let t = vec![gives(is_there)];
+                body.insert(i + 1, Stmt { line, kind: StmtKind::If { c: test, t, e: other } });
+                next += 1;
+            }
+            own[at] = (new, ty);
             continue;
         }
         let Some((name, value)) = given(&body[i]) else { continue };
@@ -138,6 +194,42 @@ fn in_list(mut own: Vec<(String, Type)>, body: &mut [Stmt], shared: &HashSet<Str
         body[i].kind = StmtKind::Let { name: new.clone(), ty: ty.clone(), init: Some(value) };
         rewrite_stmts_in(&mut body[i + 1..], &old, &new);
         own[at] = (new, ty);
+    }
+}
+
+/// The variable that the statement gives a value if it has none, which nothing there asks for before,
+/// and the test for that it has one: `if (list == null) { list = make(); all.add(list); }`.
+fn filled(s: &Stmt) -> Option<(String, Expr)> {
+    let StmtKind::If { c, t, e } = &s.kind else { return None };
+    let mut first = c;
+    while let ExprKind::Logic { and: false, l, .. } = &first.kind {
+        first = l;
+    }
+    let ExprKind::Binary { op: BinOp::Eq, l, r } = &first.kind else { return None };
+    let name = named(l).filter(|_| matches!(r.kind, ExprKind::Null))?;
+    let at = t.iter().position(|s| reads(s, name))?;
+    let (to, value) = given(&t[at])?;
+    let itself = Stmt { line: s.line, kind: StmtKind::Expr(value.clone()) };
+    let leaves = matches!(
+        t.last()?.kind,
+        StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_)
+    );
+    // One value that can be missing still does for the other.
+    let known = t.len() == 1 && !matches!(value.kind, ExprKind::Null) || there(value);
+    let fits = e.is_empty() && to == name && known && !reads(&itself, name) && !leaves;
+    fits.then(|| (name.clone(), opposite(c)))
+}
+
+/// Whether the value is one that cannot be missing: it is written there, or made.
+fn there(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::New { .. } | ExprKind::NewArray(_) | ExprKind::Concat(_) => true,
+        ExprKind::Cast(e) => e.ty.is_prim() || there(e),
+        ExprKind::Op(op, _) => {
+            let makes = [".new", ".copy"].iter().any(|part| op.contains(part));
+            makes || op.starts_with("str.") || [".of", ".from", ".sized"].iter().any(|end| op.ends_with(end))
+        }
+        k => crate::simplify::there(k),
     }
 }
 

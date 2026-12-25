@@ -692,7 +692,9 @@ impl<'a> Specializer<'a> {
         let body = match (&m.body, m.kind) {
             (Some(_), MethodKind::Ctor) => {
                 let mut names = 0;
-                Some(self.constructor(class, m, &subst, &mut names)?)
+                let mut body = self.constructor(class, m, &subst, &mut names)?;
+                crate::construct::counted(&mut body);
+                Some(body)
             }
             (Some(b), _) => Some(self.stmts(b, &subst, class)),
             (None, _) => None,
@@ -794,8 +796,13 @@ impl<'a> Specializer<'a> {
                     let code = source.methods.iter().find(|m| m.name == "<fields>");
                     let code = code.and_then(|m| m.body.as_deref()).unwrap_or_default();
                     let mut ran = 0;
+                    // `Node head = null;` says no more than `Node head;`, unless the constructor of
+                    // the class above could have given it something.
+                    let first = !source.supers.iter().any(|t| {
+                        matches!(t, Type::Class(c, _) if self.source.get(c.as_str()).is_some_and(|c| c.kind != ClassKind::Interface))
+                    });
                     for f in source.fields.iter().filter(|f| !f.is_static) {
-                        if let Some(init) = &f.init {
+                        if let Some(init) = f.init.as_ref().filter(|e| !first || !is_default(e)) {
                             if f.at > ran {
                                 out.extend(self.stmts(&code[ran..f.at], subst, class));
                                 ran = f.at;
@@ -1656,6 +1663,15 @@ fn natural(by: &Expr) -> bool {
         ExprKind::Null => true,
         ExprKind::Op(name, _) => name == "cmp.natural",
         ExprKind::Cast(e) => natural(e),
+        _ => false,
+    }
+}
+
+/// Whether the expression is what a field holds before anything gives it a value.
+fn is_default(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Null | ExprKind::Bool(false) | ExprKind::Int(0) | ExprKind::Char(0) => true,
+        ExprKind::Float(n) => n.parse::<f64>().is_ok_and(|n| n.to_bits() == 0),
         _ => false,
     }
 }

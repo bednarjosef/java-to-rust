@@ -169,6 +169,10 @@ impl Gen<'_> {
                 self.char_from(Some(e), v).0
             }
             (_, Type::Char | Type::Boxed(_)) => self.prim(e).0,
+            // The text of a character is the character.
+            (ExprKind::Op(name, args), _) if name == "text" && args[0].ty == Type::Char => {
+                self.prim(&args[0]).0
+            }
             _ => self.text_of(e),
         }
     }
@@ -718,6 +722,21 @@ impl Gen<'_> {
         if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
             let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
             return (format!("{} {equals} {}", whole(x), whole(y)), 50);
+        }
+        // Containers that no two places share are the same where they are in the same place.
+        if !null && !self.pooled_node(x.ty) && !self.pooled_node(y.ty) {
+            match (self.f.shape(x.ty), self.f.shape(y.ty)) {
+                (Shape::List | Shape::Array, Shape::List | Shape::Array) => {
+                    let at = |v: &Val| format!("{}.as_ptr()", tight(&v.code, v.prec, ATOM));
+                    return (format!("{} {equals} {}", at(&x), at(&y)), 50);
+                }
+                (Shape::Map | Shape::Set, Shape::Map | Shape::Set) => {
+                    let (a, b) = (self.adapt_ref(&x, false), self.adapt_ref(&y, false));
+                    let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+                    return (format!("{not}ptr::eq({a}, {b})"), prec);
+                }
+                _ => {}
+            }
         }
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
@@ -1402,6 +1421,7 @@ impl Gen<'_> {
         }
         let callee = match &f.kind {
             ExprKind::Lambda { .. } => format!("({})", self.closure_value(f)),
+            _ if let Some(name) = self.closure_named(f) => name,
             _ => {
                 let v = self.val(f, false);
                 let v = self.solid(v, false);
@@ -1424,14 +1444,9 @@ impl Gen<'_> {
             list.push("world".into());
         }
         let ret = *types.last().expect("a function has a result");
-        Val {
-            code: format!("{callee}({})", list.join(", ")),
-            prec: ATOM,
-            mode: Mode::Own,
-            ty: ret,
-            null: self.f.null(ret),
-            boxed: false,
-        }
+        let code = format!("{callee}({})", list.join(", "));
+        let (code, prec) = if self.function_fails(node) { self.unfold(code) } else { (code, ATOM) };
+        Val { code, prec, mode: Mode::Own, ty: ret, null: self.f.null(ret), boxed: false }
     }
 
     /// `map.contains_key(k)`, where the program looks whether a map has a value for a key.
@@ -1489,6 +1504,7 @@ impl Gen<'_> {
     fn closure(&mut self, e: &Expr, keeps: bool) -> String {
         let ExprKind::Lambda { params, body, .. } = &e.kind else { unreachable!("asked with a function") };
         let ty = self.f.of(e);
+        let alone = std::mem::take(&mut self.alone) && !self.f.is_pointer(ty);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
@@ -1559,16 +1575,28 @@ impl Gen<'_> {
             let used = super::body::uses(body, &p.name);
             // What a plain function takes is known where it goes.
             let kind = if self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
-            names.push(format!("{}{rust}{kind}", if used { "" } else { "_" }));
+            let word = if used { self.mut_word(&p.name) } else { "_" };
+            names.push(format!("{word}{rust}{kind}"));
         }
         let ret = *types.last().expect("a function has a result");
         let outer = self.function.replace(node);
         let nothing = *self.f.shape(ret) == Shape::Void;
         let ret_kind = if nothing { super::body::Ret::Nothing } else { super::body::Ret::Value(ret) };
         let ret_ = std::mem::replace(&mut self.ret, ret_kind);
-        self.around.push(Around::Function);
+        // Only what the program itself calls can give a failure to its caller.
+        let around = std::mem::take(&mut self.around);
+        if !self.f.called.contains(&node) {
+            self.around.clone_from(&around);
+            self.around.push(Around::Function);
+        }
         let (pre, top) = (std::mem::take(&mut self.pre), std::mem::take(&mut self.top));
         let code = match &body[..] {
+            _ if self.function_fails(node) => {
+                let code = self.body_code(body);
+                let code = code.trim_end();
+                let one = !code.contains(['\n', ';']);
+                if one { code.to_string() } else { format!("{{\n{code}\n}}") }
+            }
             [Stmt { kind: StmtKind::Return(Some(e)), .. }] if !nothing => {
                 let code = self.own(e, ret);
                 if self.pre.is_empty() {
@@ -1581,14 +1609,13 @@ impl Gen<'_> {
                 let tail = if nothing { super::body::Tail::None } else { super::body::Tail::Return };
                 let code = self.block(body, &tail);
                 match super::given::unmarked(&code).strip_suffix(";\n") {
-                    // All that it does is to print something.
-                    Some(one) if one.starts_with("println!(") && !one.contains('\n') => one.to_string(),
+                    Some(one) if !one.contains('\n') && gives_nothing(one) => one.to_string(),
                     _ => format!("{{\n{code}}}"),
                 }
             }
         };
         (self.pre, self.top) = (pre, top);
-        self.around.pop();
+        self.around = around;
         self.ret = ret_;
         self.function = outer;
         (self.locals, self.narrow, self.aliases, self.this) = saved;
@@ -1597,12 +1624,56 @@ impl Gen<'_> {
             names.push(format!("world: &{}World", if *level == 2 { "mut " } else { "" }));
         }
         let word = if keeps && moved { "move " } else { "" };
-        let closure = format!("{word}|{}| {code}", names.join(", "));
+        // `?` turns what it is given into any error, and `None` can be one of anything: with nothing
+        // else to say which, the type does.
+        let fails = self.function_fails(node);
+        let null = !nothing && self.f.null(ret);
+        let open = fails && code.contains("Ok(") && !code.contains("Err(")
+            || null && code.contains("None") && !code.contains("Some(");
+        let closure = if alone && open {
+            let ret = if nothing { "()".to_string() } else { self.ty_with(ret, null) };
+            let ret = if fails { format!("Result<{ret}, {}>", self.error_type()) } else { ret };
+            let body = if code.starts_with('{') { code } else { format!("{{ {code} }}") };
+            format!("{word}|{}| -> {ret} {body}", names.join(", "))
+        } else {
+            format!("{word}|{}| {code}", names.join(", "))
+        };
         if lets.is_empty() { closure } else { format!("{{\n{lets}{closure}\n}}") }
+    }
+
+    /// The name of a closure that nobody keeps.
+    fn closure_named(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Op(name, args) if name == "needed" => self.closure_named(&args[0]),
+            ExprKind::Local(n) => self.locals.get(n).filter(|l| l.closure).map(|l| l.rust.clone()),
+            _ => None,
+        }
+    }
+
+    /// `let check = |s: &str| s.len() > 2;`, for a function that is only called here and lent to
+    /// others.
+    pub fn let_closure(&mut self, core: &str, e: &Expr, ty: Ty) -> Option<String> {
+        let own = Repair::Own(self.method.clone(), core.to_string());
+        let plain = matches!(e.kind, ExprKind::Lambda { .. }) && !self.f.is_pointer(ty) && !self.f.null(ty);
+        if !plain || self.d.has(&own) {
+            return None;
+        }
+        self.alone = true;
+        let code = self.closure(e, false);
+        let changing = Repair::Changing(self.f.root(ty.node));
+        let second = if self.d.has(&changing) { String::new() } else { self.mark(changing) };
+        let l = Local { closure: true, declared: true, ..Local::new("", Mode::Own, ty) };
+        let name = self.declare(core, l);
+        // rustc says where `mut` is not needed.
+        Some(format!("let mut {name} = {second}{}{code};", self.mark(own)))
     }
 
     /// A function lent to a call.
     pub fn lend_function(&mut self, e: &Expr, null: bool, changing: bool) -> String {
+        if let Some(name) = self.closure_named(e) {
+            let word = if self.changing(self.f.of(e)) { "mut " } else { "" };
+            return if null { format!("Some(&{word}{name})") } else { format!("&{word}{name}") };
+        }
         if let ExprKind::Lambda { .. } = &e.kind {
             let ty = self.f.of(e);
             let code = self.closure(e, false);
@@ -2111,6 +2182,32 @@ impl Gen<'_> {
         let i = self.family_index(&c);
         self.enum_tables.insert(i);
         format!("{}::ALL", self.type_name(&c))
+    }
+
+    /// What is at the end of the container, as an `Option`.
+    pub fn end_there(&mut self, of: &Expr, front: bool, write: bool) -> Val {
+        let v = self.container(of, write);
+        let b = tight(&v.code, v.prec, ATOM);
+        let elem = self.f.arg(v.ty, 0);
+        let node = self.f.node(v.ty);
+        let whole = b.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
+        let part = match (&node.shape, front) {
+            (Shape::Set, true) if whole => "first",
+            (Shape::Set, false) if whole => "last",
+            (Shape::Deque, _) if node.made.contains(&Made::Heap) => "peek",
+            (Shape::Deque, true) => "front",
+            (Shape::Deque, false) => "back",
+            (Shape::Set, true) => "iter().next",
+            (Shape::Set, false) => "iter().next_back",
+            (_, true) => "first",
+            _ => "last",
+        };
+        let suffix = if write && !self.is_copy(elem) { "_mut" } else { "" };
+        let mut code = format!("{b}.{part}{suffix}()");
+        if self.is_queue(v.ty) && !self.queue_of(v.ty).is_empty() {
+            code = format!("{b}.peek().map(|it| &it.0)");
+        }
+        self.lent(code, elem, write)
     }
 
     /// Takes the first or last element out, as an `Option`.
@@ -3668,29 +3765,11 @@ impl Gen<'_> {
             }
             "list.first" | "list.last" | "deque.first" | "deque.last" | "set.first" | "set.last"
             | "deque.peek_front" | "deque.peek_back" => {
-                let v = self.container(&args[0], write);
-                let b = tight(&v.code, v.prec, ATOM);
-                let elem = self.f.arg(v.ty, 0);
-                let node = self.f.node(v.ty);
-                let front = name.ends_with("first") || name.ends_with("front");
-                let whole = b.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
-                let part = match (&node.shape, front) {
-                    (Shape::Set, true) if whole => "first",
-                    (Shape::Set, false) if whole => "last",
-                    (Shape::Deque, _) if node.made.contains(&Made::Heap) => "peek",
-                    (Shape::Deque, true) => "front",
-                    (Shape::Deque, false) => "back",
-                    (Shape::Set, true) => "iter().next",
-                    (Shape::Set, false) => "iter().next_back",
-                    (_, true) => "first",
-                    _ => "last",
-                };
-                let suffix = if write && !self.is_copy(elem) { "_mut" } else { "" };
-                let mut code = format!("{b}.{part}{suffix}()");
-                if self.is_queue(v.ty) && !self.queue_of(v.ty).is_empty() {
-                    code = format!("{b}.peek().map(|it| &it.0)");
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
                 }
-                let found = self.lent(code, elem, write);
+                let front = name.ends_with("first") || name.ends_with("front");
+                let found = self.end_there(&args[0], front, write);
                 if name.contains("peek") {
                     return found;
                 }
@@ -3713,6 +3792,10 @@ impl Gen<'_> {
                 let mut list = vec![("at".to_string(), i)];
                 let lets = self.ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let (fate, class) = self.index_fate("Index", false);
+                if fate == Fate::End && lets.is_empty() && crate::ends::is_last(&args[1], &args[0]) {
+                    let code = format!("{b}.{}().unwrap()", if deque { "pop_back" } else { "pop" });
+                    return Val { null: self.f.null(elem), ..self.own_val(code, ATOM, elem) };
+                }
                 let at = if fate == Fate::End {
                     list[0].1.clone()
                 } else {
@@ -5890,6 +5973,10 @@ impl Gen<'_> {
                 {
                     return self.applied(&args[0], &vals);
                 }
+                if let Some(name) = self.closure_named(&args[0]) {
+                    let ty = self.f.of(&args[0]);
+                    return self.called(name, ty, &vals);
+                }
                 let mut v = self.val(&args[0], false);
                 if self.world_of_functions(self.f.root(v.ty.node)) == Some(2) {
                     v = self.apart_from_world(v);
@@ -6522,4 +6609,27 @@ fn in_block(lets: &str, v: Val) -> Val {
         return v;
     }
     Val { code: format!("{{\n{lets}{}\n}}", v.code), prec: BLOCK, ..v }
+}
+
+/// Whether the expression is one that is only there for what it does: `println!(..)`, `n += 1` or
+/// `all.push(n)`.
+fn gives_nothing(code: &str) -> bool {
+    const DO: [&str; 8] =
+        ["push", "push_str", "push_back", "push_front", "clear", "reverse", "truncate", "extend"];
+    use syn::BinOp;
+    match syn::parse_str::<syn::Expr>(code) {
+        Ok(syn::Expr::Macro(m)) => m.mac.path.is_ident("println"),
+        Ok(syn::Expr::Assign(_)) => true,
+        Ok(syn::Expr::Binary(b)) => matches!(
+            b.op,
+            BinOp::AddAssign(_)
+                | BinOp::SubAssign(_)
+                | BinOp::MulAssign(_)
+                | BinOp::DivAssign(_)
+                | BinOp::BitAndAssign(_)
+                | BinOp::BitOrAssign(_)
+        ),
+        Ok(syn::Expr::MethodCall(m)) => DO.iter().any(|name| m.method == name),
+        _ => false,
+    }
 }

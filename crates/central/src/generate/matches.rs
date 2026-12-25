@@ -160,17 +160,19 @@ pub fn either(l: &str, r: &str, and: bool) -> Option<(String, bool)> {
     if before.is_empty() { Some((test, true)) } else { Some((format!("{before}{sign}{test}"), false)) }
 }
 
-/// A test for the kind of something that has a name: what comes before the kinds, and those.
+/// A test for the kind of something that has a name or is in a list: what comes before the kinds, and
+/// those.
 fn kinds(test: &str) -> Option<(&str, &str)> {
-    let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
+    let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.&*[]".contains(c));
     let at = match test.strip_prefix("matches!(") {
         Some(rest) => {
             let (of, _) = rest.split_once(", ")?;
             name(of).then_some("matches!(".len() + of.len() + 2)?
         }
         None => {
-            let (of, rest) = test.split_once(".is_some_and(|it| matches!(it, ")?;
-            name(of).then_some(test.len() - rest.len())?
+            let (of, rest) = test.split_once(".is_some_and(|it| matches!(")?;
+            let (inner, rest) = rest.split_once(", ")?;
+            (name(of) && name(inner)).then_some(test.len() - rest.len())?
         }
     };
     let (head, rest) = test.split_at(at);

@@ -515,7 +515,25 @@ impl Steps<'_> {
         let mut read = Vec::new();
         // SAFETY: `whole` is part of `s`, which nothing else looks at.
         let Search::Found(at) = self.search(unsafe { &mut *whole }, statement, &mut read) else {
-            return Default::default();
+            // Nothing else in the statement can tell when a local gets its next value.
+            let returns = matches!(s.kind, StmtKind::Return(_));
+            let alone = statement || returns || matches!(s.kind, StmtKind::Let { .. });
+            if self.tries || !alone {
+                return Default::default();
+            }
+            // SAFETY: as above; the search is over.
+            let whole = unsafe { &mut *whole };
+            let times = |name: &str| {
+                let mut n = 0;
+                let mut count =
+                    |e: &Expr| n += usize::from(matches!(&e.kind, ExprKind::Local(x) if x == name));
+                walk_expr(whole, &mut count, &mut |_| {});
+                n
+            };
+            let Some(name) = counted(whole).filter(|n| times(n) == 1) else { return Default::default() };
+            let step = take_step(whole, &name).expect("it was found");
+            let after = if returns { StmtKind::Block(Vec::new()) } else { StmtKind::Expr(step) };
+            return (Vec::new(), vec![Stmt { line, kind: after }]);
         };
         // SAFETY: as above; the search is over.
         let found = unsafe { &mut *at };
@@ -768,6 +786,51 @@ impl Steps<'_> {
         body.push(Stmt { line, kind: StmtKind::Return(Some(answer)) });
         Self::together(body);
     }
+}
+
+/// The local that the first `i++` changes of those that run whenever the expression does.
+fn counted(e: &Expr) -> Option<String> {
+    if let ExprKind::Update { target, value, post: true, .. } = &e.kind {
+        return match &target.kind {
+            ExprKind::Local(name) if target.ty.is_prim() && crate::infer::pure(value) => Some(name.clone()),
+            _ => None,
+        };
+    }
+    let mut found = None;
+    let mut look = |e: &Expr| {
+        if found.is_none() {
+            found = counted(e);
+        }
+    };
+    match &e.kind {
+        ExprKind::Logic { l: first, .. }
+        | ExprKind::Cond { c: first, .. }
+        | ExprKind::Match { subject: first, .. } => look(first),
+        ExprKind::Lambda { .. } => {}
+        _ => children(e, &mut look, &mut |_| {}),
+    }
+    found
+}
+
+/// Leaves the value of the local in place of its step, and gives the step.
+fn take_step(e: &mut Expr, name: &str) -> Option<Expr> {
+    if let ExprKind::Update { target, .. } = &e.kind
+        && matches!(&target.kind, ExprKind::Local(n) if n == name)
+    {
+        let value = Expr { line: e.line, ..(**target).clone() };
+        return Some(Expr { id: 0, ..std::mem::replace(e, value) });
+    }
+    let mut step = None;
+    children_mut(
+        e,
+        &mut |e| {
+            if step.is_none() {
+                step = take_step(e, name);
+            }
+        },
+        &mut |_| {},
+    );
+    step
 }
 
 /// Makes a new text with what the next statement puts into it: `sb = new StringBuilder();

@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, hashes, holders, maker, methods, named, outright, root,
-    stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, guards, hashes, holders, maker, methods, named, outright,
+    root, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -261,7 +261,8 @@ pub fn settle(
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
-    let steps = [certain, made, made_by_steps, usual, whole, steady, elements, cases, direct, tails];
+    let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
+    let steps = [certain, made, made_by_steps, usual, whole, steady, guards, elements, cases, direct, tails];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
@@ -990,10 +991,16 @@ impl Oracle<'_> {
                 return Ok((by_id, support));
             }
             let fix = |start, end, text: &str| Fix { main: true, start, end, text: text.to_string() };
+            let lent = checked.errors.iter().filter(|e| e.message.contains(LENT_INDEX));
+            let lent: Vec<usize> = lent.filter_map(|e| Some(e.spans.first()?.0)).collect();
             let through = checked.errors.iter().map(|e| {
                 let (start, end) = *e.spans.first()?;
                 if e.message.contains(LENT_INDEX) {
-                    return Some(vec![fix(start, start, "*")]);
+                    return Some(match ids::own_name(&by_id, start..end, &lent) {
+                        Some((name, first)) if first => vec![fix(name, name, "&")],
+                        Some(_) => Vec::new(),
+                        None => vec![fix(start, start, "*")],
+                    });
                 }
                 if !by_id[..start].ends_with('.') {
                     return None;
@@ -1457,8 +1464,14 @@ fn remedy(
         return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
     }
     // Its own complaint names the closure, and no other one is about that.
-    if e.message.contains("captured variable in a `Fn` closure") {
-        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| m.1 == *start));
+    if ["captured variable in a `Fn` closure", "closure that implements the `Fn` trait"]
+        .iter()
+        .any(|said| e.message.contains(said))
+    {
+        let bare = |from: usize, to: usize| {
+            from <= to && text[from..to].split_inclusive("*/").all(|m| m.starts_with("/*~"))
+        };
+        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| bare(m.1, *start)));
         if let Some(r) = closures.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Changing(_))) {
             return Some(r.clone());
         }

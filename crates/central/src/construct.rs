@@ -3,6 +3,7 @@
 //! become the parts of the struct; the rest runs on the finished object.
 
 use crate::ir::*;
+use std::collections::HashMap;
 
 pub enum Part<'a> {
     /// The first value of a field.
@@ -118,19 +119,79 @@ fn stays(e: &Expr, later: &[Part]) -> bool {
     }
 }
 
+/// `size = 0; ..; size++;` is `size = 1`, where nothing in between asks for it.
+pub fn counted(body: &mut Vec<Stmt>) {
+    let mut known: HashMap<String, Option<(i64, Option<usize>)>> = HashMap::new();
+    let mut gone = Vec::new();
+    for (i, s) in body.iter_mut().enumerate() {
+        let Some(through) = through_fields(s) else { break };
+        let field = |e: &Expr| match &e.kind {
+            ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => Some(name.clone()),
+            _ => None,
+        };
+        let StmtKind::Expr(e) = &mut s.kind else {
+            known.extend(through.into_iter().map(|n| (n, None)));
+            continue;
+        };
+        let step = match &e.kind {
+            ExprKind::Assign { target, value } => match (&value.kind, field(target)) {
+                (ExprKind::Int(n), Some(name)) if matches!(target.ty, Type::I32 | Type::I64) => {
+                    Some((name, *n, None))
+                }
+                _ => None,
+            },
+            ExprKind::Update { target, op: op @ (BinOp::Add | BinOp::Sub), value, .. } => {
+                match (&value.kind, field(target)) {
+                    (ExprKind::Int(n @ 0..1000), Some(name))
+                        if matches!(target.ty, Type::I32 | Type::I64) =>
+                    {
+                        let (before, at) = match known.get(&name) {
+                            Some(None) => continue,
+                            Some(Some(known)) => *known,
+                            None => (0, None),
+                        };
+                        let n = if *op == BinOp::Add { *n } else { -n };
+                        (before.abs() < 1000)
+                            .then(|| (name, before + n, Some((target.clone(), value.clone(), at))))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some((name, n, change)) = step else {
+            known.extend(through.into_iter().map(|n| (n, None)));
+            continue;
+        };
+        if let Some((target, mut value, at)) = change {
+            value.kind = ExprKind::Int(n);
+            value.ty = target.ty.clone();
+            e.kind = ExprKind::Assign { target, value };
+            gone.extend(at);
+        }
+        known.insert(name, Some((n, Some(i))));
+    }
+    gone.sort_unstable();
+    gone.into_iter().rev().for_each(|i| drop(body.remove(i)));
+}
+
 /// Whether the code uses the object only through fields that have a value already, which can then
 /// be locals until the object is made.
 fn only_fields(s: &Stmt, fields: &[String]) -> bool {
+    through_fields(s).is_some_and(|names| names.iter().all(|n| fields.contains(n)))
+}
+
+/// The fields of the object that the code names, if that is all it does with the object.
+fn through_fields(s: &Stmt) -> Option<Vec<String>> {
+    let mut names = Vec::new();
     let mut ok = true;
     let mut objects = 0;
-    let mut through = 0;
     walk_stmt(
         s,
         &mut |e| match &e.kind {
             ExprKind::This => objects += 1,
             ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => {
-                through += 1;
-                ok &= fields.contains(name);
+                names.push(name.clone());
             }
             // A function that is kept would hold the field.
             ExprKind::Lambda { .. } => ok &= !uses_this(e),
@@ -138,7 +199,7 @@ fn only_fields(s: &Stmt, fields: &[String]) -> bool {
         },
         &mut |_| {},
     );
-    ok && !returns(s) && objects == through
+    (ok && !returns(s) && objects == names.len()).then_some(names)
 }
 
 /// Whether the code names the field `name` of the object.
