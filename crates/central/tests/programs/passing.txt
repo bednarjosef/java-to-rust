@@ -518,6 +518,7 @@ whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
+whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
@@ -541,6 +542,7 @@ whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
 whole-program/MovedEntries
+whole-program/NamedInTests
 whole-program/NamesInSets
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast

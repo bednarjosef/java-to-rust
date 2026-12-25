@@ -102,7 +102,9 @@ that nothing reads, classes that hold one thing, and what is only done for objec
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. A variable that gets another value for good is another variable
-([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A constructor that copies the
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A name that a test gives in the
+middle of a condition is given before it, or in a condition of its own after what is asked first
+([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
 ([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
@@ -116,7 +118,8 @@ very end of a text, also where the last line has an end of its own, and its `.` 
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
 `const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
 and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
-function: `match name { "small" => Some(1), .. }`. What a block of code puts into a table before anything
+function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
+and never made anew. What a block of code puts into a table before anything
 asks for it counts as written out.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),

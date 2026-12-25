@@ -55,7 +55,8 @@ pub fn improve(p: &mut Closed, known: &Known) {
             && op == "map.of"
             && let items = listed(items)
             && (2..=2 * MANY).contains(&items.len())
-            && items.iter().all(|i| known.has(i))
+            && items.iter().step_by(2).all(|k| known.has(k))
+            && items.iter().skip(1).step_by(2).all(|v| known.has(v) || is_list(v, known))
             && is_key(p, key)
             && items.iter().step_by(2).all(|k| as_key(k).is_some())
         {
@@ -77,7 +78,7 @@ pub fn improve(p: &mut Closed, known: &Known) {
             let Type::Map(of, _) = &args[0].ty else { return };
             t.good += usize::from(is_asked(&args[1], of));
             match args.get(2) {
-                Some(other) if known.has(other) => t.other.push(other.clone()),
+                Some(other) if known.has(other) || is_list(other, known) => t.other.push(other.clone()),
                 _ => t.open = true,
             }
             if let ExprKind::Local(n) | ExprKind::Field { name: n, .. } = &bare(&args[1]).kind {
@@ -151,6 +152,11 @@ pub fn improve(p: &mut Closed, known: &Known) {
     }
     p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|e| rewrite(e, &mut change));
     numbers.give_back(p);
+}
+
+/// Whether it is a list of what is written out, which nothing can change.
+fn is_list(e: &Expr, known: &Known) -> bool {
+    matches!(&e.kind, ExprKind::Op(op, items) if op == "list.of" && listed(items).iter().all(|i| known.has(i)))
 }
 
 /// Without what puts it into a box.

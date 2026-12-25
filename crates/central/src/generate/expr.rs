@@ -1022,14 +1022,9 @@ impl Gen<'_> {
         is
     }
 
-    fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
-        let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
-        let init = &*self.with_constants(s.init.as_ref()?);
-        if !s.is_final
-            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
-        {
-            return None;
-        }
+    /// Whether Rust knows the value when it compiles the program: a number, a text, or what is made of
+    /// such.
+    fn is_literal(&self, e: &Expr) -> bool {
         let named = |e: &Expr| {
             matches!(&e.kind, ExprKind::Static { class, name } if self.constant(class, name) == Some(false))
                 && !matches!(&e.ty, Type::Lib(_))
@@ -1059,7 +1054,31 @@ impl Gen<'_> {
                 _ => false,
             }
         }
-        let literal = |e: &Expr| literal(e, &named);
+        literal(e, &named)
+    }
+
+    /// Whether `e` makes a list of values that are written out, which nothing changes: `&[1, 2, 3]` is
+    /// always there, so that a function can lend it.
+    pub fn is_fixed_list(&self, e: &Expr) -> bool {
+        let ty = self.f.of(e);
+        let elem = || self.f.arg(ty, 0);
+        matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
+            && *self.f.shape(ty) == Shape::List
+            && !self.pooled_node(ty)
+            && self.is_copy(elem())
+            && !self.f.null(elem())
+            && listed(e).iter().all(|e| self.is_literal(e))
+    }
+
+    fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
+        let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
+        let init = &*self.with_constants(s.init.as_ref()?);
+        if !s.is_final
+            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
+        {
+            return None;
+        }
+        let literal = |e: &Expr| self.is_literal(e);
         if matches!(&init.kind, ExprKind::Op(name, args) if name == "regex.new" && literal(&args[0])) {
             return Some(false);
         }
@@ -1193,10 +1212,14 @@ impl Gen<'_> {
             }
             _ => {
                 let v = self.collected_as(v.clone());
-                // Rust does not look through a pointer that `?` or a branch gives.
-                let within = v.code.ends_with('?') || v.prec == BLOCK;
-                let star = if within && self.is_counted(v.ty) { "*" } else { "" };
-                format!("&{star}{}", tight(&v.code, v.prec, UNARY))
+                if let Some(slice) = as_slice(&v.code) {
+                    slice
+                } else {
+                    // Rust does not look through a pointer that `?` or a branch gives.
+                    let within = v.code.ends_with('?') || v.prec == BLOCK;
+                    let star = if within && self.is_counted(v.ty) { "*" } else { "" };
+                    format!("&{star}{}", tight(&v.code, v.prec, UNARY))
+                }
             }
         };
         if null && !v.null {
@@ -1874,7 +1897,12 @@ impl Gen<'_> {
                 }
                 let v = self.val_there(e, false);
                 if !v.null {
-                    return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
+                    let known = if not { "true" } else { "false" };
+                    if matches!(e.kind, ExprKind::Assign { .. }) {
+                        let code = format!("{{ {}; {known} }}", self.effect(e));
+                        return self.own_val(code, BLOCK, ty);
+                    }
+                    return self.own_val(known, ATOM, ty);
                 }
                 return self.own_val(asked_for(&v, not), ATOM, ty);
             }
@@ -2115,6 +2143,15 @@ impl Gen<'_> {
         match v.0.as_str() {
             "true" => ("false".into(), ATOM),
             "false" => ("true".into(), ATOM),
+            // `unit.kind != UnitKind::Tower`
+            code if matches!(e.kind, ExprKind::Is { .. })
+                && code.matches(" == ").count() == 1
+                && !code.contains(['{', '|'])
+                && !code.contains(" && ")
+                && v.1 < UNARY =>
+            {
+                (code.replace(" == ", " != "), v.1)
+            }
             code => (format!("!{}", tight(code, v.1, UNARY)), UNARY),
         }
     }
@@ -4038,6 +4075,26 @@ pub fn is_literal(e: &Expr) -> bool {
 }
 
 /// The method that does the operation and wraps around.
+/// The values of a list that is written out.
+fn listed(e: &Expr) -> &[Expr] {
+    match super::tables::items(e) {
+        Some([one]) if matches!(one.kind, ExprKind::Items(_)) => {
+            super::tables::items(one).unwrap_or_default()
+        }
+        items => items.unwrap_or_default(),
+    }
+}
+
+/// The loan of a new list that nobody else has: `&[1, 2]` for `&vec![1, 2]`.
+pub fn as_slice(code: &str) -> Option<String> {
+    if code == "Vec::new()" {
+        return Some("&[]".into());
+    }
+    let items = code.strip_prefix("vec!")?;
+    let array = syn::parse_str::<syn::ExprArray>(items).is_ok();
+    array.then(|| format!("&{items}"))
+}
+
 fn wrapping(op: BinOp) -> Option<&'static str> {
     Some(match op {
         BinOp::Add => "wrapping_add",

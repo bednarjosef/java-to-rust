@@ -4521,7 +4521,7 @@ impl Gen<'_> {
             && (o.mode != Mode::Own || !self.f.dynamic(o.ty) && self.is_text(o.ty))
             && !null
         {
-            let lent = self.adapt_ref(&v, true);
+            let lent = self.adapt_ref(&v, *self.f.shape(v.ty) != Shape::Opt);
             let other = self.adapt_ref(&o, false);
             return Val {
                 code: format!("{lent}.unwrap_or({other})"),
@@ -4540,9 +4540,11 @@ impl Gen<'_> {
             && !self.is_text(t)
             && !write
         {
-            let lent = self.adapt_ref(&v, true);
+            let lent = self.adapt_ref(&v, *self.f.shape(v.ty) != Shape::Opt);
             let none = self.free_name("none");
-            let code = if top {
+            let code = if let Some(slice) = super::expr::as_slice(&o.code) {
+                format!("{lent}.unwrap_or({slice})")
+            } else if top {
                 self.names_used.insert(none.clone());
                 self.pre.push_str(&format!("let {none} = {};\n", o.code));
                 format!("{lent}.unwrap_or(&{none})")

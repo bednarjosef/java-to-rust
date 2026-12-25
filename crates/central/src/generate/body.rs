@@ -21,6 +21,8 @@ pub enum Tail {
     Return,
     /// What the arm of a match gives, for a place of this type.
     Yield(Ty),
+    /// What the arm of a match gives that the function lends.
+    Lent,
     /// The first value of a local.
     Assign(String),
 }
@@ -45,6 +47,20 @@ pub enum Ret {
 pub struct Known {
     pub narrow: HashMap<String, Local>,
     pub aliases: Vec<(Expr, Local)>,
+}
+
+/// Whether the arm of a match gives its value at its end, on each way.
+fn yields_last(body: &[Stmt]) -> bool {
+    let Some((last, before)) = body.split_last() else { return true };
+    let mut early = false;
+    walk(before, &mut |_| {}, &mut |s| early |= matches!(s.kind, StmtKind::Yield(_)));
+    !early
+        && match &last.kind {
+            StmtKind::Yield(_) | StmtKind::Throw(_) => true,
+            StmtKind::Block(body) => yields_last(body),
+            StmtKind::If { t, e, .. } => yields_last(t) && yields_last(e),
+            _ => false,
+        }
 }
 
 /// Whether `e` is what is at a place in a list or an array, which are found without doing anything.
@@ -361,6 +377,8 @@ impl Gen<'_> {
                 if let Tail::Yield(to) = tail {
                     self.top = true;
                     self.own(e, *to)
+                } else if matches!(tail, Tail::Lent) {
+                    self.ret_value(e)
                 } else if let Some((label, used, to, depth)) = self.yields.last_mut() {
                     *used = true;
                     let (label, to, depth) = (label.clone(), *to, *depth);
@@ -1362,13 +1380,20 @@ impl Gen<'_> {
                 self.top = false;
                 code
             }
+            Ret::Lent(_)
+                if let ExprKind::Match { subject, arms } = &e.kind
+                    && arms.iter().all(|a| yields_last(&a.body)) =>
+            {
+                self.match_(subject, arms, &Tail::Lent, true)
+            }
             Ret::Lent(ty) => {
                 let write = self.d.mutable_returns.contains(&self.group);
                 let null = self.f.null(ty);
                 self.top = true;
                 let v = self.val(e, write);
                 self.top = false;
-                let literal = matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty);
+                let literal =
+                    matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty) || !write && self.is_fixed_list(e);
                 let local = matches!(&e.kind, ExprKind::Local(n)
                 if self.narrow.get(n).or_else(|| self.locals.get(n)).is_some_and(|l| {
                     l.mode == Mode::Own && !self.is_copy(l.ty)
@@ -3095,7 +3120,7 @@ impl Gen<'_> {
                 || match tail {
                     Tail::None | Tail::Next | Tail::Assign(_) => false,
                     Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
-                    Tail::Yield(_) => true,
+                    Tail::Yield(_) | Tail::Lent => true,
                 };
             if exhaustive {
                 code.push_str("_ => unreachable!(),\n");
