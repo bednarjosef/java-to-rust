@@ -24,6 +24,22 @@ thread_local! {
     static MADE: RefCell<HashMap<Thing, usize>> = RefCell::new(HashMap::new());
 }
 
+/// The numbers that a thread knows, for another one that goes on with its sets.
+#[derive(Clone)]
+pub struct Numbers(HashMap<Place, usize>, HashMap<u32, usize>, HashMap<Thing, usize>);
+
+pub fn numbers() -> Numbers {
+    Numbers(PLACES.with_borrow(Clone::clone), NODES.with_borrow(Clone::clone), MADE.with_borrow(Clone::clone))
+}
+
+impl Numbers {
+    pub fn go_on(self) {
+        PLACES.set(self.0);
+        NODES.set(self.1);
+        MADE.set(self.2);
+    }
+}
+
 impl Numbered for Place {
     fn numbers() -> &'static LocalKey<RefCell<HashMap<Self, usize>>> {
         &PLACES

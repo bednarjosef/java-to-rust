@@ -572,6 +572,7 @@ whole-program/TextLayout
 whole-program/TheSameEverywhere
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
+whole-program/TwoCastsAtOnce
 whole-program/UnboxedMethodReferenceResult
 whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod

@@ -199,7 +199,11 @@ impl Names<'_> {
             return Some(place.to_string());
         }
         let pool = object.strip_prefix("world.")?.split('[').next()?;
-        let of_type = self.types.get(pool).map(|t| snake(t));
+        let of_type = self.types.get(pool).map(|t| match t.split_once('<') {
+            // A list has no name of its own.
+            Some((list, _)) => if list.ends_with("Map") { "entries" } else { "items" }.to_string(),
+            None => snake(t),
+        });
         let both = of_type
             .as_ref()
             .filter(|t| place != "self" && !place.ends_with(&***t))
