@@ -251,9 +251,9 @@ impl Oracle<'_> {
                 break;
             }
             let less = |main: bool, text: &str| {
-                let unused = checked.unused.iter().filter(|u| u.0 == main).map(|u| {
-                    let (start, end) = trim::item(text, u.1);
-                    Fix { main, start, end, text: String::new() }
+                let unused = checked.unused.iter().filter(|u| u.0 == main).flat_map(|u| {
+                    let gone = trim::dead(text, u.1).into_iter();
+                    gone.map(|(start, end)| Fix { main, start, end, text: String::new() })
                 });
                 let imports = checked.imports.iter().filter(|u| u.0 == main).map(|u| {
                     let (start, end) = trim::import(text, u.1, u.2);
@@ -443,6 +443,15 @@ fn read(report: &str) -> Checked {
                     }
                 }
             }
+        } else if code == "unreachable_patterns" {
+            // The arm for what cannot be, where the arms before it leave nothing.
+            for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
+                if s["text"][0]["text"].as_str().is_some_and(|t| t.trim() == "_ => unreachable!(),") {
+                    let start = at(s, "byte_start");
+                    let end = start + "_ => unreachable!(),".len();
+                    out.fixes.push(Fix { main: in_main(s), start, end, text: String::new() });
+                }
+            }
         } else if code == "dead_code"
             && (message.contains("never used") || message.contains("is never constructed"))
             && !message.starts_with("variant")
@@ -494,7 +503,7 @@ const POOL: u32 = 7;
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) => 0,
-        Repair::Lend(..) => 1,
+        Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
@@ -609,6 +618,10 @@ fn function_around(text: &str, at: usize) -> (usize, usize) {
 }
 
 fn apply(text: &str, mut fixes: Vec<Fix>) -> String {
+    // What is inside of something that goes, goes with it.
+    let gone: Vec<(usize, usize)> =
+        fixes.iter().filter(|f| f.text.is_empty()).map(|f| (f.start, f.end)).collect();
+    fixes.retain(|f| !gone.iter().any(|g| g.0 <= f.start && f.end <= g.1 && g.1 - g.0 > f.end - f.start));
     fixes.sort_by_key(|f| std::cmp::Reverse((f.start, f.end)));
     let mut out = text.to_string();
     let mut limit = usize::MAX;
