@@ -109,6 +109,7 @@ features/DivisionByZero
 features/DollarEnumConstants
 features/EagerStaticObjects
 features/ElseIfConditionBorrows
+features/EncodingsByName
 features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
 features/EnumCallOnTestedObject

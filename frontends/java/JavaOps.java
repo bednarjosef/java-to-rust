@@ -117,7 +117,10 @@ final class JavaOps {
         types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
         // Options that the operations do without, and what only leads to an operation.
         types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
-                "java.nio.file.CopyOption", "java.nio.charset.Charset");
+                "java.nio.file.CopyOption");
+        // An encoding is its name.
+        types("Str", "java.nio.charset.Charset");
+        ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.

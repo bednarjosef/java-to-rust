@@ -241,7 +241,7 @@ final class ClassLowering {
         if (operation.equals("text") && site.toString().contains("PrettyPrinter")) {
             operation = "json.pretty";
         }
-        return op(m.type, m, operation, arguments(m.args, m.meth.type, m.varargsElement, m));
+        return op(m.type, m, operation, arguments(m.args, TreeInfo.symbol(m.meth), m.meth.type, m.varargsElement, m));
     }
 
     Type descriptor(Type t) {
@@ -857,12 +857,14 @@ final class ClassLowering {
         return all;
     }
 
-    List<String> arguments(List<JCExpression> args, Type method, Type varargs, JCTree at) {
+    /** What a method is called with; one of the library's, without what goes without saying. */
+    List<String> arguments(List<JCExpression> args, Symbol called, Type method, Type varargs, JCTree at) {
+        boolean own = called != null && all.classes.containsKey(called.owner);
         List<Type> params = method.getParameterTypes();
         List<String> out = new ArrayList<>();
         int fixed = varargs == null ? params.size() : params.size() - 1;
         for (int i = 0; i < fixed && i < args.size(); i++) {
-            if (!understood(args.get(i))) {
+            if (own || !understood(args.get(i))) {
                 out.add(value(args.get(i), params.get(i)));
             }
         }
@@ -962,7 +964,7 @@ final class ClassLowering {
             List<String> args = new ArrayList<>();
             for (JCExpression a : m.args) {
                 JCMethodInvocation entry = (JCMethodInvocation) TreeInfo.skipParens(a);
-                args.addAll(arguments(entry.args, entry.meth.type, null, entry));
+                args.addAll(arguments(entry.args, TreeInfo.symbol(entry.meth), entry.meth.type, null, entry));
             }
             return op(m.type, m, "map.of", args);
         }
@@ -1006,7 +1008,7 @@ final class ClassLowering {
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
-        return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, meth.type, m.varargsElement, m),
+        return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, sym, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
     }
 
@@ -1112,6 +1114,12 @@ final class ClassLowering {
             String keys = name.equals("descendingKeySet") ? op(Json.tuple("Set", type(result.getTypeArguments().head)), at, "map.keys",
                     List.of(receiver)) : receiver;
             return op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(keys));
+        }
+        if (owner.getQualifiedName().contentEquals("java.nio.charset.Charset") && sym.isStatic()) {
+            Object asked = name.equals("defaultCharset") ? "UTF-8" : name.equals("forName") ? given.getFirst().type.constValue() : null;
+            if (asked instanceof String s && encoding(s) instanceof String known) {
+                return literal(known, JavaFrontend.symbols.stringType, at);
+            }
         }
         if (name.equals("getDeclaringClass") && owner.getQualifiedName().contentEquals("java.lang.Enum")) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
@@ -1343,7 +1351,7 @@ final class ClassLowering {
         MethodSymbol ctor = (MethodSymbol) n.constructor;
         if (all.classes.containsKey(c)) {
             List<String> args = hidden(c, n.def == null ? n.encl : null, n);
-            args.addAll(arguments(n.args, n.constructorType, varargs, n));
+            args.addAll(arguments(n.args, n.constructor, n.constructorType, varargs, n));
             Type type = n.def != null ? c.type : n.type;
             if (c != self && all.statics.late(c)) {
                 if (n.args.stream().anyMatch(a -> all.statics.seen((ClassSymbol) type.tsym, a) != null)) {
@@ -1370,7 +1378,7 @@ final class ClassLowering {
                 && r.clazz.type.tsym.getQualifiedName().contentEquals("java.io.InputStreamReader") && r.args.size() == 1) {
             return op(n.type, n, "input.new", List.of());
         }
-        List<String> args = arguments(n.args, n.constructorType, varargs, n);
+        List<String> args = arguments(n.args, n.constructor, n.constructorType, varargs, n);
         Type first = n.args.isEmpty() ? null : n.args.head.type;
         boolean sized = first != null && first.isPrimitive();
         boolean compared = first != null && JavaOps.functional(first) != null;
@@ -1416,10 +1424,8 @@ final class ClassLowering {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
-        if (operation.equals("str.from_bytes") && args.size() == 2 && !utf8(n.args.get(1))) {
-            return unsupported(n, "a text in another encoding than UTF-8");
-        }
-        if (operation.equals("same_value") || operation.equals("lines.of") || operation.equals("str.from_bytes")) {
+        if (operation.equals("str.from_bytes") && args.size() == 2 && utf8(n.args.get(1))
+                || operation.equals("same_value") || operation.equals("lines.of")) {
             args = args.subList(0, 1);
         }
         if (sized && operation.endsWith(".new_hash")) {
@@ -1849,7 +1855,7 @@ final class ClassLowering {
                     } else {
                         args.addAll(hidden(c, m.meth instanceof JCFieldAccess a ? a.selected : null, m));
                     }
-                    args.addAll(arguments(m.args, m.meth.type, m.varargsElement, m));
+                    args.addAll(arguments(m.args, TreeInfo.symbol(m.meth), m.meth.type, m.varargsElement, m));
                 } else {
                     m.args.forEach(a -> args.add(value(a)));
                 }
@@ -2399,7 +2405,7 @@ final class ClassLowering {
                 constants.add(Json.object("name", Json.string(v.name.toString()), "class",
                         n.def == null ? "null" : Json.string(all.name(n.def.sym)), "ctor",
                         Json.string(all.methodName((MethodSymbol) (n.def == null ? n.constructor : superConstructor(n)))), "args",
-                        Json.list(arguments(n.args, n.def == null ? n.constructorType : superConstructor(n).type, n.varargsElement, n))));
+                        Json.list(arguments(n.args, n.constructor, n.def == null ? n.constructorType : superConstructor(n).type, n.varargsElement, n))));
             } else if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym) && (error(v) != null || !broken(v))) {
                 reset();
                 String init = v.init == null ? null : error(v) != null ? unsupported(v.init, v.type, error(v)) : value(v.init, v.type);

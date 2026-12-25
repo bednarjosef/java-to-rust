@@ -4987,6 +4987,12 @@ impl Gen<'_> {
                 let code = format!("{}.to_lowercase().cmp(&{}.to_lowercase()) as i32", text!(0), text!(1));
                 self.own_val(code, AS, ty)
             }
+            "str.bytes" | "str.from_bytes"
+                if args.len() > 1 && !crate::settings::encoded(name, args, |e| e) =>
+            {
+                let code = self.error("a text in another encoding than UTF-8");
+                self.own_val(code, ATOM, ty)
+            }
             "str.bytes" => {
                 let text = text!(0);
                 self.made(format!("{text}.bytes().map(|b| b as i8).collect::<Vec<i8>>()"), ty)

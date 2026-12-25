@@ -439,7 +439,8 @@ pub enum ExprKind {
     /// | `into.filtering` | collects the elements that pass a test |
     /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
     /// | `into.then` | what a function makes of what was collected |
-    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back; or in the encoding of the name |
+    /// | `stream.until_none` | what a function gives, called again and again until it gives nothing |
     /// | `fs.read_text`, `fs.read_bytes` | what a file holds |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
