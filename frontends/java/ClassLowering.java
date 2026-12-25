@@ -339,6 +339,9 @@ final class ClassLowering {
             }
             return cast(e, Json.tuple("Boxed", type(from)), at);
         }
+        if (asList(from, to)) {
+            return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
+        }
         if (JavaOps.functional(to) != null && !all.ours(to.tsym) && all.ours(from.tsym)
                 && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
             return asFunction(e, from, to, at);
@@ -350,6 +353,124 @@ final class ClassLowering {
             return op(documents, at, "json.array", List.of(e));
         }
         return e;
+    }
+
+    static final String LIST = Library.PREFIX + "java.util.ArrayList";
+
+    /** What asks a list for something. */
+    private static final Set<String> ASKS = Set.of("size", "isEmpty", "contains", "containsAll", "indexOf", "lastIndexOf", "get",
+            "getFirst", "getLast", "forEach", "iterator", "listIterator", "stream", "subList", "toArray", "equals", "hashCode", "toString");
+
+    /** Whether a list of the program is wanted as one of the library's. */
+    private boolean asList(Type from, Type to) {
+        return !all.ours(to.tsym) && listed(from) != null && "List".equals(JavaOps.type(to.tsym.getQualifiedName().toString()));
+    }
+
+    /** The methods of lists that a list of the program, or one that extends it, does in its own way. */
+    private Set<String> special(Type list) {
+        Symbol base = listed(list).tsym;
+        Set<String> out = new HashSet<>();
+        for (ClassSymbol c : all.classes.keySet()) {
+            if (c != base && c.isSubClass(base, JavaFrontend.types)
+                    && (c.isSubClass(list.tsym, JavaFrontend.types) || list.tsym.isSubClass(c, JavaFrontend.types))) {
+                for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isConstructor())) {
+                    if (base.members().getSymbolsByName(s.name).iterator().hasNext()) {
+                        out.add(s.name.toString());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A collector into a list of the program, which {@code supplier} makes: it is given all of a list at once. */
+    private String gathered(Type collector, String supplier, JCTree at) {
+        Type list = collector.getTypeArguments().last();
+        Type base = listed(list);
+        if (special(list).stream().anyMatch(n -> n.startsWith("add"))) {
+            return unsupported(at, "a collector into a list that adds in a way of its own");
+        }
+        String into = fresh("list");
+        String items = fresh("items");
+        String of = Json.tuple("List", type(collector.getTypeArguments().head));
+        MethodSymbol addAll = added(base.tsym);
+        String filled = invoke(at, addAll, JavaFrontend.types.memberType(list, addAll), expr(type(list), at, Json.tuple("Local", Json.string(into))),
+                list, null, List.of(expr(of, at, Json.tuple("Local", Json.string(items)))), null, JavaFrontend.symbols.booleanType, false);
+        List<String> body = List.of(
+                stmt(at, Json.node("Let", "name", Json.string(into), "ty", type(list), "init", op(type(list), at, "call", List.of(supplier)))),
+                stmt(at, Json.tuple("Expr", filled)),
+                stmt(at, Json.tuple("Return", expr(type(list), at, Json.tuple("Local", Json.string(into))))));
+        String then = expr(Json.tuple("Fn", Json.list(List.of(of)), type(list)), at, Json.node("Lambda", "params",
+                Json.list(List.of(Json.object("name", Json.string(items), "ty", of))), "body", Json.list(body)));
+        String each = Json.tuple("Collector", type(collector.getTypeArguments().head), of);
+        return op(type(collector), at, "into.then", List.of(op(each, at, "into.list", List.of()), then));
+    }
+
+    /** The method of a list that adds all of another one. */
+    static MethodSymbol added(Symbol list) {
+        for (Symbol s : list.members().getSymbolsByName(((ClassSymbol) list).name.table.fromString("addAll"))) {
+            if (s instanceof MethodSymbol m && m.params().size() == 1) {
+                return m;
+            }
+        }
+        throw new NoSuchElementException("addAll");
+    }
+
+    /** Whether the method only goes over its parameter and calls methods of it that are not {@code special}. */
+    private boolean onlyAsks(MethodSymbol called, int at, Set<String> special) {
+        boolean[] fine = {true};
+        for (MethodSymbol m : all.reached.methods) {
+            if (m != called && !m.overrides(called, (TypeSymbol) m.owner, JavaFrontend.types, false)) {
+                continue;
+            }
+            JCMethodDecl d = all.reached.declaration(m);
+            if (d == null || d.body == null) {
+                continue;
+            }
+            VarSymbol list = d.params.get(at).sym;
+            new TreeScanner() {
+                boolean is(JCExpression e) {
+                    return TreeInfo.skipParens(e) instanceof JCIdent id && id.sym == list;
+                }
+
+                @Override
+                public void visitApply(JCMethodInvocation m) {
+                    if (m.meth instanceof JCFieldAccess f && is(f.selected) && !special.contains(f.name.toString())) {
+                        scan(m.args);
+                    } else {
+                        super.visitApply(m);
+                    }
+                }
+
+                @Override
+                public void visitForeachLoop(JCEnhancedForLoop f) {
+                    if (!is(f.expr) || special.contains("iterator")) {
+                        scan(f.expr);
+                    }
+                    scan(f.body);
+                }
+
+                @Override
+                public void visitIdent(JCIdent id) {
+                    fine[0] &= id.sym != list;
+                }
+            }.scan(d.body);
+        }
+        return fine[0];
+    }
+
+    /** The list that a list of the program is, as a type, or null if it is none. */
+    private Type listed(Type t) {
+        ClassSymbol base = JavaFrontend.elements.getTypeElement(LIST) instanceof ClassSymbol c ? c : null;
+        return base == null || !all.ours(t.tsym) ? null : JavaFrontend.types.asSuper(t, base);
+    }
+
+    /** What is in a list of the program. */
+    private String items(String e, Type of, JCTree at) {
+        Type list = listed(of);
+        Symbol field = list.tsym.members().findFirst(self.name.table.fromString("items"));
+        return expr(type(JavaFrontend.types.memberType(list, field)), at, Json.node("Field", "obj", e, "class",
+                Json.string(all.name((ClassSymbol) list.tsym)), "name", "\"items\""));
     }
 
     /** An object of the program, {@code e}, where the library's function type {@code to} is wanted: a lambda that calls it. */
@@ -885,6 +1006,14 @@ final class ClassLowering {
         List<String> out = new ArrayList<>();
         int fixed = varargs == null ? params.size() : params.size() - 1;
         for (int i = 0; i < fixed && i < args.size(); i++) {
+            JCExpression a = args.get(i);
+            if (asList(a.type, params.get(i))) {
+                Set<String> special = special(a.type);
+                if (own ? onlyAsks((MethodSymbol) called, i, special) : Collections.disjoint(special, ASKS)) {
+                    out.add(items(value(a), a.type, a));
+                    continue;
+                }
+            }
             if (own || !understood(args.get(i))) {
                 out.add(value(args.get(i), params.get(i)));
             }
@@ -1280,6 +1409,9 @@ final class ClassLowering {
         List<String> with = new ArrayList<>();
         if (receiver != null) {
             with.add(operation.equals("for_each") || operation.equals("iter") ? snapshot(receiver, siteType, at) : receiver);
+        }
+        if (operation.equals("into.collection") && result.getTypeArguments().size() == 3 && listed(result.getTypeArguments().last()) != null) {
+            return gathered(result, args.getFirst(), at);
         }
         with.addAll(demanded(operation, args, given, with.size()));
         if ((operation.equals("list.of") || operation.equals("set.of")) && sym.isVarArgs() && given.size() == 1
@@ -2057,7 +2189,10 @@ final class ClassLowering {
 
     String forEach(JCEnhancedForLoop f) {
         Type t = f.expr.type;
-        if (all.ours(t.tsym)) {
+        // Unless it has an iterator of its own.
+        boolean list = listed(t) != null
+                && member(listed(t).tsym, "iterator").implementation(t.tsym, JavaFrontend.types, true).owner == listed(t).tsym;
+        if (all.ours(t.tsym) && !list) {
             return walk(f, f.expr, (element, next) -> {
                 List<String> body = new ArrayList<>(List.of(stmt(f, Json.node("Let", "name", Json.string(declare(f.var.sym)), "ty",
                         type(f.var.type), "init", convert(next, element, f.var.type, f)))));
@@ -2068,6 +2203,9 @@ final class ClassLowering {
         String over = needed(value(f.expr), f.expr);
         if ("Lib:Json".equals(JavaOps.type(t.tsym.getQualifiedName().toString()))) {
             over = op(Json.tuple("List", DOCUMENT), f.expr, "json.array", List.of(over));
+        }
+        if (list) {
+            over = items(over, t, f.expr);
         }
         over = snapshot(over, t, f.expr);
         Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;

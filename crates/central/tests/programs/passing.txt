@@ -579,6 +579,7 @@ whole-program/OrdersOfFields
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
+whole-program/OwnLists
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
