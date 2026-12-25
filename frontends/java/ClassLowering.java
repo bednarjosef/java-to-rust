@@ -330,6 +330,10 @@ final class ClassLowering {
                 && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
             return asFunction(e, from, to, at);
         }
+        if (!all.ours(to.tsym) && "List".equals(JavaOps.type(to.tsym.getQualifiedName().toString())) && type(from).equals(DOCUMENT)) {
+            // A document that is gone over like a list: its elements.
+            return op(Json.tuple("List", DOCUMENT), at, "json.array", List.of(e));
+        }
         return e;
     }
 
