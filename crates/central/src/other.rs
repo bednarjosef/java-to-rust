@@ -21,6 +21,8 @@ pub struct Tries {
     followed: bool,
     /// The methods that were looked at for that.
     seen: HashSet<MethodKey>,
+    /// Those of them that found something.
+    again: Vec<MethodKey>,
     over: bool,
 }
 
@@ -71,12 +73,40 @@ impl Tries {
         })
     }
 
-    /// The program with names for the objects that the methods give away, if they do.
-    pub fn followed(&mut self, p: &Closed, f: &Facts, methods: &[&MethodKey]) -> Option<Closed> {
-        let mut todo = methods.iter().filter(|m| self.seen.insert((**m).clone()));
-        let next = todo.find_map(|m| handed::followed(p, f, m, &self.pooled))?;
-        self.followed = true;
-        Some(next)
+    /// What there is to know of the program before its names are followed.
+    pub fn known<'a>(&self, p: &'a Closed, f: &'a Facts) -> handed::Known<'a> {
+        handed::Known::new(p, f, &self.pooled)
+    }
+
+    /// Gives an object that each of the methods gives away its new name, if they do. `next`: the
+    /// program, once it has a new name.
+    pub fn follow(
+        &mut self,
+        known: &handed::Known,
+        next: &mut Option<Closed>,
+        methods: &[&MethodKey],
+    ) -> bool {
+        let mut found = false;
+        for m in methods {
+            if self.seen.insert((**m).clone()) && known.follow(next, m) {
+                // The next one goes by what this one becomes.
+                found = true;
+                self.again.push((**m).clone());
+            }
+        }
+        self.followed |= found;
+        found
+    }
+
+    /// The program is another one now: what found a new name in it may find another.
+    pub fn go_on(&mut self) {
+        for m in self.again.drain(..) {
+            let times = self.done.entry((String::new(), m.clone())).or_default();
+            *times += 1;
+            if *times < 4 {
+                self.seen.remove(&m);
+            }
+        }
     }
 
     /// Whether the program is not as it was before; from now on it is.
