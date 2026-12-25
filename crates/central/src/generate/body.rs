@@ -1706,12 +1706,34 @@ impl Gen<'_> {
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let locals = self.locals.clone();
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
+        // The position of what the loop has come to, if its body uses that.
+        let counter = asks_position(body, name).then(|| self.free_name("i"));
+        if let Some(i) = &counter {
+            self.names_used.insert(i.clone());
+            self.counters.insert(name.to_string(), i.clone());
+        }
+        let code = self.each_in(label, name, over, body, ty, counter.as_deref());
+        if let Some(i) = &counter {
+            self.names_used.remove(i);
+        }
+        self.locals = locals;
+        self.leave(known);
+        code
+    }
+
+    fn each_in(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        over: &Expr,
+        body: &[Stmt],
+        ty: Ty,
+        counter: Option<&str>,
+    ) -> String {
         if let ExprKind::Op(op, args) = &over.kind
             && op == "map.entries"
             && let Some(code) = self.each_entry(label, name, &args[0], over, body)
         {
-            self.locals = locals;
-            self.leave(known);
             return code;
         }
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
@@ -1726,7 +1748,7 @@ impl Gen<'_> {
         if self.d.has(&Repair::ByIndex(over.id)) && list {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
-            let at = self.free_name("i");
+            let at = counter.map_or_else(|| self.free_name("i"), str::to_string);
             let elem = self.f.arg(v.ty, 0);
             let copy = self.is_copy(elem);
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
@@ -1744,9 +1766,9 @@ impl Gen<'_> {
             self.names_used.insert(at.clone());
             let mark = if own { String::new() } else { self.local_mark(name, elem) };
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            self.names_used.remove(&at);
-            self.locals = locals;
-            self.leave(known);
+            if counter.is_none() {
+                self.names_used.remove(&at);
+            }
             let word = self.mut_word(name);
             let get = match mode {
                 Mode::Own if copy => format!("{base}[{at}]"),
@@ -1757,7 +1779,7 @@ impl Gen<'_> {
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
         }
         if list && self.d.has(&Repair::Lift(over.id)) {
-            return self.each_lifted(label, name, over, body);
+            return self.each_lifted(label, name, over, body, counter);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
@@ -1779,9 +1801,8 @@ impl Gen<'_> {
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            self.locals = locals;
-            self.leave(known);
-            return format!("{tag}for {word}{rust} in {mark}{} {{\n{code}}}", v.code);
+            let (shown, walked) = numbered(counter, format!("{word}{rust}"), v.code, Mode::Own);
+            return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
         }
         let items = self.items(over, write);
         let mark = if items.temp { String::new() } else { self.mark(Repair::ByIndex(over.id)) };
@@ -1828,8 +1849,6 @@ impl Gen<'_> {
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
         let (tag, code) = self.looped(label, &[over], body, &[]);
-        self.locals = locals;
-        self.leave(known);
         let inner_mark = if mode == Mode::Own {
             String::new()
         } else if self.liftable(over, body) {
@@ -1851,6 +1870,7 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal,
             _ => &items.code,
         };
+        let (shown, walked) = numbered(counter, shown, walked.to_string(), items.mode);
         format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
@@ -1891,7 +1911,14 @@ impl Gen<'_> {
     }
 
     /// The loop over a field's list with the list out of the field meanwhile.
-    fn each_lifted(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
+    fn each_lifted(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        over: &Expr,
+        body: &[Stmt],
+        counter: Option<&str>,
+    ) -> String {
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let v = self.container(over, true);
         let (ExprKind::Field { name: field, .. } | ExprKind::Static { name: field, .. }) = &over.kind else {
@@ -1908,7 +1935,6 @@ impl Gen<'_> {
         };
         let null = self.f.null(elem);
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
-        let locals = self.locals.clone();
         let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
         let mark = if owned { String::new() } else { self.local_mark(name, elem) };
         let word = self.mut_word(name);
@@ -1917,10 +1943,10 @@ impl Gen<'_> {
         }
         let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
         let (tag, code) = self.looped(label, &[over], body, &[]);
-        self.locals = locals;
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
+        let (shown, walked) = numbered(counter, rust, format!("{lend}{lifted}"), mode);
         format!(
-            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {rust} in {mark}{lend}{lifted} {{\n{again}{code}}}\n{} = {lifted};",
+            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
             v.code, v.code
         )
     }
@@ -3139,6 +3165,41 @@ pub fn frozen(f: &Facts, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the body of a loop asks for the position of what it has come to.
+fn asks_position(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| {
+            found |= matches!(&e.kind, ExprKind::Op(op, args)
+                if op == "each.index" && matches!(&args[0].kind, ExprKind::Local(n) if n == name));
+        },
+        &mut |_| {},
+    );
+    found
+}
+
+/// The pattern and the elements of a loop, with the position of each if it has a name.
+fn numbered(counter: Option<&str>, shown: String, walked: String, mode: Mode) -> (String, String) {
+    let Some(i) = counter else { return (shown, walked) };
+    let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
+    let items = if let Some(list) = walked.strip_prefix("&mut ") {
+        format!("{}.iter_mut()", tight(list, UNARY, ATOM))
+    } else if let Some(list) = walked.strip_prefix('&') {
+        format!("{}.iter()", tight(list, UNARY, ATOM))
+    } else if ended.iter().any(|e| walked.ends_with(e)) {
+        walked
+    } else {
+        let how = match mode {
+            Mode::Own => "into_iter",
+            Mode::Mut => "iter_mut",
+            _ => "iter",
+        };
+        format!("{walked}.{how}()")
+    };
+    (format!("({i}, {shown})"), format!("{items}.enumerate()"))
 }
 
 /// What is in a block that is a statement of its own, where the block does nothing: no name in it

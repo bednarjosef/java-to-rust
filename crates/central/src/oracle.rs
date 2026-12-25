@@ -7,7 +7,7 @@ use crate::generate::{Gen, Written};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::plan::{Decisions, Repair};
-use crate::specialize::Closed;
+use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, support, trim};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -44,12 +44,16 @@ struct Oracle<'a> {
     checker: Checker,
 }
 
+///
+/// `instead` hears of each family that is to go to a pool, and of the methods that ask for it. It
+/// says whether it has another way to write the program: then nothing comes of this one.
 pub fn settle(
     program: &Program,
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-) -> Result<Output, String> {
+    instead: &mut dyn FnMut(&str, &[&MethodKey]) -> bool,
+) -> Result<Option<Output>, String> {
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
         main,
@@ -59,11 +63,12 @@ pub fn settle(
     let oracle = Oracle { program, closed, facts, explain: options.explain, checker: Checker::new()? };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
-        return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
+        return Ok(Some(output(format(&without_marks(&draft.written.main)), draft.support)));
     }
-    let (draft, checked) = match oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS)? {
-        Ok(done) => done,
-        Err((draft, errors)) => {
+    let (draft, checked) = match oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)? {
+        Repaired::Fine(draft, checked) => (draft, checked),
+        Repaired::Instead => return Ok(None),
+        Repaired::Refused(draft, errors) => {
             let kept =
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
             let _ = std::fs::write(&kept, &draft.written.main);
@@ -81,7 +86,16 @@ pub fn settle(
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
     });
-    Ok(output(support.0, support.1))
+    Ok(Some(output(support.0, support.1)))
+}
+
+/// What becomes of a program whose decisions are moved until rustc accepts it.
+enum Repaired {
+    Fine(Draft, Checked),
+    /// The last draft, and what is wrong with it.
+    Refused(Draft, Vec<Complaint>),
+    /// There is another way to write the program.
+    Instead,
 }
 
 impl Oracle<'_> {
@@ -105,23 +119,34 @@ impl Oracle<'_> {
         Err("the decisions about the program do not settle".into())
     }
 
-    /// Moves decisions, but none of `banned`, until rustc accepts the program; or gives the last
-    /// draft and what is wrong with it.
-    #[allow(clippy::type_complexity)]
+    /// Moves decisions, but none of `banned`, until rustc accepts the program.
     fn repaired(
         &self,
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, String> {
+        instead: &mut dyn FnMut(&str, &[&MethodKey]) -> bool,
+    ) -> Result<Repaired, String> {
+        // The methods that rustc complained about: other forms of what they do can ask for a pool.
+        let mut blamed: Vec<MethodKey> = Vec::new();
         for round in 0..rounds {
+            let before = repairs.clone();
             let draft = self.draft(repairs)?;
+            for r in draft.repairs.difference(&before) {
+                let blamed: Vec<&MethodKey> = blamed.iter().collect();
+                if matches!(r, Repair::Pool(name) if instead(name, &blamed)) {
+                    return Ok(Repaired::Instead);
+                }
+            }
             let mut checked = self.checker.check(&[&draft])?;
             let checked = checked.pop().expect("one for the draft");
             self.say(|| format!("round {round}: {} errors from rustc", checked.errors.len()));
             if checked.errors.is_empty() {
-                return Ok(Ok((draft, checked)));
+                return Ok(Repaired::Fine(draft, checked));
             }
+            let methods_at = |e: &Complaint| draft.written.methods_at(e.spans.first().map_or(0, |s| s.0));
+            blamed = checked.errors.iter().flat_map(methods_at).cloned().collect();
+            blamed.dedup();
             // Two complaints about one place want one remedy: each is led to what this text can move.
             repairs = draft.repairs.clone();
             let mut moved = false;
@@ -141,13 +166,16 @@ impl Oracle<'_> {
                 match r {
                     Some(r) => {
                         self.say(|| format!("  {first} -> {r:?}"));
+                        if matches!(&r, Repair::Pool(name) if instead(name, &methods_at(e))) {
+                            return Ok(Repaired::Instead);
+                        }
                         moved |= repairs.insert(r);
                     }
                     None => self.say(|| format!("  {first}\n    no remedy")),
                 }
             }
             if !moved || round + 1 == rounds {
-                return Ok(Err((draft, checked.errors)));
+                return Ok(Repaired::Refused(draft, checked.errors));
             }
         }
         Err("the decisions about the program do not settle".into())
@@ -212,7 +240,8 @@ impl Oracle<'_> {
             }
             let mut fewer = best.repairs.clone();
             fewer.remove(&r);
-            if let Ok(Ok((draft, checked))) = self.repaired(fewer, &HashSet::from([r.clone()]), 6)
+            let banned = HashSet::from([r.clone()]);
+            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_, _| false)
                 && draft.cost() < best.cost()
             {
                 self.say(|| format!("does better without {r:?}"));
@@ -266,7 +295,12 @@ impl Oracle<'_> {
             let support = draft.support.as_deref().map(|s| less(false, s));
             let less = Draft {
                 repairs: HashSet::new(),
-                written: Written { main, helpers: Default::default(), marks: Vec::new() },
+                written: Written {
+                    main,
+                    helpers: Default::default(),
+                    marks: Vec::new(),
+                    functions: Vec::new(),
+                },
                 support,
             };
             let again = self.checker.check(&[&less])?.pop().expect("one for the draft");

@@ -183,6 +183,8 @@ pub struct Gen<'a> {
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
+    /// The names of the positions that loops have come to, by what each calls the element there.
+    counters: HashMap<String, String>,
     /// Implementations of Rust's traits.
     impls: BTreeMap<(usize, &'static str), String>,
     /// Flat types with fields that some of their classes do not have.
@@ -383,6 +385,7 @@ impl<'a> Gen<'a> {
             names: HashMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
+            counters: HashMap::new(),
             impls: BTreeMap::new(),
             blanks: BTreeSet::new(),
             main: None,
@@ -839,7 +842,12 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
         }
-        Ok(Written { main, helpers: self.helpers, marks: self.marks })
+        let methods = self.written.into_iter().map(|((.., k), text)| (k, text));
+        let mut functions: Vec<(MethodKey, String)> =
+            methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
+        let entry = main[main.find("\nfn main()").map_or(0, |i| i + 1)..].to_string();
+        functions.push((self.p.entry.clone(), entry));
+        Ok(Written { main, helpers: self.helpers, marks: self.marks, functions })
     }
 }
 
@@ -847,6 +855,17 @@ pub struct Written {
     pub main: String,
     pub helpers: BTreeSet<&'static str>,
     pub marks: Vec<Repair>,
+    /// The functions of the program's methods, as they are in the text.
+    pub functions: Vec<(MethodKey, String)>,
+}
+
+impl Written {
+    /// The methods whose functions have the place in the text.
+    pub fn methods_at(&self, at: usize) -> Vec<&MethodKey> {
+        let there =
+            |text: &str| self.main.match_indices(text).any(|(i, _)| (i..i + text.len()).contains(&at));
+        self.functions.iter().filter(|(_, text)| there(text)).map(|(k, _)| k).collect()
+    }
 }
 
 fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
@@ -868,6 +887,7 @@ pub fn prim(t: &Type) -> &'static str {
         Type::Char => "char",
         Type::F32 => "f32",
         Type::F64 => "f64",
+        Type::Index => "usize",
         _ => "()",
     }
 }

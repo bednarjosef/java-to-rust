@@ -54,6 +54,9 @@ impl Gen<'_> {
     }
 
     pub fn index_code(&mut self, e: &Expr) -> (String, u8) {
+        if e.ty == Type::Index {
+            return self.prim(e);
+        }
         if let ExprKind::Update { target, op, value, at, post } = &e.kind
             && let ExprKind::Local(n) = &target.kind
             && self.is_size(n)

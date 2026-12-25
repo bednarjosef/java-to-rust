@@ -1489,6 +1489,10 @@ impl Gen<'_> {
                 let v = self.val(inner, false);
                 return if matches!(e.ty, Type::Boxed(_)) { v } else { self.solid(v, false) };
             }
+            if to == Type::Index {
+                let (code, prec) = self.index_code(inner);
+                return self.own_val(code, prec, ty);
+            }
             if let ExprKind::Int(n) = inner.kind
                 && to.is_number()
             {

@@ -7,8 +7,11 @@
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
+//!    Where objects would have to go to a pool, [`elements`] first tries to name them by their
+//!    position in a list, and steps 2 to 5 begin again.
 
 mod construct;
+mod elements;
 mod failures;
 mod fill;
 mod generate;
@@ -77,13 +80,36 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         c.place = i as u32;
     }
     specialize::open(&mut program);
-    let mut closed = specialize::close(&program)?;
-    let mut facts = infer::infer(&closed);
-    match unions::make(&closed, &facts) {
+    let first = specialize::close(&program)?;
+    let mut tries = elements::Tries::default();
+    let mut closed = first.clone();
+    loop {
+        let mut next = None;
+        let done = facts(&mut closed).and_then(|facts| {
+            oracle::settle(&program, &closed, &facts, options, &mut |family, methods| {
+                next = tries.instead(&first, &closed, &facts, family, methods);
+                next.is_some()
+            })
+        });
+        match (done, next) {
+            (Ok(Some(done)), _) => return Ok(done),
+            (_, Some(next)) => closed = next,
+            // Rust may still take the program as it was.
+            (Err(_), None) if tries.give_up() => closed = first.clone(),
+            (Err(e), None) => return Err(e),
+            (Ok(None), None) => unreachable!("another way was found"),
+        }
+    }
+}
+
+/// What the values of the program can be; those of unlike kinds in one place get a family.
+fn facts(closed: &mut specialize::Closed) -> Result<infer::Facts, String> {
+    let mut facts = infer::infer(closed);
+    match unions::make(closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
             facts = infer::infer(&with);
-            closed = with;
+            *closed = with;
         }
         Err(errors) => facts.errors = errors,
     }
@@ -93,6 +119,6 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         errors.dedup();
         return Err(errors.join("\n"));
     }
-    facts.positions = positions::find(&closed);
-    oracle::settle(&program, &closed, &facts, options)
+    facts.positions = positions::find(closed);
+    Ok(facts)
 }

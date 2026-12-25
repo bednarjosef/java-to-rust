@@ -250,6 +250,10 @@ impl Gen<'_> {
             }
         }
         let null = x.null || y.null;
+        if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
+            let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
+            return (format!("{} {equals} {}", whole(x), whole(y)), 50);
+        }
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
         (format!("{a} {equals} {b}"), 50)
@@ -2979,6 +2983,13 @@ impl Gen<'_> {
                 let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
                 let v = self.compare_vals(a, b);
                 self.own_val(format!("{} as i32", tight(&v.0, v.1, AS)), AS, ty)
+            }
+            "each.index" => {
+                let i = match &args[0].kind {
+                    ExprKind::Local(n) => self.counters[n].clone(),
+                    _ => unreachable!("the name of a loop"),
+                };
+                out!("{i}")
             }
             "is_null" | "non_null_test" => {
                 let v = self.val(&args[0], false);
