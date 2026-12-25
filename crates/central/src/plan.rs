@@ -66,6 +66,8 @@ pub enum Repair {
     Loop(ExprId),
     /// Give the caller a value of its own instead of a loan.
     Return(MethodKey),
+    /// Keep the fields of all classes of the family side by side, not some in its kinds.
+    Level(String),
     Pool(String),
     PoolNode(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
@@ -152,6 +154,8 @@ pub struct Plan {
     pub recursive: HashSet<usize>,
     /// Fields of a flat family that some of its classes do not have and that have no empty value.
     pub optional: HashSet<(String, String)>,
+    /// Fields that only some classes of a flat family have, which the variants of its kind hold.
+    pub varied: HashSet<(String, String)>,
     /// The fields that each method, and what it calls, assigns.
     pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
     /// The fields that code assigns which runs where no call names it: functions kept as values,
@@ -213,6 +217,9 @@ fn used_types(p: &Closed) -> HashSet<String> {
     out
 }
 
+/// How many variants hold a field each on their own, at the most.
+const FEW: usize = 3;
+
 impl Plan {
     pub fn new(p: &Closed, f: &Facts, d: &Decisions) -> Plan {
         let used = used_types(p);
@@ -247,6 +254,7 @@ impl Plan {
             boxed: HashSet::new(),
             recursive: HashSet::new(),
             optional: HashSet::new(),
+            varied: HashSet::new(),
             assigns: HashMap::new(),
             unseen_assigns: HashSet::new(),
             resizes: HashMap::new(),
@@ -279,18 +287,24 @@ impl Plan {
                 !p.classes[c].fields.is_empty() && members.iter().filter(|m| p.extends(m, c)).count() > 1
             });
             let written = classes.iter().any(|c| plan.written_fields.iter().any(|(w, _)| w == c));
+            let named = if members.len() == 1 { &members[0] } else { root };
+            // What only some of the objects have goes into the variants for them.
+            let all_have =
+                |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
+            let alike = classes.iter().any(all_have) || d.has(&Repair::Level(named.clone()));
             let form = if is_enum
                 && members.iter().all(|m| p.classes[m].kind == ClassKind::Enum || enum_body(p, m))
             {
                 Form::Constants
             } else if members.len() < 2 {
                 Form::Struct
-            } else if written || shared && !apart(p, f, &classes, &members) {
+            } else if (written || shared && !apart(p, f, &classes, &members))
+                && (alike || kind == ClassKind::Exception)
+            {
                 Form::Flat
             } else {
                 Form::Enum
             };
-            let named = if members.len() == 1 && form == Form::Struct { &members[0] } else { root };
             let index = plan.families.len();
             for c in &classes {
                 plan.family_of.insert(c.clone(), index);
@@ -301,11 +315,12 @@ impl Plan {
                 members,
                 form,
                 storage: Storage::Value,
-                copy: is_enum,
+                copy: form == Form::Constants,
             });
         }
         plan.storage(p, f, d);
         plan.boxes(p, f);
+        plan.varied(p, d);
         plan.optional(p, f);
         plan
     }
@@ -440,11 +455,52 @@ impl Plan {
         }
     }
 
+    /// Finds the fields that go into the kinds of flat families: those that only a few classes have. What
+    /// most of them have stays beside the kind, though some do without it, and so is written once.
+    fn varied(&mut self, p: &Closed, d: &Decisions) {
+        let kinds = |x: &&Family| {
+            x.form == Form::Flat
+                && p.classes[&x.name].kind != ClassKind::Exception
+                && !d.has(&Repair::Level(x.name.clone()))
+        };
+        for family in self.families.iter().filter(kinds) {
+            let mut have: HashMap<&str, HashSet<&str>> = HashMap::new();
+            for c in &family.classes {
+                for x in &p.classes[c].fields {
+                    let below = family.members.iter().filter(|m| p.extends(m, c));
+                    have.entry(&x.name).or_default().extend(below.map(String::as_str));
+                }
+            }
+            for c in &family.classes {
+                let few = |x: &&Field| {
+                    let n = have[x.name.as_str()].len();
+                    n <= FEW && 2 * n <= family.members.len()
+                };
+                self.varied
+                    .extend(p.classes[c].fields.iter().filter(few).map(|x| (c.clone(), x.name.clone())));
+            }
+        }
+    }
+
+    /// The fields that the variant of the class holds, each with the class that declares it.
+    pub fn held(&self, p: &Closed, class: &str) -> Vec<(String, String)> {
+        crate::generate::lineage(p, class)
+            .into_iter()
+            .flat_map(|c| {
+                p.classes[&c].fields.iter().map(move |x| (c.clone(), x.name.clone())).collect::<Vec<_>>()
+            })
+            .filter(|x| self.varied.contains(x) || self.families[self.family_of[class]].form == Form::Enum)
+            .collect()
+    }
+
     /// Finds the fields of flat families that some objects lack and that have no empty value.
     fn optional(&mut self, p: &Closed, f: &Facts) {
         for family in self.families.iter().filter(|x| x.form == Form::Flat) {
             for c in family.classes.iter().filter(|c| !family.members.iter().all(|m| p.extends(m, c))) {
                 for x in &p.classes[c].fields {
+                    if self.varied.contains(&(c.clone(), x.name.clone())) {
+                        continue;
+                    }
                     let empty = match f.shape(f.fields[&(c.clone(), x.name.clone())]) {
                         Shape::Class(k) => {
                             let of = self.family(k);

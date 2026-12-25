@@ -37,6 +37,7 @@ use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
+pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -195,6 +196,8 @@ pub struct Gen<'a> {
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
     functions: BTreeMap<MethodKey, String>,
+    /// The names of the positions that loops have come to, by what each calls the element there.
+    counters: HashMap<String, String>,
     /// Implementations of Rust's traits.
     impls: BTreeMap<(usize, &'static str), String>,
     /// Flat types with fields that some of their classes do not have.
@@ -408,6 +411,7 @@ impl<'a> Gen<'a> {
             taken: HashMap::new(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
+            counters: HashMap::new(),
             impls: BTreeMap::new(),
             blanks: BTreeSet::new(),
             main: None,
@@ -886,7 +890,12 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
-        Ok(Written { functions: self.functions, main, helpers: self.helpers, marks: self.marks })
+        let methods = self.written.into_iter().map(|((.., k), text)| (k, text));
+        let mut texts: Vec<(MethodKey, String)> =
+            methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
+        let entry = main[main.find("\nfn main()").map_or(0, |i| i + 1)..].to_string();
+        texts.push((self.p.entry.clone(), entry));
+        Ok(Written { functions: self.functions, main, helpers: self.helpers, marks: self.marks, texts })
     }
 }
 
@@ -897,6 +906,17 @@ pub struct Written {
     pub main: String,
     pub helpers: BTreeSet<&'static str>,
     pub marks: Vec<Repair>,
+    /// The functions of the program's methods, as they are in the text.
+    pub texts: Vec<(MethodKey, String)>,
+}
+
+impl Written {
+    /// The methods whose functions have the place in the text.
+    pub fn methods_at(&self, at: usize) -> Vec<&MethodKey> {
+        let there =
+            |text: &str| self.main.match_indices(text).any(|(i, _)| (i..i + text.len()).contains(&at));
+        self.texts.iter().filter(|(_, text)| there(text)).map(|(k, _)| k).collect()
+    }
 }
 
 fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
@@ -918,6 +938,7 @@ pub fn prim(t: &Type) -> &'static str {
         Type::Char => "char",
         Type::F32 => "f32",
         Type::F64 => "f64",
+        Type::Index => "usize",
         _ => "()",
     }
 }

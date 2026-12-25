@@ -303,8 +303,8 @@ fn fresh(e: &Expr) -> bool {
 }
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
-fn reads(op: &str) -> bool {
-    const READERS: [&str; 38] = [
+pub fn reads(op: &str) -> bool {
+    const READERS: [&str; 39] = [
         "array.copy",
         "array.len",
         "array.text",
@@ -315,6 +315,7 @@ fn reads(op: &str) -> bool {
         "tuple.",
         "deque.new",
         "deque.peek",
+        "each.index",
         "entry.key",
         "entry.value",
         "enum.",

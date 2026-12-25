@@ -1354,7 +1354,7 @@ impl Infer<'_> {
         };
         match name {
             // ---- what any container has
-            "len" | "is_empty" | "is_null" | "non_null_test" | "done" => out(self),
+            "len" | "is_empty" | "is_null" | "non_null_test" | "done" | "each.index" => out(self),
             "clear" => {
                 self.write(t[0]);
                 out(self)

@@ -165,6 +165,9 @@ pub enum Type {
     Null,
     /// Any value: what flows into it says what it is.
     Any,
+    /// The position of an element in a list. No language says it of a number: this crate finds it.
+    #[serde(skip)]
+    Index,
     Builder,
     Random,
     Input,
@@ -203,7 +206,7 @@ impl Type {
     }
 
     pub fn is_prim(&self) -> bool {
-        self.is_number() || matches!(self, Type::Bool | Type::Char)
+        self.is_number() || matches!(self, Type::Bool | Type::Char | Type::Index)
     }
 
     /// The types directly in this one.

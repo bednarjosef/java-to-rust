@@ -2,6 +2,7 @@
 //! such places gets a family of its own, with a class for each kind of value that goes into them,
 //! so that everything after this sees ordinary classes: `enum Thing { Int(i32), Text(String), .. }`.
 
+use crate::among::{self, Among};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::left::Place;
@@ -34,53 +35,36 @@ struct Unions<'a> {
     yields: Vec<Type>,
     /// The locals of the method at hand that are of a family.
     locals: HashMap<String, Type>,
+    /// The places are those of the program's own interfaces, and only the constants of enums need a
+    /// class; the names of the interfaces, each with its family.
+    own: HashMap<String, usize>,
 }
 
 /// The program with families for the places that hold unlike values, or `None` where there are none.
 pub fn make(p: &Closed, f: &Facts) -> Result<Option<Closed>, Vec<Place>> {
-    let mut u = Unions {
-        p,
-        f,
-        all: Vec::new(),
-        of: HashMap::new(),
-        errors: Vec::new(),
-        method: MethodKey::default(),
-        returns: Vec::new(),
-        yields: Vec::new(),
-        locals: HashMap::new(),
-    };
+    let mut u = Unions::new(p, f);
     u.name_places();
     if u.all.is_empty() {
         return Ok(None);
     }
-    let mut out = p.clone();
-    u.program(&mut out);
-    let caught = crate::simplify::caught(p, "Cast");
-    let mut fields = HashMap::new();
-    for (name, c) in &out.classes {
-        for f in &c.fields {
-            if let Some(i) = u.union(&f.ty) {
-                fields.insert((name.clone(), f.name.clone()), i);
-            }
-        }
-    }
-    let mut tests = Tests { u, first: Vec::new(), fresh: 0, caught, fields };
-    for (k, m) in &mut out.methods {
-        tests.u.method = k.clone();
-        if let Some(body) = &mut m.body {
-            tests.names(body);
-            tests.stmts(body);
-        }
-    }
-    let u = tests.u;
-    if !u.errors.is_empty() {
-        return Err(u.errors);
-    }
+    let (u, mut out) = u.done()?;
     u.declare(&mut out);
     crate::simplify::simplify(&mut out);
     Ok(Some(out))
 }
 
+/// The program where the interfaces that enums share with classes have a class for the constants.
+pub fn hold_constants(p: &Closed, f: &Facts, among: &Among) -> Result<Closed, Vec<Place>> {
+    let mut u = Unions::new(p, f);
+    let class = |e: &String| Type::Class(e.clone(), Vec::new());
+    let members = among.enums.iter().map(|e| Member { class: among::holder(p, e), of: class(e) }).collect();
+    u.all.push(Union { class: String::new(), members });
+    u.own = among.interfaces.iter().map(|i| (i.clone(), 0)).collect();
+    let (_, mut out) = u.done()?;
+    among::declare(&mut out, among, VALUE);
+    crate::simplify::simplify(&mut out);
+    Ok(out)
+}
 fn bare(t: &Type) -> &Type {
     match t {
         Type::Boxed(t) => t,
@@ -132,7 +116,47 @@ fn singular(name: &str) -> String {
     }
 }
 
-impl Unions<'_> {
+impl<'a> Unions<'a> {
+    fn new(p: &'a Closed, f: &'a Facts) -> Unions<'a> {
+        Unions {
+            p,
+            f,
+            all: Vec::new(),
+            of: HashMap::new(),
+            errors: Vec::new(),
+            method: MethodKey::default(),
+            returns: Vec::new(),
+            yields: Vec::new(),
+            locals: HashMap::new(),
+            own: HashMap::new(),
+        }
+    }
+
+    /// The program with its values in the classes of the families, which are not declared yet.
+    fn done(mut self) -> Result<(Unions<'a>, Closed), Vec<Place>> {
+        let mut out = self.p.clone();
+        self.program(&mut out);
+        let caught = crate::simplify::caught(self.p, "Cast");
+        let mut fields = HashMap::new();
+        for (name, c) in &out.classes {
+            for f in &c.fields {
+                if let Some(i) = self.union(&f.ty) {
+                    fields.insert((name.clone(), f.name.clone()), i);
+                }
+            }
+        }
+        let mut tests = Tests { u: self, first: Vec::new(), fresh: 0, caught, fields };
+        for (k, m) in &mut out.methods {
+            tests.u.method = k.clone();
+            if let Some(body) = &mut m.body {
+                tests.names(body);
+                tests.stmts(body);
+            }
+        }
+        let u = tests.u;
+        if u.errors.is_empty() { Ok((u, out)) } else { Err(u.errors) }
+    }
+
     /// Finds the places without a type of their own that hold unlike values, and names a family
     /// after the first of each group: a field, else a local.
     fn name_places(&mut self) {
@@ -253,7 +277,12 @@ impl Unions<'_> {
 
     fn union(&self, t: &Type) -> Option<usize> {
         let Type::Class(c, _) = t else { return None };
-        self.all.iter().position(|u| u.class == *c)
+        self.own.get(c).copied().or_else(|| self.all.iter().position(|u| u.class == *c))
+    }
+
+    /// Whether values of the type get a class when they go to a place of a family.
+    fn held(&self, t: &Type) -> bool {
+        self.own.is_empty() || self.all[0].members.iter().any(|m| self.covers(&m.of, bare(t)))
     }
 
     fn error(&mut self, line: u32, what: String) {
@@ -361,6 +390,7 @@ impl Unions<'_> {
                 if let Some(elem) = elem
                     && self.union(ty).is_some()
                     && elem != *ty
+                    && self.held(&elem)
                 {
                     // The elements are all of one kind; what they are held in here is not.
                     let one = format!("{name}#one");
@@ -427,12 +457,22 @@ impl Unions<'_> {
             ExprKind::Local(n) => {
                 if let Some(t) = self.locals.get(n)
                     && *t != own
+                    && self.held(&own)
                 {
                     // Known by a test to be of this kind.
                     let whole = Expr { ty: t.clone(), ..e.clone() };
                     *e = expr(own, e.line, ExprKind::Cast(Box::new(whole)));
                 }
                 return;
+            }
+            ExprKind::Field { class, name, .. } if !self.own.is_empty() && self.held(&own) => {
+                let field = |f: &&Field| f.name == *name && f.ty != own;
+                if let Some(f) = self.p.classes[class].fields.iter().find(field) {
+                    let mut whole = Expr { ty: f.ty.clone(), ..e.clone() };
+                    self.expr(&mut whole, params);
+                    *e = expr(own, e.line, ExprKind::Cast(Box::new(whole)));
+                    return;
+                }
             }
             ExprKind::Lambda { params: names, body, .. } => {
                 for p in names {
@@ -493,13 +533,17 @@ impl Unions<'_> {
                     items.iter_mut().for_each(|i| self.coerce(i, t));
                 }
             }
-            ExprKind::Cast(inner) if self.union(&own).is_some() => {
+            ExprKind::Cast(inner) if self.union(&own).is_some() && self.held(&inner.ty) => {
                 self.coerce(inner, &own);
                 *e = std::mem::replace(inner, nothing());
             }
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => {
                 let missing = matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null);
-                if !missing && (self.union(&l.ty).is_some() || self.union(&r.ty).is_some()) {
+                if !self.own.is_empty() {
+                    if !missing {
+                        self.same(e);
+                    }
+                } else if !missing && (self.union(&l.ty).is_some() || self.union(&r.ty).is_some()) {
                     self.error(line, "whether two values of any kind are the same object".into());
                 }
             }
@@ -568,8 +612,8 @@ impl Unions<'_> {
 
     /// Makes `e` a value of the type `want`, where that is a family: with the class for its kind.
     fn coerce(&mut self, e: &mut Expr, want: &Type) {
-        let Some(u) = self.union(want) else { return };
-        if e.ty == *want {
+        let Some(u) = self.union(want) else { return self.apart(e, want) };
+        if e.ty == *want || !self.held(&e.ty) {
             return;
         }
         if matches!(e.kind, ExprKind::Null) || e.ty == Type::Null && plain(e) {
@@ -595,6 +639,75 @@ impl Unions<'_> {
         let new =
             |of: Expr| expr(ty.clone(), line, ExprKind::New { ctor: "<init>/1".into(), args: vec![of] });
         *e = if missing { mapped(of, want.clone(), new) } else { new(of) };
+    }
+
+    /// Containers have to be made for what they are used for: one that is made for the constants of
+    /// an enum has no place for other objects of an interface.
+    fn apart(&mut self, e: &Expr, want: &Type) {
+        if self.own.is_empty() || e.ty == *want {
+            return;
+        }
+        let mut open = vec![(e.ty.clone(), want.clone())];
+        while let Some((is, want)) = open.pop() {
+            if self.union(&want).is_some() && !matches!(is, Type::Null | Type::Any) && self.held(&is) {
+                return self.error(e.line, "a container of constants where one of any objects goes".into());
+            }
+            open.extend(parts(&is).into_iter().zip(parts(&want)));
+        }
+    }
+
+    /// `actor == Season.SPRING`, and `first == second` where both can be constants.
+    fn same(&mut self, e: &mut Expr) {
+        let line = e.line;
+        let ExprKind::Binary { op, l, r } = &e.kind else { return };
+        let (op, l, r) = (*op, (**l).clone(), (**r).clone());
+        let (left, right) = (self.union(&l.ty).is_some(), self.union(&r.ty).is_some());
+        let logic = |and: bool, l: Expr, r: Expr| {
+            expr(Type::Bool, line, ExprKind::Logic { and, l: Box::new(l), r: Box::new(r) })
+        };
+        // Whether `e` is a constant of the enum for which `then` holds.
+        let holds = |e: &Expr, class: &Type, name: &str, then: &dyn Fn(Expr) -> Expr| {
+            let (e, class) = (Box::new(e.clone()), class.clone());
+            if plain(&e) {
+                let is = ExprKind::Is { e: e.clone(), class: class.clone() };
+                let one = expr(class, line, ExprKind::Cast(e));
+                return logic(true, expr(Type::Bool, line, is), then(one));
+            }
+            let arm = |pat, value| {
+                let body = vec![Stmt { line, kind: StmtKind::Yield(value) }];
+                Arm { pats: vec![pat], guard: None, body }
+            };
+            let one = then(expr(class.clone(), line, ExprKind::Local(name.into())));
+            let found = arm(Pat::Type { class, bind: Some(name.into()) }, one);
+            let other = arm(Pat::Default, expr(Type::Bool, line, ExprKind::Bool(false)));
+            expr(Type::Bool, line, ExprKind::Match { subject: e, arms: vec![found, other] })
+        };
+        let equal = |l: Expr, r: Expr| {
+            let kind = ExprKind::Binary { op: BinOp::Eq, l: Box::new(l), r: Box::new(r) };
+            expr(Type::Bool, line, kind)
+        };
+        let found = if left && right {
+            let kinds: Vec<Type> = self.all[0].members.iter().map(|m| m.of.clone()).collect();
+            let start = equal(l.clone(), r.clone());
+            kinds.iter().fold(start, |all, k| {
+                let both = holds(&l, k, "this#one", &|a| holds(&r, k, "other#one", &|b| equal(a.clone(), b)));
+                logic(false, all, both)
+            })
+        } else {
+            let (any, one) = if left { (&l, &r) } else { (&r, &l) };
+            if !(left || right) || !self.held(&one.ty) {
+                return;
+            }
+            holds(any, &one.ty, "one#one", &|e| equal(e, one.clone()))
+        };
+        if !looks(&l) || !looks(&r) {
+            return self.error(line, "whether an object that has no name is the same as another".into());
+        }
+        *e = if op == BinOp::Eq {
+            found
+        } else {
+            expr(Type::Bool, line, ExprKind::Unary { op: UnOp::Not, e: Box::new(found) })
+        };
     }
 
     /// The class for values of type `t` in a family.
@@ -782,7 +895,7 @@ impl Tests<'_> {
             let ExprKind::Is { e: of, class } = &e.kind else { return None };
             let ExprKind::Assign { target, value } = &of.kind else { return None };
             let ExprKind::Local(n) = &target.kind else { return None };
-            u.union(&value.ty)?;
+            u.union(&value.ty).filter(|_| u.held(class))?;
             Some((n.clone(), (**value).clone(), class.clone()))
         };
         walk(
@@ -932,6 +1045,10 @@ impl Tests<'_> {
         let line = e.line;
         match &mut e.kind {
             ExprKind::Is { e: of, class } => {
+                let tested = if let ExprKind::Assign { value, .. } = &of.kind { &value.ty } else { &of.ty };
+                if self.u.union(tested).is_some() && !self.u.held(class) {
+                    return;
+                }
                 let mut named = None;
                 if let ExprKind::Assign { target, value } = &mut of.kind
                     && self.u.union(&value.ty).is_some()
@@ -977,6 +1094,9 @@ impl Tests<'_> {
             }
             ExprKind::Cast(of) => {
                 let Some(u) = self.u.union(&of.ty) else { return };
+                if of.ty != e.ty && !self.u.held(&e.ty) {
+                    return;
+                }
                 if of.ty == e.ty {
                     *e = std::mem::replace(&mut **of, nothing());
                     return;
@@ -1126,6 +1246,21 @@ impl Tests<'_> {
         let inner = std::mem::replace(p, Pat::Null);
         *p = Pat::Record { class: member, fields: vec![VALUE.into()], subs: vec![inner] };
     }
+}
+
+/// Whether the expression only looks something up, so that it is the same the second time.
+fn looks(e: &Expr) -> bool {
+    let mut found = true;
+    let mut see = |e: &Expr| {
+        found &= match &e.kind {
+            ExprKind::Index { .. } | ExprKind::Cast(_) => true,
+            ExprKind::Op(name, _) => matches!(name.as_str(), "list.get" | "map.get" | "len" | "array.len"),
+            ExprKind::Field { .. } => true,
+            _ => crate::infer::pure(e),
+        }
+    };
+    walk_expr(e, &mut see, &mut |_| {});
+    found
 }
 
 /// Whether the expression has no effect and cannot fail.

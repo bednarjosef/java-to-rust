@@ -9,14 +9,20 @@
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
+//!    Where objects would have to go to a pool, [`other`] first looks for another way to write the
+//!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
+//!    list. Then steps 3 to 5 begin again.
 
+mod among;
 mod bounds;
 mod construct;
 mod dissolve;
+mod elements;
 mod failures;
 mod fill;
 mod generate;
 mod grown;
+mod handed;
 mod infer;
 pub mod ir;
 pub mod java;
@@ -24,6 +30,7 @@ mod kinds;
 mod layout;
 pub mod left;
 mod oracle;
+mod other;
 mod passed;
 mod plan;
 mod positions;
@@ -31,6 +38,7 @@ mod printing;
 mod simplify;
 mod specialize;
 mod spread;
+mod still;
 mod support;
 mod there;
 mod tidy;
@@ -223,11 +231,33 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
 }
 
 /// Writes the program, or says all that stands in the way of that.
-fn written(
-    program: &ir::Program,
-    mut closed: specialize::Closed,
-    options: &Options,
-) -> Result<Output, Refusal> {
+fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
+    let first = improved(closed)?;
+    let mut tries = other::Tries::default();
+    let mut closed = first.clone();
+    loop {
+        let mut facts = infer::infer(&closed);
+        facts.positions = positions::find(&closed);
+        facts.fixed = layout::fixed(&closed, &facts);
+        let mut next = None;
+        let done = oracle::settle(program, &closed, &facts, options, &mut |family, methods| {
+            next = tries.instead(&first, &closed, &facts, family, methods);
+            next.is_some()
+        });
+        match (done, next) {
+            (Ok(Some(done)), _) => return Ok(done),
+            (_, Some(next)) => closed = next,
+            // Rust may still take the program as it was.
+            (Err(_), None) if tries.give_up() => closed = first.clone(),
+            (Err(e), None) => return Err(e),
+            (Ok(None), None) => unreachable!("another way was found"),
+        }
+    }
+}
+
+/// The program with a type for each place that holds values of unlike kinds, and with better homes
+/// for some of what it keeps.
+fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}
@@ -236,6 +266,17 @@ fn written(
             closed = with;
         }
         Err(errors) => facts.errors = errors,
+    }
+    let among = among::find(&closed);
+    if facts.errors.is_empty() && !among.enums.is_empty() {
+        let all = among::apart(&closed, &among)?;
+        match unions::hold_constants(&all, &infer::infer(&all), &among) {
+            Ok(with) => {
+                facts = infer::infer(&with);
+                closed = with;
+            }
+            Err(errors) => facts.errors = errors,
+        }
     }
     for improve in [passed::improve, layout::improve] {
         if facts.errors.is_empty()
@@ -248,7 +289,5 @@ fn written(
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    facts.positions = positions::find(&closed);
-    facts.fixed = layout::fixed(&closed, &facts);
-    oracle::settle(program, &closed, &facts, options)
+    Ok(closed)
 }

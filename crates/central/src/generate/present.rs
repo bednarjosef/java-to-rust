@@ -98,7 +98,8 @@ impl Gen<'_> {
             let subject = match subject.strip_prefix('&') {
                 Some(place) if !place.starts_with("mut ") => format!("{}.as_ref()", tight(place, ATOM, ATOM)),
                 Some(_) => return None,
-                None => subject.to_string(),
+                // A method looks through a loan by itself.
+                None => subject.strip_prefix('*').unwrap_or(subject).to_string(),
             };
             if name.contains(' ') || subject.ends_with("_mut()") {
                 return None;

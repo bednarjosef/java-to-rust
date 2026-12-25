@@ -45,7 +45,7 @@ impl Gen<'_> {
             }
             _ => String::new(),
         };
-        // What its elements hold can still change.
+        // Walking it can change the objects in it.
         let word = self.mut_word(core);
         Some(format!("let {word}{name}{kind} = {code};"))
     }

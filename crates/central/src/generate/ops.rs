@@ -371,6 +371,10 @@ impl Gen<'_> {
             }
         }
         let null = x.null || y.null;
+        if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
+            let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
+            return (format!("{} {equals} {}", whole(x), whole(y)), 50);
+        }
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
         (format!("{a} {equals} {b}"), 50)
@@ -2004,12 +2008,7 @@ impl Gen<'_> {
         }
         if let Shape::Class(c) = self.f.shape(t).clone() {
             let i = self.family_index(&c);
-            let members = &self.plan.families[i].members;
-            if self.pooled(&c) {
-                if members.iter().any(|m| self.p.implementation(m, "hashCode/0").is_some()) {
-                    self.error(format!("the hash code of an object of {c}, which several places share"));
-                }
-            } else if self.names.contains_key(&i) {
+            if self.names.contains_key(&i) {
                 self.want(Wanted::HashCode(i));
             }
         }
@@ -3619,6 +3618,13 @@ impl Gen<'_> {
                 let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
                 let v = self.compare_vals(a, b);
                 self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&e.ty)), AS, ty)
+            }
+            "each.index" => {
+                let i = match &args[0].kind {
+                    ExprKind::Local(n) => self.counters[n].clone(),
+                    _ => unreachable!("the name of a loop"),
+                };
+                out!("{i}")
             }
             "is_null" | "non_null_test" => {
                 let v = self.val(&args[0], false);

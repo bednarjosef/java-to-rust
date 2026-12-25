@@ -1035,6 +1035,9 @@ impl Costs<'_, '_> {
                 }
                 return;
             }
+            ExprKind::Cast(inner) if e.ty == Type::Index && inner.ty == Type::I32 => {
+                return self.position(m, inner);
+            }
             ExprKind::Cast(inner) if matches!(e.ty, Type::I64 | Type::F64 | Type::F32) => {
                 if self.candidate(m, inner).is_none() {
                     self.value(m, inner);

@@ -439,17 +439,26 @@ impl Gen<'_> {
     fn apart_there(&mut self, test: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
         let ExprKind::Is { e: of, class: Type::Class(c, _) } = &test.kind else { return None };
         let ExprKind::Local(n) = &of.kind else { return None };
-        let [member] = &self.members_of(c)[..] else { return None };
-        if self.family(c).form != Form::Enum || self.pooled(c) || self.locals.get(n)?.fields.is_some() {
+        let members = self.members_of(c);
+        let class = if let [one] = &members[..] { one } else { c };
+        let held = self.held_still(class);
+        let flat = self.family(c).form == Form::Flat;
+        if members.is_empty()
+            || held.is_empty()
+            || !flat && (members.len() > 1 || self.family(c).form != Form::Enum || self.pooled(c))
+            || self.locals.get(n)?.fields.is_some()
+        {
             return None;
         }
         let mut all = 0;
         let mut read = HashSet::new();
         let mut through = 0;
         let mut see = |e: &Expr| match &e.kind {
-            ExprKind::Field { obj, name, .. } if matches!(&obj.kind, ExprKind::Local(x) if x == n) => {
-                through += 1;
-                read.insert(name.clone());
+            ExprKind::Field { obj, name, class } if matches!(&obj.kind, ExprKind::Local(x) if x == n) => {
+                if held.contains(&(class.clone(), name.clone())) {
+                    through += 1;
+                    read.insert(name.clone());
+                }
             }
             ExprKind::Local(x) if x == n => all += 1,
             _ => {}
@@ -459,12 +468,21 @@ impl Gen<'_> {
         }
         walk_then(then, &mut see);
         let assigned = matches!(then, Then::Body(b) if crate::specialize::assigns(b, n));
-        if through == 0 || all != through || assigned {
+        if through == 0 || all != through && !flat || read.is_empty() || assigned {
             return None;
         }
         let v = self.val(of, false);
-        let base = tight(&v.code, v.prec, ATOM);
-        let (pattern, fields) = self.taken_apart(member, &|name| read.contains(name));
+        if flat && (v.null || v.boxed) {
+            return None;
+        }
+        let base = if self.pooled(c) {
+            let pool = self.pool(&self.type_name(c));
+            self.world(1);
+            Self::slot(&pool, &v.code, v.prec)
+        } else {
+            tight(&v.code, v.prec, ATOM)
+        };
+        let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name));
         let (pattern, subject) = if v.null {
             let mark = if self.is_copy(v.ty) { "" } else { "&" };
             (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
@@ -473,6 +491,13 @@ impl Gen<'_> {
         } else {
             (pattern, base)
         };
+        if flat {
+            // The object keeps its name: only what its kind holds has names of its own.
+            let l = self.narrow.get(n).or(self.locals.get(n))?.clone();
+            self.narrow.insert(n.clone(), Local { fields: Some(fields), ..l });
+            let subject = subject.trim_start_matches('*');
+            return Some(format!("let {pattern} = {subject}.kind"));
+        }
         let l = Local { fields: Some(fields), null: false, ..Local::new("", Mode::Ref, v.ty) };
         self.narrow.insert(n.clone(), l);
         Some(format!("let {pattern} = {subject}"))
@@ -680,7 +705,7 @@ impl Gen<'_> {
         let taken = |g: &Self, n: &str| {
             g.locals.iter().any(|(k, l)| k != core && l.rust == n)
                 || g.names_used.contains(n)
-                || g.built.values().any(|l| l.rust == n)
+                || g.built.values().any(|l| l.rust.trim_start_matches('*') == n)
         };
         let mut name = base.clone();
         let mut i = 2;
@@ -1966,17 +1991,39 @@ impl Gen<'_> {
     ) -> String {
         let locals = self.locals.clone();
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
+        // The position of what the loop has come to, if its body uses that.
+        let counter = asks_position(body, name).then(|| self.free_name("i"));
+        if let Some(i) = &counter {
+            self.names_used.insert(i.clone());
+            self.counters.insert(name.to_string(), i.clone());
+        }
+        let code = self.each_in(label, name, ty, over, body, element, counter.as_deref());
+        if let Some(i) = &counter {
+            self.names_used.remove(i);
+        }
+        self.locals = locals;
+        self.leave(known);
+        code
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn each_in(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        ty: Ty,
+        over: &Expr,
+        body: &[Stmt],
+        element: Option<Element>,
+        counter: Option<&str>,
+    ) -> String {
         if let ExprKind::Op(op, args) = &over.kind
             && op == "map.entries"
             && let Some(code) = self.each_entry(label, name, &args[0], over, body)
         {
-            self.locals = locals;
-            self.leave(known);
             return code;
         }
         if let Some(code) = self.each_tuple(label, name, over, body) {
-            self.locals = locals;
-            self.leave(known);
             return code;
         }
         // An object in a pool is changed there: its place in the list is only read.
@@ -1993,7 +2040,7 @@ impl Gen<'_> {
         if self.d.has(&Repair::ByIndex(over.id)) && list && element.is_none() {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
-            let at = self.free_name("i");
+            let at = counter.map_or_else(|| self.free_name("i"), str::to_string);
             let elem = self.f.arg(v.ty, 0);
             let copy = self.is_copy(elem);
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
@@ -2014,9 +2061,9 @@ impl Gen<'_> {
             self.names_used.insert(at.clone());
             let mark = if own { String::new() } else { self.local_mark(name, elem) };
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            self.names_used.remove(&at);
-            self.locals = locals;
-            self.leave(known);
+            if counter.is_none() {
+                self.names_used.remove(&at);
+            }
             let word = self.mut_word(name);
             let get = match mode {
                 Mode::Own if copy => format!("{base}[{at}]"),
@@ -2027,7 +2074,7 @@ impl Gen<'_> {
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
         }
         if list && self.d.has(&Repair::Lift(over.id)) && element.is_none() {
-            return self.each_lifted(label, name, over, body);
+            return self.each_lifted(label, name, over, body, counter);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
@@ -2050,9 +2097,8 @@ impl Gen<'_> {
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            self.locals = locals;
-            self.leave(known);
-            return format!("{tag}for {word}{rust} in {mark}{} {{\n{code}}}", v.code);
+            let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
+            return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
         }
         let items = self.items(over, write);
         let mark = if items.temp { String::new() } else { self.mark(Repair::ByIndex(over.id)) };
@@ -2115,24 +2161,9 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal.to_string(),
             _ => items.code,
         };
-        let mut shown = shown;
-        if let Some(Element { position, first, .. }) = &element
-            && (position.is_some() || *first > 0)
-        {
-            walked = match (walked.strip_prefix("&mut "), walked.strip_prefix('&')) {
-                (Some(list), _) => format!("{list}.iter_mut()"),
-                (_, Some(list)) => format!("{list}.iter()"),
-                _ if items.mode == Mode::Own => format!("{}.into_iter()", tight(&walked, 0, ATOM)),
-                _ => format!("{walked}.iter{}()", if items.mode == Mode::Mut { "_mut" } else { "" }),
-            };
-            if let Some(i) = position {
-                walked += ".enumerate()";
-                shown = format!("({i}, {shown})");
-            }
-            if *first > 0 {
-                walked += &format!(".skip({first})");
-            }
-        }
+        let (position, first) = element.as_ref().map_or((None, 0), |e| (e.position.clone(), e.first));
+        let position = position.as_deref().or(counter);
+        let (shown, walked) = numbered(position, first, shown, walked, items.mode);
         // A chain lends an element that can be missing as a whole, which its steps do not expect.
         if again.is_empty() && mode != Mode::Place {
             let round = Round { pattern: &shown, items: &walked, mode: items.mode, copy };
@@ -2142,8 +2173,6 @@ impl Gen<'_> {
         }
         self.goal = None;
         let (tag, code) = self.looped(label, &[over], body, &[]);
-        self.locals = locals;
-        self.leave(known);
         let inner_mark = if mode == Mode::Own {
             String::new()
         } else if element.is_none() && self.liftable(over, body) {
@@ -2200,7 +2229,14 @@ impl Gen<'_> {
     }
 
     /// The loop over a field's list with the list out of the field meanwhile.
-    fn each_lifted(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
+    fn each_lifted(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        over: &Expr,
+        body: &[Stmt],
+        counter: Option<&str>,
+    ) -> String {
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let v = self.container(over, true);
         let (ExprKind::Field { name: field, .. } | ExprKind::Static { name: field, .. }) = &over.kind else {
@@ -2220,7 +2256,6 @@ impl Gen<'_> {
         };
         let null = self.f.null(elem);
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
-        let locals = self.locals.clone();
         let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
         let mark = if owned { String::new() } else { self.local_mark(name, elem) };
         let word = self.mut_word(name);
@@ -2229,10 +2264,10 @@ impl Gen<'_> {
         }
         let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
         let (tag, code) = self.looped(label, &[over], body, &[]);
-        self.locals = locals;
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
+        let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
         format!(
-            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {rust} in {mark}{lend}{lifted} {{\n{again}{code}}}\n{} = {lifted};",
+            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
             v.code, v.code
         )
     }
@@ -2376,7 +2411,12 @@ impl Gen<'_> {
             ExprKind::Local(n) => self.narrow.get(n).or(self.locals.get(n)).cloned(),
             _ => None,
         };
-        let binds = arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Type { bind: Some(_), .. })));
+        let whole = class.as_ref().is_some_and(|c| self.family(c).form == Form::Flat || self.pooled(c));
+        let binds = arms.iter().flat_map(|a| &a.pats).any(|p| match p {
+            Pat::Type { bind, .. } => bind.is_some(),
+            Pat::Record { .. } => whole,
+            _ => false,
+        });
         let mut v = v;
         if class.is_some() && binds && subject_local.is_none() {
             let name = self.free_name("subject");
@@ -2589,21 +2629,42 @@ impl Gen<'_> {
                 }
                 let form = self.family(c).form;
                 if let Some(n) = bind {
-                    if form == Form::Enum && members.len() == 1 && self.only_fields(n, m) {
+                    let still = members.len() == 1 && {
+                        let written = |f: &(String, String)| self.plan.written_fields.contains(f);
+                        !self
+                            .plan
+                            .held(self.p, &members[0])
+                            .iter()
+                            .any(|f| written(f) && field_used(n, &f.1, m))
+                    };
+                    if form == Form::Enum && still && self.only_fields(n, m) {
                         let (pattern, fields) = self.taken_apart(&members[0], &|name| field_used(n, name, m));
                         let l = Local { fields: Some(fields), ..Local::new("", Mode::Ref, on) };
                         self.locals.insert(n.clone(), l);
                         return object(pattern);
                     }
+                    let mut whole = None;
+                    let mut fields = None;
+                    let class = if let [one] = &members[..] { one } else { c };
+                    let held = self.held_still(class);
+                    if form == Form::Flat && held.iter().any(|(_, f)| field_used(n, f, m)) {
+                        let used = |f: &str| held.iter().any(|(_, h)| h == f) && field_used(n, f, m);
+                        let (pattern, found) = self.taken_apart(class, &used);
+                        (whole, fields) = (Some(pattern), Some(found));
+                    }
                     if let Some(l) = &m.local {
                         let l = if m.null { self.solid_local(n, l) } else { l.clone() };
-                        self.locals.insert(n.clone(), Local { declared: true, ..l });
+                        self.locals.insert(n.clone(), Local { declared: true, fields, ..l });
+                    }
+                    if let Some(whole) = whole {
+                        return some(self.with_kind(c, whole, m.null));
                     }
                 }
                 if self.family(c).members.len() < 2 {
                     return some("_".to_string());
                 }
-                some(self.pattern_of(&members))
+                let pattern = self.pattern_of(&members);
+                some(self.with_kind(c, pattern, m.null))
             }
             Pat::Record { class, fields, subs } => {
                 let Type::Class(c, _) = class else { return "_".to_string() };
@@ -2611,7 +2672,7 @@ impl Gen<'_> {
                     covered.insert(c.clone());
                 }
                 if self.family(c).form == Form::Flat || self.pooled(c) {
-                    return self.error("a pattern that takes apart an object that is shared or changes");
+                    return some(self.parts_read(c, fields, subs, m));
                 }
                 let mut parts = Vec::new();
                 for (name, sub) in fields.iter().zip(subs) {
@@ -2679,14 +2740,107 @@ impl Gen<'_> {
                 if parts.len() < fields.len() {
                     parts.push("..".to_string());
                 }
-                let name = self.type_name(c);
-                let head = if self.family(c).form == Form::Enum {
-                    format!("{name}::{}", self.variant(c))
-                } else {
-                    name
-                };
-                object(self.braced(c, &head, &parts))
+                object(self.braced(c, &self.head(c), &parts))
             }
+        }
+    }
+
+    /// The pattern for an object whose fields a pattern cannot take apart, as they are those of all
+    /// its family or in a pool: it looks at the kind, and the fields are read from the object.
+    fn parts_read(&mut self, class: &str, fields: &[String], subs: &[Pat], m: &Matched) -> String {
+        if fields.iter().any(|f| self.varied(class, f)) {
+            return self.held_parts(class, fields, subs, m);
+        }
+        let object = m.local.as_ref().map(|l| {
+            let v = self.local_val(l);
+            if !self.pooled(class) {
+                return tight(&v.code, v.prec, ATOM);
+            }
+            let name = self.type_name(class);
+            let pool = self.pool(&name);
+            self.world(1);
+            Self::slot(&pool, &v.code, v.prec)
+        });
+        for (name, sub) in fields.iter().zip(subs) {
+            let (t, null) = self.repr_of_field(class, name);
+            let bound = match sub {
+                Pat::Default | Pat::Type { bind: None, .. } if self.always(sub) => continue,
+                Pat::Type { bind: Some(n), .. } if self.always(sub) => Some(n),
+                _ => None,
+            };
+            let steady = !self.plan.written_fields.contains(&(class.to_string(), name.clone()));
+            let (Some(object), true, true) = (&object, steady, self.is_copy(t) && !null) else {
+                return self.error("a pattern that takes apart an object that is shared or changes");
+            };
+            let place = format!("{object}.{}", self.field_name(class, name));
+            if let Some(n) = bound {
+                let l = Local { declared: true, ..Local::new(&place, Mode::Own, t) };
+                self.locals.insert(n.clone(), l);
+                continue;
+            }
+            let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+            let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
+            self.deeper.push(format!("let {text} = {place}"));
+        }
+        if self.family(class).members.len() < 2 {
+            return "_".into();
+        }
+        self.pattern_of(&[class.to_string()])
+    }
+
+    /// The pattern for what the kind of an object holds: `ActorKind::Season(Season::Spring)`.
+    fn held_parts(&mut self, class: &str, fields: &[String], subs: &[Pat], m: &Matched) -> String {
+        let mut parts = Vec::new();
+        for (name, sub) in fields.iter().zip(subs) {
+            let (t, null) = self.repr_of_field(class, name);
+            let steady = !self.plan.written_fields.contains(&(class.to_string(), name.clone()));
+            let f = snake(name);
+            match sub {
+                Pat::Default | Pat::Type { bind: None, .. } if self.always(sub) => continue,
+                _ if !steady || null || !self.is_copy(t) || !self.varied(class, name) => {
+                    return self.error("a pattern that takes apart an object that is shared or changes");
+                }
+                Pat::Type { bind: Some(n), .. } if self.always(sub) => {
+                    let l = Local { declared: true, ..Local::new("", Mode::Own, t) };
+                    let rust = self.declare(n, l.clone());
+                    self.locals.insert(n.clone(), Local { rust: rust.clone(), ..l });
+                    if bound(n, m) {
+                        parts.push(if rust == f { rust } else { format!("{f}: {rust}") });
+                    }
+                }
+                _ => {
+                    let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+                    parts.push(format!("{f}: {}", self.pattern(sub, t, &inner, &mut BTreeSet::new(), false)));
+                }
+            }
+        }
+        if parts.len() < self.plan.held(self.p, class).len() {
+            parts.push("..".into());
+        }
+        self.braced(class, &self.head(class), &parts)
+    }
+
+    /// The fields that the variant of the class holds and that nothing gives another value.
+    fn held_still(&self, class: &str) -> Vec<(String, String)> {
+        let mut held = self.plan.held(self.p, class);
+        held.retain(|f| !self.plan.written_fields.contains(f));
+        held
+    }
+
+    /// What rustc finds wrong with a loan of what a kind holds goes away with the fields of all
+    /// kinds side by side.
+    pub fn level_mark(&mut self, class: &str) -> String {
+        let family = self.family(class).name.clone();
+        self.mark(Repair::Level(family))
+    }
+
+    /// The pattern for an object of the class's family from that for its kind, if it is not the
+    /// kind itself that is matched.
+    fn with_kind(&self, class: &str, kind: String, object: bool) -> String {
+        if object && self.family(class).form == Form::Flat {
+            format!("{} {{ kind: {kind}, .. }}", self.type_name(class))
+        } else {
+            kind
         }
     }
 
@@ -2738,22 +2892,32 @@ impl Gen<'_> {
         Local { declared: true, ..l }
     }
 
+    /// What an object of the class is written with: `Shape::Circle`, or the kind that it has.
+    pub fn head(&self, class: &str) -> String {
+        let name = self.type_name(class);
+        match self.family(class).form {
+            Form::Enum => format!("{name}::{}", self.variant(class)),
+            Form::Flat => format!("{name}Kind::{}", self.variant(class)),
+            _ => name,
+        }
+    }
+
     /// The pattern that takes an object of `class` apart, and its fields as locals.
     pub fn taken_apart(
         &mut self,
         class: &str,
         used: &dyn Fn(&str) -> bool,
     ) -> (String, HashMap<String, Local>) {
-        let name = self.type_name(class);
-        let head = if self.family(class).form == Form::Enum {
-            format!("{name}::{}", self.variant(class))
-        } else {
-            name
-        };
+        let form = self.family(class).form;
         let mut fields = Vec::new();
         for c in super::items::lineage(self.p, class) {
             fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.clone())));
         }
+        if form == Form::Flat {
+            fields.retain(|(c, f)| self.varied(c, &f.name));
+        }
+        // Where something else changes the object, a name for what it held goes stale.
+        let mark = if form == Form::Flat { self.level_mark(class) } else { String::new() };
         let mut parts = Vec::new();
         let mut out = HashMap::new();
         for (owner, f) in &fields {
@@ -2765,15 +2929,22 @@ impl Gen<'_> {
             let base = snake(&f.name);
             let rust = self.free_name(&base);
             let copy = self.is_copy(t);
-            let by = if copy { "" } else { "ref " };
+            let by = if copy { String::new() } else { format!("{mark}ref ") };
             parts.push(if rust == base { format!("{by}{base}") } else { format!("{base}: {by}{rust}") });
             let l = self.field_local(&rust, t, null, boxed);
             out.insert(f.name.clone(), l);
         }
-        if parts.len() < fields.len() {
-            parts.push("..".to_string());
-        }
-        (self.braced(class, &head, &parts), out)
+        // One of a class that others extend is one of these too.
+        let classes = if form == Form::Struct { vec![class.to_string()] } else { self.members_of(class) };
+        let one = |c: &String| {
+            let all = if form == Form::Flat { self.plan.held(self.p, c).len() } else { fields.len() };
+            let mut parts = parts.clone();
+            if parts.len() < all {
+                parts.push("..".to_string());
+            }
+            self.braced(c, &self.head(c), &parts)
+        };
+        (classes.iter().map(one).collect::<Vec<_>>().join(" | "), out)
     }
 }
 
@@ -2980,6 +3151,57 @@ pub fn frozen(f: &Facts, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the body of a loop asks for the position of what it has come to.
+fn asks_position(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| {
+            found |= matches!(&e.kind, ExprKind::Op(op, args)
+                if op == "each.index" && matches!(&args[0].kind, ExprKind::Local(n) if n == name));
+        },
+        &mut |_| {},
+    );
+    found
+}
+
+/// The pattern and the elements of a loop that starts at the element `first`, with the position of
+/// each if it has a name.
+fn numbered(
+    position: Option<&str>,
+    first: usize,
+    shown: String,
+    walked: String,
+    mode: Mode,
+) -> (String, String) {
+    if position.is_none() && first == 0 {
+        return (shown, walked);
+    }
+    let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
+    let mut items = if let Some(list) = walked.strip_prefix("&mut ") {
+        format!("{list}.iter_mut()")
+    } else if let Some(list) = walked.strip_prefix('&') {
+        format!("{list}.iter()")
+    } else if ended.iter().any(|e| walked.ends_with(e)) {
+        walked
+    } else {
+        let how = match mode {
+            Mode::Own => "into_iter",
+            Mode::Mut => "iter_mut",
+            _ => "iter",
+        };
+        let name = walked.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
+        format!("{}.{how}()", tight(&walked, if name { ATOM } else { 0 }, ATOM))
+    };
+    if position.is_some() {
+        items += ".enumerate()";
+    }
+    if first > 0 {
+        items += &format!(".skip({first})");
+    }
+    (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
 /// What is in a block that is a statement of its own, where the block does nothing: no name in it

@@ -4,6 +4,7 @@
 use super::exceptions::Fate;
 use super::*;
 use crate::positions::Numbers;
+use crate::unions::VALUE;
 
 /// `x` in the form a larger expression can hold: with parentheses if it binds less tightly.
 pub fn tight(code: &str, prec: u8, least: u8) -> String {
@@ -676,9 +677,15 @@ impl Gen<'_> {
         if matches!(obj.kind, ExprKind::This)
             && let Some(l) = self.built.get(name).cloned()
         {
-            if write && l.mode == Mode::Own && !self.is_copy(l.ty) {
+            let held = !matches!(self.this, This::None | This::Fields)
+                && (self.varied(class, name) || self.family(class).form == Form::Enum);
+            if write && (l.mode == Mode::Own && !self.is_copy(l.ty) || held) {
                 let key = (self.method.clone(), format!("this.{name}"));
                 self.d.changed |= self.d.mutable_locals.insert(key);
+                if held {
+                    // The object is lent to be changed, as for any other of its fields.
+                    self.object(obj, class, true);
+                }
             }
             return self.local_val(&l);
         }
@@ -713,6 +720,19 @@ impl Gen<'_> {
         }
         match form {
             Form::Struct | Form::Flat => {
+                if self.varied(class, name) && !write {
+                    // No pattern has taken the object apart here.
+                    let base = self.object(obj, class, false);
+                    self.want(Wanted::Accessor(class.to_string(), name.to_string()));
+                    let mode = if self.is_copy(ty) { Mode::Own } else { Mode::Ref };
+                    let name = self.accessor_name(class, name);
+                    let code = format!("{base}.{name}()");
+                    return Val { code, prec: ATOM, mode, ty, null, boxed: false };
+                }
+                if self.varied(class, name) {
+                    let family = self.family(class).name.clone();
+                    self.d.repair(Repair::Level(family));
+                }
                 let boxed = self.field_boxed(class, name);
                 let mut base = self.object(obj, class, write);
                 // A field needs no copy of the whole.
@@ -723,6 +743,10 @@ impl Gen<'_> {
                 Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed }
             }
             Form::Enum | Form::Constants => {
+                if write && form == Form::Enum && self.is_copy(ty) {
+                    let family = self.family(class).name.clone();
+                    self.d.repair(Repair::Level(family));
+                }
                 if write && form == Form::Enum && !self.is_copy(ty) {
                     let base = self.object(obj, class, true);
                     self.want(Wanted::MutAccessor(class.to_string(), name.to_string()));
@@ -752,11 +776,16 @@ impl Gen<'_> {
         }
     }
 
+    /// Whether a variant of the family's kind holds the field.
+    pub fn varied(&self, class: &str, name: &str) -> bool {
+        self.plan.varied.contains(&(class.to_string(), name.to_string()))
+    }
+
     pub fn accessor_name(&mut self, class: &str, name: &str) -> String {
         let scope = self.type_name(class);
         let more = snake(&self.p.classes[class].short.clone());
         // The value of a member of a union: `thing.text()`.
-        let alone = self.p.classes[class].source.is_some();
+        let alone = self.holds_one(class);
         let base = if alone { more.clone() } else { snake(name) };
         self.function_name(&scope, &format!("field {class} {name}"), &base, &more)
     }
@@ -764,10 +793,12 @@ impl Gen<'_> {
     /// The name of a field in its struct; two classes of a flat family can both have an `x`.
     pub fn field_name(&mut self, class: &str, name: &str) -> String {
         let family = self.family(class);
-        let base = snake(name);
-        if family.form != Form::Flat {
-            return base;
+        if family.form != Form::Flat || self.varied(class, name) {
+            return snake(name);
         }
+        // What one kind of object holds, among the fields of all: by what it is.
+        let holds = self.p.classes[class].source.is_some() && name == VALUE;
+        let base = snake(if holds { &self.p.classes[class].short } else { name });
         let ty = self.f.fields[&(class.to_string(), name.to_string())];
         let classes = family.classes.clone();
         // The same name with the same type is one field; no object has both.
@@ -1050,6 +1081,7 @@ impl Gen<'_> {
                         && !self.is_exception(class)
                         && !self.pooled(class)
                         && matches!(self.family(class).form, Form::Struct | Form::Flat)
+                        && !self.varied(class, name)
                         && self.narrow.get(n).or(self.locals.get(n)).is_some_and(|l| {
                             // Nothing moves out of an object that others may hold too.
                             l.mode == Mode::Own
@@ -1069,9 +1101,10 @@ impl Gen<'_> {
     fn lent_from(&mut self, e: Option<&Expr>) -> bool {
         let n = match e.map(|e| &e.kind) {
             Some(ExprKind::Local(n)) => n,
-            Some(ExprKind::Field { obj, class, .. })
+            Some(ExprKind::Field { obj, class, name })
                 if !self.is_exception(class)
                     && !self.pooled(class)
+                    && !self.varied(class, name)
                     && matches!(self.family(class).form, Form::Struct | Form::Flat) =>
             {
                 let ExprKind::Local(n) = &obj.kind else { return false };
@@ -1655,6 +1688,10 @@ impl Gen<'_> {
                 let v = self.val(inner, false);
                 return if matches!(e.ty, Type::Boxed(_)) { v } else { self.solid(v, false) };
             }
+            if to == Type::Index {
+                let (code, prec) = self.index_code(inner);
+                return self.own_val(code, prec, ty);
+            }
             if let ExprKind::Int(n) = inner.kind
                 && to.is_number()
             {
@@ -1705,7 +1742,7 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             // Reading the value of a member of a union fails if it is another.
-            if !all && self.p.classes[b].source.is_none() {
+            if !all && !self.holds_one(b) {
                 if self.p.failures.get("Cast").is_some_and(|c| {
                     self.failures.observed.values().any(|o| crate::failures::observes(self.p, c, o))
                 }) {
@@ -1846,7 +1883,13 @@ impl Gen<'_> {
                 Form::Constants => {
                     out.extend(self.constants_of(m).into_iter().map(|c| format!("{name}::{}", camel(&c))))
                 }
-                Form::Flat => out.push(format!("{name}Kind::{}", self.variant(m))),
+                Form::Flat if self.plan.held(self.p, m).is_empty() => {
+                    out.push(format!("{name}Kind::{}", self.variant(m)))
+                }
+                Form::Flat => {
+                    let head = format!("{name}Kind::{}", self.variant(m));
+                    out.push(self.braced(m, &head, &["..".to_string()]))
+                }
                 Form::Struct => out.push("_".into()),
                 _ => {
                     let empty =
@@ -1865,7 +1908,7 @@ impl Gen<'_> {
         if parts.is_empty() {
             return head.to_string();
         }
-        if self.p.classes[class].source.is_none() {
+        if !self.holds_one(class) {
             return format!("{head} {{ {} }}", parts.join(", "));
         }
         let bare = |p: &String| {
@@ -1889,6 +1932,12 @@ impl Gen<'_> {
                     .map(|k| k.name.clone())
             })
             .collect()
+    }
+
+    /// Whether the class is a variant that is there to hold one value: `Thing::Int(1)`.
+    pub fn holds_one(&self, class: &str) -> bool {
+        self.p.classes[class].source.is_some()
+            && (self.family(class).form == Form::Enum || self.varied(class, VALUE))
     }
 
     pub fn variant(&self, class: &str) -> String {
@@ -1952,7 +2001,7 @@ impl Gen<'_> {
             tight(&v.code, v.prec, ATOM)
         };
         if form == Form::Flat && !self.is_exception(class) {
-            if members.len() == 1 {
+            if members.len() == 1 && all.iter().all(|m| self.plan.held(self.p, m).is_empty()) {
                 self.kind_equal(class);
                 return (format!("{code}.kind == {pattern}"), 50);
             }
@@ -2590,7 +2639,7 @@ impl Gen<'_> {
     pub fn assign(&mut self, target: &Expr, value: &Expr) -> String {
         self.can_fail(target);
         let to = self.f.of(target);
-        // `x = x - a` is `x -= a`.
+        // `x = x - a` is `x -= a`, where `a` does not change `x` itself.
         if let ExprKind::Binary { op, l, r } = &value.kind
             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
             && value.ty == target.ty
@@ -2600,6 +2649,7 @@ impl Gen<'_> {
             && super::unwrapped(l).ty == target.ty
             && super::same_value(super::unwrapped(l), target)
             && !self.f.null(to)
+            && (crate::infer::pure(r) || !self.changes(&super::body::Then::Expr(r), target))
         {
             return self.update(target, *op, r, &target.ty);
         }
