@@ -16,6 +16,7 @@ mod made;
 mod matches;
 mod moves;
 mod numbers;
+mod opened;
 mod ops;
 mod orders;
 pub mod parts;

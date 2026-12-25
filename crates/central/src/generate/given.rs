@@ -22,7 +22,7 @@ struct Made<'a> {
 }
 
 /// `code` without the mark that it starts with.
-fn unmarked(code: &str) -> &str {
+pub fn unmarked(code: &str) -> &str {
     let rest = code.strip_prefix("/*~").and_then(|c| c.split_once("~*/"));
     rest.map_or(code, |(_, rest)| rest)
 }
@@ -40,22 +40,15 @@ fn made(code: &str) -> Option<Made<'_>> {
     Some(Made { name, head, kind })
 }
 
-/// The parts of `text` between its commas, but not those within something. Without an answer for
-/// text that ends within something, or closes what it did not open.
-fn split(text: &str) -> Option<Vec<&str>> {
-    let (mut depth, mut from, mut out) = (0, 0, Vec::new());
+/// Goes through the code, without what its texts and characters say: `see` gets each place, what is
+/// there, and how many brackets are open, and can end the search.
+fn scan(text: &str, see: &mut dyn FnMut(usize, char, i32) -> bool) -> Option<i32> {
+    let mut depth = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         match c {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return None;
-                }
-            }
-            // The parameters of a closure.
-            '|' if depth == 0 => return None,
+            ')' | ']' | '}' => depth -= 1,
             '"' => loop {
                 match chars.next()?.1 {
                     '\\' => {
@@ -80,18 +73,43 @@ fn split(text: &str) -> Option<Vec<&str>> {
                     }
                 }
             }
-            ',' if depth == 0 => {
-                out.push(text[from..i].trim());
-                from = i + 1;
-            }
             _ => {}
         }
+        if see(i, c, depth) {
+            break;
+        }
     }
+    Some(depth)
+}
+
+/// Where the bracket that `text` starts with is closed.
+pub fn closing(text: &str) -> Option<usize> {
+    let mut end = None;
+    scan(text, &mut |i, _, depth| {
+        end = (depth == 0).then_some(i);
+        end.is_some()
+    });
+    end
+}
+
+/// The parts of `text` between its commas, but not those within something. Without an answer for
+/// text that ends within something, or closes what it did not open.
+fn split(text: &str) -> Option<Vec<&str>> {
+    let (mut from, mut out, mut fine) = (0, Vec::new(), true);
+    let depth = scan(text, &mut |i, c, depth| {
+        // The parameters of a closure have commas, too.
+        fine &= depth >= 0 && (c != '|' || depth > 0);
+        if c == ',' && depth == 0 {
+            out.push(text[from..i].trim());
+            from = i + 1;
+        }
+        !fine
+    });
     let last = text[from..].trim();
     if !last.is_empty() {
         out.push(last);
     }
-    (depth == 0).then_some(out)
+    (fine && depth == Some(0)).then_some(out)
 }
 
 /// What the statement `code` puts into the container.

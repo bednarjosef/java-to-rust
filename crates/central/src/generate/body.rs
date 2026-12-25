@@ -252,7 +252,7 @@ impl Gen<'_> {
             }
             let pre = std::mem::replace(&mut self.pre, outer);
             // What a block could hide by its names, were it not one.
-            let around = if code.starts_with('{') {
+            let around = if code.starts_with('{') || code.contains(" = {") || code.starts_with("return {") {
                 let known = [&self.locals, &self.narrow, &self.built].into_iter();
                 known.flat_map(|l| l.values()).map(|l| l.rust.clone()).collect()
             } else {
@@ -264,7 +264,10 @@ impl Gen<'_> {
         super::given::given(&mut parts);
         let mut out = String::new();
         for (pre, code, around) in parts.into_iter().rev() {
-            let mut text = pre + &unwrapped(&code, &around, &out).unwrap_or(code);
+            let mut text = pre;
+            text += &unwrapped(&code, &around, &out)
+                .or_else(|| super::opened::opened(&code, &around, &out))
+                .unwrap_or(code);
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
@@ -878,6 +881,11 @@ impl Gen<'_> {
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
+        // The type is said once.
+        let code = match code.strip_suffix(".collect::<Vec<_>>()") {
+            Some(items) if !annotate.is_empty() => format!("{items}.collect()"),
+            _ => code,
+        };
         (format!("{mark}let {word}{name}{annotate} = {code};"), 0)
     }
 

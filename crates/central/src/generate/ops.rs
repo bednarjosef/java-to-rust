@@ -726,6 +726,18 @@ impl Gen<'_> {
                 "cmp.reverse" => self.compare_vals(b, a),
                 "cmp.reversed" => self.order(&args[0], b, a),
                 "cmp.by" => {
+                    // By a number turned around: the greatest first.
+                    if let ExprKind::Lambda { body, .. } = &args[0].kind
+                        && let [Stmt { kind: StmtKind::Return(Some(key)), line }] = &body[..]
+                        && let ExprKind::Unary { op: UnOp::Neg, e: key } = &key.kind
+                    {
+                        let key = Stmt { kind: StmtKind::Return(Some((**key).clone())), line: *line };
+                        let mut by = args[0].clone();
+                        let ExprKind::Lambda { body, .. } = &mut by.kind else { unreachable!() };
+                        *body = vec![key];
+                        let (x, y) = (self.applied(&by, &[b]), self.applied(&by, &[a]));
+                        return self.compare_vals(x, y);
+                    }
                     let (x, y) = (self.applied(&args[0], &[a]), self.applied(&args[0], &[b]));
                     self.compare_vals(x, y)
                 }
