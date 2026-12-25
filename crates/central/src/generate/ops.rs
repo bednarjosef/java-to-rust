@@ -3306,11 +3306,27 @@ impl Gen<'_> {
                 let v = self.container(&args[0], false);
                 let from_ty = self.f.arg(v.ty, 0);
                 let elem = self.f.arg(ty, 0);
-                if self.f.null(from_ty) != self.f.null(elem) {
-                    let code = self.error("Arrays.copyOf on an array whose elements are never missing");
-                    return self.own_val(code, ATOM, ty);
-                }
                 let b = tight(&v.code, v.prec, ATOM);
+                if !self.f.null(from_ty) && self.f.null(elem) {
+                    // What the copy has more than the array is missing.
+                    let how = if name == "array.copy_range" {
+                        let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                        let code =
+                            format!("{b}[{}..{}].iter()", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36));
+                        (code, String::new())
+                    } else {
+                        let n = self.index(&args[1]);
+                        let rest = if crate::infer::no_longer(&args[0], &args[1]) {
+                            ""
+                        } else {
+                            ".chain(std::iter::repeat(None))"
+                        };
+                        (format!("{b}.iter()"), format!("{rest}.take({n})"))
+                    };
+                    let items = Items { mode: Mode::Ref, ..Items::own(how.0, from_ty) };
+                    let code = self.owned_items(items, elem);
+                    return self.made(format!("{code}{}.collect::<Vec<_>>()", how.1), ty);
+                }
                 if name == "array.copy_range" {
                     let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
                     let from = if from.0 == "0" { String::new() } else { tight(&from.0, from.1, 36) };

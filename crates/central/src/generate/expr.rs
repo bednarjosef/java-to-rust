@@ -2879,12 +2879,13 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
+                let id = if self.f.null(elem) { format!("Some({id})") } else { id };
                 return match self.f.length(ty) {
                     Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {{ {push}{id} }})"),
                     None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
                 };
             }
-            inner
+            if self.f.null(elem) { format!("Some({inner})") } else { inner }
         } else {
             self.empty_value(elem, self.f.null(elem))
         };

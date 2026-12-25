@@ -1465,7 +1465,7 @@ impl Infer<'_> {
             | "array.clone" => {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
-                self.flow(from, to);
+                self.copied(&args[0], from, to);
                 self.node(t[0]).ordered = true;
                 self.order_of_views(&args[0]);
                 if name == "stream.to_frozen_list" {
@@ -1668,7 +1668,7 @@ impl Infer<'_> {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
                 self.flow(from, to);
-                if !matches!(self.f.shape(to), Shape::Prim(_)) {
+                if !matches!(self.f.shape(to), Shape::Prim(_)) && !no_longer(&args[0], &args[1]) {
                     self.mark(to.null);
                 }
                 r
@@ -2390,6 +2390,18 @@ fn labelled_breaks(body: &[Stmt]) -> bool {
 }
 
 /// Whether evaluating `e` does nothing but give its value, by its form alone.
+/// Whether a copy of the array with `n` elements has no more than the array has.
+pub fn no_longer(array: &Expr, n: &Expr) -> bool {
+    match &n.kind {
+        ExprKind::Op(op, of) => op == "array.len" && crate::generate::same_place(&of[0], array),
+        ExprKind::Binary { op: BinOp::Sub, l, r } => {
+            matches!(r.kind, ExprKind::Int(0..)) && no_longer(array, l)
+        }
+        ExprKind::Int(0) => true,
+        _ => false,
+    }
+}
+
 pub fn pure(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Null
