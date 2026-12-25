@@ -6,7 +6,8 @@ central layer's Rust.
     scripts/central-benchmark.py --runs 9 PathFinder   # one, with more runs
     scripts/central-benchmark.py --no-old              # without the old translator
 
-Every program takes its amount of work as its argument. A run has to print what Java prints. The
+Every program takes its amount of work as its argument. A run has to print what Java prints, or, for
+the central layer's Rust, what scripts/central-check.py takes to mean the same. The
 table shows, for each side:
 
 - `user`: the processor time in user mode of a whole run, the least of the runs, since other work
@@ -110,6 +111,11 @@ def central(name, work):
     return program and [program], lines(crate / "src"), error
 
 
+def alike(name):
+    """Whether the check takes the Rust's output to mean the same as Java's."""
+    return run([ROOT / "scripts/central-check.py", f"benchmarks/{name}"], cwd=ROOT).returncode == 0
+
+
 def old_translator():
     if named := os.environ.get("OLD_TRANSLATOR"):
         return pathlib.Path(named)
@@ -173,7 +179,10 @@ def main():
             two, more, twice = measure(command, 2 * amount, runs)
             if expected is None:
                 expected = (printed, twice)
-            if (printed, twice) != expected:
+            note = ""
+            if (printed, twice) != expected and side == "central" and alike(name):
+                note = "  its output means the same"
+            elif (printed, twice) != expected:
                 print(f"{label:28}  prints something else than Java: {str(printed)[:200]}")
                 failed = True
                 continue
@@ -183,7 +192,7 @@ def main():
                 need(["strip", "-o", stripped, command[0]])
                 binary = f"{stripped.stat().st_size / 1024:.0f} KB"
             print(f"{label:28}{one:7.2f}s{two - one:7.2f}s{peak / 1024:7.1f} MB{more / 1024:7.1f} MB"
-                  f"{binary:>10}{size:8}", flush=True)
+                  f"{binary:>10}{size:8}{note}", flush=True)
     sys.exit(failed)
 
 
