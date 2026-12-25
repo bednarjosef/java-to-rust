@@ -3,6 +3,8 @@
 #[derive(Clone)]
 pub struct Random {
     state: i64,
+    /// The second of a pair, until it is asked for.
+    #[allow(dead_code)]
     gaussian: Option<f64>,
 }
 
@@ -41,8 +43,8 @@ impl Random {
         assert!(start < end, "java.lang.IllegalArgumentException: bound must be greater than origin");
         let mut value = self.next_i32();
         let n = end.wrapping_sub(start);
-        if n > 0 && n & (n - 1) == 0 {
-            return (value & (n - 1)) + start;
+        if n & n.wrapping_sub(1) == 0 {
+            return (value & n.wrapping_sub(1)) + start;
         }
         if n > 0 {
             let mut bits = (value as u32 >> 1) as i32;
@@ -74,20 +76,5 @@ impl Random {
 
     pub fn next_bool(&mut self) -> bool {
         self.next(1) != 0
-    }
-
-    pub fn gaussian(&mut self) -> f64 {
-        if let Some(value) = self.gaussian.take() {
-            return value;
-        }
-        loop {
-            let (a, b) = (2.0 * self.next_f64() - 1.0, 2.0 * self.next_f64() - 1.0);
-            let s = a * a + b * b;
-            if s < 1.0 && s != 0.0 {
-                let scale = (-2.0 * s.ln() / s).sqrt();
-                self.gaussian = Some(b * scale);
-                return a * scale;
-            }
-        }
     }
 }
