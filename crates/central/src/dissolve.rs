@@ -1412,7 +1412,8 @@ pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
 /// Takes away those of the fields that the code only gives values.
 fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
     let wanted = wanted(p);
-    let mut given: HashSet<ExprId> = HashSet::new();
+    // The places that are given something: by where they are, since a copy can have the same number.
+    let mut given: HashSet<*const Expr> = HashSet::new();
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
             if let StmtKind::Expr(Expr {
@@ -1423,13 +1424,13 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
                 && idle(obj, &wanted)
                 && (pure(value) || matches!(obj.kind, ExprKind::This))
             {
-                given.insert(target.id);
+                given.insert(&raw const **target);
             }
         });
     }
     each_expr(p, &mut |e| {
         if let ExprKind::Field { class, name, .. } = &e.kind
-            && !given.contains(&e.id)
+            && !given.contains(&std::ptr::from_ref(e))
         {
             gone.remove(&(class.clone(), name.clone()));
         }

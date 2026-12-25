@@ -337,7 +337,8 @@ impl Infer<'_> {
     }
 
     fn edge(&mut self, from: Q, to: Q) {
-        if from != to {
+        // What is certain at 0 stays so whatever it is compared or joined with.
+        if from != to && to != 0 {
             self.f.edges[from as usize].push(to);
         }
     }
