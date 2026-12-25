@@ -715,7 +715,7 @@ impl Fixed<'_> {
                 for d in &dims[1..] {
                     row = self.f.arg(row, 0);
                     let n = match d.kind {
-                        ExprKind::Int(n @ 1..=32) => Some(n as usize),
+                        ExprKind::Int(n @ 1..=32) if self.holds(row) => Some(n as usize),
                         _ => None,
                     };
                     let root = self.f.root(row.node);

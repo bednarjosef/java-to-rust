@@ -76,6 +76,10 @@ pub enum Repair {
     Start(MethodKey, String),
     /// Say the type of the local: Rust cannot tell which kind of number it is.
     Typed(MethodKey, String),
+    /// Write the operation as a method that wraps around, such as `wrapping_add`: rustc works out
+    /// that the operator overflows. The number is that of the right operand; 0 stands for the marks
+    /// around every operation, which tell where the one is that rustc speaks of.
+    Wrap(ExprId),
 }
 
 #[derive(Default, Debug)]
@@ -737,6 +741,7 @@ pub fn resizes(op: &str) -> bool {
             | "map.compute_if_present"
             | "map.merge"
             | "map.poll_first"
+            | "map.poll_last"
             | "sb.push"
             | "sb.insert"
             | "sb.set_len"

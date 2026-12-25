@@ -58,7 +58,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
-        "math.add_exact" | "math.mul_exact" | "math.sub_exact" => "Arithmetic",
+        "math.add_exact" | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact"
+        | "math.narrow_exact" => "Arithmetic",
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         "input.next_line" | "input.next_word" => "Missing",
         "iter.remove" | "iter.set" => "State",
@@ -94,10 +95,11 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             out.push("Size")
         }
         ExprKind::Op(name, args) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" => {
+            "int.div_unsigned" | "int.rem_unsigned" if zero(&args[1]) => out.push("Arithmetic"),
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" | "list.sub" => {
                 out.push("Index")
             }
-            "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
+            "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
             "math.floor_mod" | "math.floor_div" if e.ty.is_int() && zero(&args[1]) => out.push("Arithmetic"),
             _ => out.extend(ranges(name)),
