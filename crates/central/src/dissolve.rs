@@ -797,6 +797,7 @@ fn given_again(body: &[Stmt]) -> HashSet<String> {
 fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
+    let filling = filling(p, &targets);
     let mut few: BTreeMap<MethodKey, (Vec<Param>, Vec<Stmt>)> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -808,7 +809,8 @@ fn in_place(p: &mut Closed) -> bool {
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
         // What it does with a function that it is given is the caller's own business.
         let runs = m.params.iter().any(|q| matches!(q.ty, Type::Fn(..)) && uses_local(body, &q.name) == 1);
-        if empty || (sites.get(k) == Some(&1) || runs && body.len() == 1) && is_brief(body) {
+        let once = sites.get(k) == Some(&1);
+        if empty || (once || runs && body.len() == 1) && is_brief(body) || once && filling.contains(k) {
             few.insert(k.clone(), (m.params.clone(), body.clone()));
         }
     }
@@ -847,6 +849,49 @@ fn in_place(p: &mut Closed) -> bool {
     }
     numbers.give_back(p);
     changed
+}
+
+/// The methods that a constructor calls to give fields of the object their first values, where the
+/// constructor stays short with their statements in it: the fields have a value from the start then.
+fn filling(p: &Closed, targets: &Targets) -> HashSet<MethodKey> {
+    const FEW: usize = 16;
+    let count = |body: &[Stmt]| {
+        let mut statements = 0;
+        walk(body, &mut |_| {}, &mut |_| statements += 1);
+        statements
+    };
+    let mut out = HashSet::new();
+    for m in p.methods.values().filter(|m| m.kind == MethodKind::Ctor) {
+        let own = m.body.as_deref().unwrap_or_default();
+        let calls = own.iter().filter_map(|s| match &s.kind {
+            StmtKind::Expr(e @ Expr { kind: ExprKind::Call { recv: Some(r), .. }, .. })
+                if matches!(r.kind, ExprKind::This) =>
+            {
+                Some(targets.of(e))
+            }
+            _ => None,
+        });
+        for to in calls {
+            let [k] = &to[..] else { continue };
+            let Some(body) = &p.methods[k].body else { continue };
+            let fills = body.iter().any(|s| {
+                matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                    if !target.ty.is_prim()
+                        && !matches!(value.kind, ExprKind::Null)
+                        && matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)))
+            });
+            let (mut returns, mut yields) = (0, false);
+            walk(body, &mut |_| {}, &mut |s| {
+                returns += usize::from(matches!(s.kind, StmtKind::Return(_)));
+                yields |= matches!(s.kind, StmtKind::Yield(_));
+            });
+            let last = matches!(body.last(), Some(Stmt { kind: StmtKind::Return(_), .. }));
+            if fills && !yields && returns == usize::from(last) && count(own) + count(body) <= FEW {
+                out.insert(k.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Whether the statements read as well without a name for what they do together: there are few, none
@@ -1945,7 +1990,7 @@ fn no_result(body: &mut Vec<Stmt>, wanted: &Wanted) {
 
 // ---- receivers
 
-/// Lets the methods that never look at their object do without one.
+/// Lets the methods that never look at their object, or only for others of these, do without one.
 fn receivers(p: &mut Closed) -> bool {
     let wanted = wanted(p);
     let targets = Targets::new(p);
@@ -1958,13 +2003,39 @@ fn receivers(p: &mut Closed) -> bool {
             }
         }
     });
-    let mut free: HashSet<MethodKey> = HashSet::new();
+    // The methods that ask their object for nothing else than to run these.
+    let mut runs: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
-        let mut uses = false;
-        walk(body, &mut |e| uses |= matches!(e.kind, ExprKind::This), &mut |_| {});
-        if m.kind == MethodKind::Instance && !uses && !asked.contains(k) && !is_fixed(p, k) {
-            free.insert(k.clone());
+        if m.kind != MethodKind::Instance || asked.contains(k) || is_fixed(p, k) {
+            continue;
+        }
+        let (mut uses, mut given) = (0, 0);
+        let mut called = HashSet::new();
+        walk(
+            body,
+            &mut |e| {
+                uses += usize::from(matches!(e.kind, ExprKind::This));
+                if let ExprKind::Call { recv: Some(r), .. } = &e.kind
+                    && matches!(r.kind, ExprKind::This)
+                {
+                    given += 1;
+                    called.extend(targets.of(e));
+                }
+            },
+            &mut |_| {},
+        );
+        if uses == given {
+            runs.insert(k.clone(), called);
+        }
+    }
+    let mut free: HashSet<MethodKey> = runs.keys().cloned().collect();
+    loop {
+        let before = free.len();
+        let still = free.clone();
+        free.retain(|k| runs[k].iter().all(|to| still.contains(to)));
+        if free.len() == before {
+            break;
         }
     }
     if free.is_empty() {
