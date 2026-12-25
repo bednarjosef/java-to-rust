@@ -1396,6 +1396,15 @@ final class ClassLowering {
                 body = new ArrayList<>(k.stats);
                 body.removeLast();
             }
+            // A case with a colon also sees the locals that those before it declare.
+            for (int j = i - 1; !arrow && j >= 0; j--) {
+                for (JCStatement s : cases.get(j).stats) {
+                    if (s instanceof JCVariableDecl v && !body.contains(v)
+                            && body.stream().anyMatch(b -> mentions(b, Set.of(v.sym)))) {
+                        body.addFirst(JavaFrontend.maker.at(v.pos).VarDef(v.sym, null));
+                    }
+                }
+            }
             arms.add(Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body))));
             patterns.clear();
         }
