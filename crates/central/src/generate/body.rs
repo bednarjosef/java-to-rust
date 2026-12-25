@@ -1235,6 +1235,17 @@ impl Gen<'_> {
         code
     }
 
+    /// Whether an operation in `e` fails where it gets a wrong number, or where something is missing.
+    fn ends_program(&self, e: &Expr) -> bool {
+        let mut fails = false;
+        let mut look = |e: &Expr| {
+            let how = crate::failures::panics(self.p, self.f, e);
+            fails |= !how.is_empty() && (how[0] == "Null" || matches!(e.kind, ExprKind::Op(..)));
+        };
+        walk_expr(e, &mut look, &mut |_| {});
+        fails
+    }
+
     fn effect_of(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
@@ -1248,7 +1259,7 @@ impl Gen<'_> {
                 String::new()
             }
             // Nothing has what is made.
-            ExprKind::Op(name, args) if makes(name) && args.iter().all(idle) => String::new(),
+            _ if idle(e) && !self.ends_program(e) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing looks at what is taken out of a queue.
@@ -1633,7 +1644,7 @@ impl Gen<'_> {
             matches!(last.kind, StmtKind::If { .. })
                 && before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. }))
         });
-        let chained = tests && b.starts_with("if ");
+        let chained = b.starts_with("if ") && (tests || e.len() == 1 && super::expr::whole_if(b.trim_end()));
         if chained {
             return (format!("if {} {{\n{a}}} else {}", headed(&test), b.trim_end()), 0);
         }
@@ -2349,9 +2360,14 @@ impl Gen<'_> {
             return self.each_in(label, name, ty, of, body, element, counter);
         }
         self.lend_sorted(over, body);
-        if let ExprKind::Op(op, args) = &over.kind
+        // From the last entry to the first.
+        let (entries, back) = match &over.kind {
+            ExprKind::Op(op, args) if op == "list.reversed" => (&args[0], true),
+            _ => (over, false),
+        };
+        if let ExprKind::Op(op, args) = &entries.kind
             && op == "map.entries"
-            && let Some(code) = self.each_entry(label, name, &args[0], over, body)
+            && let Some(code) = self.each_entry(label, name, (&args[0], back), over, body)
         {
             return code;
         }
@@ -2715,7 +2731,7 @@ impl Gen<'_> {
         &mut self,
         label: Option<&str>,
         name: &str,
-        map: &Expr,
+        (map, back): (&Expr, bool),
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
@@ -2786,7 +2802,11 @@ impl Gen<'_> {
             Local { null: g.f.null(t), declared: true, ..Local::new(&rust, mode, t) }
         };
         let k = part(self, 0, kt, "key");
-        let mut v = part(self, 1, vt, "value");
+        // `ages` holds each `age`.
+        let of = base.rsplit('.').next().unwrap_or(&base);
+        let one = crate::unions::singular(of);
+        let named = one != of && one.len() > 2 && one.chars().all(|c| c.is_lowercase() || c == '_');
+        let mut v = part(self, 1, vt, if named { &one } else { "value" });
         let shown = |used: bool, l: &Local, copied: bool| {
             if !used {
                 "_".to_string()
@@ -2817,9 +2837,17 @@ impl Gen<'_> {
         // Only one side is used: the map's own view of it.
         let (pattern, items) = if source.starts_with('&') && !write && used[0] != used[1] {
             let (view, l) = if used[0] { ("keys", pattern_k) } else { ("values", pattern_v) };
-            (l, format!("{}.{view}()", source.trim_start_matches('&')))
+            let turned = if back { ".rev()" } else { "" };
+            (l, format!("{}.{view}(){turned}", source.trim_start_matches('&')))
         } else {
-            (format!("({pattern_k}, {pattern_v})"), source)
+            let items = match (back, source.strip_prefix("&mut "), source.strip_prefix('&')) {
+                (false, ..) => source,
+                (true, Some(place), _) => format!("{place}.iter_mut().rev()"),
+                (true, None, Some(place)) => format!("{place}.iter().rev()"),
+                (true, None, None) if m.mode == Mode::Own => format!("{base}.into_iter().rev()"),
+                (true, None, None) => format!("{base}.iter().rev()"),
+            };
+            (format!("({pattern_k}, {pattern_v})"), items)
         };
         let round = Round { pattern: &pattern, items: &items, mode: m.mode, copy: false };
         let gathered = self.gathered(&round, body);

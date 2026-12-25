@@ -77,8 +77,9 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         _ => {
-            let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
-            eprintln!("{}", advice::message(&Refusal::Mistake(failed.clone(), Vec::new())));
+            // The message itself can fail, where nobody reads it any more, and says so there.
+            let failed = std::mem::take(&mut *FAILED.lock().unwrap_or_else(|e| e.into_inner()));
+            eprintln!("{}", advice::message(&Refusal::Mistake(failed, Vec::new())));
             ExitCode::FAILURE
         }
     }

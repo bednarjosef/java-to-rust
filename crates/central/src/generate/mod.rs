@@ -63,6 +63,7 @@ pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
 pub use ops::{adds, same_value, unwrapped};
+pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
 
@@ -270,6 +271,8 @@ pub struct Gen<'a> {
     pub kinds: BTreeSet<String>,
     /// Names for what a comparison found, as an `Ordering`.
     pub signs: HashMap<String, String>,
+    /// The text of the next container is that of what is in it from its end.
+    pub from_end: bool,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
     /// The value that the next statement gives all elements of the array that this one makes: the
@@ -473,9 +476,10 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-pub const TAKEN: [&str; 21] = [
+pub const TAKEN: [&str; 22] = [
     "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
     "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
+    "ToString",
 ];
 
 impl<'a> Gen<'a> {
@@ -516,6 +520,7 @@ impl<'a> Gen<'a> {
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             signs: HashMap::new(),
+            from_end: false,
             cleared: None,
             even: None,
             error_names: BTreeSet::new(),

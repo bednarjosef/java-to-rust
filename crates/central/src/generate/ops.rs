@@ -1112,6 +1112,12 @@ impl Gen<'_> {
                 let (a, b) = (self.val(a, false), self.val(&args[0], false));
                 self.compare_vals(a, b)
             }
+            ExprKind::Call { .. }
+                if super::signs::called(self.p, e).is_some_and(|k| self.f.orders.contains(&k)) =>
+            {
+                let code = self.val(e, false).code;
+                (code.strip_suffix(" as i32").unwrap_or(&code).to_string(), ATOM)
+            }
             ExprKind::Unary { op: UnOp::Neg, e } => {
                 let v = self.ordering(e);
                 (format!("{}.reverse()", tight(&v.0, v.1, ATOM)), ATOM)
@@ -1246,6 +1252,13 @@ impl Gen<'_> {
                 self.ret = ret;
                 self.locals = locals;
                 (format!("{{\n{code}}}"), BLOCK)
+            }
+            ExprKind::Cond { c, t, e } if crate::infer::pure(c) => {
+                let test = self.cond(c, t);
+                let first = self.order(t, a.clone(), b.clone());
+                self.leave(test.1);
+                let other = self.order(e, a, b);
+                (super::expr::two_ways(&test.0, &first.0, &other.0), BLOCK)
             }
             _ => {
                 let v = self.applied(by, &[a, b]);
@@ -3159,6 +3172,20 @@ impl Gen<'_> {
                 out!("{}.all(|it| {b}.contains({it}))", from.code)
             }
             "add_all" | "list.push_all" => {
+                if let Some(items) = listed(&args[1])
+                    && !self.is_queue(self.f.of(&args[0]))
+                {
+                    let (b, t) = base!(&args[0], true);
+                    if *self.f.shape(t) == Shape::Set {
+                        self.need_key(t);
+                    }
+                    let elem = self.f.arg(t, 0);
+                    let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
+                    let items = format!("[{}]", items.join(", "));
+                    if !conflicts(&b, &items) {
+                        return out!("{b}.extend({items})");
+                    }
+                }
                 let from = self.stream_of(&args[1]);
                 let (b, t) = base!(&args[0], true);
                 if *self.f.shape(t) == Shape::Set {
@@ -3199,10 +3226,30 @@ impl Gen<'_> {
             "map.put_all" => {
                 let (b, t) = base!(&args[0], true);
                 self.need_key(t);
+                let (to_k, to_v) = (self.f.arg(t, 0), self.f.arg(t, 1));
+                if let ExprKind::Op(name, given) = &args[1].kind
+                    && name == "map.of"
+                    && !given.iter().any(|g| matches!(g.kind, ExprKind::Items(_)))
+                {
+                    let pairs: Vec<String> = given
+                        .chunks(2)
+                        .map(|p| format!("({}, {})", self.own(&p[0], to_k), self.own(&p[1], to_v)))
+                        .collect();
+                    let pairs = format!("[{}]", pairs.join(", "));
+                    if !conflicts(&b, &pairs) {
+                        return out!("{b}.extend({pairs})");
+                    }
+                }
                 let m = self.container(&args[1], false);
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let from = tight(&m.code, m.prec, ATOM);
-                let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
+                let mut part = |name: &str, from: Ty, to: Ty| {
+                    if *self.f.shape(from) == Shape::Str && self.f.dynamic(to) && !self.f.dynamic(from) {
+                        return format!("{name}.to_string()");
+                    }
+                    self.cloned(name, from)
+                };
+                let (k, v) = (part("k", kt, to_k), part("v", vt, to_v));
                 out!("{b}.extend({from}.iter().map(|(k, v)| ({k}, {v})))")
             }
             "remove_all" | "retain_all" => {
@@ -3585,7 +3632,10 @@ impl Gen<'_> {
                 let elem = self.f.arg(v.ty, 0);
                 let node = self.f.node(v.ty);
                 let front = name.ends_with("first") || name.ends_with("front");
+                let whole = b.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
                 let part = match (&node.shape, front) {
+                    (Shape::Set, true) if whole => "first",
+                    (Shape::Set, false) if whole => "last",
                     (Shape::Deque, _) if node.made.contains(&Made::Heap) => "peek",
                     (Shape::Deque, true) => "front",
                     (Shape::Deque, false) => "back",
@@ -4080,6 +4130,8 @@ impl Gen<'_> {
                 let (lets, k) = self.key_first(&m.code, k, &args[1], top);
                 let base = tight(&m.code, m.prec, ATOM);
                 let v = self.lent(format!("{base}.get{}({k})", if write { "_mut" } else { "" }), vt, write);
+                // The map is known to have the key.
+                let v = if v.null && !self.f.null(ty) { self.solid(v, write) } else { v };
                 in_block(&lets, v)
             }
             "map.get_or" => {
@@ -5505,6 +5557,10 @@ impl Gen<'_> {
                 self.own_val(code, AS, ty)
             }
             "int.rotate_left" | "int.rotate_right" => {
+                if let ExprKind::Int(n) = args[1].kind {
+                    let bits = if args[0].ty == Type::I64 { 64 } else { 32 };
+                    return out!("{}.{}({})", number!(0), &name[4..], n.rem_euclid(bits));
+                }
                 let n = self.prim(&args[1]);
                 out!("{}.{}({} as u32)", number!(0), &name[4..], tight(&n.0, n.1, AS))
             }
@@ -5544,6 +5600,11 @@ impl Gen<'_> {
                         self.own_val(format!("({} {op} {}) as {to}", bare[0], bare[1]), AS, ty)
                     }
                 }
+            }
+            // Any base that there is no digit for counts as ten.
+            "int.text_radix" if matches!(args[1].kind, ExprKind::Int(n) if n == 10 || !(2..=36).contains(&n)) =>
+            {
+                out!("{}.to_string()", number!(0))
             }
             "int.text_radix" => {
                 self.helpers.insert("to_radix");

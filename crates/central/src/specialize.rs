@@ -211,6 +211,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
+    crate::sorters::sorters(&mut s.out);
     crate::built::build(&mut s.out);
     crate::matchers::matchers(&mut s.out);
     crate::simplify::simplify(&mut s.out);
@@ -699,7 +700,13 @@ impl<'a> Specializer<'a> {
                         );
                         let view = matches!(&a.kind, ExprKind::Op(name, args)
                             if name == "list.view" && matches!(args[0].kind, ExprKind::Local(_)));
-                        let once = crate::infer::pure(&a) && kept_once(&body, &p.name);
+                        // An array that nothing else has is as good where its one place is.
+                        let new = match &a.kind {
+                            ExprKind::Items(items) => items.iter().all(crate::infer::pure),
+                            ExprKind::NewArray(dims) => dims.iter().all(crate::infer::pure),
+                            _ => false,
+                        };
+                        let once = (new || crate::infer::pure(&a)) && kept_once(&body, &p.name);
                         if (simple || view || once) && !assigned {
                             renames.insert(p.name.clone(), a.kind);
                         } else {
@@ -1305,9 +1312,17 @@ impl<'a> Specializer<'a> {
         self.out.statics = order.iter().map(|i| p.statics[*i].clone()).collect();
     }
 
-    /// A call of a method that only gives a field becomes the read of the field.
+    /// A call of a method that only gives a field, or the keys or values of a map in a field, reads
+    /// the field itself.
     fn inline_accessors(&mut self) {
-        let mut accessors: HashMap<(String, String), (String, String, Type)> = HashMap::new();
+        let mut accessors: HashMap<(String, String), Expr> = HashMap::new();
+        let own =
+            |e: &Expr| matches!(&e.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This));
+        let part = |e: &Expr| {
+            own(e)
+                || matches!(&e.kind, ExprKind::Op(op, args)
+                    if matches!(op.as_str(), "map.keys" | "map.values") && own(&args[0]))
+        };
         let calls: Vec<_> = self.virtual_calls.iter().cloned().collect();
         for (class, method, targs) in calls {
             let method = key(&method, &targs);
@@ -1317,28 +1332,41 @@ impl<'a> Specializer<'a> {
             let [owner] = owners[..] else { continue };
             let Some(m) = self.out.methods.get(&(owner.clone(), method.clone())) else { continue };
             if let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref()
-                && let ExprKind::Field { obj, class: on, name } = &e.kind
-                && matches!(obj.kind, ExprKind::This)
+                && part(e)
                 && m.params.is_empty()
                 && self.out.classes[owner].kind != ClassKind::Enum
                 && !method.starts_with("toString/")
                 && !method.starts_with("hashCode/")
             {
-                accessors.insert((class, method), (on.clone(), name.clone(), e.ty.clone()));
+                accessors.insert((class, method), e.clone());
             }
         }
         for m in self.out.methods.values_mut() {
             if let Some(body) = &mut m.body {
                 rewrite_stmts(body, &mut |e| {
                     if let ExprKind::Call { class, method, recv: Some(recv), direct: false, .. } = &mut e.kind
-                        && let Some((on, name, ty)) = accessors.get(&(class.clone(), method.clone()))
+                        && let Some(part) = accessors.get(&(class.clone(), method.clone()))
                     {
-                        let obj = std::mem::replace(
-                            recv,
-                            Box::new(Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null }),
+                        // Whether it has to be there is known by the place.
+                        let (id, line) = (e.id, e.line);
+                        let recv = std::mem::replace(
+                            &mut **recv,
+                            Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null },
                         );
-                        e.kind = ExprKind::Field { obj, class: on.clone(), name: name.clone() };
-                        e.ty = ty.clone();
+                        *e = Expr { id, ..part.clone() };
+                        rewrite(e, &mut |x| {
+                            x.line = line;
+                            if matches!(x.kind, ExprKind::This) {
+                                *x = recv.clone();
+                            }
+                        });
+                    }
+                    // What was only known as a collection is a set here.
+                    if let ExprKind::Op(op, args) = &mut e.kind
+                        && matches!(args.first(), Some(Expr { ty: Type::Set(_), .. }))
+                        && op == "list.remove"
+                    {
+                        *op = "set.remove".into();
                     }
                 });
             }

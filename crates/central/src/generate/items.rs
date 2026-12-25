@@ -448,6 +448,9 @@ impl Gen<'_> {
         } else if lends {
             self.ret = Ret::Lent(ret);
             self.loan_ty(ret, self.f.null(ret), self.d.mutable_returns.contains(&self.group))
+        } else if self.f.orders.contains(key) {
+            self.ret = Ret::Ordering;
+            "Ordering".to_string()
         } else {
             self.ret = Ret::Value(ret);
             self.ty(ret)
@@ -1405,18 +1408,14 @@ impl Gen<'_> {
 
     /// Whether the program has a catch that takes what a class fails with while it starts.
     fn catches_errors(&self) -> bool {
-        const TAKES: [&str; 5] = [
-            "java.lang.Throwable",
-            "java.lang.Error",
-            "java.lang.LinkageError",
-            "java.lang.ExceptionInInitializerError",
-            "java.lang.NoClassDefFoundError",
-        ];
         let mut found = false;
         for m in self.p.methods.values() {
             walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
                 if let StmtKind::Try { catches, .. } = &s.kind {
-                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                    found |= catches
+                        .iter()
+                        .flat_map(|c| &c.classes)
+                        .any(|c| crate::enums::STARTING.contains(&c.as_str()));
                 }
             });
         }
@@ -2093,7 +2092,7 @@ impl Gen<'_> {
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
-        if code.contains("Bound::") {
+        if code.contains("Bound::Excluded") || code.contains("Bound::Included") {
             out.push_str("use std::ops::Bound;\n");
         }
         if mentions(code, "panic_any") {

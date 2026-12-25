@@ -548,6 +548,16 @@ impl Steps<'_> {
         {
             return (Vec::new(), vec![step]);
         }
+        // `if (a[i++] != b) return false;`: whoever comes past it sees the step.
+        if let StmtKind::If { t, e, .. } = &s.kind
+            && let Some(Stmt { kind: StmtKind::Return(_) | StmtKind::Throw(_), .. }) = t.last()
+            && let (ExprKind::Local(name), true) = (&target.kind, e.is_empty())
+            && !again
+            && !self.tries
+            && !shows(t, name)
+        {
+            return (Vec::new(), vec![step]);
+        }
         let base = match &target.kind {
             _ if sets.is_some() => sets.unwrap_or_default(),
             ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => name.clone(),
@@ -723,6 +733,15 @@ impl Steps<'_> {
         while let Some((at, swap)) = (0..body.len()).find_map(|i| Some((i, swapped(&body[i..])?))) {
             body.splice(at..at + 3, [swap]);
         }
+        let mut at = 0;
+        while at + 1 < body.len() {
+            let (before, after) = body.split_at_mut(at + 1);
+            if starts_with(&mut before[at], &after[0]) {
+                body.remove(at + 1);
+            } else {
+                at += 1;
+            }
+        }
         let n = body.len();
         let says = |s: &Stmt| match &s.kind {
             StmtKind::Return(Some(Expr { kind: ExprKind::Bool(b), .. })) => Some(*b),
@@ -749,6 +768,58 @@ impl Steps<'_> {
         body.push(Stmt { line, kind: StmtKind::Return(Some(answer)) });
         Self::together(body);
     }
+}
+
+/// Makes a new text with what the next statement puts into it: `sb = new StringBuilder();
+/// sb.append("Hello ").append(name);`, as long as that is short.
+fn starts_with(made: &mut Stmt, next: &Stmt) -> bool {
+    let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Op(op, args), line, .. }), .. } =
+        &mut made.kind
+    else {
+        return false;
+    };
+    let StmtKind::Expr(next) = &next.kind else { return false };
+    let mut parts: Vec<Expr> = match (op.as_str(), &args[..]) {
+        ("sb.new", _) => Vec::new(),
+        ("sb.from", [Expr { kind: ExprKind::Concat(parts), .. }]) => parts.clone(),
+        ("sb.from", [text]) if matches!(text.kind, ExprKind::Str(_)) => vec![text.clone()],
+        _ => return false,
+    };
+    let first = parts.len();
+    let mut at = next;
+    while let ExprKind::Op(op, args) = &at.kind
+        && op == "sb.push"
+        && let [to, part] = &args[..]
+    {
+        parts.insert(first, part.clone());
+        at = to;
+    }
+    let long: usize = parts.iter().map(|q| if let ExprKind::Str(s) = &q.kind { s.len() } else { 0 }).sum();
+    let mut plain = parts.len() > first && parts.len() <= 6 && long <= 50;
+    plain &= matches!(&at.kind, ExprKind::Local(n) if n == name);
+    for part in &parts {
+        plain &= !matches!(part.ty, Type::Array(_) | Type::Any | Type::Builder);
+        walk_expr(part, &mut |e| plain &= !matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    }
+    if !plain {
+        return false;
+    }
+    let line = *line;
+    let text = match &parts[..] {
+        [Expr { kind: ExprKind::Str(_), .. }] => parts.remove(0),
+        _ => Expr { id: 0, ty: Type::Str, line, kind: ExprKind::Concat(parts) },
+    };
+    (*op, *args) = ("sb.from".into(), vec![text]);
+    true
+}
+
+/// Whether the statements read the local, or can jump to what does.
+fn shows(body: &[Stmt], name: &str) -> bool {
+    let (mut read, mut jumps) = (false, false);
+    walk(body, &mut |e| read |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |s| {
+        jumps |= matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_));
+    });
+    read || jumps
 }
 
 fn same_place(a: &ExprKind, b: &ExprKind) -> bool {

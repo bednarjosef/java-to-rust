@@ -1,6 +1,7 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod elements;
 mod functions;
 mod inferred;
 mod lifetimes;
@@ -56,7 +57,9 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     for _ in 0..6 {
         let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
         maybe = seen.maybe;
-        let changes = apart(seen.changes);
+        let mut changes = seen.changes;
+        changes.extend(elements::lent(&texts.main));
+        let changes = apart(changes);
         if changes.is_empty() {
             break;
         }
@@ -71,6 +74,16 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     let texts = functions::written_out(directory, texts, externs);
     let texts = inferred::fewer(directory, texts, externs);
     lifetimes::shorter(directory, texts, externs)
+}
+
+/// The code without the ways to what every program knows by its name.
+fn known_names(code: &str) -> String {
+    let mut code = code.to_string();
+    for (module, name) in [("string", "String"), ("string", "ToString"), ("vec", "Vec"), ("option", "Option")]
+    {
+        code = code.replace(&format!("std::{module}::{name}::"), &format!("{name}::"));
+    }
+    code
 }
 
 /// Where in the program each error of a report is, the place itself first, and what is said of it.
@@ -349,7 +362,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
                 let main = file.ends_with("main.rs");
                 let known = main || file.ends_with("support.rs");
-                let text = s["suggested_replacement"].as_str()?.to_string();
+                let text = known_names(s["suggested_replacement"].as_str()?);
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
             let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };

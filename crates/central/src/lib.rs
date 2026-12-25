@@ -23,6 +23,7 @@ mod begun;
 mod bounds;
 mod built;
 mod chosen;
+mod collections;
 mod constants;
 mod construct;
 mod counts;
@@ -32,6 +33,7 @@ mod early;
 mod elements;
 mod endings;
 mod entries;
+mod enums;
 mod even;
 mod facts;
 mod failures;
@@ -70,6 +72,7 @@ mod settings;
 mod settled;
 mod shifted;
 mod simplify;
+mod sorters;
 mod specialize;
 mod spread;
 mod still;
@@ -81,9 +84,11 @@ mod tidy;
 mod titles;
 mod touches;
 mod trim;
+mod turned;
 mod twice;
 mod unions;
 mod walks;
+mod whole;
 
 use hashbrown::HashSet;
 use left::Place;
@@ -314,6 +319,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     ranges::count(&mut program);
     specialize::open(&mut program);
+    enums::improve(&mut program);
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");
@@ -449,6 +455,7 @@ fn accepted(
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
+        facts.orders = generate::orderly(&closed);
         passed_step("facts");
         let mut next = None;
         let known_names = OnceCell::new();
@@ -509,6 +516,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     ahead::improve(&mut closed);
     passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);
+    if !facts.errors.is_empty()
+        && let Some(with) = collections::improve(&closed, &facts)
+    {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     match unions::make(&closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
@@ -531,9 +544,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        turned::improve,
         twice::improve,
         given::improve,
         entries::looked_up,
+        keyed::walked,
+        keyed::with_values,
         passed::improve,
         layout::improve,
         asked::improve,

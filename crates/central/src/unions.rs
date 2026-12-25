@@ -109,9 +109,10 @@ fn plain(e: &Expr) -> bool {
 }
 
 /// `things` holds each `Thing`.
-fn singular(name: &str) -> String {
+pub fn singular(name: &str) -> String {
     match name {
         n if n.ends_with("ies") && n.len() > 4 => format!("{}y", &n[..n.len() - 3]),
+        n if n.ends_with("us") || n.ends_with("is") => n.to_string(),
         n if n.ends_with('s') && !n.ends_with("ss") && n.len() > 3 => n[..n.len() - 1].to_string(),
         n => n.to_string(),
     }

@@ -116,6 +116,8 @@ pub struct Facts {
     pub fixed: HashMap<u32, usize>,
     /// The functions that capture nothing where they are kept, by their nodes.
     pub pointers: HashSet<u32>,
+    /// The methods that give an `Ordering`, where Java gives a number.
+    pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
@@ -166,6 +168,7 @@ pub fn infer(p: &Closed) -> Facts {
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
         pointers: HashSet::new(),
+        orders: BTreeSet::new(),
         growing: Vec::new(),
         paired: false,
     };
@@ -410,6 +413,12 @@ impl Facts {
             return n.args.clone();
         }
         n.kinds.iter().find(|(s, _)| fits(s)).map(|(_, a)| a.clone()).unwrap_or_default()
+    }
+
+    /// Whether lists and sets come together there.
+    pub fn holds_both(&self, t: Ty) -> bool {
+        let has = |s: &[Shape]| self.node(t).kinds.iter().any(|(k, _)| s.contains(k));
+        has(&[Shape::List, Shape::Deque]) && has(&[Shape::Set])
     }
 
     /// What a container holds; of something that is left open, no more is known.
@@ -904,7 +913,8 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 if let Some(e) = init {
                     let from = self.expr(e);
-                    let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
+                    let sure = self.there.turns.contains(&e.id)
+                        || self.there.locals.contains(&(self.method.clone(), name.clone()));
                     self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                     self.holds(name, e);
                 }
@@ -970,6 +980,15 @@ impl Infer<'_> {
                         self.node(list).ordered = true;
                         self.order_of_views(over);
                     }
+                }
+                // The loop goes on over what the array was, and sees what is written there before.
+                if let ExprKind::Local(n) = &over.kind
+                    && matches!(over.ty, Type::Array(_))
+                    && crate::specialize::assigns(body, n)
+                    && sets_part(body, n)
+                {
+                    let what = "a loop over an array that it both changes and replaces".to_string();
+                    self.refuse(what.clone(), what, over.line);
                 }
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
@@ -1053,12 +1072,15 @@ impl Infer<'_> {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
             ExprKind::Op(name, args)
-                if matches!(name.as_str(), "map.get" | "map.known")
+                if matches!(name.as_str(), "map.get" | "map.known" | "map.remove")
                     || name.starts_with("deque.p") && !name.starts_with("deque.push") =>
             {
-                let held =
-                    self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
-                self.view(held)
+                let held = self.arg(self.f.of(&args[0]), usize::from(name.starts_with("map.")));
+                let held = self.view(held);
+                if name == "map.get" {
+                    self.f.exprs[e.id as usize] = Some(held);
+                }
+                held
             }
             _ => self.present(t),
         }
@@ -1120,7 +1142,8 @@ impl Infer<'_> {
             ExprKind::Assign { target, value } => {
                 let from = self.expr(value);
                 let to = self.place(target);
-                self.flow(from, to);
+                let sure = self.there.turns.contains(&value.id);
+                self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                 if let ExprKind::Local(n) = &target.kind {
                     self.holds(n, value);
                 }
@@ -1179,8 +1202,10 @@ impl Infer<'_> {
                 let b = self.expr(other);
                 self.known = before;
                 let out = self.fresh(&e.ty);
-                self.flow(a, out);
-                self.flow(b, out);
+                for (side, from) in [(t, a), (other, b)] {
+                    let sure = self.there.turns.contains(&side.id);
+                    self.flow(if sure { Ty { null: 0, ..from } } else { from }, out);
+                }
                 out
             }
             ExprKind::Cast(inner) => {
@@ -2563,6 +2588,20 @@ pub fn breaks(body: &[Stmt]) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether `body` assigns an element of the local `name`.
+fn sets_part(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    let mut look = |e: &Expr| {
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+            && let ExprKind::Index { array, .. } = &target.kind
+        {
+            found |= matches!(&array.kind, ExprKind::Local(n) if n == name);
+        }
+    };
+    walk(body, &mut look, &mut |_| {});
+    found
 }
 
 fn labelled_breaks(body: &[Stmt]) -> bool {

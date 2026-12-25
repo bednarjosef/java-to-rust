@@ -2006,6 +2006,13 @@ impl Gen<'_> {
                 );
             }
         }
+        // Numbers are moved by one of any type.
+        let b = match op {
+            BinOp::Shl | BinOp::Shr | BinOp::UShr if b.0.ends_with(" as i32") => {
+                self.plain_size(r).unwrap_or_else(|| b.clone())
+            }
+            _ => b.clone(),
+        };
         if op == BinOp::UShr {
             let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
             let bits = match l.kind {
@@ -2622,6 +2629,9 @@ impl Gen<'_> {
                     let group = self.group_of(&(class.clone(), method.clone()));
                     changing |= !self.pooled(class) && self.d.mutable_self.contains(&group);
                 }
+                // `m.put(k, m.remove(old))`
+                changing |= matches!(&e.kind, ExprKind::Op(name, of) if crate::touches::changes(name)
+                    && of.first().is_some_and(|of| crate::fill::same(of, at)));
             };
             walk_expr(part, call, &mut |_| {});
         }
@@ -2973,6 +2983,9 @@ impl Gen<'_> {
             prec = BLOCK;
         }
         let ret = self.f.returns[&key];
+        if self.f.orders.contains(&key) {
+            return self.own_val(format!("{} as i32", tight(&code, prec, AS)), AS, ret);
+        }
         let null = self.f.null(ret);
         let mode = if self.is_copy(ret) || !self.lends(&key) {
             Mode::Own
@@ -3086,7 +3099,16 @@ impl Gen<'_> {
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
-        if let Some(fields) = self.literal_form(&key) {
+        if let Some(mut fields) = self.literal_form(&key) {
+            // Where the order makes no difference, it is that of the struct.
+            if as_they_are(args) {
+                let places: Vec<&str> = super::items::lineage(self.p, class)
+                    .iter()
+                    .flat_map(|c| &self.p.classes[c].fields)
+                    .map(|f| f.name.as_str())
+                    .collect();
+                fields.sort_by_key(|(name, _)| places.iter().position(|p| p == name));
+            }
             // A constructor that only keeps its arguments: the struct itself, written out.
             let name = self.type_name(class);
             let family = self.family(class).form;
@@ -3163,9 +3185,7 @@ impl Gen<'_> {
             let ExprKind::Local(n) = &value.kind else { return None };
             let i = m.params.iter().position(|p| p.name == *n)?;
             let owner = super::items::owner_of(self.p, &key.0, name).to_string();
-            if out.iter().any(|(_, f)| matches!(f, Filled::With(j, _) if *j == i))
-                || self.plan.boxed.contains(&(owner.clone(), name.to_string()))
-            {
+            if out.iter().any(|(_, f)| matches!(f, Filled::With(j, _) if *j == i)) {
                 return None;
             }
             let at = (key.clone(), i.to_string());
@@ -3174,14 +3194,22 @@ impl Gen<'_> {
             // What the field needs that the value does not have: only where nothing but the literal
             // is a place for it.
             let text = *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to);
+            let boxed = self.field_boxed(&owner, name)
+                && !self.in_box(ty, self.f.null(ty))
+                && !matches!(self.f.shape(ty), Shape::Class(c) if self.is_shared(c));
+            let counted = boxed && self.pointer_to(ty) == "Rc";
             let turn: Turn = match (self.f.null(ty) != null, text) {
-                (false, false) => |code| code.to_string(),
+                (false, false) if !boxed => |code| code.to_string(),
                 _ if !crate::dissolve::takes_fields(&key.1)
                     || self.f.null(ty)
                     || text && self.f.dynamic(ty) =>
                 {
                     return None;
                 }
+                (false, false) if counted => |code| format!("Rc::new({code})"),
+                (true, false) if counted => |code| format!("Some(Rc::new({code}))"),
+                (false, false) => |code| format!("Box::new({code})"),
+                (true, false) if boxed => |code| format!("Some(Box::new({code}))"),
                 (true, false) => |code| format!("Some({code})"),
                 (false, true) => |code| format!("{}.to_string()", receiver(code)),
                 (true, true) => |code| format!("Some({}.to_string())", receiver(code)),
@@ -3382,7 +3410,7 @@ impl Gen<'_> {
     }
 
     /// Whether objects are part of a value of the type, ones that are not copied freely.
-    fn has_objects(&self, t: Ty, depth: u32) -> bool {
+    pub fn has_objects(&self, t: Ty, depth: u32) -> bool {
         match self.f.shape(t) {
             Shape::Class(_) => !self.is_value(t),
             _ if depth > 4 || self.pooled_node(t) => false,
@@ -4113,8 +4141,19 @@ pub fn two_ways(test: &str, a: &str, b: &str) -> String {
     format!("if {test} {{ {a} }} else {{ {b} }}")
 }
 
+/// Whether the values are only names, each of them once, and constants.
+fn as_they_are(values: &[Expr]) -> bool {
+    let mut names = HashSet::new();
+    values.iter().all(|v| match &v.kind {
+        ExprKind::Local(n) => names.insert(n),
+        ExprKind::Null => true,
+        ExprKind::Op(name, args) => args.is_empty() && crate::dissolve::made_empty(name),
+        _ => crate::dissolve::is_const(v),
+    })
+}
+
 /// Whether the text, which starts with an `if`, is that expression and nothing more.
-fn whole_if(code: &str) -> bool {
+pub fn whole_if(code: &str) -> bool {
     let mut depth = 0;
     let mut quoted = None;
     let mut chars = code.char_indices().peekable();

@@ -168,6 +168,17 @@ impl Touches {
         deeds.shows_in(&of)
     }
 
+    /// Whether running `body` can change something that it did not make itself.
+    pub fn alters(&self, p: &Closed, body: &[Stmt]) -> bool {
+        let deeds = self.deeds(p, body);
+        deeds.changes_elements() || !deeds.given.is_empty()
+    }
+
+    /// Whether running `body` can change what is in a container.
+    pub fn changes_elements(&self, p: &Closed, body: &[Stmt]) -> bool {
+        self.deeds(p, body).changes_elements()
+    }
+
     /// Whether working out `value` gives another container to the field that `at` says.
     pub fn replaces(&self, p: &Closed, value: &Expr, at: &Expr) -> bool {
         let deeds = self.deeds(p, &[Stmt { line: value.line, kind: StmtKind::Expr(value.clone()) }]);
