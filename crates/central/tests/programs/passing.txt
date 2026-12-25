@@ -382,6 +382,7 @@ whole-program/ArraysOfNullFields
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
 whole-program/BigNumberBits
+whole-program/BigNumbersGrow
 whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoundReceivers

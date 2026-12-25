@@ -1,16 +1,25 @@
 //! JSON documents, paths and files: what `serde_json` and `std` have for them.
 
 use super::exceptions::Fate;
-use super::expr::tight;
+use super::expr::{reads, same_place, tight};
 use super::ops::Items;
 use super::{ATOM, Gen, Mode, UNARY, Val};
-use crate::infer::Shape;
+use crate::infer::{Shape, pure};
 use crate::ir::*;
 
 /// What a method can be called on, as it is.
 fn base(v: &Val) -> String {
     let code = v.code.strip_prefix('&').filter(|_| v.prec == UNARY).unwrap_or(&v.code);
     tight(code, if code.len() < v.code.len() { ATOM } else { v.prec }, ATOM)
+}
+
+/// A number of bits, or how often: a literal is of the kind that is wanted.
+fn bits((code, prec): &(String, u8), kind: &str) -> String {
+    if code.bytes().all(|b| b.is_ascii_digit()) {
+        code.clone()
+    } else {
+        format!("{} as {kind}", tight(code, *prec, super::AS))
+    }
 }
 
 fn literal(e: &Expr) -> Option<&str> {
@@ -405,14 +414,96 @@ impl Gen<'_> {
         if v.mode == Mode::Own { tight(&v.code, v.prec, UNARY) } else { self.adapt_ref(&v, false) }
     }
 
+    /// `x = x.add(a)` is `x += a` for a big number, which changes where it is.
+    pub fn big_changed(&mut self, target: &Expr, value: &Expr) -> Option<String> {
+        let ExprKind::Op(name, args) = &value.kind else { return None };
+        let (sign, either) = match name.as_str() {
+            "big.add" => ("+", true),
+            "big.sub" => ("-", false),
+            "big.mul" => ("*", true),
+            "big.quotient" => ("/", false),
+            "big.rest" => ("%", false),
+            "big.div" | "big.rem" if crate::failures::apart_from_null(value).is_empty() => {
+                (if name == "big.div" { "/" } else { "%" }, false)
+            }
+            "big.shl" => ("<<", false),
+            "big.shr" => (">>", false),
+            "big.and" => ("&", true),
+            "big.or" => ("|", true),
+            "big.xor" => ("^", true),
+            _ => return None,
+        };
+        let by = match &args[..] {
+            [first, by] if same_place(first, target) => by,
+            [by, second] if either && same_place(second, target) => by,
+            _ => return None,
+        };
+        // What it changes by is not lent from what changes, and is no part of the same objects.
+        let mut apart = pure(target) && !reads(by, target);
+        if !matches!(target.kind, ExprKind::Local(_)) {
+            let alone = |e: &Expr| match &e.kind {
+                ExprKind::Local(_) | ExprKind::Int(_) | ExprKind::Cast(_) => true,
+                ExprKind::Op(name, _) => name.starts_with("big."),
+                _ => false,
+            };
+            walk_expr(by, &mut |e| apart &= alone(e), &mut |_| {});
+        }
+        if !apart || self.f.null(self.f.of(target)) {
+            return None;
+        }
+        let place = match &target.kind {
+            ExprKind::Local(n) => {
+                let l = self.locals.get(n)?;
+                if l.mode != Mode::Own || l.null || l.boxed {
+                    return None;
+                }
+                let name = l.rust.clone();
+                self.touch_local(n);
+                name
+            }
+            _ => {
+                let v = self.val_as_is(target, true);
+                if v.null || v.boxed || v.code.starts_with(['&', '{']) {
+                    return None;
+                }
+                v.code
+            }
+        };
+        let by = if name == "big.shl" || name == "big.shr" {
+            self.prim(by).0
+        } else {
+            let plain = !matches!(sign, "&" | "|" | "^");
+            self.big_operand(by, plain)
+        };
+        Some(format!("{place} {sign}= {by}"))
+    }
+
+    /// A big number and a literal, which does not say of which kind it is. Rust finds one, but too
+    /// late for a method of the outcome, or for its sign.
+    fn loosely(&mut self, code: String) -> String {
+        if code.rsplit(' ').next().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
+            self.loose.insert(code.clone());
+        }
+        code
+    }
+
+    /// Says of which kind the literals are, where that has to be known.
+    pub fn with_kinds(&self, mut text: String) -> String {
+        for code in &self.loose {
+            text = text.replace(&format!("({code})."), &format!("({code}_i32)."));
+            text = text.replace(&format!("-({code})"), &format!("-({code}_i32)"));
+        }
+        text
+    }
+
     pub fn big(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
         let ty = self.f.of(e);
         let sign = match name {
             "big.add" => "+",
             "big.sub" => "-",
             "big.mul" => "*",
-            "big.div" => "/",
-            "big.rem" => "%",
+            "big.div" | "big.quotient" => "/",
+            "big.rem" | "big.rest" => "%",
             _ => "",
         };
         let fate = if matches!(name, "big.div" | "big.rem" | "big.mod")
@@ -442,7 +533,8 @@ impl Gen<'_> {
         }
         if !sign.is_empty() {
             let (a, b) = (self.big_operand(&args[0], false), self.big_operand(&args[1], true));
-            return self.own_val(format!("{a} {sign} {b}"), if "+-".contains(sign) { 75 } else { 80 }, ty);
+            let code = self.loosely(format!("{a} {sign} {b}"));
+            return self.own_val(code, if "+-".contains(sign) { 75 } else { 80 }, ty);
         }
         let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
         match name {
@@ -464,7 +556,7 @@ impl Gen<'_> {
             "big.pow" => {
                 let a = self.on(&args[0]);
                 let n = self.prim(&args[1]);
-                own(self, format!("{a}.pow({} as u32)", tight(&n.0, n.1, super::AS)))
+                own(self, format!("{a}.pow({})", bits(&n, "u32")))
             }
             "big.neg" => {
                 let a = self.big_operand(&args[0], false);
@@ -501,7 +593,8 @@ impl Gen<'_> {
                 let a = self.big_operand(&args[0], false);
                 let n = self.prim(&args[1]);
                 let sign = if name == "big.shl" { "<<" } else { ">>" };
-                self.own_val(format!("{a} {sign} {}", tight(&n.0, n.1, 71)), 70, ty)
+                let code = self.loosely(format!("{a} {sign} {}", tight(&n.0, n.1, 71)));
+                self.own_val(code, 70, ty)
             }
             "big.and" | "big.or" | "big.xor" => {
                 let (sign, prec) = match name {
@@ -519,7 +612,7 @@ impl Gen<'_> {
             "big.bit" => {
                 let a = self.on(&args[0]);
                 let n = self.prim(&args[1]);
-                own(self, format!("{a}.bit({} as u64)", tight(&n.0, n.1, super::AS)))
+                own(self, format!("{a}.bit({})", bits(&n, "u64")))
             }
             "big.gcd" => {
                 let [a, b] = [0, 1].map(|i| {

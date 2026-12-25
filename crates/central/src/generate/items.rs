@@ -133,6 +133,7 @@ impl Gen<'_> {
     /// The text, marked as what became of the methods.
     fn here(&mut self, methods: Vec<MethodKey>, text: String) -> String {
         let mark = self.mark(Repair::Here(methods));
+        let text = self.with_kinds(text);
         format!("{mark}\n{text}{mark}\n")
     }
 

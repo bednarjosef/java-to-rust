@@ -293,6 +293,8 @@ pub struct Gen<'a> {
     narrow: HashMap<String, Local>,
     /// The same for fields.
     aliases: Vec<(Expr, Local)>,
+    /// Sums and the like of a big number and a literal, as they are written.
+    loose: BTreeSet<String>,
     this: This,
     this_class: String,
     ret: body::Ret,
@@ -510,6 +512,7 @@ impl<'a> Gen<'a> {
             locals: HashMap::new(),
             narrow: HashMap::new(),
             aliases: Vec::new(),
+            loose: BTreeSet::new(),
             this: This::None,
             this_class: String::new(),
             ret: body::Ret::Nothing,

@@ -452,6 +452,7 @@ pub enum ExprKind {
     /// | `list.binary_search_range`, `array.sort_range_by` | the same for the part between two positions, which are the second and the third operand |
     /// | `opt.stream` | one element or none |
     /// | `big.shl`, `big.shr`, `big.bit` | a big number moved up or down by a number of bits; whether one of its bits is set |
+    /// | `big.quotient`, `big.rest` | the quotient and the rest of a division by a number that is not 0 |
     /// | `big.exact_i32`, `big.exact_i64` | the number, or the failure `Arithmetic` where it does not fit |
     /// | `math.ceil_div` | the quotient, rounded up |
     /// | `math.floor_div`, `math.floor_mod` | the quotient, rounded down, and what is left of it, which has the divisor's sign |

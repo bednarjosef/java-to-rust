@@ -3222,6 +3222,9 @@ impl Gen<'_> {
             self.doing.pop();
             return code;
         }
+        if let Some(code) = self.big_changed(target, value) {
+            return code;
+        }
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
         }
