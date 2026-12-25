@@ -1284,6 +1284,10 @@ impl Gen<'_> {
         };
         let (from, to) = (unboxed(&inner.ty), unboxed(&e.ty));
         if from.is_prim() && to.is_prim() {
+            // The number of an object was held as a value of any kind.
+            if from != to && matches!(inner.ty, Type::Boxed(_)) {
+                self.error("a cast that always fails, to another type than the object is of");
+            }
             if from == to {
                 let v = self.val(inner, false);
                 return if matches!(e.ty, Type::Boxed(_)) { v } else { self.solid(v, false) };

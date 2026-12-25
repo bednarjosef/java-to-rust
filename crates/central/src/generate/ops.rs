@@ -164,8 +164,19 @@ impl Gen<'_> {
 
     /// Two operands that `==` compares as the program's `equals` does.
     pub fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
-        let (x, y) = (self.val(a, false), self.val(b, false));
-        self.equal_vals(x, y)
+        let x = self.insisted(a);
+        let y = self.val(b, false);
+        let missing = crate::failures::absent(self.p, self.f, a);
+        let (x, y) = self.equal_vals(x, y);
+        // Java looks for the first one after it has the second one.
+        if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
+    }
+
+    /// The value of an expression, or a failure if the program needs it and it is missing. For an
+    /// operation that Rust has for missing values too.
+    fn insisted(&mut self, e: &Expr) -> Val {
+        let v = self.val(e, false);
+        if v.code != "None" && crate::failures::absent(self.p, self.f, e) { self.solid(v, false) } else { v }
     }
 
     pub fn equal_vals(&mut self, x: Val, y: Val) -> (String, String) {
@@ -1140,6 +1151,160 @@ impl Gen<'_> {
         self.or_failure(found, fate, class, Some(message))
     }
 
+    /// An operation on a part that may not be there, after the test that it is. `None` where
+    /// nothing sees that it is not: Rust ends the program then.
+    fn in_range(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool, top: bool) -> Option<Val> {
+        if crate::failures::ranges(name).is_empty()
+            || std::mem::take(&mut self.ranged)
+            || name.starts_with("sb.") && !top
+        {
+            return None;
+        }
+        let kinds = crate::failures::apart_from_null(e);
+        if kinds.is_empty() {
+            return None;
+        }
+        let classes: BTreeSet<String> = kinds.iter().map(|k| self.failure_class(k)).collect();
+        let fates: Vec<Fate> = classes.iter().map(|c| self.fate(c, true)).collect();
+        let Some(fate) = fates.into_iter().find(|f| *f != Fate::End) else {
+            self.panics = true;
+            return None;
+        };
+        for c in &classes {
+            self.kind_variant(c);
+        }
+        // The numbers are there once, for the test and for the operation.
+        let mut with = args.to_vec();
+        let mut before = String::new();
+        let mut names = Vec::new();
+        for i in [0, 2] {
+            // What the numbers are tested against is there once as well.
+            let Some(a) = with.get_mut(i).filter(|_| i == 0 || name == "array.copy") else { continue };
+            if place(a) {
+                continue;
+            }
+            let v = self.container(a, i == 2 || write);
+            let rust = self.free_name(if i == 0 { "source" } else { "target" });
+            let mutable = if v.mode == Mode::Own && (i == 2 || write) { "mut " } else { "" };
+            before.push_str(&format!("let {mutable}{rust} = {};\n", v.code));
+            self.names_used.insert(rust.clone());
+            let core = format!("({name} {i})");
+            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&rust, v.mode, v.ty) });
+            a.kind = ExprKind::Local(core);
+            names.push(rust);
+        }
+        for (i, a) in with.iter_mut().enumerate().skip(1) {
+            let simple = matches!(a.kind, ExprKind::Local(_) | ExprKind::Int(_));
+            if !a.ty.is_int() || simple || name == "array.copy" && i == 2 {
+                continue;
+            }
+            let rust = self.free_name(["", "from", "to", "to", "count"][i.min(4)]);
+            let code = self.prim(a).0;
+            before.push_str(&format!("let {rust} = {code};\n"));
+            self.names_used.insert(rust.clone());
+            let core = format!("({name} {i})");
+            let ty = self.f.of(a);
+            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&rust, Mode::Own, ty) });
+            a.kind = ExprKind::Local(core);
+            names.push(rust);
+        }
+        let number = |g: &mut Self, i: usize| g.prim(&with[i]).0;
+        let test = match name {
+            "array.copy_of" => {
+                self.helpers.insert("size");
+                format!("size({})", number(self, 1))
+            }
+            "array.copy" => {
+                self.helpers.insert("copy_bounds");
+                let (from, to, count) = (number(self, 1), number(self, 3), number(self, 4));
+                let (a, b) = (self.array_like(&with[0]), self.array_like(&with[2]));
+                format!("copy_bounds({from}, {to}, {count}, {a}, {b})")
+            }
+            "array.copy_range" => {
+                self.helpers.insert("part_bounds");
+                let (from, to, a) = (number(self, 1), number(self, 2), self.array_like(&with[0]));
+                format!("part_bounds({from}, {to}, {a})")
+            }
+            "sb.delete_at" | "sb.set_char" => {
+                self.helpers.insert("text_index");
+                let (at, length) = (number(self, 1), self.count(&with[0]));
+                format!("text_index({at}, {length})")
+            }
+            _ => {
+                let helper = match name {
+                    "list.sub" => "list_range",
+                    "array.fill_range" | "array.sort_range" => "array_range",
+                    _ => "text_range",
+                };
+                self.helpers.insert(helper);
+                let (from, length) = (number(self, 1), self.count(&with[0]));
+                let to = match name {
+                    "sb.insert" => format!("{length} as i32"),
+                    "sb.delete" | "sb.replace" => {
+                        let to = self.prim(&with[2]);
+                        format!("{}.min({length} as i32)", tight(&to.0, to.1, ATOM))
+                    }
+                    _ => number(self, 2),
+                };
+                format!("{helper}({from}, {to}, {length})")
+            }
+        };
+        before.push_str(&format!("{};\n", self.settle(test, fate).0));
+        (self.ranged, self.top) = (true, top);
+        let v = self.op(e, name, &with, write);
+        names.iter().for_each(|n| {
+            self.names_used.remove(n);
+        });
+        if top {
+            self.pre.push_str(&before);
+            return Some(v);
+        }
+        Some(Val { code: format!("{{\n{before}{}\n}}", v.code), prec: BLOCK, ..v })
+    }
+
+    /// An operation on a builder as a statement of its own, with what comes before it.
+    fn on_builder(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
+        let outer = std::mem::take(&mut self.pre);
+        self.top = true;
+        let code = self.op(e, name, args, true).code;
+        let before = std::mem::replace(&mut self.pre, outer);
+        format!("{before}{code}")
+    }
+
+    /// How many elements or units there are.
+    fn count(&mut self, e: &Expr) -> String {
+        let t = self.f.of(e);
+        if self.is_text(t) || *self.f.shape(t) == Shape::Builder {
+            let text = self.text_of(e);
+            if self.f.wide(t) {
+                self.helpers.insert("length");
+                return format!("length({text})");
+            }
+            return format!("{}.len()", tight(text.trim_start_matches('&'), ATOM, ATOM));
+        }
+        let v = self.container(e, false);
+        format!("{}.len()", tight(&v.code, v.prec, ATOM))
+    }
+
+    /// An array as a message has it: its length, and what the language calls its elements.
+    fn array_like(&mut self, e: &Expr) -> String {
+        let of = match &e.ty {
+            Type::Array(of) => match &**of {
+                Type::Bool => "boolean",
+                Type::Char => "char",
+                Type::I8 => "byte",
+                Type::I16 => "short",
+                Type::I32 => "int",
+                Type::I64 => "long",
+                Type::F32 => "float",
+                Type::F64 => "double",
+                _ => "object array",
+            },
+            _ => "object array",
+        };
+        format!("({}, \"{of}\")", self.count(e))
+    }
+
     // ---- the operations
 
     /// An operation for what it does.
@@ -1578,6 +1743,9 @@ impl Gen<'_> {
         if super::body::frozen(self.f, e) {
             let code = self.op_effect(e, name, args);
             return self.own_val(format!("{{ {code}; }}"), BLOCK, ty);
+        }
+        if let Some(v) = self.in_range(e, name, args, write, top) {
+            return v;
         }
         match name {
             // ---- any container
@@ -3080,6 +3248,26 @@ impl Gen<'_> {
             }
             "str.chars" => out!("{}.chars().collect::<Vec<char>>()", text!(0)),
             "str.join" => self.join(args, ty),
+            "str.equals_ignore_case" if self.f.null(self.f.of(&args[1])) => {
+                // Nothing is equal to a missing text. What the text itself does comes first.
+                let v = self.val(&args[1], false);
+                let other = self.adapt_ref(&v, true);
+                let other = tight(&other, if other == v.code { v.prec } else { ATOM }, ATOM);
+                let same = if self.f.wide(self.f.of(&args[0])) || self.f.wide(self.f.of(&args[1])) {
+                    "to_lowercase() == other.to_lowercase()"
+                } else {
+                    "eq_ignore_ascii_case(other)"
+                };
+                if place(&args[0]) {
+                    return out!("{other}.is_some_and(|other| {}.{same})", text!(0));
+                }
+                let first = text!(0);
+                self.own_val(
+                    format!("{{ let text = {first}; {other}.is_some_and(|other| text.{same}) }}"),
+                    BLOCK,
+                    ty,
+                )
+            }
             "str.equals_ignore_case" => {
                 let x = self.text_of(&args[1]);
                 if self.f.wide(self.f.of(&args[0])) || self.f.wide(self.f.of(&args[1])) {
@@ -3088,6 +3276,9 @@ impl Gen<'_> {
                     return self.own_val(code, 50, ty);
                 }
                 out!("{}.eq_ignore_ascii_case({x})", text!(0))
+            }
+            "str.concat" if args.iter().any(|a| crate::failures::absent(self.p, self.f, a)) => {
+                out!("format!(\"{{}}{{}}\", {}, {})", text!(0), text!(1))
             }
             "str.concat" => {
                 let code = self.format_macro("format!", &[&args[0], &args[1]], "");
@@ -3160,8 +3351,7 @@ impl Gen<'_> {
                     let inner = Expr { kind: ExprKind::Local("(builder)".into()), ..args[0].clone() };
                     let mut with = args.to_vec();
                     with[0] = inner;
-                    self.top = true;
-                    let code = self.op_more(e, name, &with, true, ty).code;
+                    let code = self.on_builder(e, name, &with);
                     self.names_used.remove(&text);
                     return self.own_val(
                         format!("{{ let mut {text} = {}; {code}; {text} }}", v.code),
@@ -3169,8 +3359,7 @@ impl Gen<'_> {
                         ty,
                     );
                 }
-                self.top = true;
-                let code = self.op_more(e, name, args, true, ty).code;
+                let code = self.on_builder(e, name, args);
                 let back = if v.mode == Mode::Mut { v.code } else { format!("&mut {}", v.code) };
                 Val { mode: Mode::Mut, ..self.own_val(format!("{{ {code}; {back} }}"), BLOCK, ty) }
             }
@@ -4001,4 +4190,16 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
 /// Used by callers that only test a condition's parts.
 pub fn then_nothing<'a>() -> Then<'a> {
     Then::Body(&[])
+}
+
+/// Whether an expression names a place, so that it can be written twice.
+fn place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } => true,
+        ExprKind::Field { obj, .. } => place(obj),
+        ExprKind::Index { array, index } => {
+            place(array) && matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_))
+        }
+        _ => false,
+    }
 }

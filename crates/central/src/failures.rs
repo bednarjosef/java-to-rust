@@ -76,14 +76,37 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
         ExprKind::NewArray(dims) if dims.iter().any(|d| !matches!(d.kind, ExprKind::Int(n) if n >= 0)) => {
             out.push("Size")
         }
-        ExprKind::Op(name, _) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.insert" | "list.sub" => out.push("Index"),
+        ExprKind::Op(name, args) => match name.as_str() {
+            "list.get" | "list.set" | "list.remove_at" | "list.insert" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
-            _ => {}
+            "array.copy_of" if counts(&args[1]) => {}
+            _ => out.extend(ranges(name)),
         },
         _ => {}
     }
     out
+}
+
+/// Whether a number is made of lengths, so that it is a size.
+fn counts(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(n) => *n >= 0,
+        ExprKind::Op(name, _) => matches!(name.as_str(), "len" | "array.len" | "str.len"),
+        ExprKind::Binary { op: BinOp::Add | BinOp::Mul | BinOp::Shr, l, r } => counts(l) && counts(r),
+        _ => false,
+    }
+}
+
+/// The failures of an operation on a part of an array, a list or a text that may not be there.
+pub fn ranges(op: &str) -> &'static [&'static str] {
+    match op {
+        "list.sub" => &["Index", "Argument"],
+        "array.fill_range" | "array.sort_range" | "array.copy_range" => &["ArrayIndex", "Argument"],
+        "array.copy" => &["ArrayIndex"],
+        "array.copy_of" => &["Size"],
+        "sb.insert" | "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => &["TextIndex"],
+        _ => &[],
+    }
 }
 
 /// Whether the program needs a value where it can be missing.

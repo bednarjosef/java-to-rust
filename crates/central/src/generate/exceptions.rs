@@ -253,6 +253,11 @@ impl Gen<'_> {
         let mut message = None;
         let mut cause = None;
         for a in args {
+            if self.p.needed.contains_key(&a.id)
+                && (matches!(a.kind, ExprKind::Null) || crate::failures::absent(self.p, self.f, a))
+            {
+                self.error("an exception that is made without the cause that it needs");
+            }
             let t = self.f.of(a);
             let exception = matches!(self.f.shape(t), Shape::Class(c) if self.is_exception(c));
             if matches!(a.kind, ExprKind::Null) {
@@ -499,7 +504,12 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         };
         let family = self.family(&c).clone();
-        if family.members.len() == 1 || family.form == Form::Constants {
+        // An exception that is caught as one of a library class can be another of those.
+        let one = match self.is_exception(&c) {
+            true => family.members == [c.clone()],
+            false => family.members.len() == 1,
+        };
+        if one || family.form == Form::Constants {
             let class = &self.p.classes[family.members.first().unwrap_or(&c)];
             let name = if full { crate::simplify::binary(&class.name) } else { class.short.clone() };
             return self.own_val(super::text::literal(&name), ATOM, ty);

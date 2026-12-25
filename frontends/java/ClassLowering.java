@@ -197,9 +197,33 @@ final class ClassLowering {
         }
         JCCompilationUnit unit = all.unitOf.get(self);
         String says = unit == null ? null : NullMessages.of(all.nullMessages, unit, bare);
-        String text = silent ? expr("\"Null\"", e, "\"Null\"")
-                : expr("\"Str\"", e, Json.tuple("Str", Json.string(says == null ? "" : says)));
+        return needed(core, e, silent ? null : says == null ? "" : says);
+    }
+
+    private String needed(String core, JCExpression e, String says) {
+        String text = says == null ? expr("\"Null\"", e, "\"Null\"") : expr("\"Str\"", e, Json.tuple("Str", Json.string(says)));
         return expr(type(e.type), e, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
+    }
+
+    /** The arguments of a library operation, of which its code needs some at once. */
+    private List<String> demanded(String operation, List<String> args, List<JCExpression> given, int first) {
+        if (given == null || given.size() != args.size()) {
+            return args;
+        }
+        List<String> out = new ArrayList<>(args);
+        for (int i = 0; i < args.size(); i++) {
+            JCExpression e = given.get(i);
+            String place = operation + " " + (i + first);
+            if (!JavaOps.MISSING_ARGUMENTS.containsKey(place) || e.type == null || e.type.isPrimitive() || e.type.constValue() != null) {
+                continue;
+            }
+            String says = JavaOps.MISSING_ARGUMENTS.get(place);
+            if (operation.startsWith("array.copy_") && e.type instanceof Type.ArrayType a && !a.elemtype.isPrimitive()) {
+                says = "Cannot invoke \"Object.getClass()\" because \"original\" is null";
+            }
+            out.set(i, needed(args.get(i), e, says));
+        }
+        return out;
     }
 
     String cast(String e, String to, JCTree at) {
@@ -715,7 +739,7 @@ final class ClassLowering {
         if (receiver != null) {
             with.add(receiver);
         }
-        with.addAll(args);
+        with.addAll(demanded(operation, args, given, with.size()));
         return op(result, at, operation, with);
     }
 
@@ -784,6 +808,10 @@ final class ClassLowering {
         if (Lowering.isException(n.type)) {
             List<String> args = new ArrayList<>();
             n.args.forEach(a -> args.add(value(a)));
+            if (n.type.tsym.getQualifiedName().contentEquals("java.io.UncheckedIOException")) {
+                JCExpression cause = n.args.last();
+                args.set(args.size() - 1, needed(args.getLast(), cause, true));
+            }
             return expr(type(n.type), n, Json.node("New", "ctor", "\"library\"", "args", Json.list(args)));
         }
         String name = c.getQualifiedName().toString();

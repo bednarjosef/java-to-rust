@@ -202,6 +202,8 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// Whether the operation at hand has been tested for a part that is not there.
+    pub ranged: bool,
     /// Exceptions whose message the program can see: the classes that it asks for theirs.
     pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
@@ -383,6 +385,7 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            ranged: false,
             told: exceptions::told(p),
             panics: false,
             guards: false,
