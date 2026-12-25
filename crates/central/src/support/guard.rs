@@ -1,7 +1,8 @@
 /// Runs `f`, and gives a panic in it as an error: one that carries an error, or one of Rust's own
-/// that begins with one of these texts.
+/// that begins with one of the `starts`, each of which has its error.
 pub fn guard<T>(
-    kinds: &[(&str, fn(String) -> crate::Error)],
+    starts: &[&str],
+    errors: &[fn(String) -> crate::Error],
     f: impl FnOnce() -> Result<T, crate::Error>,
 ) -> Result<T, crate::Error> {
     let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
@@ -16,7 +17,7 @@ pub fn guard<T>(
         Some(text) => text.as_str(),
         None => payload.downcast_ref::<&str>().copied().unwrap_or_default(),
     };
-    let Some((start, error)) = kinds.iter().find(|(start, _)| text.starts_with(start)) else {
+    let Some((start, error)) = starts.iter().zip(errors).find(|(start, _)| text.starts_with(**start)) else {
         std::panic::resume_unwind(payload)
     };
     let numbers: Vec<&str> = text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).collect();

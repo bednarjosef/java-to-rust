@@ -30,6 +30,22 @@ impl Deeds {
         new |= self.grown.join(&other.grown);
         self.given.join(&other.given) || new
     }
+
+    /// Whether the fields that the place goes by stay as they are, for the statements that do this.
+    fn keep(&self, body: &[Stmt], place: &Expr) -> bool {
+        let mut at = place;
+        while let ExprKind::Field { obj, class, name } = &at.kind {
+            if self.given.contains(&(class.clone(), name.clone())) {
+                return false;
+            }
+            at = obj;
+        }
+        match &at.kind {
+            ExprKind::Local(n) => !assigns(body, n),
+            ExprKind::Static { class, name } => !self.given.contains(&(class.clone(), name.clone())),
+            _ => true,
+        }
+    }
 }
 
 /// What a piece of the program does itself, and what it calls.
@@ -56,9 +72,15 @@ impl AllDeeds {
         };
         // What the functions kept in values do, together.
         let mut functions = Found::default();
+        let parts = touches::for_subclasses(p);
         for (k, m) in &p.methods {
             let body = m.body.as_deref().unwrap_or_default();
-            add(k.clone(), look(p, f, body));
+            let mut found = look(p, f, body);
+            // Nobody has seen the object before.
+            if m.kind == MethodKind::Ctor && !parts.contains(k) {
+                found.deeds.given = touches::given_to_others(body);
+            }
+            add(k.clone(), found);
             walk(
                 body,
                 &mut |e| {
@@ -81,19 +103,13 @@ impl AllDeeds {
     /// elements of a list have to keep their positions, but more of them can come behind.
     pub fn still(&self, p: &Closed, f: &Facts, body: &[Stmt], place: &Expr) -> bool {
         let deeds = self.of(&look(p, f, body));
-        let mut at = place;
-        while let ExprKind::Field { obj, class, name } = &at.kind {
-            if deeds.given.contains(&(class.clone(), name.clone())) {
-                return false;
-            }
-            at = obj;
-        }
-        let kept = match &at.kind {
-            ExprKind::Local(n) => !assigns(body, n),
-            ExprKind::Static { class, name } => !deeds.given.contains(&(class.clone(), name.clone())),
-            _ => true,
-        };
-        kept && (!holds_elements(&place.ty) || !deeds.any && !deeds.moved.contains(&f.root(f.of(place).node)))
+        let moves = || deeds.any || deeds.moved.contains(&f.root(f.of(place).node));
+        deeds.keep(body, place) && !(holds_elements(&place.ty) && moves())
+    }
+
+    /// Whether the place leads to the same container after running the statements, whatever is in it.
+    pub fn same(&self, p: &Closed, f: &Facts, body: &[Stmt], place: &Expr) -> bool {
+        self.of(&look(p, f, body)).keep(body, place)
     }
 
     /// Whether running the statements can add elements to a list of this kind.
@@ -111,6 +127,28 @@ impl AllDeeds {
     /// Whether running the statements can give the field or static another value.
     pub fn gives(&self, p: &Closed, f: &Facts, body: &[Stmt], field: &(String, String)) -> bool {
         self.of(&look(p, f, body)).given.contains(field)
+    }
+
+    /// Whether running the expression does no more than to make an object, if anything: it can run
+    /// before or after another such one.
+    pub fn only_makes(&self, p: &Closed, f: &Facts, e: &Expr) -> bool {
+        let body = [Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }];
+        let mut fine = true;
+        walk(
+            &body,
+            &mut |e| match &e.kind {
+                ExprKind::Assign { .. } | ExprKind::Update { .. } => fine = false,
+                ExprKind::Op(name, _) => fine &= touches::reads(name),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        let deeds = self.of(&look(p, f, &body));
+        let own = |class: &String| matches!(&e.ty, Type::Class(c, _) if p.extends(c, class));
+        fine && !deeds.any
+            && deeds.moved.is_empty()
+            && deeds.grown.is_empty()
+            && !deeds.given.any(|(class, _)| !own(class))
     }
 
     fn of(&self, x: &Found) -> Deeds {
@@ -163,7 +201,7 @@ fn look(p: &Closed, f: &Facts, body: &[Stmt]) -> Found {
     out
 }
 
-fn holds_elements(t: &Type) -> bool {
+pub fn holds_elements(t: &Type) -> bool {
     matches!(t, Type::Array(_) | Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
 }
 

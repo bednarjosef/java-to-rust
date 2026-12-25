@@ -201,7 +201,7 @@ impl Wishes<'_, '_> {
                 self.either(m, &args[0]);
                 return Kind::Size;
             }
-            ExprKind::Op(name, _) if crate::missing::searches(name) => {
+            ExprKind::Op(name, _) if crate::missing::searches(name) || gives_position(name) => {
                 self.inside(m, e);
                 return Kind::Size;
             }

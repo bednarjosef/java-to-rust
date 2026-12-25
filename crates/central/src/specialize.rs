@@ -36,7 +36,16 @@ pub struct Closed {
     pub untested: HashSet<ExprId>,
     /// The methods that each class says it has, with code or without, by class and name.
     pub declared: BTreeSet<(String, String)>,
+    /// The statics that get a value before anything reads them.
+    pub given: HashSet<(String, String)>,
+    /// The classes whose only object is gone: what it had are statics.
+    pub lone: BTreeSet<String>,
+    /// That of them which what is shared is called after.
+    pub whole: Option<String>,
     kin: Option<Kin>,
+    /// The failures of the machine that something catches. In a large program they are looked for
+    /// once: there can only be fewer later.
+    pub(crate) machine: std::cell::OnceCell<BTreeSet<&'static str>>,
 }
 
 /// Which classes extend which: a large program asks it very often.
@@ -202,7 +211,9 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.order_statics();
     s.out.exprs = s.next;
     crate::built::build(&mut s.out);
+    crate::matchers::matchers(&mut s.out);
     crate::simplify::simplify(&mut s.out);
+    crate::begun::begin(&mut s.out);
     dissolved(&mut s.out);
     crate::opened::open(&mut s.out);
     Ok(s.out)
@@ -989,6 +1000,12 @@ impl<'a> Specializer<'a> {
             ExprKind::Lambda { params, body, method: Some(method) } => {
                 return self.object(e, &ty, params, body, method, subst, class);
             }
+            // A tree has the order that its elements have by themselves.
+            ExprKind::Op(name, args)
+                if matches!(name.as_str(), "set.new_tree_by" | "map.new_tree_by") && natural(&args[0]) =>
+            {
+                ExprKind::Op(name.trim_end_matches("_by").into(), Vec::new())
+            }
             ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
             ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),
@@ -1450,4 +1467,14 @@ fn kept_once(body: &[Stmt], name: &str) -> bool {
     let mut reads = 0;
     walk(body, &mut |e| reads += usize::from(is(e)), &mut |_| {});
     kept && reads == 1
+}
+
+/// Whether the order is the one that the values have themselves.
+fn natural(by: &Expr) -> bool {
+    match &by.kind {
+        ExprKind::Null => true,
+        ExprKind::Op(name, _) => name == "cmp.natural",
+        ExprKind::Cast(e) => natural(e),
+        _ => false,
+    }
 }

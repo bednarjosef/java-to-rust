@@ -60,6 +60,11 @@ library has: `list.push`, `map.get`, `str.split`, `stream.sorted`, `math.max`, `
 front end maps its library onto them ([`calls.py`](../frontends/python/calls.py)), and the central
 layer writes each as Rust would: `str.words` is `split_whitespace()`, `stream.any` is `.any(..)`.
 Those whose names do not say enough are explained at `Op` in `ir.rs`.
+A class of the library that is more than a few operations can be written in the language itself: Java's
+`StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
+[`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
+So is an iterator that is kept or handed on where the program has iterators of its own besides the
+library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
 
 | | from the start | from either end, or rounding down |
@@ -70,7 +75,8 @@ Where languages differ in meaning, the names do too, and the front end takes the
 **What objects are asked for has fixed names.** The methods `toString/0`, `equals/1`, `hashCode/0`
 and `compareTo/1` are what texts, comparisons and collections ask of an object, and `literal/0` is
 its text in a container. Python's `__str__`, `__eq__`, `__hash__` and `__repr__` get these names, and
-so do the methods that `@dataclass` makes. `Record` is the kind of a class that is compared by its
+so do the methods that `@dataclass` makes. `equals/1` takes an object of its own class, and says
+with `Is` or `class_of` where another one is not equal. `Record` is the kind of a class that is compared by its
 fields.
 
 **What it cannot say, it refuses**, with the construct and its line. A front end never guesses.
@@ -91,17 +97,28 @@ used with.
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
-that nothing reads, classes that hold one thing. Loops and tests take the shape that Rust has a word
+that nothing reads, classes that hold one thing, and what is only done for objects that the program
+has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`. A visitor is a `match` on what it visits
+"none" is an `Option`. A variable that gets another value for good is another variable
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A constructor that copies the
+list it is given takes it instead, and only a caller that goes on with its list copies it
+([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
-builds, written out ([`built.rs`](../crates/central/src/built.rs)).
+builds, written out, `Self { radius, ..base }` where the builder starts with another object
+([`built.rs`](../crates/central/src/built.rs)). An object that looks through a text for a pattern, match
+after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
+`for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
+very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
+of an object that is asked for again and again gets a name
+([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
@@ -109,12 +126,27 @@ or a map is named by its position ([`elements.rs`](../crates/central/src/element
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
+One that is given to another object and then used again is found there instead
+([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
+given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
+would know twice, such as the action that an inner class is made in and that its superclass keeps
+too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)).
+
+**An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
+if it would have to go to such a list, or if the program is large. The world, the registry and the
+scorer of a game, which all know each other, become one struct with the fields of all of them: what
+they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
+of theirs that every holder can only have got from the one field: it is read there. A place that asks
+whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with, and
+is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back.
+out not to be needed are taken back. In a large program, a decision has only those functions written
+again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), and the ones that rustc
+still refuses after a few rounds without progress become `todo!`s.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one

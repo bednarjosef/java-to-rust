@@ -1,7 +1,7 @@
 //! Statements. What a body gives in the end is written as Rust writes it: as the value of its last
 //! expression.
 
-use super::chains::Round;
+use super::chains::{Round, is_local};
 use super::exceptions::Fate;
 use super::expr::*;
 use super::ops::Items;
@@ -44,6 +44,16 @@ pub enum Ret {
 pub struct Known {
     pub narrow: HashMap<String, Local>,
     pub aliases: Vec<(Expr, Local)>,
+}
+
+/// Whether `e` is what is at a place in a list or an array, which are found without doing anything.
+fn is_element(e: &Expr) -> bool {
+    let (of, at) = match &e.kind {
+        ExprKind::Index { array, index } => (&**array, &**index),
+        ExprKind::Op(name, args) if name == "list.get" => (&args[0], &args[1]),
+        _ => return false,
+    };
+    crate::infer::pure(at) && (crate::infer::pure(of) || is_element(of))
 }
 
 pub enum Then<'a> {
@@ -174,6 +184,30 @@ pub fn diverges(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether working the value out does nothing that anything else sees.
+fn idle(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Op(name, args) => {
+            let made = matches!(
+                name.as_str(),
+                "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of"
+            );
+            (made || name.ends_with(".new") && !name.starts_with("input") || name.contains(".new_hash"))
+                && args.iter().all(idle)
+                || crate::infer::pure(e)
+        }
+        ExprKind::Items(items) => items.iter().all(idle),
+        _ => crate::infer::pure(e),
+    }
+}
+
+/// What a loop goes on for, and its body, where each round starts with
+/// `let Some(line) = next() else { break; };`.
+fn taking(code: &str) -> Option<(&str, &str)> {
+    let (head, rest) = code.split_once(" else {\nbreak;\n};\n")?;
+    (head.starts_with("let Some(") && !head.contains(['\n', '{', ';'])).then_some((head, rest))
+}
+
 fn endless(cond: Option<&Expr>) -> bool {
     cond.is_none_or(|c| matches!(c.kind, ExprKind::Bool(true)))
 }
@@ -225,6 +259,13 @@ impl Gen<'_> {
                 .and_then(emptied)
                 .filter(|n| matches!(&body[i].kind, StmtKind::Expr(e) if crate::infer::mentions_once(e, n)));
             self.cleared = cleared.map(str::to_string);
+            let outer_even = self.even.take();
+            self.even = rest.first().and_then(|next| {
+                let (place, new) = crate::even::set(&body[i])?;
+                let ExprKind::NewArray(dims) = &new.kind else { return None };
+                let x = crate::even::value(next, &|e| crate::fill::same(e, &place), dims.len())?;
+                Some((new.id, x.clone(), false))
+            });
             let known: Vec<(String, String)> =
                 self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
             // A name for what a place holds ends where the place changes.
@@ -240,6 +281,9 @@ impl Gen<'_> {
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
             self.emptied = emptied;
+            if std::mem::replace(&mut self.even, outer_even).is_some_and(|(_, _, made)| made) {
+                used = used.max(1);
+            }
             self.aliases.retain(|(p, _)| !ended.iter().any(|(k, _)| same_place(k, p)));
             // What the statement assigned, in one of its branches too, can be missing again.
             for (n, rust) in known {
@@ -601,11 +645,18 @@ impl Gen<'_> {
         if uses.reads == 0 || uses.kept {
             return None;
         }
+        // These reads are of the name.
+        let mut named = Vec::new();
+        for t in later {
+            walk_expr(t, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
+        }
+        walk(region, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
+        named.into_iter().for_each(|e| self.surely(e));
         let ty = v.ty;
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
         let whole = region.len() == body.len();
-        let rust = if is_name && whole { v.code.clone() } else { self.free_name(&snake(name)) };
+        let rust = if is_name && whole { v.code.clone() } else { self.name_in(place, &snake(name)) };
         if taken {
             let word = self.mut_word(&key);
             let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };
@@ -671,7 +722,16 @@ impl Gen<'_> {
         }
         let lend = Repair::Lend(name.0.clone(), name.1.clone());
         if self.d.moved_names.contains(&name) && !self.d.has(&lend) {
-            return (format!("{}{}", self.mark(lend), v.code), Mode::Own);
+            let mark = self.mark(lend);
+            // The local can be a loan itself.
+            let code = match v.mode {
+                Mode::Ref => {
+                    let dynamic = self.f.dynamic(v.ty);
+                    self.to_own(v, None, true, dynamic).0
+                }
+                _ => v.code,
+            };
+            return (format!("{mark}{code}"), Mode::Own);
         }
         let base = tight(&v.code, v.prec, ATOM);
         match v.mode {
@@ -734,6 +794,21 @@ impl Gen<'_> {
     }
 
     pub fn declare(&mut self, core: &str, mut l: Local) -> String {
+        // What a variable is from now on hides what it was, where nothing else stands for a part of it.
+        let old = crate::again::before(core).and_then(|n| self.locals.get(n)).map(|l| l.rust.clone());
+        let hidden = |g: &Self, old: &String| {
+            let within = |l: &Local| l.rust != *old && super::expr::mentions(&l.rust, old);
+            super::ops::is_name(old)
+                && !g.locals.values().chain(g.narrow.values()).chain(g.built.values()).any(within)
+                && !g.aliases.iter().any(|(_, l)| super::expr::mentions(&l.rust, old))
+        };
+        if let Some(old) = old.filter(|old| hidden(self, old)) {
+            l.rust = old.clone();
+            l.size |= self.is_size_type(l.ty);
+            l.boxed |= matches!(l.mode, Mode::Own | Mode::Place) && self.in_box(l.ty, l.null);
+            self.locals.insert(core.to_string(), l);
+            return old;
+        }
         let base = self.local_name(core);
         let taken = |g: &Self, n: &str| {
             g.locals.iter().any(|(k, l)| k != core && l.rust == n)
@@ -748,7 +823,8 @@ impl Gen<'_> {
         }
         l.rust = name.clone();
         l.size |= self.is_size_type(l.ty);
-        l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
+        // The name of a place is one of the whole `Option` there.
+        l.boxed |= matches!(l.mode, Mode::Own | Mode::Place) && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name
     }
@@ -871,11 +947,7 @@ impl Gen<'_> {
         if !self.reads.contains(core) && !self.assigned(core) {
             // Nothing reads it.
             self.declare_local(core, ty, null, true);
-            return if crate::infer::pure(e) {
-                (String::new(), 0)
-            } else {
-                (format!("let _ = {};", v.code), 0)
-            };
+            return if idle(e) { (String::new(), 0) } else { (format!("let _ = {};", v.code), 0) };
         }
         if let Some(t) = otherwise {
             let (code, mode, null_from) = if lent {
@@ -1169,6 +1241,12 @@ impl Gen<'_> {
                 let b = self.effect(other);
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
+            // A number that can be missing has to be there.
+            ExprKind::Cast(inner)
+                if matches!(inner.ty, Type::Boxed(_)) && e.ty.is_prim() && self.f.null(self.f.of(inner)) =>
+            {
+                self.prim(e).0
+            }
             ExprKind::Cast(inner) => self.effect(inner),
             // Nothing says what it would hold.
             ExprKind::NewArray(_) => {
@@ -1176,6 +1254,10 @@ impl Gen<'_> {
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
             _ if crate::infer::pure(e) => String::new(),
+            // It ends the program where it fails.
+            ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
+                format!("let _ = {}", self.val(e, false).code)
+            }
             _ => self.val(e, false).code,
         }
     }
@@ -1469,7 +1551,8 @@ impl Gen<'_> {
         }
         if e.is_empty()
             && diverges(t)
-            && let Some(code) = self.there_or_leaves(c, t, rest)
+            && let Some(code) =
+                self.there_or_leaves(c, t, rest).or_else(|| self.all_there_or_leaves(c, t, rest))
         {
             return (code, 0);
         }
@@ -1502,7 +1585,8 @@ impl Gen<'_> {
                 let b = self.block(e, tail);
                 self.leave(test.1);
                 let a = self.block(t, tail);
-                return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test.0)), 0);
+                let (test, b) = super::renewed::renewed(&test.0, &b).unwrap_or((test.0, b));
+                return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test)), 0);
             }
             self.leave(test.1);
         }
@@ -1519,15 +1603,21 @@ impl Gen<'_> {
             let code = if names && !rest.is_empty() { format!("{{\n{code}}}") } else { code };
             return (code.trim_end().to_string(), after);
         }
+        let (test, a) = super::renewed::renewed(&test.0, &a).unwrap_or((test.0, a));
         if e.is_empty() {
-            return (format!("if {} {{\n{a}}}", headed(&test.0)), 0);
+            return (format!("if {} {{\n{a}}}", headed(&test)), 0);
         }
         let b = self.block(e, tail);
-        let chained = e.len() == 1 && matches!(e[0].kind, StmtKind::If { .. }) && b.starts_with("if ");
+        // What it looks up first is a part of its test.
+        let tests = e.split_last().is_some_and(|(last, before)| {
+            matches!(last.kind, StmtKind::If { .. })
+                && before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. }))
+        });
+        let chained = tests && b.starts_with("if ");
         if chained {
-            return (format!("if {} {{\n{a}}} else {}", headed(&test.0), b.trim_end()), 0);
+            return (format!("if {} {{\n{a}}} else {}", headed(&test), b.trim_end()), 0);
         }
-        (format!("if {} {{\n{a}}} else {{\n{b}}}", headed(&test.0)), 0)
+        (format!("if {} {{\n{a}}} else {{\n{b}}}", headed(&test)), 0)
     }
 
     // ---- loops
@@ -1589,7 +1679,10 @@ impl Gen<'_> {
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         let code = if endless(cond) {
             let (name, code) = self.looped(label, &[], body, update);
-            format!("{name}loop {{\n{code}}}")
+            match taking(&code) {
+                Some((head, rest)) => format!("{name}while {head} {{\n{rest}}}"),
+                None => format!("{name}loop {{\n{code}}}"),
+            }
         } else if after {
             let cond = cond.expect("an endless loop has none");
             // The condition can use what the body declares only by Rust's rules, not by the program's.
@@ -1622,35 +1715,49 @@ impl Gen<'_> {
     fn drain(&mut self, label: Option<&str>, cond: &Expr, update: &[Stmt], body: &[Stmt]) -> Option<String> {
         let ExprKind::Unary { op: UnOp::Not, e } = &cond.kind else { return None };
         let ExprKind::Op(name, args) = &e.kind else { return None };
-        let [Stmt { kind: StmtKind::Let { name: x, init: Some(init), .. }, .. }, rest @ ..] = body else {
+        if name != "is_empty" || !update.is_empty() {
             return None;
+        }
+        let queue = &args[0];
+        let first = body.first()?;
+        let init = taken_first(first, queue)?;
+        let elem = self.f.arg(self.f.of(queue), 0);
+        if self.f.null(elem) {
+            return None;
+        }
+        let ExprKind::Op(take, _) = &init.kind else { return None };
+        // What is taken out has a name already, or gets one.
+        let named = match &first.kind {
+            StmtKind::Let { name: x, init: Some(whole), .. } if !self.assigned(x) => {
+                let ty = self.f.locals[&(self.method.clone(), x.clone())];
+                let unboxed = matches!(&whole.kind, ExprKind::Cast(e) if e.id == init.id)
+                    && self.is_copy(elem)
+                    && self.ty(ty) == self.ty(elem);
+                (whole.id == init.id || unboxed).then_some((x, ty))
+            }
+            _ => None,
         };
-        let ExprKind::Op(take, from) = &init.kind else { return None };
-        let takes = matches!(
-            take.as_str(),
-            "deque.poll_front"
-                | "deque.pop_front"
-                | "deque.poll_back"
-                | "deque.pop_back"
-                | "list.remove_last"
-        );
-        if name != "is_empty"
-            || !takes
-            || !same_place(&args[0], &from[0])
-            || self.assigned(x)
-            || !update.is_empty()
-        {
-            return None;
-        }
-        let ty = self.f.locals[&(self.method.clone(), x.clone())];
-        if self.f.null(self.f.arg(self.f.of(&args[0]), 0)) {
-            return None;
-        }
-        let q = self.container(&args[0], true);
+        self.surely(init);
+        let q = self.container(queue, true);
         let code = self.take_code(take, &q);
         let locals = self.locals.clone();
-        let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
-        let word = self.mut_word(x);
+        let mut using = Vec::new();
+        let (name, word, rest) = if let Some((x, ty)) = named {
+            let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+            (name, self.mut_word(x), &body[1..])
+        } else {
+            let (id, core) = (init.id, "(taken)".to_string());
+            let name = self.element_name(queue, elem);
+            let name = self.free_name(&name);
+            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&name, Mode::Own, elem) });
+            using.extend_from_slice(body);
+            crate::ir::rewrite_stmt(&mut using[0], &mut |x| {
+                if x.id == id {
+                    x.kind = ExprKind::Local(core.clone());
+                }
+            });
+            (name, "", &using[..])
+        };
         let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
         let mut found = format!("{word}{name}");
@@ -1726,7 +1833,15 @@ impl Gen<'_> {
             match (up, test) {
                 (true, BinOp::Le) => format!("{a}..={b}"),
                 (true, _) => format!("{a}..{b}"),
-                (false, BinOp::Ge) => format!("({b}..={a}).rev()"),
+                (false, BinOp::Ge) => match &start.kind {
+                    ExprKind::Binary { op: BinOp::Sub, l, r }
+                        if matches!(r.kind, ExprKind::Int(1)) && l.ty == start.ty =>
+                    {
+                        let end = self.prim(l);
+                        format!("({b}..{}).rev()", tight(&end.0, end.1, 36))
+                    }
+                    _ => format!("({b}..={a}).rev()"),
+                },
                 (false, _) => match r.kind {
                     ExprKind::Int(n) => format!("({}..={a}).rev()", n + 1),
                     _ => format!("({b} + 1..={a}).rev()"),
@@ -1790,7 +1905,7 @@ impl Gen<'_> {
     ) -> Option<String> {
         if !matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array)
             || first > 9
-            || !crate::infer::pure(over)
+            || !crate::infer::pure(over) && !is_element(over)
             || self.d.has(&Repair::ByIndex(over.id))
             || self.edited(body, over)
         {
@@ -1998,9 +2113,17 @@ impl Gen<'_> {
 
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
-        // A quotient is not pure, since it can fail, but it is the same each time.
+        // A quotient is not pure, since it can fail, but it is the same each time. So is an element.
         fn calm(e: &Expr) -> bool {
-            crate::infer::pure(e) || matches!(&e.kind, ExprKind::Binary { l, r, .. } if calm(l) && calm(r))
+            crate::infer::pure(e)
+                || match &e.kind {
+                    ExprKind::Binary { l, r, .. } => calm(l) && calm(r),
+                    // The length of an element.
+                    ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "array.len") => {
+                        is_element(&args[0])
+                    }
+                    _ => false,
+                }
         }
         if !calm(e) {
             return false;
@@ -2021,7 +2144,13 @@ impl Gen<'_> {
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
-                    ok &= !self.resized(body, self.f.root(t.node));
+                    ok &= !self.resized(body, self.f.root(t.node), &args[0]);
+                }
+                ExprKind::Op(name, args)
+                    if name == "array.len" && matches!(args[0].kind, ExprKind::Index { .. }) =>
+                {
+                    let Some(t) = self.f.exprs[args[0].id as usize] else { return };
+                    ok &= !self.resized(body, self.f.root(t.node), &args[0]);
                 }
                 // `setValue` puts another one there.
                 ExprKind::Op(name, _) if name == "entry.value" => ok = false,
@@ -2055,8 +2184,45 @@ impl Gen<'_> {
         found
     }
 
-    /// Whether running `body` can change how many elements a container of this kind has.
-    pub fn resized(&self, body: &[Stmt], node: u32) -> bool {
+    /// Whether the local only ever has containers that the method makes for it, which nothing else is.
+    fn made_apart(&self, local: &str) -> bool {
+        let Some(m) = self.p.methods.get(&self.method) else { return false };
+        let (mut made, mut other) = (false, m.params.iter().any(|p| p.name == local));
+        let mut see = |value: &Expr| match crate::touches::fresh(value) {
+            true => made = true,
+            false => other = true,
+        };
+        let mut given = Vec::new();
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| match &e.kind {
+                ExprKind::Assign { target, value } if is_local(target, local) => given.push(&**value),
+                _ => {}
+            },
+            &mut |s| match &s.kind {
+                StmtKind::Let { name, init: Some(e), .. } if name == local => see(e),
+                _ => {}
+            },
+        );
+        given.into_iter().for_each(see);
+        made && !other
+    }
+
+    /// Whether the two locals cannot be the same container: one is made here, and the other one was
+    /// there before, or is made here too.
+    fn unlike_locals(&self, a: &Expr, b: &Expr) -> bool {
+        let (ExprKind::Local(a), ExprKind::Local(b)) = (&a.kind, &b.kind) else { return false };
+        let given = |n: &str| {
+            let m = self.p.methods.get(&self.method)?;
+            let assigned = crate::specialize::assigns(m.body.as_deref().unwrap_or_default(), n);
+            Some(m.params.iter().any(|p| p.name == n) && !assigned)
+        };
+        a != b && self.made_apart(a) && (given(b) == Some(true) || self.made_apart(b))
+    }
+
+    /// Whether running `body` can change how many elements the container `of` has, or another one of
+    /// its kind `node` that it could be.
+    pub fn resized(&self, body: &[Stmt], node: u32, of: &Expr) -> bool {
         let mut found = false;
         walk(
             body,
@@ -2065,8 +2231,9 @@ impl Gen<'_> {
                     && crate::plan::resizes(name)
                     && let Some(t) = args.first().and_then(|a| self.f.exprs[a.id as usize])
                 {
-                    found |= self.f.root(t.node) == node;
+                    found |= self.f.root(t.node) == node && !self.unlike_locals(&args[0], of);
                 }
+                found |= crate::plan::exchanged(self.f, e) == Some(node);
             },
             &mut |_| {},
         );
@@ -2263,6 +2430,7 @@ impl Gen<'_> {
             items.code = format!("{}.flatten()", stepped(items.code, items.mode));
         }
         let null = self.f.null(items.elem) && there.is_none();
+        let boxed = there.is_some() && self.in_box(items.elem, true);
         let body = there.as_deref().unwrap_or(body);
         // A loan is enough for the fields of an object.
         let looks = copy
@@ -2293,6 +2461,7 @@ impl Gen<'_> {
             name,
             Local {
                 null,
+                boxed,
                 declared: true,
                 item,
                 string: (mode == Mode::Ref && !owned && !lent).then_some(!items.strs),
@@ -2368,7 +2537,7 @@ impl Gen<'_> {
         } else {
             self.local_mark(name, items.elem)
         };
-        let (before, walked) = out_of_head(&walked);
+        let (before, walked) = out_of_head(walked.strip_suffix(".into_iter()").unwrap_or(&walked));
         format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
     }
 
@@ -2467,9 +2636,9 @@ impl Gen<'_> {
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
+        let (take, back) = taken_out(&v.code);
         format!(
-            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
-            v.code, v.code
+            "let {word}{lifted} = {take};\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{back} = {lifted};",
         )
     }
 
@@ -3448,11 +3617,20 @@ fn numbered(
 
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
+    let ended = [
+        ".iter()",
+        ".iter_mut()",
+        ".into_iter()",
+        ".rev()",
+        ".values()",
+        ".values_mut()",
+        ".copied()",
+        ".cloned()",
+    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
-        format!("{list}.iter_mut()")
+        format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
-        format!("{list}.iter()")
+        format!("{}.iter()", list.trim_start_matches('*'))
     } else if ended.iter().any(|e| walked.ends_with(e)) {
         walked
     } else {
@@ -3579,4 +3757,55 @@ fn headed(code: &str) -> String {
         edits.put(part.clone(), format!("({})", &code[part]));
     }
     edits.rendered(&(0..code.len()))
+}
+
+/// The element that the statement takes out of the queue before it does anything else.
+fn taken_first<'e>(s: &'e Stmt, queue: &Expr) -> Option<&'e Expr> {
+    fn seek<'e>(e: &'e Expr, queue: &Expr) -> Result<Option<&'e Expr>, ()> {
+        let mut parts: Vec<&Expr> = Vec::new();
+        match &e.kind {
+            ExprKind::Op(name, args)
+                if matches!(
+                    name.as_str(),
+                    "deque.poll_front"
+                        | "deque.pop_front"
+                        | "deque.poll_back"
+                        | "deque.pop_back"
+                        | "list.remove_last"
+                ) && same_place(&args[0], queue) =>
+            {
+                return Ok(Some(e));
+            }
+            ExprKind::Lambda { .. } | ExprKind::Match { .. } => return Err(()),
+            ExprKind::Logic { l, .. } => parts.push(l),
+            ExprKind::Cond { c, .. } => parts.push(c),
+            _ => crate::ir::children(e, &mut |x| parts.push(x), &mut |_| {}),
+        }
+        for x in parts {
+            if let Some(found) = seek(x, queue)? {
+                return Ok(Some(found));
+            }
+        }
+        // What runs before it must not be able to tell, nor see the queue.
+        let mut sees = false;
+        crate::ir::walk_expr(e, &mut |x| sees |= same_place(x, queue), &mut |_| {});
+        if sees || !crate::infer::pure(e) { Err(()) } else { Ok(None) }
+    }
+    let e = match &s.kind {
+        StmtKind::Let { init: Some(e), .. } | StmtKind::If { c: e, .. } | StmtKind::Return(Some(e)) => e,
+        // Nobody looks at what is taken out.
+        StmtKind::Expr(e) if !matches!(&e.kind, ExprKind::Op(_, args) if args.first().is_some_and(|q| same_place(q, queue))) => {
+            e
+        }
+        _ => return None,
+    };
+    seek(e, queue).ok()?
+}
+
+/// What takes a list out of its place, and the place as what is given it back.
+pub fn taken_out(place: &str) -> (String, String) {
+    if place.ends_with(".unwrap()") {
+        return (format!("std::mem::take({place})"), format!("*{place}"));
+    }
+    (format!("std::mem::take(&mut {place})"), place.to_string())
 }

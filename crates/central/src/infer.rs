@@ -198,7 +198,8 @@ pub fn infer(p: &Closed) -> Facts {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
         // A number or a truth value without a first value is zero or false.
-        let empty = i.there.empty.contains(&(s.class.clone(), s.name.clone()));
+        let key = (s.class.clone(), s.name.clone());
+        let empty = i.there.empty.contains(&key) || p.given.contains(&key);
         if s.init.is_none() && !s.ty.is_prim() && !empty {
             i.mark(ty.null);
         }
@@ -266,11 +267,32 @@ pub fn infer(p: &Closed) -> Facts {
         }
     }
     i.solve();
+    i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
     i.f
 }
 
 impl Facts {
+    /// A set that a hash map or another set has as a key is sorted: Rust's hash sets have no hash.
+    fn sort_keys(&mut self) {
+        let keys: Vec<u32> = (0..self.nodes.len() as u32)
+            .filter(|n| self.root(*n) == *n)
+            .filter(|n| matches!(self.nodes[*n as usize].shape, Shape::Set | Shape::Map))
+            .map(|n| self.root(self.nodes[n as usize].args[0].node))
+            .collect();
+        for mut key in keys {
+            while matches!(self.nodes[key as usize].shape, Shape::Set) {
+                let inner = self.root(self.nodes[key as usize].args[0].node);
+                let ordered =
+                    matches!(&self.nodes[inner as usize].shape, Shape::Prim(_) | Shape::Str | Shape::Set);
+                if ordered && !self.nodes[key as usize].made.contains(&Made::Linked) {
+                    self.nodes[key as usize].made.insert(Made::Tree);
+                }
+                key = inner;
+            }
+        }
+    }
+
     pub fn root(&self, mut n: u32) -> u32 {
         while self.nodes[n as usize].parent != n {
             n = self.nodes[n as usize].parent;
@@ -472,9 +494,10 @@ impl Infer<'_> {
             let mut owners: Vec<String> = p.targets(class, method).into_iter().map(|(_, o)| o).collect();
             owners.push(class.clone());
             for c in p.all_supers(class) {
-                // An interface that has no code of its own still brings its classes together.
+                // An interface that has no code of its own still brings its classes together, and
+                // every object has a text, whether its class says so or not.
                 if c != class
-                    && p.declares(c, method)
+                    && (p.declares(c, method) || crate::ir::ASKED.contains(&method.as_str()))
                     && p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
                 {
                     owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
@@ -535,6 +558,11 @@ impl Infer<'_> {
             Type::Random => self.new(Shape::Random, vec![]),
             Type::Input => self.new(Shape::Input, vec![]),
             Type::Lib(name) if name == "Lines" => self.new(Shape::Lines, vec![]),
+            // A pattern has to know the texts that it looks through.
+            Type::Lib(name) if name == "Pattern" => {
+                let text = self.new(Shape::Str, vec![]);
+                self.new(Shape::Lib(name.clone()), vec![text])
+            }
             Type::Lib(name) => self.new(Shape::Lib(name.clone()), vec![]),
             Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
             Type::Boxed(t) => self.fresh(t),
@@ -590,7 +618,16 @@ impl Infer<'_> {
         if into.mixed || from.mixed || self.unlike(a, b) {
             return self.mix(a, b);
         }
+        let both = match (&self.f.nodes[a as usize].shape, &from.shape) {
+            (Shape::Class(x), Shape::Class(y)) if !self.p.extends(x, y) && !self.p.extends(y, x) => {
+                self.above(x, y)
+            }
+            _ => None,
+        };
         let into = &mut self.f.nodes[a as usize];
+        if let Some(both) = both {
+            into.shape = Shape::Class(both);
+        }
         match (&into.shape, &from.shape) {
             (Shape::Unknown, _) => {
                 into.shape = from.shape.clone();
@@ -614,6 +651,13 @@ impl Infer<'_> {
         for (x, y) in args.iter().zip(&from.args) {
             self.same(*x, *y);
         }
+    }
+
+    /// The class of the program that both extend, the nearest one.
+    fn above(&self, x: &str, y: &str) -> Option<String> {
+        let both = |c: &&String| self.p.extends(x, c) && self.p.extends(y, c);
+        let all: Vec<&String> = self.p.classes.keys().filter(both).collect();
+        all.iter().find(|c| all.iter().all(|other| self.p.extends(c, other))).map(|c| c.to_string())
     }
 
     /// Whether no value can be both what `a` holds and what `b` holds.
@@ -692,6 +736,14 @@ impl Infer<'_> {
             self.edge(x.null, y.null);
             self.edge(y.null, x.null);
             self.alike(*x, *y);
+        }
+    }
+
+    /// A set that is looked for among others is one of their kind.
+    fn sought(&mut self, among: Ty, set: Ty) {
+        let Some(of) = self.node(among).args.first().copied() else { return };
+        if self.node(of).shape == Shape::Set && self.node(set).shape == Shape::Set {
+            self.unify(of.node, set.node);
         }
     }
 
@@ -791,6 +843,28 @@ impl Infer<'_> {
         self.view(ret)
     }
 
+    /// The local has got the value of `e`: whether that is there is known where it is made.
+    fn holds(&mut self, name: &str, e: &Expr) {
+        let there = match &e.kind {
+            ExprKind::New { .. }
+            | ExprKind::Str(_)
+            | ExprKind::NewArray(_)
+            | ExprKind::Items(_)
+            | ExprKind::Concat(_)
+            | ExprKind::This
+            | ExprKind::Enum { .. } => true,
+            ExprKind::Local(n) => self.known.contains(n),
+            ExprKind::Op(op, _) => op.ends_with(".new"),
+            ExprKind::Cast(inner) => inner.ty.is_prim(),
+            _ => false,
+        };
+        if there && !e.ty.is_prim() {
+            self.known.insert(name.to_string());
+        } else {
+            self.known.remove(name);
+        }
+    }
+
     // ---- statements; each gives whether the code after it is never reached
 
     fn stmts(&mut self, body: &[Stmt]) -> bool {
@@ -824,6 +898,7 @@ impl Infer<'_> {
                     let from = self.expr(e);
                     let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
                     self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
+                    self.holds(name, e);
                 }
                 false
             }
@@ -833,13 +908,17 @@ impl Infer<'_> {
             }
             StmtKind::If { c, t, e } => {
                 self.expr(c);
-                let (yes, no) = (narrows(c, true), narrows(c, false));
-                let ends = self.scope(t, &yes);
-                let otherwise = self.scope(e, &no);
-                if ends && !otherwise {
-                    self.known.extend(no);
-                } else if otherwise && !ends {
-                    self.known.extend(yes);
+                let before = self.known.clone();
+                self.known.extend(narrows(c, true));
+                let ends = self.stmts(t);
+                let there = std::mem::replace(&mut self.known, before);
+                self.known.extend(narrows(c, false));
+                let otherwise = self.stmts(e);
+                if otherwise && !ends {
+                    self.known = there;
+                } else if !ends {
+                    // What holds on both ways.
+                    self.known.retain(|n| there.contains(n));
                 }
                 ends && otherwise && !e.is_empty()
             }
@@ -860,6 +939,11 @@ impl Infer<'_> {
                 // The steps run where the test held and the body has not changed what it showed.
                 inside.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(update, &inside);
+                if let Some(c) = cond
+                    && !breaks(body)
+                {
+                    self.known.extend(narrows(c, false));
+                }
                 cond.is_none() && !breaks(body)
             }
             StmtKind::Each { name, ty, over, body, .. } => {
@@ -1030,7 +1114,7 @@ impl Infer<'_> {
                 let to = self.place(target);
                 self.flow(from, to);
                 if let ExprKind::Local(n) = &target.kind {
-                    self.known.remove(n);
+                    self.holds(n, value);
                 }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
@@ -1451,7 +1535,11 @@ impl Infer<'_> {
                 self.write(&args[0], t[0]);
                 out(self)
             }
-            "has" | "has_all" => out(self),
+            "has" => {
+                self.sought(t[0], t[1]);
+                out(self)
+            }
+            "has_all" => out(self),
             "add_all" | "map.put_all" | "remove_all" | "retain_all" => {
                 self.write(&args[0], t[0]);
                 if name.ends_with("_all") && !matches!(name, "remove_all" | "retain_all") {
@@ -1550,7 +1638,7 @@ impl Infer<'_> {
             "list.of" | "set.of" => {
                 let r = out(self);
                 let to = self.arg(r, 0);
-                if let ExprKind::Items(_) = args.first().map_or(&ExprKind::Null, |a| &a.kind) {
+                if let [Expr { kind: ExprKind::Items(_), .. }] = args {
                     let from = self.arg(t[0], 0);
                     self.flow(from, to);
                 } else {
@@ -1588,6 +1676,14 @@ impl Infer<'_> {
                 self.write(&args[0], t[0]);
                 let (from, to) = (self.arg(t[1], 0), self.arg(t[0], 0));
                 self.flow(from, to);
+                out(self)
+            }
+            "list.insert_all" => {
+                self.write(&args[0], t[0]);
+                let (from, to) = (self.arg(t[2], 0), self.arg(t[0], 0));
+                self.flow(from, to);
+                self.node(t[2]).ordered = true;
+                self.order_of_views(&args[2]);
                 out(self)
             }
             "list.insert" | "list.set" => {
@@ -1643,6 +1739,7 @@ impl Infer<'_> {
             }
             "list.remove" | "deque.remove" | "set.remove" => {
                 self.write(&args[0], t[0]);
+                self.sought(t[0], t[1]);
                 out(self)
             }
             "list.index_of" | "list.last_index_of" | "list.frequency" => out(self),
@@ -1756,8 +1853,13 @@ impl Infer<'_> {
                 self.freeze(r);
                 self.made(r, Made::Hash)
             }
-            "map.has" | "map.has_value" => out(self),
+            "map.has_value" => out(self),
+            "map.has" => {
+                self.sought(t[0], t[1]);
+                out(self)
+            }
             "map.get" | "map.known" | "map.remove" => {
+                self.sought(t[0], t[1]);
                 if name == "map.remove" {
                     self.write(&args[0], t[0]);
                 }
@@ -2195,6 +2297,44 @@ impl Infer<'_> {
                 }
                 r
             }
+            // What a text can have in it, the pattern has to know, and what is found of the text.
+            _ if name.starts_with("regex.") && t.len() > 1 => {
+                let texts = self.arg(t[0], 0);
+                self.edge(t[1].wide, texts.wide);
+                let mut r = out(self);
+                match name {
+                    "regex.is_match" => {}
+                    "regex.replace_all" if matches!(args[2].kind, ExprKind::Lambda { .. }) => {
+                        let found = self.new(Shape::Lib("Captures".into()), vec![]);
+                        self.edge(t[1].wide, found.wide);
+                        let new = self.call(t[2], &[found]);
+                        self.edge(t[1].wide, r.wide);
+                        self.edge(new.wide, r.wide);
+                        self.mark(r.dynamic);
+                    }
+                    "regex.each" | "regex.each_found" | "regex.stream" | "regex.stream_found"
+                    | "regex.split" | "regex.split_limit" => {
+                        let part = self.arg(r, 0);
+                        self.edge(t[1].wide, part.wide);
+                        self.mark(part.dynamic);
+                    }
+                    "regex.find" | "regex.captures" => {
+                        self.edge(t[1].wide, r.wide);
+                        r = self.missing(r);
+                    }
+                    _ => {
+                        t[1..].iter().for_each(|from| self.edge(from.wide, r.wide));
+                        self.mark(r.dynamic);
+                    }
+                }
+                r
+            }
+            "found.text" | "match.text" | "match.maybe" => {
+                let r = out(self);
+                self.edge(t[0].wide, r.wide);
+                self.mark(r.dynamic);
+                if name == "match.maybe" { self.missing(r) } else { r }
+            }
             "json.get" | "json.get_at" | "path.parent" => {
                 let r = out(self);
                 self.missing(r)
@@ -2449,12 +2589,21 @@ pub fn pure(e: &Expr) -> bool {
         | ExprKind::Static { .. }
         | ExprKind::Enum { .. } => true,
         ExprKind::Field { obj, .. } => pure(obj),
-        ExprKind::Binary { op, l, r } => !matches!(op, BinOp::Div | BinOp::Rem) && pure(l) && pure(r),
+        ExprKind::Binary { op, l, r } => {
+            let fails = matches!(op, BinOp::Div | BinOp::Rem)
+                && !matches!(e.ty, Type::F32 | Type::F64)
+                && !matches!(r.kind, ExprKind::Int(n) if n != 0);
+            !fails && pure(l) && pure(r)
+        }
         ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
         // A cast to a class that is still there can fail.
         ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
         ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => pure(e),
         ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
+        // The program's own `equals` can do anything.
+        ExprKind::Op(name, args) if name == "equals" => {
+            args.iter().all(|a| matches!(a.ty, Type::Str | Type::Null) && pure(a))
+        }
         ExprKind::Op(name, args) => {
             matches!(
                 name.as_str(),

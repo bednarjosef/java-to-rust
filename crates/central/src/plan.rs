@@ -14,7 +14,7 @@
 //!    works, since an index borrows nothing.
 
 use crate::failures::Failures;
-use crate::generate::snake;
+use crate::generate::{Wanted, snake};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
@@ -100,6 +100,8 @@ pub enum Repair {
     /// that the operator overflows. The number is that of the right operand; 0 stands for the marks
     /// around every operation, which tell where the one is that rustc speaks of.
     Wrap(ExprId),
+    /// The function values of this kind change what they capture: they are `FnMut`.
+    Changing(u32),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
 }
@@ -112,7 +114,7 @@ pub struct QueueOrder {
     pub keys: Vec<(String, String)>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Decisions {
     pub repairs: HashSet<Repair>,
     pub owned_params: HashSet<(MethodKey, String)>,
@@ -133,9 +135,6 @@ pub struct Decisions {
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
-    /// Containers that were filled before they were given away, but would be copied then: they are
-    /// like those that change.
-    pub unsettled: HashSet<u32>,
     /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
     pub shared: HashSet<String>,
     /// Those that the last text copies in fact, and those that have been owned again since no text did.
@@ -174,6 +173,8 @@ pub struct Found {
     pub touches: Option<Rc<Touches>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Rc<Failures>)>,
+    /// What the last text of all of the program has.
+    pub wanted: Vec<Wanted>,
 }
 
 impl std::fmt::Debug for Found {
@@ -191,13 +192,9 @@ pub struct Raised {
 }
 
 impl Decisions {
-    /// Whether something changes the container once more than one place can hold it, or it is not
-    /// to be copied.
+    /// Whether something changes the container once more than one place can hold it.
     pub fn changes(&self, f: &Facts, t: Ty) -> bool {
-        f.node(t).written && {
-            let node = f.root(t.node);
-            !f.settled.contains(&node) || self.unsettled.contains(&node)
-        }
+        f.node(t).written && !f.settled.contains(&f.root(t.node))
     }
 
     /// How much has been decided, by kinds of decisions.
@@ -214,7 +211,7 @@ impl Decisions {
             ("world", self.world.values().map(|n| usize::from(*n)).sum()),
             ("places", self.by_place.len()),
             ("fn world", self.fn_world.values().map(|n| usize::from(*n)).sum()),
-            ("unsettled", self.unsettled.len() + self.counted.len() + self.shared.len()),
+            ("counted", self.counted.len() + self.shared.len()),
         ];
         sets.map(|(what, n)| format!("{n} {what}")).join(", ")
     }
@@ -223,11 +220,13 @@ impl Decisions {
         self.repairs.contains(r)
     }
 
-    /// Whoever calls something that needs the world needs it, too.
-    pub fn spread_world(&mut self) {
-        let calls = self.calls.take();
+    /// Whoever calls something that needs the world needs it, too. `known` has the calls of the last
+    /// text, where this one is only of some functions.
+    pub fn spread_world(&mut self, known: &mut HashSet<(User, User)>) {
+        known.extend(self.calls.take());
+        let calls = &*known;
         let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
-        for (from, to) in &calls {
+        for (from, to) in calls {
             callers.entry(to).or_default().push(from);
         }
         let mut open: Vec<User> = callers.keys().map(|u| (*u).clone()).collect();
@@ -609,9 +608,11 @@ impl Plan {
                 }
             }
             for c in &family.classes {
+                let below = family.members.iter().filter(|m| p.extends(m, c)).count();
                 let few = |x: &&Field| {
-                    let n = have[x.name.as_str()].len();
                     let level = || d.leveled(&family.name).any(|f| f == snake(&x.name));
+                    // With structs of their own, two kinds can have fields of one name, each its own.
+                    let n = if family.parts { below } else { have[x.name.as_str()].len() };
                     n <= if family.parts { 1 } else { FEW } && 2 * n <= family.members.len() && !level()
                 };
                 self.varied
@@ -749,6 +750,7 @@ impl Plan {
                         if matches!(e.kind, ExprKind::Assign { .. }) {
                             targets.insert(target.id);
                         }
+                        does.resizes.extend(exchanged(f, e));
                         if let ExprKind::Field { obj, class, name } = &target.kind {
                             if !(makes && matches!(obj.kind, ExprKind::This)) {
                                 does.assigns.insert((class.clone(), name.clone()));
@@ -762,6 +764,7 @@ impl Plan {
                         }
                     }
                     ExprKind::Op(name, args) => {
+                        does.resizes.extend(exchanged(f, e));
                         if resizes(name)
                             && let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize])
                         {
@@ -964,6 +967,18 @@ pub fn opaque(p: &Closed, f: &Facts, op: &str, args: &[Expr]) -> bool {
     !plain && args.iter().any(|a| f.exprs[a.id as usize].is_none_or(|t| runs(p, f, t, 0)))
 }
 
+/// The kind of container of which `e` puts another one in the place of an element.
+pub fn exchanged(f: &Facts, e: &Expr) -> Option<u32> {
+    let to = match &e.kind {
+        ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Index { .. }) => target,
+        ExprKind::Op(name, args) if name == "list.set" => &args[2],
+        _ => return None,
+    };
+    let t = f.exprs[to.id as usize]?;
+    matches!(f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+        .then(|| f.root(t.node))
+}
+
 /// Whether an operation can change how many elements its first operand has.
 pub fn resizes(op: &str) -> bool {
     matches!(
@@ -986,6 +1001,7 @@ pub fn resizes(op: &str) -> bool {
             | "list.push_value"
             | "set.add"
             | "list.insert"
+            | "list.insert_all"
             | "list.remove_at"
             | "list.swap_remove"
             | "list.remove"

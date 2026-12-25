@@ -433,6 +433,9 @@ impl Gen<'_> {
                     Some(place) => format!("{place}.as_deref()"),
                     None => base,
                 };
+                if let Some(found) = base.strip_suffix(".map(|part| part.as_str())") {
+                    return plain(format!("{found}.map_or(\"null\", |part| part.as_str())"));
+                }
                 let whole = self.is_copy(v.ty) || base.ends_with(".as_deref()");
                 return plain(if whole {
                     format!("{base}.unwrap_or(\"null\")")
@@ -768,7 +771,8 @@ impl Gen<'_> {
                 Piece::Code(code, _) if code == "true" || code == "false" => text.push_str(code),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
-                    // What is lent is written as what it lends.
+                    // What is lent is written as what it lends, and what may be lent as it is.
+                    let code = code.strip_suffix(".into_owned()").unwrap_or(code);
                     let name = code.strip_prefix('*').unwrap_or(code);
                     if is_name(name) && !matches!(name, "true" | "false") || code == "self" {
                         text.push_str(&format!("{{{name}{spec}}}"));

@@ -24,6 +24,7 @@ final class JavaOps {
             Map.entry("Cast", "java.lang.ClassCastException"),
             Map.entry("Number", "java.lang.NumberFormatException"),
             Map.entry("Argument", "java.lang.IllegalArgumentException"),
+            Map.entry("Pattern", "java.util.regex.PatternSyntaxException"),
             Map.entry("State", "java.lang.IllegalStateException"),
             Map.entry("Missing", "java.util.NoSuchElementException"),
             Map.entry("Io", "java.io.IOException"),
@@ -94,7 +95,8 @@ final class JavaOps {
                 "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
         types("Set", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet",
                 "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet");
-        types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry");
+        types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
+                "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
         types("Iter", "java.util.Iterator", "java.util.ListIterator");
         types("Stream", "java.util.stream.Stream");
@@ -119,6 +121,9 @@ final class JavaOps {
         types("Str", "java.io.InputStream", "java.io.Reader", "java.io.InputStreamReader", "java.io.FileReader",
                 "java.io.FileInputStream", "java.io.StringReader");
         types("Lib:Big", "java.math.BigInteger");
+        types("Lib:Pattern", "java.util.regex.Pattern");
+        types("Lib:Matcher", "java.util.regex.Matcher");
+        types("Lib:Captures", "java.util.regex.MatchResult");
         types("OptInt", "java.util.OptionalInt");
         types("OptDouble", "java.util.OptionalDouble");
         types("OptLong", "java.util.OptionalLong");
@@ -145,7 +150,7 @@ final class JavaOps {
         ops("java.lang.Enum", "ordinal/0=enum.ordinal name/0=enum.name compareTo/1=compare");
         ops("java.lang.Comparable", "compareTo/1=compare");
         ops("java.util.Objects", """
-            equals/2=equals hash/v=hash_all hashCode/1=hash toString/1=text requireNonNull/1=non_null
+            equals/2=equals deepEquals/2=array.equals hash/v=hash_all hashCode/1=hash toString/1=text requireNonNull/1=non_null
             requireNonNull/2=non_null isNull/1=is_null nonNull/1=non_null_test""");
         ops("java.lang.Character", """
             isDigit/1=char.is_digit isLetter/1=char.is_letter isLetterOrDigit/1=char.is_letter_or_digit
@@ -189,7 +194,7 @@ final class JavaOps {
             toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
             expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
         String collection = """
-            size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all removeIf/1=remove_if
+            size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all addAll/2=list.insert_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
             containsAll/1=has_all toString/0=text equals/1=equals hashCode/0=hash toArray/1=to_array toArray/0=to_array""";
         ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue",
@@ -229,7 +234,7 @@ final class JavaOps {
             of/v=map.of entry/2=entry.new copyOf/1=map.frozen_copy toString/0=text equals/1=equals hashCode/0=hash
             replaceAll/1=map.replace_all headMap/2=map.head tailMap/2=map.tail subMap/2=map.range subMap/4=map.range
             navigableKeySet/0=map.keys lowerEntry/1=map.lower_entry higherEntry/1=map.higher_entry pollLastEntry/0=map.poll_last""");
-        ops("java.util.Map.Entry java.util.AbstractMap.SimpleEntry", """
+        ops("java.util.Map.Entry java.util.AbstractMap.SimpleEntry java.util.AbstractMap.SimpleImmutableEntry", """
             getKey/0=entry.key getValue/0=entry.value setValue/1=entry.set comparingByKey/0=cmp.by_key
             comparingByValue/0=cmp.by_value comparingByValue/1=cmp.by_value_with comparingByKey/1=cmp.by_key_with
             toString/0=text equals/1=equals hashCode/0=hash""");
@@ -242,7 +247,7 @@ final class JavaOps {
         ops("java.util.stream.Stream java.util.stream.IntStream java.util.stream.LongStream java.util.stream.DoubleStream java.util.stream.BaseStream", """
             filter/1=stream.filter map/1=stream.map mapToInt/1=stream.map mapToLong/1=stream.map mapToDouble/1=stream.map
             mapToObj/1=stream.map flatMap/1=stream.flat_map sorted/0=stream.sorted sorted/1=stream.sorted_by
-            distinct/0=stream.distinct limit/1=stream.limit skip/1=stream.skip reduce/2=stream.fold reduce/1=stream.reduce
+            distinct/0=stream.distinct limit/1=stream.limit skip/1=stream.skip reduce/2=stream.fold reduce/3=stream.fold reduce/1=stream.reduce
             sum/0=stream.sum average/0=stream.average count/0=stream.count anyMatch/1=stream.any allMatch/1=stream.all
             noneMatch/1=stream.none findFirst/0=stream.first findAny/0=stream.first min/0=stream.min max/0=stream.max
             min/1=stream.min_by max/1=stream.max_by collect/1=stream.collect toList/0=stream.to_frozen_list
@@ -340,6 +345,15 @@ final class JavaOps {
             hashCode/0=hash toString/0=text min/1=big.min max/1=big.max shiftLeft/1=big.shl shiftRight/1=big.shr
             gcd/1=big.gcd longValueExact/0=big.exact_i64 intValueExact/0=big.exact_i32 modPow/2=big.mod_pow sqrt/0=big.sqrt
             and/1=big.and or/1=big.or xor/1=big.xor not/0=big.not testBit/1=big.bit toString/1=big.to_radix""");
+        ops("java.util.regex.Pattern", """
+            compile/1=regex.new compile/2=regex.new matcher/1=matcher.new matches/2=regex.matches split/1=regex.split
+            split/2=regex.split_limit pattern/0=regex.text toString/0=regex.text quote/1=regex.quote""");
+        ops("java.util.regex.Matcher java.util.regex.MatchResult", """
+            matches/0=matcher.matches lookingAt/0=matcher.begins find/0=matcher.find group/0=matcher.group group/1i=matcher.group
+            group/1s=matcher.named start/0=matcher.start start/1=matcher.start end/0=matcher.end end/1=matcher.end
+            groupCount/0=matcher.groups replaceAll/1s=matcher.replace_all replaceAll/1=matcher.replace_with replaceFirst/1s=matcher.replace_first
+            results/0=matcher.all quoteReplacement/1=regex.as_it_is appendReplacement/2=matcher.append
+            appendTail/1=matcher.append_rest""");
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
@@ -350,7 +364,7 @@ final class JavaOps {
             isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
-            readAllLines/1=fs.read_lines list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
+            readAllLines/v=fs.read_lines readAllBytes/1=fs.read_bytes list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
             createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
     }
 

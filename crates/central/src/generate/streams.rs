@@ -81,13 +81,14 @@ impl Gen<'_> {
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
                 "list.view" | "same_value" => return self.source(&args[0]),
+                "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
                     return Items { strs: true, ..of(self.split(args), elem, Mode::Ref) };
                 }
                 "map.keys" | "map.values" => {
                     let i = usize::from(name == "map.values");
-                    let m = self.container(&args[0], false);
+                    let m = self.walked(&args[0]);
                     let elem = self.f.arg(m.ty, i);
                     let view = if i == 0 { "keys" } else { "values" };
                     let base = tight(&m.code, m.prec, ATOM);
@@ -99,7 +100,7 @@ impl Gen<'_> {
                 "str.words" | "str.split_all" => return self.stream(e),
                 "map.entries" if super::parts::gives_tuples(&e.ty) => return self.stream(e),
                 "map.entries" => {
-                    let m = self.container(&args[0], false);
+                    let m = self.walked(&args[0]);
                     let base = tight(&m.code, m.prec, ATOM);
                     let elem = self.f.arg(ty, 0);
                     if m.mode == Mode::Own {
@@ -108,7 +109,7 @@ impl Gen<'_> {
                     return Items { pair: true, ..of(format!("{base}.iter()"), elem, Mode::Ref) };
                 }
                 "map.head" | "map.tail" | "map.range" | "set.head" | "set.tail" | "set.range" => {
-                    let m = self.container(&args[0], false);
+                    let m = self.walked(&args[0]);
                     let base = tight(&m.code, m.prec, ATOM);
                     let kt = self.f.arg(m.ty, 0);
                     let bounds = self.part_of(name, args, kt);
@@ -147,7 +148,7 @@ impl Gen<'_> {
             let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
             return of(format!("[{}].into_iter()", items.join(", ")), elem, Mode::Own);
         }
-        let v = self.container(e, false);
+        let v = self.walked(e);
         let elem = self.f.arg(v.ty, 0);
         let base = tight(&v.code, v.prec, ATOM);
         if v.mode == Mode::Own {
@@ -233,6 +234,32 @@ impl Gen<'_> {
         Items::own(self.owned_parts(&s), s.elem)
     }
 
+    /// Finds out whether a step of a stream changes the world: what it goes over is a copy then.
+    pub fn beside_steps(&mut self, args: &[Expr]) {
+        let steps = args.iter().skip(1).filter(|a| matches!(a.kind, ExprKind::Lambda { .. }));
+        self.beside |= steps.into_iter().any(|f| self.changes_world(f));
+    }
+
+    /// The container that a stream goes over.
+    fn walked(&mut self, e: &Expr) -> Val {
+        let beside = std::mem::take(&mut self.beside);
+        let v = self.container(e, false);
+        if !beside || v.mode == Mode::Own || !mentions(&v.code, "world") {
+            return v;
+        }
+        // The copy is only gone through: whatever it holds has to be the same as in the original.
+        for i in 0..self.f.node(v.ty).args.len() {
+            let part = self.f.arg(v.ty, i);
+            if !self.is_value(part)
+                && let Some(r) = self.sharing(part)
+            {
+                self.d.repair(r);
+            }
+        }
+        let code = format!("{}.clone()", tight(&v.code, v.prec, ATOM));
+        Val { code, prec: ATOM, mode: Mode::Own, ..v }
+    }
+
     pub fn stream(&mut self, e: &Expr) -> Items {
         let of = |code: String, elem: Ty, mode: Mode| Items {
             code,
@@ -249,6 +276,7 @@ impl Gen<'_> {
             return of(code, ty, Mode::Own);
         };
         let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
+        self.beside_steps(args);
         if let Some(s) = self.tuple_stream(e) {
             return s;
         }
@@ -270,6 +298,7 @@ impl Gen<'_> {
                 self.doing.pop();
                 of(listed.code, elem, Mode::Own)
             }
+            "regex.stream" | "regex.stream_found" => self.regex_items(name, args, elem),
             "stream.same" | "same_value" => self.stream(&args[0]),
             "stream.range" | "stream.range_closed" | "stream.range_by" if self.is_size_type(elem) => {
                 let by = match args.get(2).map(|by| &by.kind) {
@@ -797,7 +826,8 @@ impl Gen<'_> {
                 let elem = self.f.arg(to, 0);
                 let code = self.owned_items(s, elem);
                 match code.strip_suffix(".into_iter()") {
-                    Some(code) if code.starts_with("{ let mut sorted") => code.to_string(),
+                    // `group`: the vector that the elements of one key are in already.
+                    Some(code) if code.starts_with("{ let mut sorted") || code == "group" => code.to_string(),
                     _ => format!("{code}.collect::<Vec<_>>()"),
                 }
             }
@@ -907,16 +937,7 @@ impl Gen<'_> {
                 let copy = self.is_copy(vt);
                 let old = if old == "_" { "old".to_string() } else { old };
                 let value = if new_name == "_" { "value".to_string() } else { new_name };
-                let code = if copy {
-                    super::ops::replace_word(
-                        &made.code.replace(&format!("{old}."), &format!("(*{old}).")),
-                        &old,
-                        &format!("*{old}"),
-                    )
-                    .replace("(**", "(*")
-                } else {
-                    made.code
-                };
+                let code = if copy { super::ops::reached(&made.code, &old) } else { made.code };
                 let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
                 let keep = if copy { value.clone() } else { format!("{value}.clone()") };
                 format!(

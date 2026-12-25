@@ -11,7 +11,11 @@ impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size || self.is_size_type(l.ty)),
-            ExprKind::Op(name, _) if crate::missing::searches(name) || name == "opt.past" => true,
+            ExprKind::Op(name, _)
+                if crate::missing::searches(name) || crate::matchers::gives_position(name) =>
+            {
+                true
+            }
             _ => self.f.exprs.get(e.id as usize).copied().flatten().is_some_and(|t| self.is_size_type(t)),
         }
     }
@@ -155,12 +159,17 @@ impl Gen<'_> {
             let v = self.prim(rest);
             return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
         }
-        let (sizes, others) = self.leaves(e);
-        if (sizes > 0 || others == 0) && self.indexes(e) {
-            return self.in_size(e);
+        if let Some(code) = self.sized_index(e) {
+            return code;
         }
         let v = self.prim(e);
         (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
+    }
+
+    /// An index that can be worked out in `usize`, from places that are one.
+    pub fn sized_index(&mut self, e: &Expr) -> Option<(String, u8)> {
+        let (sizes, others) = self.leaves(e);
+        ((sizes > 0 || others == 0) && self.indexes(e)).then(|| self.in_size(e))
     }
 
     /// How many of the parts that `e` is worked out from are a `usize`, and how many are not.
@@ -171,6 +180,10 @@ impl Gen<'_> {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
+            _ if let Some(int) = crate::positions::widened(e) => match self.fits(int) {
+                true => self.leaves(int),
+                false => (0, 1),
+            },
             _ if self.is_size(e) => (1, 0),
             ExprKind::Op(name, _) if is_length(name) => (1, 0),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
@@ -218,6 +231,9 @@ impl Gen<'_> {
     /// `e` in `usize`, where `indexes` says that it can be.
     fn in_size(&mut self, e: &Expr) -> (String, u8) {
         let e = unboxed(e);
+        if let Some(int) = crate::positions::widened(e).filter(|int| self.fits(int)) {
+            return self.in_size(int);
+        }
         if let ExprKind::Int(n) = e.kind {
             return (if n >= 100_000 { expr::grouped(n) } else { n.to_string() }, ATOM);
         }
@@ -248,7 +264,7 @@ impl Gen<'_> {
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
                 let (a, b) = (self.in_size(&args[a]), self.in_size(&args[b]));
-                (format!("{}.{}({})", tight(&a.0, a.1, ATOM), &name[5..], b.0), ATOM)
+                (format!("{}.{}({})", super::expr::compared(&a.0, a.1), &name[5..], b.0), ATOM)
             }
             ExprKind::Cond { c, t, e } => {
                 let test = self.cond(c, t);
@@ -449,7 +465,7 @@ impl Gen<'_> {
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
         }
         let v = self.prim(e);
-        let place = tight(&v.0, v.1, ATOM);
+        let place = super::expr::compared(&v.0, v.1);
         if by == 0 {
             (format!("{place}.max(0) as usize"), AS)
         } else {
@@ -524,7 +540,7 @@ impl Gen<'_> {
     }
 }
 
-fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {
+pub fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {
     // `a as usize < b` reads as a generic type.
     let generic = matches!(op, BinOp::Lt | BinOp::Le) && super::expr::ends_as_type(&a.0, a.1);
     let left = if generic { ATOM } else { 51 };

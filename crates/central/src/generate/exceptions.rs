@@ -678,6 +678,22 @@ impl Gen<'_> {
         let (causes, suppressed) = (self.causes(), self.asks("exc.suppressed"));
         let mut classes: Vec<String> = self.kinds.iter().cloned().collect();
         classes.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
+        let own = self.section(items::Section::Error);
+        // A failure that nothing catches ends the program where it happens, without a kind.
+        let mut named = |k: &String| {
+            let variant = format!("Error::{}", self.kind_variant(k));
+            [rest, &own].iter().any(|t| {
+                t.match_indices(&variant).any(|(i, _)| {
+                    !t[i + variant.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            })
+        };
+        let some: Vec<String> = classes.iter().filter(|k| named(k)).cloned().collect();
+        // Whether each has a message decides what `message` gives, which the code before knows.
+        let told = |of: &[String]| of.iter().all(|k| self.made_with(k).message == (true, false));
+        if !some.is_empty() && told(&some) == told(&classes) {
+            classes = some;
+        }
         let mut out = "/// What can go wrong.\n#[derive(Clone, Debug)]\nenum Error {\n".to_string();
         // The kinds, each with the pattern for its message, and with what that gives.
         let mut kinds: Vec<(String, String, Raised)> = Vec::new();
@@ -728,7 +744,6 @@ impl Gen<'_> {
             kinds.push((k.clone(), pattern, made));
         }
         out.push_str("}\n\n");
-        let own = self.section(items::Section::Error);
         let helped = crate::support::text(&self.helpers, rest).unwrap_or_default();
         let asked = |what: &str| [rest, &own, &helped].iter().any(|t| t.contains(what));
         let any = |of: &dyn Fn(&Raised) -> bool| -> Vec<&str> {

@@ -1,6 +1,7 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod functions;
 mod inferred;
 mod lifetimes;
 
@@ -12,7 +13,10 @@ use std::process::{Command, Stdio};
 
 /// Some changes that belong together, each in a file, at a place in it.
 #[derive(Clone)]
-struct Change(Vec<(bool, usize, usize, String)>);
+struct Change(Vec<Part>);
+
+/// Whether it is in the program itself, where it starts and ends, and what comes there.
+type Part = (bool, usize, usize, String);
 
 pub struct Texts {
     pub main: String,
@@ -64,6 +68,7 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     if !maybe.is_empty() {
         texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
     }
+    let texts = functions::written_out(directory, texts, externs);
     let texts = inferred::fewer(directory, texts, externs);
     lifetimes::shorter(directory, texts, externs)
 }
@@ -248,7 +253,7 @@ fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]
 }
 
 fn changed(texts: &Texts, changes: &[Change]) -> Texts {
-    let mut parts: Vec<&(bool, usize, usize, String)> = changes.iter().flat_map(|c| &c.0).collect();
+    let mut parts: Vec<&Part> = changes.iter().flat_map(|c| &c.0).collect();
     parts.sort_by_key(|p| std::cmp::Reverse((p.1, p.2)));
     let mut out = Texts { main: texts.main.clone(), support: texts.support.clone() };
     for (main, start, end, text) in parts {

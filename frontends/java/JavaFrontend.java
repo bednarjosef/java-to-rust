@@ -62,6 +62,8 @@ public class JavaFrontend {
     static boolean asks;
     /** Whether the program reads its standard input. */
     static boolean reads;
+    /** How much javac last found wrong with the program. */
+    private static int refused;
 
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
@@ -265,6 +267,7 @@ public class JavaFrontend {
         }
         boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
         library.use(units);
+        Iterators.rewrite(units);
         task.addTaskListener(new TaskListener() {
             @Override
             public void finished(TaskEvent e) {
@@ -290,6 +293,21 @@ public class JavaFrontend {
                     broken.computeIfAbsent(member, k -> new ArrayList<>()).add(text);
                 }
             }
+        }
+        refused = errors.length() + broken.size();
+        if (refused > 0 && library.flows() && !library.settled) {
+            int before = refused;
+            library.settled = true;
+            library.streams = false;
+            errors.setLength(0);
+            String program = lower(files, mainClass, classpath, processors, errors);
+            library.streams = true;
+            if (refused >= before) {
+                errors.setLength(0);
+                program = lower(files, mainClass, classpath, processors, errors);
+            }
+            library.settled = false;
+            return program;
         }
         if (!errors.isEmpty()) {
             return null;
@@ -435,6 +453,9 @@ final class Lowering {
         return false;
     }
 
+    /** The names of the anonymous classes. */
+    private final Map<ClassSymbol, String> shorts = new HashMap<>();
+
     String name(ClassSymbol c) {
         return names.computeIfAbsent(c, s -> {
             if (s.isAnonymous() || s.owner.kind != com.sun.tools.javac.code.Kinds.Kind.PCK
@@ -449,9 +470,27 @@ final class Lowering {
         if (!c.isAnonymous()) {
             return c.getSimpleName().toString();
         }
+        String known = shorts.get(c);
+        if (known == null) {
+            shorts.put(c, known = anonymousName(c));
+        }
+        return known;
+    }
+
+    private String anonymousName(ClassSymbol c) {
+        // The iterator that a class `Table` gives is a `TableIterator`.
         Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
-        String flat = c.flatName().toString();
-        return "Anonymous" + base.tsym.getSimpleName() + flat.substring(flat.lastIndexOf('$') + 1);
+        String kind = base.tsym.getSimpleName().toString().replaceFirst("^.*[a-z0-9](?=[A-Z])", "");
+        ClassSymbol host = c.owner.enclClass();
+        String around = host == null || host == c ? "" : shortName(host);
+        String name = around.endsWith(kind) ? around : around + kind;
+        // Another one in the same class is told apart by the method that makes it.
+        if ((name.equals(around) || shorts.containsValue(name)) && c.owner instanceof MethodSymbol m && !m.isConstructor()) {
+            String by = m.name.toString().replaceFirst("^(create|make|new|build|get|as|to|of)(?=[A-Z])", "");
+            by = Character.toUpperCase(by.charAt(0)) + by.substring(1);
+            name = by.endsWith(kind) ? by : by + kind;
+        }
+        return name;
     }
 
     /**

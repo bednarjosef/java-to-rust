@@ -3,7 +3,7 @@
 
 use crate::infer::Facts;
 use crate::specialize::{Closed, MethodKey};
-use crate::{elements, handed, keyed};
+use crate::{elements, handed, keyed, only};
 use hashbrown::{HashMap, HashSet};
 
 /// What was tried so far.
@@ -47,6 +47,11 @@ impl Tries {
         }
         let family = family.filter(|x| !self.pooled.contains(*x))?;
         let classes = elements::relatives(p, family);
+        // There is no need to find what there is only one of.
+        if let Some(next) = only::flat(p, |_, class| classes.contains(class)) {
+            self.followed = true;
+            return Some(next);
+        }
         for m in methods {
             if self.keyed.insert((family.to_string(), (*m).clone()))
                 && let Some(next) = keyed::by_key(p, f, &classes, m)

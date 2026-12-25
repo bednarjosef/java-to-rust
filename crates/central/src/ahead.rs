@@ -16,6 +16,7 @@ use crate::touches::Touches;
 use hashbrown::HashSet;
 use std::collections::BTreeSet;
 
+mod merges;
 mod streams;
 
 struct Ahead<'a> {
@@ -31,7 +32,7 @@ struct Ahead<'a> {
 pub fn improve(p: &mut Closed) {
     let asks = |e: &Expr| {
         matches!(&e.kind, ExprKind::Op(name, _)
-            if name == "map.compute_if_absent" || name == "stream" || name == "array.stream" || name == "for_each")
+            if name == "map.compute_if_absent" || name == "map.merge" || name == "for_each" || name == "array.stream" || name.starts_with("stream"))
     };
     let mut some = Vec::new();
     for (k, m) in &p.methods {
@@ -142,6 +143,12 @@ impl Ahead<'_> {
                 _ => {}
             }
             inner_bodies(&mut body[i], &mut |b| self.list(b, numbers));
+            if let Some(merged) = self.merged(&body[i], numbers) {
+                let n = merged.len();
+                body.splice(i..=i, merged);
+                i += n;
+                continue;
+            }
             while let Some(id) = self.first(&body[i]) {
                 let (before, whole) = self.taken(&mut body[i], id, numbers);
                 let n = before.len();
@@ -178,6 +185,12 @@ impl Ahead<'_> {
     }
 
     fn seek<'e>(&self, e: &'e Expr, before: &mut Vec<&'e Expr>) -> Option<&'e Expr> {
+        if self.wants_loop(e)
+            && let Some(over) = streams::source(e)
+            && self.seek(over, &mut Vec::new()).is_none()
+        {
+            return Some(e);
+        }
         let parts: Vec<&Expr> = match &e.kind {
             ExprKind::Lambda { .. } => Vec::new(),
             ExprKind::Logic { l, .. } => vec![l],
@@ -264,6 +277,16 @@ impl Ahead<'_> {
     /// statement was. What is left of it asks the map.
     fn taken(&self, s: &mut Stmt, id: ExprId, numbers: &mut Numbers) -> (Vec<Stmt>, bool) {
         let line = s.line;
+        if let StmtKind::Let { name, ty, init: Some(e) } = &s.kind
+            && e.id == id
+            && *ty == e.ty
+            && self.wants_loop(e)
+            && let Some((mut before, Some(Expr { kind: ExprKind::Local(out), .. }))) = self.looped(e, numbers)
+        {
+            // What is made has a name of its own.
+            rename(&mut before, &out, name);
+            return (before, true);
+        }
         let whole = matches!(&s.kind, StmtKind::Expr(e) if e.id == id);
         let mut out = Vec::new();
         own_exprs(s, &mut |e| {
@@ -321,6 +344,21 @@ impl Ahead<'_> {
         });
         (out, whole)
     }
+}
+
+/// Gives the local that the statements declare another name.
+fn rename(body: &mut Vec<Stmt>, from: &str, to: &str) {
+    for s in body.iter_mut() {
+        if let StmtKind::Let { name, .. } = &mut s.kind
+            && name == from
+        {
+            *name = to.to_string();
+        }
+    }
+    rewrite_stmts(body, &mut |e| match &mut e.kind {
+        ExprKind::Local(n) if n == from => *n = to.to_string(),
+        _ => {}
+    });
 }
 
 fn within(e: &Expr, part: &Expr) -> bool {

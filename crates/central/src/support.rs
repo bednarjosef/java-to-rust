@@ -58,6 +58,7 @@ const PARTS: &[Part] = &[
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
+    part("split_by", &["split_by"], &[], file!("split_by")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),

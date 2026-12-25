@@ -11,6 +11,7 @@ const SHORT: usize = 24;
 const TEST: usize = 28;
 
 pub fn endings(body: &mut Vec<Stmt>, ret: &Type) {
+    unnamed(body);
     while let [.., first, last] = &mut body[..]
         && let StmtKind::If { c, t, e } = &mut first.kind
         && answers(std::slice::from_ref(last))
@@ -35,6 +36,23 @@ pub fn endings(body: &mut Vec<Stmt>, ret: &Type) {
         let last = body.pop().expect("there are two");
         let Some(Stmt { kind: StmtKind::If { e, .. }, .. }) = body.last_mut() else { unreachable!() };
         close(e, last);
+    }
+}
+
+/// `let x = f(); return x;` returns `f()`.
+fn unnamed(body: &mut Vec<Stmt>) {
+    if let [.., Stmt { kind: StmtKind::Let { name, ty, init: Some(init) }, .. }, last] = &mut body[..]
+        && let StmtKind::Return(Some(e)) = &mut last.kind
+        && matches!(&e.kind, ExprKind::Local(n) if n == name)
+        && *ty == init.ty
+        && e.ty == init.ty
+    {
+        std::mem::swap(e, init);
+        body.remove(body.len() - 2);
+    }
+    if let Some(last) = body.last_mut() {
+        inner_bodies(last, &mut |b| unnamed(b));
+        own_bodies(last, &mut |b| unnamed(b));
     }
 }
 
