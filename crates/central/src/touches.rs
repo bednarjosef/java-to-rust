@@ -127,16 +127,6 @@ impl Touches {
         found
     }
 
-    /// Whether working out `value` changes what `target` reads.
-    pub fn overtakes(&self, p: &Closed, value: &Expr, target: &Expr) -> bool {
-        let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
-        if crate::infer::pure(value) {
-            return false;
-        }
-        let (a, b) = (of(value), of(target));
-        assigns_local_of(value, target) || a.unknown && (b.looks || !b.places.is_empty()) || a.shows_in(&b)
-    }
-
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
         let mut f = look(p, body);
         for c in &f.calls {

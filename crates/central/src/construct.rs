@@ -39,17 +39,62 @@ pub fn plan(body: &[Stmt]) -> Plan<'_> {
                 {
                     parts.remove(k);
                 }
-                Some(_) => return Plan { parts, fields, rest: &body[i..] },
+                Some(_) => return Plan { parts: sunk(parts), fields, rest: &body[i..] },
             }
             parts.push(Part::Field(name, value));
             continue;
         }
         if matches!(s.kind, StmtKind::Construct { .. }) || touches_object(s) && !only_fields(s, &fields) {
-            return Plan { parts, fields, rest: &body[i..] };
+            return Plan { parts: sunk(parts), fields, rest: &body[i..] };
         }
         parts.push(Part::Code(s));
     }
-    Plan { parts, fields, rest: &[] }
+    Plan { parts: sunk(parts), fields, rest: &[] }
+}
+
+/// A field that only gets what a parameter holds gets it last: the code in between has no use for
+/// the field, and can still use the parameter.
+fn sunk(parts: Vec<Part>) -> Vec<Part> {
+    let sinks = |i: usize| {
+        let (Part::Field(name, e), later) = (&parts[i], &parts[i + 1..]) else { return false };
+        later.iter().any(|p| matches!(p, Part::Code(_)))
+            && stays(e, later)
+            && later.iter().all(|p| match p {
+                Part::Code(s) => !uses_field(s, name),
+                Part::Field(_, e) => !reads_field(e, name),
+            })
+    };
+    let last: Vec<bool> = (0..parts.len()).map(sinks).collect();
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for (part, last) in parts.into_iter().zip(last) {
+        if last { rest.push(part) } else { first.push(part) }
+    }
+    first.append(&mut rest);
+    first
+}
+
+/// Whether `e` is a constant, or a local that `later` leaves as it is.
+fn stays(e: &Expr, later: &[Part]) -> bool {
+    match &e.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Str(_) => true,
+        ExprKind::Op(name, args) if name == "list.view" => stays(&args[0], later),
+        ExprKind::Local(n) => {
+            let mut given = false;
+            let mut look = |e: &Expr| {
+                if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind {
+                    given |= matches!(&target.kind, ExprKind::Local(m) if m == n);
+                }
+            };
+            for p in later {
+                match p {
+                    Part::Code(s) => walk_stmt(s, &mut look, &mut |_| {}),
+                    Part::Field(_, e) => walk_expr(e, &mut look, &mut |_| {}),
+                }
+            }
+            !given
+        }
+        _ => false,
+    }
 }
 
 /// Whether the code uses the object only through fields that have a value already, which can then
