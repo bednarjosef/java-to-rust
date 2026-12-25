@@ -841,7 +841,9 @@ impl<'a> Gen<'a> {
             }
             let text = self.assemble();
             if self.work.is_empty() {
-                main = text;
+                let before = self.written.clone();
+                self.name_objects();
+                main = if self.written == before { text } else { self.assemble() };
                 break;
             }
         }

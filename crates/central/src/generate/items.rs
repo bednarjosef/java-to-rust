@@ -42,6 +42,27 @@ impl Gen<'_> {
         self.written.insert((section, class, line, key.clone()), text);
     }
 
+    /// Names the objects of pools that the functions reach often.
+    pub fn name_objects(&mut self) {
+        let types: HashMap<String, String> =
+            self.pools.iter().map(|(ty, pool)| (pool.clone(), ty.clone())).collect();
+        if types.is_empty() {
+            return;
+        }
+        let mut changing = super::bindings::Changing::default();
+        self.written.values().for_each(|t| changing.add(t));
+        for (key, text) in std::mem::take(&mut self.written) {
+            let reload = Repair::Reload(key.3.clone());
+            let text = if self.d.has(&reload) || text.matches("world.").count() < 3 {
+                text
+            } else {
+                let mark = self.mark(reload);
+                super::bindings::named(&text, &changing, &types, mark)
+            };
+            self.written.insert(key, text);
+        }
+    }
+
     pub fn section(&self, section: Section) -> String {
         let texts: Vec<&str> =
             self.written.iter().filter(|(k, _)| k.0 == section).map(|(_, t)| t.as_str()).collect();
@@ -364,12 +385,7 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
-        if self.world_of(key) == 1 {
-            let places: Vec<(String, String)> =
-                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
-            body = super::bindings::named(body, self.this == This::Index, &places);
-        }
+        let body = self.body_text(m.body.as_deref().unwrap_or_default());
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
