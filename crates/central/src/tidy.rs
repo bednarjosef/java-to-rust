@@ -452,7 +452,8 @@ impl Steps<'_> {
             ExprKind::Assign { target, .. } => ((**target).clone(), false),
             _ => unreachable!("a step changes something"),
         };
-        let step = Stmt { line, kind: StmtKind::Expr(found.clone()) };
+        // What asks for the value asks the place for it, not the step.
+        let step = Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ..found.clone() }) };
         found.kind = target.kind.clone();
         found.ty = target.ty.clone();
         if !post {
