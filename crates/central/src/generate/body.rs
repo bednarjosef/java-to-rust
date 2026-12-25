@@ -2142,8 +2142,18 @@ impl Gen<'_> {
         }
         let null = self.f.null(items.elem) && there.is_none();
         let body = there.as_deref().unwrap_or(body);
+        // A loan is enough for the fields of an object.
+        let looks = copy
+            && element.is_none()
+            && !null
+            && !write
+            && !owned
+            && matches!(self.f.shape(items.elem), Shape::Class(c) if !self.pooled(c) && self.family(c).form != Form::Constants)
+            && only_parts(body, name);
         let (pattern, mode) = if items.mode == Mode::Own {
             ("", Mode::Own)
+        } else if looks {
+            ("", Mode::Ref)
         } else if copy && (!write || items.mode == Mode::Ref) {
             ("&", Mode::Own)
         } else if null {
@@ -3045,6 +3055,22 @@ pub fn mentions_local(e: &Expr, n: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(m) if m == n), &mut |_| {});
     found
+}
+
+/// Whether the statements use the object `name` only for its fields and its methods.
+fn only_parts(body: &[Stmt], name: &str) -> bool {
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let (mut parts, mut all) = (0, 0);
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Field { obj, .. } if is_it(obj) => parts += 1,
+            ExprKind::Call { recv: Some(obj), .. } if is_it(obj) => parts += 1,
+            _ => all += usize::from(is_it(e)),
+        },
+        &mut |_| {},
+    );
+    parts == all
 }
 
 /// Whether `name` is there only to say which element of something is meant.

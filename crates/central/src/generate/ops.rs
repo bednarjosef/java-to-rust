@@ -614,6 +614,16 @@ impl Gen<'_> {
         }
     }
 
+    /// The order of two sizes that are `usize` as they are, such as lengths.
+    fn sizes_compared(&mut self, a: &Expr, b: &Expr) -> Option<(String, u8)> {
+        if !a.ty.is_int() || !self.natural(a) || !self.natural(b) {
+            return None;
+        }
+        let (a, b) = (self.index_code(a), self.index_code(b));
+        let sizes = !a.0.contains(" as ") && !b.0.contains(" as ");
+        sizes.then(|| (format!("{}.cmp(&{})", tight(&a.0, a.1, ATOM), tight(&b.0, b.1, UNARY)), ATOM))
+    }
+
     /// A number whose sign says how two things compare, as an `Ordering`.
     pub fn ordering(&mut self, e: &Expr) -> (String, u8) {
         match &e.kind {
@@ -631,6 +641,9 @@ impl Gen<'_> {
                 ATOM,
             ),
             ExprKind::Op(name, args) if name == "compare" => {
+                if let Some(order) = self.sizes_compared(&args[0], &args[1]) {
+                    return order;
+                }
                 let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
                 self.compare_vals(a, b)
             }
@@ -679,9 +692,8 @@ impl Gen<'_> {
             }
             // `a - b` is how some compare numbers.
             ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() => {
-                if self.natural(l) && self.natural(r) {
-                    let (a, b) = (self.index_code(l), self.index_code(r));
-                    return (format!("{}.cmp(&{})", tight(&a.0, a.1, ATOM), tight(&b.0, b.1, UNARY)), ATOM);
+                if let Some(order) = self.sizes_compared(l, r) {
+                    return order;
                 }
                 let (a, b) = (self.val(l, false), self.val(r, false));
                 self.compare_vals(a, b)

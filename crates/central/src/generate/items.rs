@@ -1368,6 +1368,34 @@ impl Gen<'_> {
         seen.contains(&i)
     }
 
+    /// Whether the order of the objects is the one that Rust derives: by each field, from the first to
+    /// the last.
+    fn plain_order(&self, i: usize) -> bool {
+        let family = &self.plan.families[i];
+        let (Form::Struct, [class], Some(order)) =
+            (family.form, &family.classes[..], self.impls.get(&(i, "order")))
+        else {
+            return false;
+        };
+        let order = crate::oracle::without_marks(order);
+        let Some(order) = order.split_once("-> Ordering {\n").and_then(|(_, o)| o.split_once("\n}\n")) else {
+            return false;
+        };
+        let mut rest = order.0.trim();
+        for (at, f) in self.p.classes[class].fields.iter().enumerate() {
+            let name = snake(&f.name);
+            if at > 0 {
+                let Some(next) = rest.strip_prefix(".then_with(|| ") else { return false };
+                rest = next;
+            }
+            let test = [format!("self.{name}.cmp(&other.{name})"), format!("self.{name}.cmp(other.{name})")];
+            let Some(next) = test.iter().find_map(|t| rest.strip_prefix(&**t)) else { return false };
+            let Some(next) = (if at > 0 { next.strip_prefix(')') } else { Some(next) }) else { return false };
+            rest = next;
+        }
+        rest.is_empty() && !self.p.classes[class].fields.is_empty()
+    }
+
     fn type_text(&mut self, i: usize) -> String {
         let family = self.plan.families[i].clone();
         let name = self.names[&i].clone();
@@ -1463,7 +1491,19 @@ impl Gen<'_> {
                         derives.push("Hash");
                     }
                 }
-            } else if self.impls.contains_key(&(i, "order")) && !self.impls.contains_key(&(i, "equal")) {
+            }
+            let equal = derives.contains(&"Eq");
+            if self.plain_order(i) && (equal || !self.impls.contains_key(&(i, "equal"))) {
+                self.impls.remove(&(i, "order"));
+                derives.extend(if equal {
+                    &["PartialOrd", "Ord"][..]
+                } else {
+                    &["PartialEq", "Eq", "PartialOrd", "Ord"]
+                });
+            } else if self.impls.contains_key(&(i, "order"))
+                && !self.impls.contains_key(&(i, "equal"))
+                && !equal
+            {
                 by_hand.push_str(&format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\nself.cmp(other) == Ordering::Equal\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
             }
             let derives = match &derives[..] {
