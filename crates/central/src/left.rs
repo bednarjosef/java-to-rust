@@ -48,6 +48,23 @@ fn caught<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// A panic on another thread, with the method that it was at.
+pub struct Fault(Box<dyn std::any::Any + Send>, Option<MethodKey>);
+
+/// Runs a part of the translation on a thread of its own.
+pub fn apart<T>(run: impl FnOnce() -> T) -> Result<T, Fault> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    done.map_err(|fault| Fault(fault, AT.with(|a| a.borrow().clone())))
+}
+
+impl Fault {
+    /// Goes on with the panic here.
+    pub fn raise(self) -> ! {
+        AT.with(|a| *a.borrow_mut() = self.1);
+        std::panic::resume_unwind(self.0)
+    }
+}
+
 /// Runs the work on one method. What is returned is a panic in it, as a refusal of that method, so
 /// that the work can go on with the others.
 pub fn method(key: &MethodKey, run: impl FnOnce()) -> Option<Place> {

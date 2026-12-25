@@ -46,6 +46,7 @@ mod streams;
 pub mod syntax;
 mod tables;
 mod text;
+pub mod together;
 mod tries;
 mod typed;
 mod types;
@@ -71,7 +72,8 @@ use hashbrown::{HashMap, HashSet};
 pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::sync::Arc;
+use together::Start;
 
 /// How a piece of Rust gives its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,9 +223,11 @@ pub struct Gen<'a> {
     pub p: &'a Closed,
     pub f: &'a Facts,
     pub d: &'a mut Decisions,
-    pub plan: Plan,
-    known: known::Known,
-    pub failures: Rc<Failures>,
+    pub plan: Arc<Plan>,
+    known: Arc<known::Known>,
+    /// The names of the classes of each family among one another.
+    variants_known: std::cell::RefCell<HashMap<usize, HashMap<String, String>>>,
+    pub failures: Arc<Failures>,
     pub errors: BTreeSet<Place>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
@@ -374,7 +378,7 @@ pub struct Gen<'a> {
 /// What the type of the places in a pool can do.
 const ID_DERIVES: &str = "Clone, Copy, PartialEq, Eq, Hash";
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Wanted {
     Method(MethodKey),
     /// The method that finds an object's class and runs that class's own.
@@ -465,25 +469,19 @@ pub const TAKEN: [&str; 21] = [
 
 impl<'a> Gen<'a> {
     pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
-        let plan = Plan::new(p, f, d);
-        d.changed = false;
-        d.copied.clear();
-        let group = |k: &MethodKey| group_of(p, &plan, k);
-        d.calls.take();
-        let groups: Vec<MethodKey> = p.methods.keys().map(group).collect();
-        let known = d.found.borrow().failures.as_ref().filter(|(g, _)| *g == groups).map(|(_, f)| f.clone());
-        let failures = known.unwrap_or_else(|| {
-            let of = crate::failures::Program { p, f, group: &group };
-            Rc::new(crate::failures::find(&of))
-        });
-        d.found.borrow_mut().failures = Some((groups, failures.clone()));
+        let start = Start::new(p, f, d);
+        Gen::from(p, f, d, &start)
+    }
+
+    fn from(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, start: &Start) -> Gen<'a> {
         let mut g = Gen {
             p,
             f,
             d,
-            plan,
-            known: known::Known::default(),
-            failures,
+            plan: start.plan.clone(),
+            known: start.known.clone(),
+            variants_known: std::cell::RefCell::default(),
+            failures: start.failures.clone(),
             errors: BTreeSet::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
@@ -517,7 +515,7 @@ impl<'a> Gen<'a> {
             begun: Default::default(),
             there: Vec::new(),
             ranged: false,
-            told: exceptions::told(p),
+            told: start.told.clone(),
             panics: false,
             asks: false,
             guards: false,
@@ -545,7 +543,7 @@ impl<'a> Gen<'a> {
             like_helpers: BTreeSet::new(),
             handed: 0,
             names_functions: false,
-            buffered: crate::printing::much(p),
+            buffered: start.buffered,
             given_later: HashSet::new(),
             lent_copies: HashSet::new(),
             queued: BTreeMap::new(),
@@ -1055,23 +1053,6 @@ impl<'a> Gen<'a> {
         name
     }
 
-    /// Writes some of the functions, for what that decides: the text itself is of no use.
-    pub fn some(mut self, groups: &HashSet<MethodKey>) {
-        self.name_pools();
-        let wanted = std::mem::take(&mut self.d.found.borrow_mut().wanted);
-        for w in &wanted {
-            let group = match w {
-                Wanted::Method(k) => self.group_of(k),
-                Wanted::Dispatch(family, method) => (format!("family {family}"), method.clone()),
-                _ => continue,
-            };
-            if groups.contains(&group) {
-                self.write(w.clone());
-            }
-        }
-        self.d.found.borrow_mut().wanted = wanted;
-    }
-
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
@@ -1097,7 +1078,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.gate();
-        self.d.found.borrow_mut().wanted = self.seen.iter().cloned().collect();
+        self.d.known().wanted = self.seen.iter().cloned().collect();
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
