@@ -1191,7 +1191,7 @@ impl Gen<'_> {
         let base = tight(&q.code, q.prec, ATOM);
         let node = self.f.node(q.ty);
         let heap = node.made.contains(&Made::Heap);
-        let list = node.shape == Shape::List;
+        let list = matches!(node.shape, Shape::List | Shape::Array);
         let front = op.ends_with("front") || op.ends_with("first");
         match (heap, list, front) {
             (true, ..) => format!("{base}.pop()"),
@@ -2080,7 +2080,7 @@ impl Gen<'_> {
             "list.new" => self.made("Vec::new()".into(), ty),
             "array.empty" => {
                 let n = self.index(&args[0]);
-                self.made(format!("Vec::with_capacity({n})"), ty)
+                self.made(if n == "0" { "Vec::new()".into() } else { format!("Vec::with_capacity({n})") }, ty)
             }
             "deque.new" => {
                 let code = if self.f.node(ty).made.contains(&Made::Heap) {
@@ -2234,6 +2234,9 @@ impl Gen<'_> {
                 }
             }
             "list.get" => {
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
+                }
                 let fate = self.index_fate("Index", true).0;
                 self.element(&args[0], &args[1], fate, "item", write)
             }
@@ -2291,7 +2294,7 @@ impl Gen<'_> {
                 let code = self.or_fail(v.code, "Missing", None);
                 Val { code, null: false, ..v }
             }
-            "list.remove_at" => {
+            "list.remove_at" | "list.swap_remove" => {
                 let i = self.index(&args[1]);
                 let v = self.container(&args[0], true);
                 let mut b = tight(&v.code, v.prec, ATOM);
@@ -2305,7 +2308,11 @@ impl Gen<'_> {
                 } else {
                     self.within(&b, &list[0].1, "", fate, &class, "Index {} out of bounds for length {}")
                 };
-                let code = format!("{b}.remove({at}){}", if deque { ".unwrap()" } else { "" });
+                let code = format!(
+                    "{b}.{}({at}){}",
+                    &name[5..].trim_end_matches("_at"),
+                    if deque { ".unwrap()" } else { "" }
+                );
                 let code =
                     if lets.is_empty() { (code, ATOM) } else { (format!("{{ {lets}{code} }}"), BLOCK) };
                 Val { null: self.f.null(elem), ..self.own_val(code.0, code.1, elem) }
@@ -4402,9 +4409,8 @@ pub fn adds(f: &Expr) -> bool {
     l != r && params.iter().any(|p| p.name == l) && params.iter().any(|p| p.name == r)
 }
 
-/// Whether two expressions are written the same and give the same each time.
 /// The value without what only puts a number into an object or takes it out.
-fn unwrapped(e: &Expr) -> &Expr {
+pub fn unwrapped(e: &Expr) -> &Expr {
     fn plain(t: &Type) -> &Type {
         if let Type::Boxed(t) = t { t } else { t }
     }
@@ -4414,6 +4420,7 @@ fn unwrapped(e: &Expr) -> &Expr {
     }
 }
 
+/// Whether two expressions are written the same and give the same each time.
 pub fn same_value(a: &Expr, b: &Expr) -> bool {
     fn text(e: &Expr) -> Option<String> {
         Some(match &e.kind {

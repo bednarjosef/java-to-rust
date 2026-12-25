@@ -191,6 +191,9 @@ impl Gen<'_> {
                 self.own_val(code, ATOM, ty)
             }
             ExprKind::Index { array, index } => {
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
+                }
                 let (fate, _) = self.index_fate("ArrayIndex", true);
                 self.element(array, index, fate, "at", write)
             }
@@ -209,11 +212,7 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
-                let text = if *post
-                    && matches!(op, BinOp::Add | BinOp::Sub)
-                    && matches!(value.kind, ExprKind::Int(1))
-                {
-                    // The value before is one step back from the value after, whatever it wraps to.
+                let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
                     format!("{{ let {name} = {}; {code}; {name} }}", v.code)
@@ -326,7 +325,8 @@ impl Gen<'_> {
             ExprKind::Items(items) => {
                 let elem = self.f.arg(ty, 0);
                 let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
-                self.made(format!("vec![{}]", items.join(", ")), ty)
+                let vec = if self.f.length(ty).is_some() { "" } else { "vec!" };
+                self.made(format!("{vec}[{}]", items.join(", ")), ty)
             }
         }
     }
@@ -639,12 +639,8 @@ impl Gen<'_> {
             }
             return self.local_val(&l);
         }
-        if let Some(l) = self.alias(e) {
-            if write && l.mode == Mode::Ref {
-                self.d.changed |=
-                    self.d.exclusive_locals.insert((self.method.clone(), format!("{}?", path_key(e))));
-            }
-            return self.local_val(&l);
+        if let Some(v) = self.alias_val(e, write) {
+            return v;
         }
         if let ExprKind::Local(n) = &obj.kind
             && let Some(l) = self
@@ -1670,6 +1666,12 @@ impl Gen<'_> {
     fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
         let test = self.cond(c, t);
         let null = self.f.null(ty);
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            self.leave(test.1);
+            let v = self.val(if test.0 == "true" { t } else { other }, false);
+            return if v.null == null { v } else { Val { code: self.adapt_ref(&v, null), null, ..v } };
+        }
         if self.is_copy(ty) {
             let a = self.own_as(t, null, false);
             self.leave(test.1);
@@ -2347,7 +2349,10 @@ impl Gen<'_> {
             self.helpers.insert("nones");
             return format!("nones({n})");
         }
-        format!("vec![{first}; {n}]")
+        match self.f.length(ty) {
+            Some(n) => format!("[{first}; {n}]"),
+            None => format!("vec![{first}; {n}]"),
+        }
     }
 
     /// What a place of the type holds before it is given a value.
@@ -2398,6 +2403,19 @@ impl Gen<'_> {
     pub fn assign(&mut self, target: &Expr, value: &Expr) -> String {
         self.can_fail(target);
         let to = self.f.of(target);
+        // `x = x - a` is `x -= a`.
+        if let ExprKind::Binary { op, l, r } = &value.kind
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+            && value.ty == target.ty
+            && r.ty == target.ty
+            && target.ty.is_number()
+            && crate::infer::pure(target)
+            && super::unwrapped(l).ty == target.ty
+            && super::same_value(super::unwrapped(l), target)
+            && !self.f.null(to)
+        {
+            return self.update(target, *op, r, &target.ty);
+        }
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
         }
@@ -2556,6 +2574,16 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
+        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
+        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+            && target.ty == *at
+            && value.ty == *at
+            && !crate::infer::pure(value)
+            && self.changes(&super::body::Then::Expr(value), target)
+        {
+            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
+            return self.assign(target, &Expr { kind: sum, ..value.clone() });
+        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2628,6 +2656,10 @@ impl Gen<'_> {
                     self.old_value(v, target)
                 });
                 let rest = self.update_place(&place, op, value, at, &ty, old);
+                let once = rest.matches(&format!("[{name}]")).count() == 1;
+                if once && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
+                    return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
+                }
                 return format!("{{ let {name} = {i}; {rest}; }}");
             }
         }
@@ -2654,7 +2686,7 @@ impl Gen<'_> {
         let r = self.prim(value);
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
-            && !matches!(value.kind, ExprKind::Int(n) if n != 0 && n != -1);
+            && !matches!(uncast(value).kind, ExprKind::Int(n) if n != 0 && n != -1);
         if let Some(before) = old {
             let old = Expr { id: 0, ty: ty.clone(), line: self.line, kind: ExprKind::Null };
             let t = self.f.of(value);
@@ -2733,6 +2765,7 @@ fn takes_element(op: &str) -> bool {
             | "list.first"
             | "list.last"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.remove_first"
             | "list.remove_last"
             | "deque.first"
@@ -2815,6 +2848,14 @@ pub fn same_place(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// The number without the casts between kinds of whole numbers around it.
+pub fn uncast(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Cast(inner) if e.ty.is_int() && inner.ty.is_int() => uncast(inner),
+        _ => e,
+    }
+}
+
 /// A name for the path of an expression, or its place if it is none.
 pub fn path_key(e: &Expr) -> String {
     match &e.kind {
@@ -2822,6 +2863,10 @@ pub fn path_key(e: &Expr) -> String {
         ExprKind::This => "this".into(),
         ExprKind::Field { obj, name, .. } => format!("{}.{name}", path_key(obj)),
         ExprKind::Static { class, name } => format!("{class}.{name}"),
+        ExprKind::Index { array, index } => format!("{}[{}]", path_key(array), path_key(index)),
+        ExprKind::Op(op, args) if op == "list.get" => {
+            format!("{}[{}]", path_key(&args[0]), path_key(&args[1]))
+        }
         _ => format!("#{}", e.id),
     }
 }

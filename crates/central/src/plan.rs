@@ -728,6 +728,7 @@ pub fn resizes(op: &str) -> bool {
             | "set.add"
             | "list.insert"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.remove"
             | "list.remove_first"
             | "list.remove_last"

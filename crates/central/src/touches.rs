@@ -357,6 +357,7 @@ fn silent(op: &str) -> bool {
             | "list.set"
             | "list.insert"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.first"
             | "list.last"
             | "list.remove_first"

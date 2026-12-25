@@ -16,6 +16,7 @@ mod text;
 
 pub use body::frozen;
 pub use expr::mentions;
+pub use ops::{adds, same_value, unwrapped};
 
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
@@ -658,7 +659,10 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
-            Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
+            Shape::Array | Shape::List => match self.f.length(t) {
+                Some(n) => format!("[{}; {n}]", args[0]),
+                None => format!("Vec<{}>", args[0]),
+            },
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
                 format!("Heap<{}>", args[0])

@@ -92,7 +92,9 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             out.push("Size")
         }
         ExprKind::Op(name, args) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.insert" => out.push("Index"),
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" => {
+                out.push("Index")
+            }
             "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
             "math.floor_mod" | "math.floor_div" if e.ty.is_int() && zero(&args[1]) => out.push("Arithmetic"),

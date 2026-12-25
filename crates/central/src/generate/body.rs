@@ -90,6 +90,60 @@ impl Uses {
     }
 }
 
+/// What a loop that counts through a list gives in each round.
+struct Element {
+    /// How the program reads it.
+    place: Expr,
+    /// The name of its position, where that is used otherwise.
+    position: Option<String>,
+    /// Where the loop starts.
+    first: usize,
+}
+
+/// How a loop that counts with `name` through `over` uses the two.
+struct Elements<'a> {
+    over: &'a Expr,
+    name: &'a str,
+    /// The element at the loop's position.
+    at: Option<Expr>,
+    reads: usize,
+    positions: usize,
+    /// It reads or writes the list in some other way.
+    others: bool,
+}
+
+impl Elements<'_> {
+    fn see(&mut self, e: &Expr) {
+        let (list, index) = match &e.kind {
+            ExprKind::Local(n) => {
+                self.positions += usize::from(n == self.name);
+                return;
+            }
+            ExprKind::Index { array, index } => (&**array, &**index),
+            ExprKind::Op(op, args) if op == "list.get" => (&args[0], &args[1]),
+            ExprKind::Op(op, args) => {
+                let whole = op != "len" && op != "array.len";
+                self.others |= whole && args.iter().any(|a| moves::same_spot(a, self.over));
+                return;
+            }
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                self.others |= matches!(&target.kind, ExprKind::Index { array, .. } if moves::same_spot(array, self.over));
+                return;
+            }
+            _ => return,
+        };
+        if !moves::same_spot(list, self.over) {
+            return;
+        }
+        if matches!(&index.kind, ExprKind::Local(n) if n == self.name) {
+            self.reads += 1;
+            self.at.get_or_insert_with(|| e.clone());
+        } else {
+            self.others = true;
+        }
+    }
+}
+
 /// Whether the code after `body` is never reached.
 pub fn diverges(body: &[Stmt]) -> bool {
     body.last().is_some_and(|s| match &s.kind {
@@ -228,8 +282,8 @@ impl Gen<'_> {
         }
         let mut out = String::new();
         for (pre, code, around) in parts.into_iter().rev() {
-            let mut text = pre + unwrapped(&code, &around, &out).unwrap_or(&code);
-            if !code.is_empty() && !text.ends_with('\n') {
+            let mut text = pre + &unwrapped(&code, &around, &out).unwrap_or(code);
+            if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
             out.insert_str(0, &text);
@@ -306,7 +360,17 @@ impl Gen<'_> {
     }
 
     pub fn alias(&self, e: &Expr) -> Option<Local> {
-        self.aliases.iter().rev().find(|(p, _)| same_place(p, e)).map(|(_, l)| l.clone())
+        self.aliases.iter().rev().find(|(p, _)| moves::same_spot(p, e)).map(|(_, l)| l.clone())
+    }
+
+    /// What stands for the place, if something does.
+    pub fn alias_val(&mut self, e: &Expr, write: bool) -> Option<Val> {
+        let l = self.alias(e)?;
+        if write && l.mode == Mode::Ref {
+            let key = (self.method.clone(), format!("{}?", path_key(e)));
+            self.d.changed |= self.d.exclusive_locals.insert(key);
+        }
+        Some(self.local_val(&l))
     }
 
     pub fn cond(&mut self, c: &Expr, then: &Expr) -> (String, Known) {
@@ -591,7 +655,7 @@ impl Gen<'_> {
     }
 
     /// Whether running `then` can assign the place, or something on the way to it.
-    fn changes(&self, then: &Then, place: &Expr) -> bool {
+    pub fn changes(&self, then: &Then, place: &Expr) -> bool {
         let mut fields = HashSet::new();
         let mut locals = HashSet::new();
         walk_expr(
@@ -1518,7 +1582,9 @@ impl Gen<'_> {
         let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let size = self.is_position(name);
-        let kind = Repair::Typed(self.method.clone(), name.to_string());
+        // Where the bound has a name, its type is said with that.
+        let named = if let ExprKind::Local(bound) = &r.kind { bound } else { name };
+        let kind = Repair::Typed(self.method.clone(), named.to_string());
         let typed = self.d.has(&kind);
         let range = if size {
             self.size_range(&c, typed)
@@ -1560,6 +1626,17 @@ impl Gen<'_> {
             self.locals = locals;
             return Some(code);
         }
+        if test == BinOp::Lt
+            && up
+            && by == 1
+            && let ExprKind::Int(first) = start.kind
+            && let ExprKind::Op(length, args) = &r.kind
+            && matches!(length.as_str(), "len" | "array.len")
+            && let Some(code) = self.each_element(label, name, first as usize, &args[0], body)
+        {
+            self.locals = locals;
+            return Some(code);
+        }
         let limits = self.limits.len();
         self.limits.extend(self.limit(&c));
         let natural = up && self.natural(start);
@@ -1571,6 +1648,84 @@ impl Gen<'_> {
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         let vague = if typed { String::new() } else { self.mark(kind) };
         Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
+    }
+
+    /// `for (int i = 0; i < v.length; i++)` that reads of `v` only `v[i]`: the elements themselves,
+    /// with their positions if those are used, too. Nothing can change `v` while the loop lends
+    /// its elements; rustc says so where something would.
+    fn each_element(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        first: usize,
+        over: &Expr,
+        body: &[Stmt],
+    ) -> Option<String> {
+        if !matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array)
+            || first > 9
+            || !crate::infer::pure(over)
+            || self.d.has(&Repair::ByIndex(over.id))
+            || self.edited(body, over)
+        {
+            return None;
+        }
+        let mut seen = Elements { over, name, at: None, reads: 0, positions: 0, others: false };
+        walk(body, &mut |e| seen.see(e), &mut |_| {});
+        let Elements { at: Some(at), reads, positions, others: false, .. } = seen else { return None };
+        // `T x = v[i];` names it.
+        let named = match body.first().map(|s| &s.kind) {
+            Some(StmtKind::Let { name: n, init: Some(init), .. })
+                if moves::same_spot(init, &at) && !self.assigned(n) && self.reads.contains(n) =>
+            {
+                Some(n.clone())
+            }
+            _ => None,
+        };
+        let used = positions > reads;
+        let ty = self.f.of(&at);
+        let core = match &named {
+            Some(n) => n.clone(),
+            None => format!("{}#{}?", self.element_name(over, ty), path_key(&at)),
+        };
+        let body = if named.is_some() { &body[1..] } else { body };
+        if named.is_some() && !used && first == 0 && reads == 1 {
+            return Some(self.each(label, &core, over, body));
+        }
+        let position = used.then(|| {
+            let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+            let l = Local { size: true, natural: true, declared: true, ..Local::new("", Mode::Own, ty) };
+            self.declare(name, l)
+        });
+        Some(self.each_of(label, &core, ty, over, body, Some(Element { place: at, position, first })))
+    }
+
+    /// What to call an element of the list.
+    fn element_name(&mut self, over: &Expr, ty: Ty) -> String {
+        let list = match &over.kind {
+            ExprKind::Local(n) => self.local_name(n),
+            ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => snake(name),
+            _ => String::new(),
+        };
+        let one = match list.strip_suffix("ies") {
+            Some(stem) if stem.len() > 1 => format!("{stem}y"),
+            _ => match list.strip_suffix('s') {
+                Some(stem) if stem.len() > 2 && !stem.ends_with(['a', 'i', 's', 'u']) => stem.to_string(),
+                _ => String::new(),
+            },
+        };
+        if !one.is_empty() && !one.contains('_') {
+            return one;
+        }
+        match self.f.shape(ty) {
+            Shape::Class(c) => return snake(&self.p.classes[c].short),
+            Shape::List | Shape::Array => "row",
+            Shape::Prim(Type::Char) => "c",
+            Shape::Prim(Type::Bool) => "flag",
+            Shape::Prim(_) => "x",
+            Shape::Str => "text",
+            _ => "item",
+        }
+        .to_string()
     }
 
     /// `for (int i = 0; i < v.length; i++)` where `i` only serves to read `v[i]`: the elements
@@ -1789,6 +1944,19 @@ impl Gen<'_> {
 
     pub fn each(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        self.each_of(label, name, ty, over, body, None)
+    }
+
+    /// The same for a loop that counts, if it is given what an element is there.
+    fn each_of(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        ty: Ty,
+        over: &Expr,
+        body: &[Stmt],
+        element: Option<Element>,
+    ) -> String {
         let locals = self.locals.clone();
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         if let ExprKind::Op(op, args) = &over.kind
@@ -1810,7 +1978,7 @@ impl Gen<'_> {
                     | ExprKind::Static { .. }
                     | ExprKind::Index { .. }
             );
-        if self.d.has(&Repair::ByIndex(over.id)) && list {
+        if self.d.has(&Repair::ByIndex(over.id)) && list && element.is_none() {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
             let at = self.free_name("i");
@@ -1843,11 +2011,12 @@ impl Gen<'_> {
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
         }
-        if list && self.d.has(&Repair::Lift(over.id)) {
+        if list && self.d.has(&Repair::Lift(over.id)) && element.is_none() {
             return self.each_lifted(label, name, over, body);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
+            && element.is_none()
             && let ExprKind::Local(l) = &over.kind
             && !self.is_copy(ty)
         {
@@ -1914,17 +2083,20 @@ impl Gen<'_> {
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
+        if let Some(e) = &element {
+            self.aliases.push((e.place.clone(), self.locals[name].clone()));
+        }
         let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
         self.leave(known);
         let inner_mark = if mode == Mode::Own {
             String::new()
-        } else if self.liftable(over, body) {
+        } else if element.is_none() && self.liftable(over, body) {
             self.mark(Repair::Lift(over.id))
         } else {
             self.local_mark(name, items.elem)
         };
-        let used = uses(body, name);
+        let used = element.is_some() || uses(body, name);
         let shown = if !used {
             "_".to_string()
         } else if again.is_empty() && !word.is_empty() && !pattern.is_empty() {
@@ -1938,6 +2110,23 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal,
             _ => &items.code,
         };
+        let element = element.filter(|e| e.position.is_some() || e.first > 0);
+        let Some(Element { position, first, .. }) = element else {
+            return format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}");
+        };
+        let mut walked = match (walked.strip_prefix("&mut "), walked.strip_prefix('&')) {
+            (Some(list), _) => format!("{list}.iter_mut()"),
+            (_, Some(list)) => format!("{list}.iter()"),
+            _ if items.mode == Mode::Own => format!("{}.into_iter()", tight(walked, 0, ATOM)),
+            _ => format!("{walked}.iter{}()", if items.mode == Mode::Mut { "_mut" } else { "" }),
+        };
+        if position.is_some() {
+            walked += ".enumerate()";
+        }
+        if first > 0 {
+            walked += &format!(".skip({first})");
+        }
+        let shown = position.map_or(shown.clone(), |i| format!("({i}, {shown})"));
         format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
@@ -2682,6 +2871,7 @@ impl Gen<'_> {
                     self.adapt_ref(&v, true)
                 } else if v.mode == Mode::Place && !self.is_copy(v.ty)
                     || v.mode == Mode::Own && !self.is_copy(v.ty)
+                    || subject_local.as_ref().is_some_and(|l| l.item && self.f.dynamic(l.ty))
                 {
                     format!("{base}.as_str()")
                 } else {
@@ -3356,13 +3546,14 @@ pub fn frozen(f: &Facts, e: &Expr) -> bool {
 
 /// What is in a block that is a statement of its own, where the block does nothing: no name in it
 /// hides one from `around` it or what `after` it calls, and none holds a loan while it is there.
-fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Option<&'c str> {
+fn unwrapped(code: &str, around: &BTreeSet<String>, after: &str) -> Option<String> {
     let code = code.trim_end();
     let mut inside = code.strip_prefix('{')?.strip_suffix('}')?;
     if crate::trim::end_of(code, 0) != code.len() {
         return None;
     }
-    let whole = inside.trim_start();
+    // Each statement on a line of its own: what puts code into a `match` tells one from several by that.
+    let mut lines = String::new();
     while !inside.trim().is_empty() {
         inside = inside.trim_start();
         let end = crate::trim::end_of(inside, 0);
@@ -3379,7 +3570,9 @@ fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Optio
                 return None;
             }
         }
+        lines += inside[..end].trim_end();
+        lines.push('\n');
         inside = &inside[end..];
     }
-    Some(whole)
+    Some(lines)
 }
