@@ -113,15 +113,17 @@ known by an index into it; where they are of several kinds, what each kind has i
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large. The world, the registry and the
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
-they did are its methods, and nobody holds or hands on any of them. A place that asks whether one of
-them is there yet keeps the answer. The struct is called after the object that `main` works with, and
+they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
+of theirs that every holder can only have got from the one field: it is read there. A place that asks
+whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with, and
 is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back.
+out not to be needed are taken back. In a large program, the functions that rustc still refuses after
+a few rounds without progress become `todo!`s.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one

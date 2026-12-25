@@ -2467,9 +2467,9 @@ impl Gen<'_> {
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
         let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
+        let (take, back) = taken_out(&v.code);
         format!(
-            "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
-            v.code, v.code
+            "let {word}{lifted} = {take};\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{back} = {lifted};",
         )
     }
 
@@ -3579,4 +3579,12 @@ fn headed(code: &str) -> String {
         edits.put(part.clone(), format!("({})", &code[part]));
     }
     edits.rendered(&(0..code.len()))
+}
+
+/// What takes a list out of its place, and the place as what is given it back.
+pub fn taken_out(place: &str) -> (String, String) {
+    if place.ends_with(".unwrap()") {
+        return (format!("std::mem::take({place})"), format!("*{place}"));
+    }
+    (format!("std::mem::take(&mut {place})"), place.to_string())
 }

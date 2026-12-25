@@ -26,6 +26,10 @@ use std::rc::Rc;
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
 const ROUNDS: usize = 400;
+
+/// How many rounds a large program goes on without having fewer mistakes than before.
+const STUCK: usize = 4;
+
 /// The checks that run at the same time.
 const WORKERS: usize = 4;
 /// How often rustc is asked at most, by all workers at once, whether the program does without some
@@ -269,6 +273,8 @@ impl Oracle<'_> {
     ) -> Result<Repaired, Refusal> {
         // The methods that rustc complained about: other forms of what they do can ask for a pool.
         let mut blamed: Vec<MethodKey> = Vec::new();
+        // The fewest complaints so far, and the round that had them.
+        let mut fewest = (usize::MAX, 0);
         for round in 0..rounds {
             let before = repairs.clone();
             let draft = self.draft(repairs)?;
@@ -319,6 +325,8 @@ impl Oracle<'_> {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
                 let family = r.as_ref().and_then(shares).or(moved_away.then_some(None));
+                // Where nothing else helps, another name for the place can.
+                let family = family.or((r.is_none() && e.borrows).then_some(None));
                 let answer = family.map_or(Answer::No, |family| instead(Ask::Pool(family, &methods_at(e))));
                 if answer != Answer::No {
                     self.say(|| format!("  {first} -> another way"));
@@ -348,7 +356,12 @@ impl Oracle<'_> {
             if instead(Ask::Whole) == Answer::Yes {
                 return Ok(Repaired::Instead(repairs));
             }
-            if !moved || round + 1 == rounds {
+            if checked.errors.len() < fewest.0 {
+                fewest = (checked.errors.len(), round);
+            }
+            // In a large program each round takes long, and what is left can be left open.
+            let stuck = self.large && round >= fewest.1 + STUCK;
+            if !moved || stuck || round + 1 == rounds {
                 return Ok(Repaired::Refused(draft, checked.errors));
             }
         }

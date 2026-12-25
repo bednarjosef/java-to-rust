@@ -2752,7 +2752,9 @@ impl Gen<'_> {
                     self.d.repair(r);
                 }
                 // The place of an object in a pool goes by value: it is read before the arguments.
-                if !self.pooled(class) && (write || mentions(&place, "world") && level == 2) {
+                let shared = mentions(&place, "world");
+                let changed = shared && (level == 2 || args.iter().any(|a| self.changes_world(a)));
+                if !self.pooled(class) && (write || changed) {
                     let parts: Vec<&Expr> = args.iter().collect();
                     prefix = self.ahead(top, &mut place, &mut codes, r, &parts).unwrap_or_default();
                 }
@@ -3194,6 +3196,15 @@ impl Gen<'_> {
                 format!("{}(usize::MAX)", self.id_name(&inner))
             }
             Shape::Class(c) if let Some(object) = self.empty_object(&c.clone()) => object,
+            Shape::Fn => {
+                let args = self.f.node(t).args.clone();
+                let (ret, params) = args.split_last().expect("a function has a result");
+                let world = self.d.fn_world.contains_key(&self.f.root(t.node));
+                let params = vec!["_"; params.len() + usize::from(world)].join(", ");
+                let void = *self.f.shape(*ret) == Shape::Void;
+                let ret = if void { "{}".to_string() } else { self.empty_value(*ret, self.f.null(*ret)) };
+                format!("Rc::new(|{params}| {ret})")
+            }
             _ => {
                 // The type says how, if its own name does.
                 let ty = self.ty(t);
@@ -3206,34 +3217,42 @@ impl Gen<'_> {
         }
     }
 
-    /// An object of which there is only one kind, with nothing in it.
+    /// An object of the class with nothing in it, of the kind that has the least.
     fn empty_object(&mut self, class: &str) -> Option<String> {
         let family = self.family(class).clone();
-        let [one] = &family.members[..] else { return None };
-        let one = one.clone();
-        if family.form != Form::Struct || family.shared || self.d.shared.contains(&family.name) {
-            return None;
-        }
         // An object of its own type has no end.
-        if self.without.contains(&one) {
+        if self.without.contains(&family.name) {
             return None;
         }
-        self.without.push(one.clone());
-        let mut fields = Vec::new();
-        for c in self.from_above(&family.classes) {
+        let of = |g: &Self, m: &String| match family.form {
+            Form::Enum => g.from_above(&super::items::lineage(g.p, m)),
+            _ => g.from_above(&family.classes),
+        };
+        let fields =
+            |g: &Self, m: &String| of(g, m).iter().map(|c| g.p.classes[c].fields.len()).sum::<usize>();
+        let one = family.members.iter().min_by_key(|m| fields(self, m))?.clone();
+        self.without.push(family.name.clone());
+        let name = self.type_name(&one);
+        let mut parts = Vec::new();
+        if family.form == Form::Flat {
+            parts.push(format!("kind: {name}Kind::{}", self.variant(&one)));
+        }
+        for c in of(self, &one) {
             for f in self.p.classes[&c].fields.clone() {
                 let (t, null) = self.repr_of_field(&c, &f.name);
                 let mut value = self.empty_place(t, null);
                 if self.field_boxed(&c, &f.name) && !null {
                     value = format!("{}::new({value})", self.pointer_to(t));
                 }
-                fields.push(format!("{}: {value}", self.field_name(&c, &f.name)));
+                parts.push(format!("{}: {value}", self.field_name(&c, &f.name)));
             }
         }
         self.without.pop();
         // What has no value of its own is a mistake that rustc finds.
-        let name = self.type_name(&one);
-        Some(if fields.is_empty() { name } else { format!("{name} {{ {} }}", fields.join(", ")) })
+        let head =
+            if family.form == Form::Enum { format!("{name}::{}", self.variant(&one)) } else { name.clone() };
+        let code = self.braced(&one, &head, &parts);
+        Some(if self.is_shared(class) { format!("Rc::new({code})") } else { code })
     }
 
     // ---- assignments

@@ -4,7 +4,7 @@
 
 use crate::dissolve::{each_list, made_empty};
 use crate::generate::root::class_of;
-use crate::infer::pure;
+use crate::infer::{Facts, infer, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, Static, dissolved};
 use crate::touches::{Touches, UNSAID};
@@ -219,14 +219,22 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
     }
     forget(&mut out);
     dissolved(&mut out);
+    // What they handed on is where all can find it now.
+    for improve in [by_name, crate::passed::improve] {
+        if let Some(with) = improve(&out, &infer(&out)) {
+            out = with;
+            dissolved(&mut out);
+        }
+    }
     Some(out)
 }
 
-/// How many places can hold the object: fields, parameters and what functions give.
+/// How many places can hold the object: variables, fields and parameters.
 pub fn holders(p: &Closed, class: &str) -> usize {
     let own = own(p, class);
     let holds = |t: &Type| matches!(t, Type::Class(c, _) if own.contains(c));
     let fields = p.classes.values().flat_map(|c| &c.fields).filter(|f| holds(&f.ty)).count();
+    let fields = fields + p.statics.iter().filter(|s| holds(&s.ty)).count();
     fields + p.methods.values().flat_map(|m| &m.params).filter(|q| holds(&q.ty)).count()
 }
 
@@ -732,4 +740,184 @@ fn ways(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Op(name, args) if name == "needed" => args.iter().for_each(|a| ways(a, f)),
         _ => {}
     }
+}
+
+/// The program with what the static has named by the static, where a parameter, a field or a local can
+/// hold nothing else. Lone objects were handed on with what they had: their lists, and the others'.
+fn by_name(p: &Closed, f: &Facts) -> Option<Closed> {
+    let mut times: HashMap<(&str, &str), usize> = HashMap::new();
+    for (k, m) in &p.methods {
+        let once = k.1.starts_with("<init>") && p.lone.contains(&k.0);
+        let mut see = |e: &Expr| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Static { class, name } = &target.kind
+                && let Some(s) = p.statics.iter().find(|s| s.class == *class && s.name == *name)
+            {
+                *times.entry((&s.class, &s.name)).or_default() += if once { 1 } else { 2 };
+            }
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    }
+    let first = |s: &Static| {
+        let given = times.get(&(s.class.as_str(), s.name.as_str())).copied().unwrap_or(0);
+        given + usize::from(s.init.as_ref().is_some_and(|e| !matches!(e.kind, ExprKind::Null)))
+    };
+    let object = |t: &Type| !t.is_prim() && !matches!(t, Type::Str | Type::Void | Type::Any);
+    let fixed: HashMap<(&str, &str), &Static> = p
+        .statics
+        .iter()
+        .filter(|s| object(&s.ty) && first(s) == 1)
+        .map(|s| ((s.class.as_str(), s.name.as_str()), s))
+        .collect();
+    if fixed.is_empty() {
+        return None;
+    }
+    let sources = sources(p, &object);
+    // What each place can hold, as far as it is known: `None` for more than one thing.
+    let mut held: HashMap<&Place, Option<(&str, &str)>> = HashMap::new();
+    let mut going = true;
+    while going {
+        going = false;
+        for (place, from) in &sources {
+            if matches!(held.get(place), Some(None)) {
+                continue;
+            }
+            let mut all: Option<Option<(&str, &str)>> = None;
+            for source in from {
+                let one = match source {
+                    Some(Place::Static(c, n)) => {
+                        Some(fixed.get_key_value(&(c.as_str(), n.as_str())).map(|(k, _)| *k))
+                    }
+                    Some(q) if sources.contains_key(q) => held.get(q).copied(),
+                    _ => Some(None),
+                };
+                all = match (all, one) {
+                    (all, None) => all,
+                    (None, one) => one,
+                    (Some(a), Some(b)) => Some(a.filter(|a| Some(*a) == b)),
+                };
+            }
+            if let Some(all) = all
+                && held.get(place) != Some(&all)
+            {
+                held.insert(place, all);
+                going = true;
+            }
+        }
+    }
+    let there = |place: &Place| match place {
+        Place::Field(c, n) => f.fields.get(&(c.clone(), n.clone())).is_some_and(|t| !f.null(*t)),
+        _ => true,
+    };
+    let held: HashMap<&Place, &Static> = held
+        .into_iter()
+        .filter(|(place, _)| there(place))
+        .filter_map(|(place, s)| Some((place, fixed[&s?])))
+        .collect();
+    if held.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let mut changed = false;
+    for (k, m) in &mut out.methods {
+        let Some(body) = &mut m.body else { continue };
+        // A place that is given something keeps its own name there.
+        let mut targets: HashSet<*const Expr> = HashSet::new();
+        let mut see = |e: &Expr| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind {
+                targets.insert(std::ptr::from_ref(&**target));
+            }
+        };
+        walk(body, &mut see, &mut |_| {});
+        rewrite_stmts(body, &mut |e| {
+            if object(&e.ty)
+                && !targets.contains(&std::ptr::from_ref::<Expr>(e))
+                && let Some(place) = place_of(k, e)
+                && !matches!(place, Place::Static(..))
+                && let Some(s) = held.get(&place)
+            {
+                e.kind = ExprKind::Static { class: s.class.clone(), name: s.name.clone() };
+                e.ty = s.ty.clone();
+                changed = true;
+            }
+        });
+    }
+    changed.then_some(out)
+}
+
+/// What gives each parameter, field and local that holds an object its values: other places, or `None`
+/// for anything else. A place that something else can give a value is not among them.
+fn sources(p: &Closed, is: &dyn Fn(&Type) -> bool) -> HashMap<Place, Vec<Option<Place>>> {
+    let mut out: HashMap<Place, Vec<Option<Place>>> = HashMap::new();
+    let mut bound: Vec<Place> = Vec::new();
+    let mut give = |k: Option<&MethodKey>, place: Place, value: &Expr| {
+        let none = (String::new(), String::new());
+        out.entry(place).or_default().push(place_of(k.unwrap_or(&none), value));
+    };
+    let args = |k: Option<&MethodKey>, args: &[Expr], callee: &MethodKey, give: &mut Give| {
+        let Some(m) = p.methods.get(callee) else { return };
+        for (q, a) in m.params.iter().zip(args).filter(|(q, _)| is(&q.ty)) {
+            give(k, Place::Local(callee.clone(), q.name.clone()), a);
+        }
+    };
+    type Give<'a> = dyn FnMut(Option<&MethodKey>, Place, &Expr) + 'a;
+    let mut each = |k: Option<&MethodKey>, body: &[Stmt]| {
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Call { class, method, direct: true, args: given, .. } => {
+                    args(k, given, &(class.clone(), method.clone()), &mut give);
+                }
+                ExprKind::Call { class, method, args: given, .. } => {
+                    for (_, owner) in p.targets(class, method) {
+                        args(k, given, &(owner, method.clone()), &mut give);
+                    }
+                }
+                ExprKind::New { ctor, args: given } => {
+                    if let Type::Class(c, _) = &e.ty {
+                        args(k, given, &(c.clone(), ctor.clone()), &mut give);
+                    }
+                }
+                ExprKind::Assign { target, value } if is(&target.ty) => {
+                    let none = (String::new(), String::new());
+                    let place = match &target.kind {
+                        ExprKind::Field { class, name, .. } => {
+                            Some(Place::Field(class.clone(), name.clone()))
+                        }
+                        _ => place_of(k.unwrap_or(&none), target),
+                    };
+                    if let Some(place) = place {
+                        give(k, place, value);
+                    }
+                }
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        walk(body, &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Construct { on: Type::Class(c, _), ctor, args: given } => {
+                args(k, given, &(c.clone(), ctor.clone()), &mut give);
+            }
+            StmtKind::Let { name, ty, init: Some(e) } if is(ty) => {
+                give(k, Place::Local(k.expect("it is in a method").clone(), name.clone()), e);
+            }
+            StmtKind::Each { name, .. } => bound.extend(k.map(|k| Place::Local(k.clone(), name.clone()))),
+            _ => {}
+        });
+    };
+    for (k, m) in &p.methods {
+        each(Some(k), m.body.as_deref().unwrap_or_default());
+    }
+    let inits = p.statics.iter().filter_map(|s| s.init.as_ref());
+    let constants = p.classes.values().flat_map(|c| &c.constants).flat_map(|c| &c.args);
+    for e in inits.chain(constants) {
+        each(None, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
+    }
+    bound.iter().for_each(|place| _ = out.remove(place));
+    // What the library calls gets something from it.
+    for (class, method) in p.unsaid() {
+        let key = (class.clone(), method.clone());
+        out.retain(|place, _| !matches!(place, Place::Local(k, _) if *k == key));
+    }
+    out
 }

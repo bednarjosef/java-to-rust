@@ -194,7 +194,7 @@ impl Follower<'_> {
     fn by_place(&mut self, s: &Stmt, rest: &mut Vec<Stmt>) -> bool {
         let StmtKind::Let { name, ty, init: Some(e) } = &s.kind else { return false };
         if !(holds_elements(ty) || *ty == Type::Builder)
-            || !matches!(e.kind, ExprKind::Field { .. })
+            || !matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
             || !path(e)
             || self.captured.contains(name)
         {

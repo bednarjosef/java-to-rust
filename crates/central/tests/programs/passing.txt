@@ -410,6 +410,8 @@ whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FunctionsInPlace
+whole-program/FunctionsOfKinds
+whole-program/HandedOnEverywhere
 whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
@@ -428,6 +430,7 @@ whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LoopsAsValues
+whole-program/LoopsBeside
 whole-program/LoopsOverElements
 whole-program/LoopsOverWhatChanges
 whole-program/LruOfNodes
@@ -474,6 +477,7 @@ whole-program/RunningEffects
 whole-program/SameNamedAnonymousClasses
 whole-program/ScannerLooksAhead
 whole-program/ScopesInTheirOwner
+whole-program/SetsOfTexts
 whole-program/SmallResultsAcrossCrates
 whole-program/SortedCopies
 whole-program/SplitParts

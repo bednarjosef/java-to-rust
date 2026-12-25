@@ -331,6 +331,8 @@ pub struct Gen<'a> {
     queues_order: bool,
     /// The elements of which streams around here make streams of their own.
     flattened: Vec<String>,
+    /// A step of the stream that is written now changes the world.
+    beside: bool,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -534,6 +536,7 @@ impl<'a> Gen<'a> {
             queued: BTreeMap::new(),
             queues_order: false,
             flattened: Vec::new(),
+            beside: false,
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
@@ -788,7 +791,9 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.ids.get(ty) {
             return n.clone();
         }
-        let base = if ty.contains('<') { camel(&self.words_for(ty)) } else { ty.to_string() };
+        // A type that is no name, such as `[i32; 2]`, is called what the program calls such objects.
+        let named = ty.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let base = if named { ty.to_string() } else { camel(&self.words_for(ty)) };
         let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
         let mut name = format!("{base}Id");
         while taken(&name) {
