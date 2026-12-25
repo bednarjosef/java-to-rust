@@ -286,6 +286,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         visit::visit_expr_method_call(self, m);
+        // `x.iter()` for `(&x).into_iter()`
+        if m.method == "into_iter"
+            && let Expr::Paren(p) = &*m.receiver
+            && let Expr::Reference(r) = &*p.expr
+            && matches!(&*r.expr, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::MethodCall(_))
+        {
+            let how = if r.mutability.is_some() { "iter_mut" } else { "iter" };
+            self.edits.put(at(&*m.receiver).start..at(&*r.expr).start, "");
+            self.edits.put(at(&*r.expr).end..at(&m.method).end, format!(".{how}"));
+            self.found = true;
+        }
         if m.method == "map_or"
             && m.args.len() == 2
             && is_itself(&m.args[1])

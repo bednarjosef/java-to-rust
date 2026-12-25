@@ -127,6 +127,7 @@ pub fn settle(
         modules: Vec::new(),
         overflow_checks: program.overflow == Overflow::Trap,
         open,
+        longer: longer(closed),
     };
     let open = |draft: &Draft| {
         let mut open = left::open(program, closed);
@@ -1629,7 +1630,21 @@ pub fn without_marks(text: &str) -> String {
 }
 
 /// The text as rustfmt lays it out, or as it is where rustfmt is not there.
+/// What constants are called where another one has the name, and that name.
+fn longer(p: &Closed) -> Vec<(String, String)> {
+    let names = p.statics.iter().filter_map(|s| {
+        let name = crate::generate::snake(&s.name).to_uppercase();
+        let class = crate::generate::snake(&p.classes.get(&s.class)?.short).to_uppercase();
+        Some((format!("{name}_{class}"), name))
+    });
+    names.collect()
+}
+
 fn format(text: &str) -> String {
+    crate::tightened(&formatted(text))
+}
+
+fn formatted(text: &str) -> String {
     use std::io::Write;
     let run = Command::new("rustfmt")
         .args(crate::STYLE)

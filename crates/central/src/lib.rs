@@ -187,11 +187,35 @@ pub struct Output {
     pub overflow_checks: bool,
     /// What it leaves open, in the order of the source.
     pub open: Vec<left::Open>,
+    /// Constants whose names also say which class they were of, and their names without that.
+    pub longer: Vec<(String, String)>,
 }
 
 /// How rustfmt has the code.
 const STYLE: [&str; 4] =
     ["--edition", "2024", "--config", "use_small_heuristics=Max,use_field_init_shorthand=true"];
+
+/// The code without the empty lines between constants, or names for types, of one line each.
+fn tightened(text: &str) -> String {
+    let short = |line: &str| {
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        ["const ", "type "].into_iter().find(|w| line.starts_with(w)).filter(|_| line.ends_with(';'))
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        let between = line.is_empty()
+            && i > 0
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| short(next).is_some() && short(next) == short(lines[i - 1]));
+        if !between {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 
 /// Those of the resources that the text of a program includes.
 fn included(resources: &std::collections::BTreeMap<String, String>, main: &str) -> Vec<(String, String)> {
@@ -231,12 +255,18 @@ impl Output {
         let externs = kinds::externs(&self.main);
         if let Ok(externs) = externs
             && write_files(&directory, &self.files).is_ok()
-            && let Some(apart) =
-                files::apart(&directory, &self.main, self.support.as_deref(), &externs, &|what| {
+            && let Some(apart) = files::apart(
+                &directory,
+                &self.main,
+                self.support.as_deref(),
+                &externs,
+                &self.longer,
+                &|what| {
                     if explain {
                         eprintln!("{what}");
                     }
-                })
+                },
+            )
         {
             (self.main, self.support, self.modules) = (apart.main, apart.support, apart.files);
         }
