@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, first, hashes, holders, methods, named, root, syntax};
+use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, syntax};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -140,6 +140,7 @@ pub fn settle(
     let main = oracle.held(main, &support, &pools)?;
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
+    let main = oracle.armed(main, &support)?;
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let main = named::named(&main, &pools, &statics, &closed.entry.0).unwrap_or(main);
@@ -377,6 +378,54 @@ impl Oracle<'_> {
             main = settled;
         }
         Ok(None)
+    }
+
+    /// The accepted program with patterns for its tests of what objects are, in the functions where
+    /// rustc has nothing against it, and without the functions that only read a field for those.
+    fn armed(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        let mut refused = HashSet::new();
+        for _ in 0..8 {
+            let Some((text, changed)) = arms::armed(&main, &refused) else { return Ok(main) };
+            let written = Written { main: text, ..Written::default() };
+            let mut draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if !checked.errors.is_empty() {
+                let text = &draft.written.main;
+                let before = refused.len();
+                for e in &checked.errors {
+                    self.say(|| format!("no patterns: {}", e.rendered));
+                    let places = e.about.iter().chain(&e.spans);
+                    let at = places.filter_map(|p| arms::function_at(text, p.0));
+                    refused.extend(at.filter(|f| changed.contains(f)));
+                }
+                if refused.len() == before {
+                    return Ok(main);
+                }
+                continue;
+            }
+            for _ in 0..3 {
+                let gone = checked.unused.iter().filter(|u| u.0);
+                let gone = gone.flat_map(|u| trim::dead(&draft.written.main, u.1));
+                let gone = gone.map(|(start, end)| Fix { main: true, start, end, text: String::new() });
+                let gone: Vec<Fix> = gone.collect();
+                if gone.is_empty() {
+                    break;
+                }
+                let main = trim::without_empty(apply(&draft.written.main, gone));
+                let less = Draft {
+                    written: Written { main, ..Written::default() },
+                    support: support.clone(),
+                    ..Draft::default()
+                };
+                let again = self.checker.check(&[&less], false)?.pop().expect("one for the draft");
+                if !again.errors.is_empty() {
+                    break;
+                }
+                (draft, checked) = (less, again);
+            }
+            return Ok(draft.written.main);
+        }
+        Ok(main)
     }
 
     /// The program with the lists of objects that only one type knows of in that.

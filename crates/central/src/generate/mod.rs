@@ -3,6 +3,7 @@
 
 pub mod alike;
 mod arguments;
+pub mod arms;
 mod bindings;
 mod body;
 mod chains;
