@@ -252,7 +252,134 @@ impl Gen<'_> {
 
     /// Whether the two are equal, or with `not` whether they are not, as the program's `equals` has it.
     pub fn equality(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
-        let (mut x, mut y) = self.equal_operands(a, b);
+        // Nothing is lost when neither is worked out.
+        fn calm(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Items(items) => items.iter().all(calm),
+                ExprKind::Op(op, items) if matches!(op.as_str(), "list.of" | "set.of" | "array.to_list") => {
+                    items.iter().all(calm)
+                }
+                _ => crate::infer::pure(e),
+            }
+        }
+        if self.unlike(a, b) && calm(a) && calm(b) {
+            return (not.to_string(), ATOM);
+        }
+        if let Some(equality) = self.equal_elements(a, b, false, not) {
+            return equality;
+        }
+        let operands = self.equal_operands(a, b, false);
+        Self::compared(operands, not)
+    }
+
+    /// Whether the two are of kinds that have no value in common.
+    fn unlike(&self, a: &Expr, b: &Expr) -> bool {
+        let of = |e: &Expr| {
+            let t = self.f.of(e);
+            match self.f.shape(t) {
+                _ if self.f.null(t) => 0,
+                Shape::Str => 1,
+                Shape::Prim(Type::Bool) => 2,
+                Shape::Prim(_) => 3,
+                Shape::List | Shape::Array | Shape::Deque => 4,
+                Shape::Set | Shape::Map => 5,
+                // The object's own `equals` is what is asked.
+                Shape::Class(c) if self.p.implementation(c, "equals/1").is_none() => 6,
+                Shape::Class(_) => 7,
+                _ => 0,
+            }
+        };
+        let (a, b) = (of(a), of(b));
+        a != 0 && b != 0 && a != b && a != 7
+    }
+
+    /// The same of two arrays by what is in them.
+    fn array_equality(&mut self, a: &Expr, b: &Expr) -> (String, u8) {
+        if let Some(equality) = self.equal_elements(a, b, true, false) {
+            return equality;
+        }
+        let operands = self.equal_operands(a, b, true);
+        Self::compared(operands, false)
+    }
+
+    /// The comparison of two containers one by one where their elements, or the values of maps, are
+    /// places in a pool that are equal if what is there is equal.
+    fn equal_elements(&mut self, a: &Expr, b: &Expr, arrays: bool, not: bool) -> Option<(String, u8)> {
+        let (s, t) = (self.f.of(a), self.f.of(b));
+        let maps = *self.f.shape(s) == Shape::Map && *self.f.shape(t) == Shape::Map;
+        let row = |t: Ty| matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque);
+        if !maps && !(row(s) && row(t)) {
+            return None;
+        }
+        let at = usize::from(maps);
+        let elements = [self.f.arg(s, at), self.f.arg(t, at)];
+        let apart = |g: &Self, t: Ty| g.contents_apart(t) || arrays && g.pooled_node(t);
+        let deeper = |t: &Ty| self.f.node(*t).args.iter().any(|a| apart(self, *a));
+        if self.f.null(s)
+            || self.f.null(t)
+            || !elements.iter().any(|t| apart(self, *t))
+            || elements.iter().any(deeper)
+        {
+            return None;
+        }
+        elements.iter().for_each(|t| self.need_contents(*t, "PartialEq", 1));
+        let null = elements.iter().any(|t| self.f.null(*t));
+        let [x, y] = [a, b].map(|e| {
+            let v = self.container(e, false);
+            tight(&v.code, v.prec, ATOM)
+        });
+        // What an element stands for, by the name `it` of a loan of it.
+        let mut stands = |t: Ty, it: &str| {
+            if !apart(self, t) {
+                return match (self.f.null(t), null) {
+                    (true, _) => format!("{it}.as_ref()"),
+                    (_, true) => format!("Some({it})"),
+                    _ => it.to_string(),
+                };
+            }
+            let name = match self.f.shape(t).clone() {
+                Shape::Class(c) => self.type_name(&c),
+                _ => self.container_ty(t),
+            };
+            let pool = self.pool(&name);
+            self.world(1);
+            match (self.f.null(t), null) {
+                (true, _) => format!("{it}.map(|it| &world.{pool}[it.0])"),
+                (_, true) => format!("Some(&world.{pool}[{it}.0])"),
+                _ => format!("&world.{pool}[{it}.0]"),
+            }
+        };
+        if maps {
+            let (v, w) = (stands(elements[0], "value"), stands(elements[1], "it"));
+            let mut first = String::new();
+            // What is made for the comparison is asked twice.
+            let [x, y] = [(x, a, "map"), (y, b, "other")].map(|(code, e, name)| {
+                if place(e) {
+                    return code;
+                }
+                let name = self.free_name(name);
+                first.push_str(&format!("let {name} = {code};\n"));
+                name
+            });
+            let not = if not { "!" } else { "" };
+            let all = format!(
+                "{x}.len() == {y}.len() && {x}.iter().all(|(key, value)| {y}.get(key).is_some_and(|it| {v} == {w}))"
+            );
+            return Some(match (first.is_empty(), not) {
+                (true, "") => (all, 40),
+                (true, _) => (format!("!({all})"), UNARY),
+                (false, "") => (format!("{{\n{first}{all}\n}}"), BLOCK),
+                (false, _) => (format!("{{\n{first}!({all})\n}}"), BLOCK),
+            });
+        }
+        let [x, y] = [(x, elements[0]), (y, elements[1])].map(|(code, t)| match &stands(t, "it")[..] {
+            "it" => format!("{code}.iter()"),
+            it => format!("{code}.iter().map(|it| {it})"),
+        });
+        Some((format!("{x}.{}({y})", if not { "ne" } else { "eq" }), ATOM))
+    }
+
+    fn compared((mut x, mut y): (String, String), not: bool) -> (String, u8) {
         let equals = if not { "!=" } else { "==" };
         // An object that is made for the comparison is in its pool before anything is read there.
         let mut first = String::new();
@@ -269,9 +396,10 @@ impl Gen<'_> {
     }
 
     /// Two operands that `==` compares as the program's `equals` does.
-    fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+    fn equal_operands(&mut self, a: &Expr, b: &Expr, arrays: bool) -> (String, String) {
         let (s, t) = (self.f.of(a), self.f.of(b));
-        if self.contents_apart(s) || self.contents_apart(t) {
+        let apart = |g: &Self, t: Ty| g.contents_apart(t) || arrays && g.pooled_node(t);
+        if apart(self, s) || apart(self, t) {
             self.need_contents(s, "PartialEq", 0);
             if self.f.null(s) || self.f.null(t) {
                 return (self.contents_or_none(a), self.contents_or_none(b));
@@ -375,18 +503,25 @@ impl Gen<'_> {
     /// The same where one of the two can be missing: a loan of it, or `None`.
     fn contents_or_none(&mut self, e: &Expr) -> String {
         let t = self.f.of(e);
-        let pool = match self.f.shape(t).clone() {
-            Shape::Class(c) if self.contents_apart(t) => self.type_name(&c),
+        if !self.contents_apart(t) && !self.pooled_node(t) {
+            let v = self.val(e, false);
+            return self.adapt_ref(&v, true);
+        }
+        let shape = self.f.shape(t).clone();
+        let pool = match &shape {
+            Shape::Class(c) if self.contents_apart(t) => self.type_name(c),
             _ => self.container_ty(t),
         };
         let pool = self.pool(&pool);
         self.world(1);
         let v = self.val(e, false);
         let code = tight(&v.code, v.prec, ATOM);
+        // All of a list or an array, as the other one may be a loan of a part.
+        let all = if matches!(shape, Shape::List | Shape::Array) { "[..]" } else { "" };
         match v.null {
             _ if code == "None" => code,
-            true => format!("{code}.map(|it| &world.{pool}[it.0])"),
-            false => format!("Some(&world.{pool}[{code}.0])"),
+            true => format!("{code}.map(|it| &world.{pool}[it.0]{all})"),
+            false => format!("Some(&world.{pool}[{code}.0]{all})"),
         }
     }
 
@@ -394,7 +529,7 @@ impl Gen<'_> {
     fn contents(&mut self, e: &Expr) -> String {
         let t = self.f.of(e);
         let shape = self.f.shape(t).clone();
-        if self.contents_apart(t) {
+        if self.contents_apart(t) || self.pooled_node(t) {
             let pool = match &shape {
                 Shape::Class(c) => self.type_name(c),
                 _ => self.container_ty(t),
@@ -3235,7 +3370,7 @@ impl Gen<'_> {
                 out!("{b}[{}..{}].{how}_from_slice({from})", tight(&to.0, to.1, 36), end(&to))
             }
             "array.equals" => {
-                let (code, prec) = self.equality(&args[0], &args[1], false);
+                let (code, prec) = self.array_equality(&args[0], &args[1]);
                 self.own_val(code, prec, ty)
             }
             "array.text" => {

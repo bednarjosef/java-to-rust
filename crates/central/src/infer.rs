@@ -668,6 +668,9 @@ impl Infer<'_> {
             return;
         }
         for (x, y) in x.args.iter().zip(&y.args) {
+            // What can be missing in one is an `Option` in the other as well.
+            self.edge(x.null, y.null);
+            self.edge(y.null, x.null);
             self.alike(*x, *y);
         }
     }
@@ -937,7 +940,10 @@ impl Infer<'_> {
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
-            ExprKind::Op(name, args) => {
+            ExprKind::Op(name, args)
+                if matches!(name.as_str(), "map.get" | "map.known")
+                    || name.starts_with("deque.p") && !name.starts_with("deque.push") =>
+            {
                 let held =
                     self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
                 self.view(held)
@@ -2170,7 +2176,7 @@ impl Infer<'_> {
                 self.mark(r.null);
                 r
             }
-            "equals" | "compare" => {
+            "equals" | "array.equals" | "compare" => {
                 let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
                 if a == Shape::Unknown || b == Shape::Unknown || a == b {
                     self.alike(t[0], t[1]);

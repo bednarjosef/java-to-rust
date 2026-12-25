@@ -380,6 +380,7 @@ whole-program/CharacterSteps
 whole-program/ChecksWithMessages
 whole-program/ComparableThroughInterface
 whole-program/Comparators
+whole-program/ComparedByContents
 whole-program/ConcatOfNeverCast
 whole-program/ConstantArguments
 whole-program/ConstantBodyObjectFields
