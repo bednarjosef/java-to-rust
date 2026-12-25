@@ -3,6 +3,7 @@
 
 mod bindings;
 mod body;
+mod chains;
 mod exceptions;
 mod expr;
 mod items;
@@ -284,6 +285,9 @@ pub struct Gen<'a> {
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
+    /// What the loop that is written next is for, and the value that it was written as.
+    goal: Option<chains::Goal>,
+    worth: Option<chains::Worth>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -458,6 +462,8 @@ impl<'a> Gen<'a> {
             function: None,
             pair: false,
             cursors: HashMap::new(),
+            goal: None,
+            worth: None,
             emptied: Vec::new(),
             parting: HashSet::new(),
         };

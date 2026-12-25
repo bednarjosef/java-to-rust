@@ -91,6 +91,7 @@ ForEachIterable
 ForEachNullStringAsObject
 ForEachSplitAsObject
 ForEachSplitNameClash
+FunctionsInPlace
 GenericArraysPassedOn
 GenericBridges
 GenericInnerClassOfGenericClass
@@ -132,6 +133,7 @@ LocalsDeclaredInsideTry
 LocalsSharedByCases
 LoopBoundGrowsInBody
 LoopBoundThroughBorrow
+LoopsAsValues
 LoopsOverPossiblyNullArrays
 MethodReferences
 Methods
@@ -179,6 +181,7 @@ PatternInNegatedAndOperand
 PatternSwitch
 PatternThenThrow
 PatternThenThrowingCall
+PickedElements
 RangeDivisionAtZero
 RangeDivisionByZero
 RealGenericFailures

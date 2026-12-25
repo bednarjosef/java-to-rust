@@ -511,7 +511,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Start(..) | Repair::Typed(..) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
-        Repair::Lift(_) | Repair::ByIndex(_) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) => 4,
         Repair::PoolNode(_) => 7,
@@ -550,6 +550,15 @@ fn remedy(
     let text = &written.main;
     let marks = marks(text);
     let new = |n: usize| written.marks.get(n).filter(|r| !done.contains(*r) && !banned.contains(*r));
+    // What is wrong in a chain of iterators can be right in the loop.
+    for (i, (from, _, n, _)) in marks.iter().enumerate() {
+        if let Some(r @ Repair::Loop(_)) = new(*n)
+            && let Some((_, to, ..)) = marks[i + 1..].iter().find(|m| m.2 == *n)
+            && e.spans.iter().any(|(start, end)| start < to && end > from)
+        {
+            return Some(r.clone());
+        }
+    }
     if e.vague {
         return declared(text, e, &marks, &new).cloned();
     }
