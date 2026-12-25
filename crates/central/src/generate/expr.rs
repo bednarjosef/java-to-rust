@@ -2620,6 +2620,9 @@ impl Gen<'_> {
                     let group = self.group_of(&(class.clone(), method.clone()));
                     changing |= !self.pooled(class) && self.d.mutable_self.contains(&group);
                 }
+                // `m.put(k, m.remove(old))`
+                changing |= matches!(&e.kind, ExprKind::Op(name, of) if crate::touches::changes(name)
+                    && of.first().is_some_and(|of| crate::fill::same(of, at)));
             };
             walk_expr(part, call, &mut |_| {});
         }

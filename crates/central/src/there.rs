@@ -258,6 +258,31 @@ fn filled(container: &Expr, least: i64) -> Option<Fact> {
     Some(Fact { name: format!("{}[]", of.name), content: true, least, ..of })
 }
 
+/// Whether all that the operation does is to put something into a container.
+fn adds(op: &str) -> bool {
+    matches!(
+        op,
+        "map.put" | "map.put_if_absent" | "map.put_all" | "list.push" | "list.insert" | "set.add" | "add_all"
+    ) || op.starts_with("deque.push")
+        || op.starts_with("deque.offer")
+}
+
+/// The map whose keys a loop goes over: the keys as they are, or a list or a set of them.
+fn walked_keys(over: &Expr) -> Option<&Expr> {
+    match &over.kind {
+        ExprKind::Op(op, args) if op == "map.keys" => args.first(),
+        ExprKind::Op(op, args)
+            if matches!(
+                op.as_str(),
+                "list.copy" | "list.frozen_copy" | "set.copy_hash" | "set.copy_linked" | "set.copy_tree"
+            ) =>
+        {
+            walked_keys(&args[0])
+        }
+        _ => None,
+    }
+}
+
 /// That the map has the key.
 fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
     let (m, k) = (place(map)?, place(key)?);
@@ -355,11 +380,15 @@ impl Walker<'_> {
         };
         let contents = match &e.kind {
             ExprKind::Call { .. } | ExprKind::New { .. } => true,
-            ExprKind::Op(op, _) => {
-                let reads = matches!(
-                    op.as_str(),
-                    "len" | "is_empty" | "map.has" | "map.get" | "map.get_or" | "list.get" | "has"
-                ) || op.starts_with("out.")
+            ExprKind::Op(op, args) => {
+                let function = args.iter().any(|a| matches!(a.ty, Type::Fn(..)));
+                let reads = !function && crate::touches::reads(op)
+                    || matches!(
+                        op.as_str(),
+                        "len" | "is_empty" | "map.has" | "map.get" | "map.get_or" | "list.get" | "has"
+                    )
+                    || adds(op)
+                    || op.starts_with("out.")
                     || op.starts_with("str.")
                     || op.starts_with("math.")
                     || op.starts_with("sb.")
@@ -386,6 +415,27 @@ impl Walker<'_> {
             &mut |_| {},
         );
         self.known.retain(|f| !taken || !f.name.ends_with("[]"));
+    }
+
+    /// What is known of an entry as each round of a loop begins: that one round takes its own entry
+    /// out of the map leaves those of the others there.
+    fn stays(&mut self, entry: Option<Fact>, body: &[Stmt], key: &str) -> Option<Fact> {
+        let entry = entry?;
+        let known = std::mem::replace(&mut self.known, vec![entry.clone()]);
+        walk(
+            body,
+            &mut |e| {
+                let own = matches!(&e.kind, ExprKind::Op(op, args) if op == "map.remove"
+                    && self::entry(&args[0], &args[1]).is_some_and(|f| f.name == entry.name)
+                    && matches!(&args[1].kind, ExprKind::Local(n) if n == key));
+                if !own {
+                    self.forget_after(e);
+                }
+            },
+            &mut |_| {},
+        );
+        let stays = !std::mem::replace(&mut self.known, known).is_empty();
+        stays.then_some(entry)
     }
 
     /// Keeps what holds on both ways.
@@ -460,7 +510,9 @@ impl Walker<'_> {
                 parts.into_iter().for_each(|x| self.expr(x));
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
-                    ExprKind::Op(op, args) if op == "map.get" => self.knows(&entry(&args[0], &args[1])),
+                    ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
+                        self.knows(&entry(&args[0], &args[1]))
+                    }
                     ExprKind::Op(op, args)
                         if matches!(
                             op.as_str(),
@@ -475,6 +527,11 @@ impl Walker<'_> {
                     self.values.insert(e.id);
                 }
                 self.forget_after(e);
+                if let ExprKind::Op(op, args) = &e.kind
+                    && matches!(op.as_str(), "map.put" | "map.compute_if_absent")
+                {
+                    self.learn(entry(&args[0], &args[1]));
+                }
             }
         }
     }
@@ -537,6 +594,11 @@ impl Walker<'_> {
                 self.forget_all(body);
                 self.forget(&Places::default(), Some(name), false);
                 let before = self.known.clone();
+                if let Some(map) = walked_keys(over) {
+                    let key = Expr { kind: ExprKind::Local(name.clone()), ..over.clone() };
+                    let there = self.stays(entry(map, &key), body, name);
+                    self.learn(there);
+                }
                 self.stmts(body);
                 self.known = before;
                 false

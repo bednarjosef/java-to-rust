@@ -23,6 +23,7 @@ mod begun;
 mod bounds;
 mod built;
 mod chosen;
+mod collections;
 mod constants;
 mod construct;
 mod counts;
@@ -466,6 +467,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     ahead::improve(&mut closed);
     passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);
+    if !facts.errors.is_empty()
+        && let Some(with) = collections::improve(&closed, &facts)
+    {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     match unions::make(&closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
@@ -492,6 +499,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         twice::improve,
         given::improve,
         entries::looked_up,
+        keyed::walked,
+        keyed::with_values,
         passed::improve,
         layout::improve,
         asked::improve,

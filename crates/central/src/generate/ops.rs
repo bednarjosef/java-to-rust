@@ -4130,6 +4130,8 @@ impl Gen<'_> {
                 let (lets, k) = self.key_first(&m.code, k, &args[1], top);
                 let base = tight(&m.code, m.prec, ATOM);
                 let v = self.lent(format!("{base}.get{}({k})", if write { "_mut" } else { "" }), vt, write);
+                // The map is known to have the key.
+                let v = if v.null && !self.f.null(ty) { self.solid(v, write) } else { v };
                 in_block(&lets, v)
             }
             "map.get_or" => {

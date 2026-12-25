@@ -403,6 +403,7 @@ features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
 whole-program/AddedLists
+whole-program/AnyCollection
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
@@ -508,6 +509,7 @@ whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
+whole-program/MovedEntries
 whole-program/NamesInSets
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast

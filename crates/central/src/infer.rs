@@ -415,6 +415,12 @@ impl Facts {
         n.kinds.iter().find(|(s, _)| fits(s)).map(|(_, a)| a.clone()).unwrap_or_default()
     }
 
+    /// Whether lists and sets come together there.
+    pub fn holds_both(&self, t: Ty) -> bool {
+        let has = |s: &[Shape]| self.node(t).kinds.iter().any(|(k, _)| s.contains(k));
+        has(&[Shape::List, Shape::Deque]) && has(&[Shape::Set])
+    }
+
     /// What a container holds; of something that is left open, no more is known.
     pub fn arg(&self, t: Ty, i: usize) -> Ty {
         self.node(t).args.get(i).copied().unwrap_or(t)
@@ -1065,12 +1071,15 @@ impl Infer<'_> {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
             ExprKind::Op(name, args)
-                if matches!(name.as_str(), "map.get" | "map.known")
+                if matches!(name.as_str(), "map.get" | "map.known" | "map.remove")
                     || name.starts_with("deque.p") && !name.starts_with("deque.push") =>
             {
-                let held =
-                    self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
-                self.view(held)
+                let held = self.arg(self.f.of(&args[0]), usize::from(name.starts_with("map.")));
+                let held = self.view(held);
+                if name == "map.get" {
+                    self.f.exprs[e.id as usize] = Some(held);
+                }
+                held
             }
             _ => self.present(t),
         }
