@@ -2671,7 +2671,7 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         let key = (class.clone(), ctor.to_string());
-        let m = &self.p.methods[&key];
+        let m = self.p.methods.get(&key).unwrap_or_else(|| panic!("{class} has no {ctor}"));
         let mut codes: Vec<(String, String)> = Vec::new();
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];

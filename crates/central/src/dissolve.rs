@@ -951,6 +951,7 @@ fn run_here(
         }
         receiver = Some((**r).clone());
     }
+    let mut made = Vec::new();
     for (a, q) in args.iter().zip(params) {
         let uses = uses(&q.name);
         if uses == 0 && idle(a, &numbers.wanted) {
@@ -959,6 +960,9 @@ fn run_here(
         let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
         if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
+            if matches!(a.kind, ExprKind::New { .. }) {
+                made.push((&q.name, &a.ty));
+            }
             continue;
         }
         let name = numbers.name(&q.name);
@@ -969,6 +973,14 @@ fn run_here(
         });
     }
     body.extend(result.map(|e| Stmt { line: s.line, kind: StmtKind::Return(Some(e)) }));
+    // A new object is of its own class, whatever the parameter is of.
+    rewrite_stmts(&mut body, &mut |x| {
+        if let ExprKind::Local(n) = &x.kind
+            && let Some((_, ty)) = made.iter().find(|m| m.0 == n)
+        {
+            x.ty = (*ty).clone();
+        }
+    });
     rename(&mut body, &names);
     rewrite_stmts(&mut body, &mut |x| {
         if let (ExprKind::This, Some(r)) = (&x.kind, &receiver) {

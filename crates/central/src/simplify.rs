@@ -559,7 +559,10 @@ impl Casts<'_> {
         let ty = e.ty.clone();
         let mut inner =
             std::mem::replace(inner.as_mut(), Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null });
-        inner.ty = ty;
+        // A new object is of the class that it is made of.
+        if !matches!(inner.kind, ExprKind::New { .. }) {
+            inner.ty = ty;
+        }
         *e = inner;
     }
 
