@@ -1510,7 +1510,7 @@ impl Gen<'_> {
         let copy = self.is_copy(items.elem);
         let (pattern, mode) = if items.mode == Mode::Own {
             ("", Mode::Own)
-        } else if copy && !write {
+        } else if copy && (!write || items.mode == Mode::Ref) {
             ("&", Mode::Own)
         } else {
             ("", items.mode)
