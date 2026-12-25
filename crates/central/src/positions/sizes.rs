@@ -411,9 +411,13 @@ impl Wishes<'_, '_> {
         let positions: &[usize] = match name {
             "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove"
             | "str.sub_from" | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat"
-            | "sb.insert" | "sb.set_len" | "array.copy_of" => &[1],
+            | "sb.insert" | "sb.set_len" | "array.copy_of" | "list.repeated" | "str.zero_filled"
+            | "stream.limit" | "stream.skip" => &[1],
+            "list.copies" | "array.empty" => &[0],
+            "str.starts_with_from" => &[2],
+            "sb.push_range" => &[2, 3],
             "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub" | "array.fill_range"
-            | "array.copy_range" => &[1, 2],
+            | "array.copy_range" | "array.sort_range" | "str.from_range" => &[1, 2],
             "array.copy" => &[1, 3, 4],
             _ => &[],
         };
@@ -423,10 +427,14 @@ impl Wishes<'_, '_> {
             || name.starts_with("err.print");
         let added = added(name).and_then(|i| Some((i, self.find.elements(&args[0])?)));
         // Those that count from the end where they are negative.
-        let from_either_end = matches!(name, "list.at" | "list.put" | "list.take_at" | "str.at");
+        let from_either_end = |i: usize| match name {
+            "list.at" | "list.put" | "list.take_at" | "str.at" => i == 1,
+            "list.slice" | "str.slice" => i == 1 || i == 2,
+            _ => false,
+        };
         for (i, a) in args.iter().enumerate() {
             match &added {
-                _ if from_either_end && i == 1 && (Scope { find: self.find, method: m }).natural(a) => {
+                _ if from_either_end(i) && (Scope { find: self.find, method: m }).natural(a) => {
                     self.position(m, a);
                 }
                 _ if positions.contains(&i) => self.position(m, a),

@@ -47,6 +47,11 @@ impl Gen<'_> {
         self.seen(&self.failure_of(op)).is_some()
     }
 
+    /// Whether the position `i` counts from the start.
+    fn forward(&self, i: &Expr) -> bool {
+        self.natural(i) || !matches!(i.kind, ExprKind::Int(_)) && !self.f.positions.from_end(i)
+    }
+
     /// The position in `base` that `i` names: one below 0 counts from the end.
     fn at(&mut self, i: &Expr, base: &str, len: Option<String>) -> String {
         if let ExprKind::Int(n) = i.kind
@@ -54,7 +59,7 @@ impl Gen<'_> {
         {
             return format!("{} - {}", len.unwrap_or_else(|| format!("{base}.len()")), -n);
         }
-        if self.natural(i) {
+        if self.forward(i) {
             return self.index(i);
         }
         self.helpers.insert("place");
@@ -129,7 +134,7 @@ impl Gen<'_> {
         let start = |e: &Expr| matches!(e.kind, ExprKind::Null | ExprKind::Int(0));
         let wide = |g: &Self| name.starts_with("str.") && g.f.wide(g.f.of(&args[0]));
         match name {
-            "list.at" | "str.at" => !self.natural(&args[1]) && !wide(self),
+            "list.at" | "str.at" => !self.forward(&args[1]) && !wide(self),
             "list.slice" | "str.slice" => {
                 !(start(&args[1]) && matches!(args[2].kind, ExprKind::Null)) && !wide(self)
             }
@@ -276,7 +281,7 @@ impl Gen<'_> {
                 }
                 self.panics = true;
                 // What is made here is looked into once.
-                if base.contains('(') && !write && !self.natural(&args[1]) {
+                if base.contains('(') && !write && !self.forward(&args[1]) {
                     self.helpers.insert("pick");
                     let i = self.prim(&args[1]).0;
                     let list = self.loan(&v);
@@ -291,7 +296,7 @@ impl Gen<'_> {
                     });
                 }
                 // The length cannot be read while the list is lent out to be changed.
-                if write && !self.natural(&args[1]) && !matches!(args[1].kind, ExprKind::Int(_)) {
+                if write && !self.forward(&args[1]) && !matches!(args[1].kind, ExprKind::Int(_)) {
                     let code = self.pick_mut(v, &args[1]);
                     let copy = self.is_copy(elem);
                     return Some(Val {

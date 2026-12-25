@@ -869,7 +869,8 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 n.filter(fits).map(ExprKind::Int)
             }
             // What changes nothing, where a constant took the place of a parameter.
-            (_, ExprKind::Int(0), BinOp::Add | BinOp::Sub) | (_, ExprKind::Int(1), BinOp::Mul | BinOp::Div)
+            (_, ExprKind::Int(0), BinOp::Add | BinOp::Sub)
+            | (_, ExprKind::Int(1), BinOp::Mul | BinOp::Div)
                 if e.ty.is_int() && l.ty == e.ty =>
             {
                 Some(take(l).kind)
@@ -880,9 +881,11 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 Some(take(r).kind)
             }
             // `i + 1 + 1`
-            (ExprKind::Binary { op: first @ (BinOp::Add | BinOp::Sub), l: x, r: a }, ExprKind::Int(b), op)
-                if matches!(op, BinOp::Add | BinOp::Sub) && x.ty == e.ty && l.ty == e.ty =>
-            {
+            (
+                ExprKind::Binary { op: first @ (BinOp::Add | BinOp::Sub), l: x, r: a },
+                ExprKind::Int(b),
+                op,
+            ) if matches!(op, BinOp::Add | BinOp::Sub) && x.ty == e.ty && l.ty == e.ty => {
                 let signed = |op: BinOp, n: i64| if op == BinOp::Add { n } else { -n };
                 let small = |n: i64| (-1 << 16..1 << 16).contains(&n);
                 match a.kind {

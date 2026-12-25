@@ -207,6 +207,8 @@ pub struct Positions {
     size: HashSet<Place>,
     /// The expressions that read or set a place that is a `usize`, apart from locals.
     pub sized: Vec<ExprId>,
+    /// The positions in a language that counts from the end below zero that may be meant so.
+    from_end: HashSet<ExprId>,
     /// The expressions that are natural where they stand, and whether they are short, too.
     proved: HashMap<ExprId, (Discriminant<ExprKind>, bool)>,
 }
@@ -245,6 +247,11 @@ impl Positions {
 
     pub fn short(&self, method: &MethodKey, e: &Expr) -> bool {
         place(method, e).is_some_and(|p| self.short.contains(&p))
+    }
+
+    /// Whether the position `e` can be one that counts from the end.
+    pub fn from_end(&self, e: &Expr) -> bool {
+        self.from_end.contains(&e.id)
     }
 
     /// Whether the tests on the way to `e` say that it is natural, and if so, whether it is short.
@@ -427,6 +434,7 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
     f.find_results();
     f.bounds = crate::bounds::find(p);
     f.settle();
+    f.known.from_end = f.from_end();
     f.known.size = sizes::choose(&f);
     let sized = |(m, e): &(Method, &Expr)| {
         let there = !matches!(e.kind, ExprKind::Local(_))
@@ -1314,7 +1322,12 @@ impl<'a> Find<'a> {
     /// Whether the tests on the way to `e` say so.
     fn proved_natural(&self, m: &MethodKey, e: &Expr) -> bool {
         let Some(env) = self.envs.get(&e.id) else { return false };
-        Line::of(e).is_some_and(|line| (!line.summed || self.tame(m, &line)) && self.proves(m, line, env, 2))
+        // Of what has been compared, the difference is meant to be a number like any other.
+        let differs = matches!(&e.kind, ExprKind::Binary { op: BinOp::Sub, l, r }
+            if [l, r].into_iter().all(|x| Line::of(x).is_some_and(|line| !line.summed)));
+        Line::of(e).is_some_and(|line| {
+            (!line.summed || differs || self.tame(m, &line)) && self.proves(m, line, env, 2)
+        })
     }
 
     fn natural_op(&self, m: &MethodKey, e: &Expr, (op, l, r): (BinOp, &Expr, &Expr), env: bool) -> bool {
@@ -1619,6 +1632,82 @@ impl<'a> Find<'a> {
             // Each round has passed the test.
             Flow::Down(m, _, to) => self.natural(m, to, true),
             Flow::From(p) => self.known.natural.contains(p) || !self.flows.contains_key(p),
+        }
+    }
+
+    /// The positions that something puts below zero on purpose: a literal, or a step down from where
+    /// a count begins. What is merely not known to stay above zero is none of them.
+    fn from_end(&self) -> HashSet<ExprId> {
+        let grown = |test: &dyn Fn(&HashSet<Place>, &Flow) -> bool| {
+            let mut found = HashSet::new();
+            loop {
+                let more: Vec<Place> = self
+                    .flows
+                    .iter()
+                    .filter(|(p, flows)| !found.contains(*p) && flows.iter().any(|f| test(&found, f)))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                if more.is_empty() {
+                    return found;
+                }
+                found.extend(more);
+            }
+        };
+        let zero = grown(&|found, f| match f {
+            Flow::Value(m, e) => self.from_zero(m, e, found),
+            Flow::From(p) => found.contains(p),
+            _ => false,
+        });
+        let below = grown(&|found, f| match f {
+            Flow::Value(m, e) => self.below(m, e, &zero, found),
+            Flow::Update(m, e) => match &e.kind {
+                ExprKind::Update { target, op, value, .. } => match op {
+                    BinOp::Sub => self.holder(m, target).is_some_and(|p| zero.contains(&p)),
+                    _ => self.below(m, value, &zero, found),
+                },
+                _ => false,
+            },
+            Flow::From(p) => found.contains(p),
+            _ => false,
+        });
+        let at = |e: &Expr| match &e.kind {
+            ExprKind::Op(name, args) if matches!(name.as_str(), "list.at" | "list.put" | "str.at") => {
+                Some(args[1].id)
+            }
+            _ => None,
+        };
+        let indexes: HashSet<ExprId> =
+            self.seen.iter().chain(&self.targets).filter_map(|(_, e)| at(e)).collect();
+        let is_below = |(m, e): &&(Method, &Expr)| indexes.contains(&e.id) && self.below(m, e, &zero, &below);
+        self.seen.iter().filter(is_below).map(|(_, e)| e.id).collect()
+    }
+
+    /// Whether `e` begins at zero.
+    fn from_zero(&self, m: &MethodKey, e: &Expr, places: &HashSet<Place>) -> bool {
+        match &e.kind {
+            ExprKind::Int(n) => *n == 0,
+            ExprKind::Cast(e) => self.from_zero(m, e, places),
+            ExprKind::Cond { t, e, .. } => self.from_zero(m, t, places) || self.from_zero(m, e, places),
+            ExprKind::Binary { op: BinOp::Sub, l, .. } => self.from_zero(m, l, places),
+            _ => self.holder(m, e).is_some_and(|p| places.contains(&p)),
+        }
+    }
+
+    /// Whether `e` can be put below zero where it stands.
+    fn below(&self, m: &MethodKey, e: &Expr, zero: &HashSet<Place>, places: &HashSet<Place>) -> bool {
+        if self.natural(m, e, true) {
+            return false;
+        }
+        let of = |e: &Expr| self.below(m, e, zero, places);
+        match &e.kind {
+            ExprKind::Int(n) => *n < 0,
+            ExprKind::Unary { op: UnOp::Neg, .. } => true,
+            ExprKind::Cast(e) => of(e),
+            ExprKind::Cond { t, e, .. } => of(t) || of(e),
+            ExprKind::Binary { op: BinOp::Sub, l, .. } => of(l) || self.from_zero(m, l, zero),
+            ExprKind::Binary { op: BinOp::Add | BinOp::Mul, l, r } => of(l) || of(r),
+            ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => args.iter().any(of),
+            _ => self.holder(m, e).is_some_and(|p| places.contains(&p)),
         }
     }
 
