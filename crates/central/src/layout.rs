@@ -247,7 +247,7 @@ impl Maps<'_> {
                         u.asks = true;
                         true
                     }
-                    "map.get" => {
+                    "map.get" | "map.known" => {
                         u.needs_all = true;
                         true
                     }
@@ -572,7 +572,7 @@ impl Arrays<'_> {
             e.ty = Type::Array(Box::new(t.value.clone()));
             **value = empty(t, line);
         } else if let ExprKind::Op(op, args) = &e.kind
-            && matches!(op.as_str(), "map.get_or" | "map.get" | "map.has")
+            && matches!(op.as_str(), "map.get_or" | "map.get" | "map.known" | "map.has")
             && let Some(t) = self.table(&args[0])
         {
             let there = op == "map.has";

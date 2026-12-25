@@ -3,7 +3,7 @@
 
 use crate::infer::Facts;
 use crate::specialize::{Closed, MethodKey};
-use crate::{elements, handed};
+use crate::{elements, handed, keyed};
 use std::collections::{HashMap, HashSet};
 
 /// What was tried so far.
@@ -15,6 +15,8 @@ pub struct Tries {
     pooled: HashSet<String>,
     /// How often a method was changed for a family.
     done: HashMap<(String, MethodKey), u8>,
+    /// The methods that were looked at for objects that maps hold, for a family.
+    keyed: HashSet<(String, MethodKey)>,
     /// The program has names for objects that were given away.
     followed: bool,
     /// The methods that were looked at for that.
@@ -44,6 +46,12 @@ impl Tries {
         let family = family.filter(|x| !self.pooled.contains(*x))?;
         let classes = elements::relatives(p, family);
         for m in methods {
+            if self.keyed.insert((family.to_string(), (*m).clone()))
+                && let Some(next) = keyed::by_key(p, f, &classes, m)
+            {
+                self.named.insert(family.to_string());
+                return Some(next);
+            }
             let done = self.done.entry((family.to_string(), (*m).clone())).or_default();
             while *done < 2 {
                 *done += 1;
@@ -57,6 +65,7 @@ impl Tries {
         self.pooled.insert(family.to_string());
         (self.named.remove(family) || self.followed).then(|| {
             self.done.clear();
+            self.keyed.clear();
             self.followed = false;
             first.clone()
         })

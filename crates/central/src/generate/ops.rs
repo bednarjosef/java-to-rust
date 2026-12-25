@@ -3270,7 +3270,7 @@ impl Gen<'_> {
                 let test = self.equals_element(&args[1], self.f.arg(t, 1));
                 out!("{b}.values().any({test})")
             }
-            "map.get" => {
+            "map.get" | "map.known" => {
                 let m = self.container(&args[0], write);
                 self.need_key(m.ty);
                 let k = self.look(&args[1], self.f.arg(m.ty, 0));

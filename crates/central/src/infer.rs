@@ -938,7 +938,8 @@ impl Infer<'_> {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
             ExprKind::Op(name, args) => {
-                let held = self.arg(self.f.of(&args[0]), usize::from(name == "map.get"));
+                let held =
+                    self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
                 self.view(held)
             }
             _ => self.present(t),
@@ -1729,7 +1730,7 @@ impl Infer<'_> {
                 self.made(r, Made::Hash)
             }
             "map.has" | "map.has_value" => out(self),
-            "map.get" | "map.remove" => {
+            "map.get" | "map.known" | "map.remove" => {
                 if name == "map.remove" {
                     self.write(&args[0], t[0]);
                 }
@@ -2406,6 +2407,7 @@ pub fn pure(e: &Expr) -> bool {
             matches!(
                 name.as_str(),
                 "len"
+                    | "map.known"
                     | "is_empty"
                     | "array.len"
                     | "str.len"

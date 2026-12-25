@@ -493,7 +493,13 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
                     let reads = pure(&same)
                         || matches!(
                             name.as_str(),
-                            "array.len" | "list.get" | "str.char_at" | "map.get" | "map.has" | "has"
+                            "array.len"
+                                | "list.get"
+                                | "str.char_at"
+                                | "map.get"
+                                | "map.known"
+                                | "map.has"
+                                | "has"
                         );
                     out.push(if reads { Step::Reads } else { Step::Acts });
                 }

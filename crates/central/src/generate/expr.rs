@@ -3346,6 +3346,7 @@ fn takes_element(op: &str) -> bool {
             | "deque.pop_front"
             | "deque.pop_back"
             | "map.get"
+            | "map.known"
             | "map.put"
             | "map.remove"
             | "entry.key"
@@ -3409,6 +3410,15 @@ pub fn same_place(a: &Expr, b: &Expr) -> bool {
             m == n && c == d && same_place(x, y)
         }
         (ExprKind::Static { class: c, name: m }, ExprKind::Static { class: d, name: n }) => c == d && m == n,
+        // What is under a key as long as the program names it by that.
+        (ExprKind::Op(x, a), ExprKind::Op(y, b)) if x == "map.known" && x == y => {
+            same_place(&a[0], &b[0])
+                && match (&a[1].kind, &b[1].kind) {
+                    (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
+                    (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+                    _ => same_place(&a[1], &b[1]),
+                }
+        }
         _ => false,
     }
 }
@@ -3429,7 +3439,7 @@ pub fn path_key(e: &Expr) -> String {
         ExprKind::Field { obj, name, .. } => format!("{}.{name}", path_key(obj)),
         ExprKind::Static { class, name } => format!("{class}.{name}"),
         ExprKind::Index { array, index } => format!("{}[{}]", path_key(array), path_key(index)),
-        ExprKind::Op(op, args) if op == "list.get" => {
+        ExprKind::Op(op, args) if op == "list.get" || op == "map.known" => {
             format!("{}[{}]", path_key(&args[0]), path_key(&args[1]))
         }
         _ => format!("#{}", e.id),

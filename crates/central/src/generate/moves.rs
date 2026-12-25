@@ -390,7 +390,8 @@ pub fn same_spot(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Index { array: x, index: i }, ExprKind::Index { array: y, index: j }) => {
             same_spot(x, y) && same_spot(i, j)
         }
-        (ExprKind::Op(m, x), ExprKind::Op(n, y)) if m == "list.get" && n == m => {
+        (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
+        (ExprKind::Op(m, x), ExprKind::Op(n, y)) if (m == "list.get" || m == "map.known") && n == m => {
             same_spot(&x[0], &y[0]) && same_spot(&x[1], &y[1])
         }
         (ExprKind::Binary { op: o, l: x, r: i }, ExprKind::Binary { op: p, l: y, r: j }) => {

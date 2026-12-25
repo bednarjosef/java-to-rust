@@ -30,6 +30,7 @@ mod handed;
 mod infer;
 pub mod ir;
 pub mod java;
+mod keyed;
 mod kinds;
 mod layout;
 pub mod left;
