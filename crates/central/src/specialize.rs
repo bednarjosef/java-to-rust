@@ -122,8 +122,11 @@ pub fn close(program: &Program) -> Result<Closed, String> {
     // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is.
     let first = close_with(program, HashMap::new())?;
     let mut kinds: HashMap<&str, (Vec<&String>, Vec<&Vec<Type>>)> = HashMap::new();
+    // A class that says it is a `Visitor<Object>` leaves nothing out.
+    let whole = first.classes.values().filter(|c| first.kinds.get(&c.name).is_none_or(|k| k.1.is_empty()));
+    let said: HashSet<&str> = whole.flat_map(|c| first.supers(&c.name)).collect();
     for (name, (class, args)) in &first.kinds {
-        if args.is_empty() {
+        if args.is_empty() || said.contains(name.as_str()) && args.iter().any(Type::vague) {
             continue;
         }
         let (vague, whole) = kinds.entry(class.as_str()).or_default();
@@ -135,6 +138,7 @@ pub fn close(program: &Program) -> Result<Closed, String> {
             same.extend(vague.into_iter().map(|v| (v.clone(), one.clone())));
         }
     }
+    drop(said);
     if same.is_empty() { Ok(first) } else { close_with(program, same) }
 }
 
