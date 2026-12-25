@@ -213,6 +213,9 @@ fn dependencies(text: &str) -> String {
     format!("[dependencies]\n{lines}\n")
 }
 
+/// The size of a program's text from which on there is only one way to write it.
+const LARGE: usize = 500_000;
+
 /// When the translation started, where each step is to say when it was done.
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
@@ -272,6 +275,11 @@ fn written(program: &ir::Program, closed: specialize::Closed, options: &Options)
         }
         done.ok()
     });
+    // Writing a large program twice to compare the two takes more than it brings.
+    let apart = match apart {
+        Some(large) if large.main.len() > LARGE => return Ok(large),
+        apart => apart,
+    };
     let as_it_is = accepted(program, first, options);
     passed_step("written as it is");
     match (as_it_is, apart) {

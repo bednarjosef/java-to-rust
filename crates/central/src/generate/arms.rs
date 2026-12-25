@@ -6,7 +6,7 @@ mod plain;
 mod walk;
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, bare, names_in, type_name};
+use super::syntax::{all_functions, bare, is_name, names_in, type_name};
 use quote::ToTokens;
 use std::collections::{HashMap, HashSet};
 use syn::visit::{self, Visit};
@@ -575,6 +575,17 @@ impl Function<'_> {
         }
         let mut lets = Lets { name, found: None };
         lets.visit_block(&item.block);
+        if lets.found.is_none() {
+            // A name that a `match` of a loan gives.
+            lets.found = plain::all(item).into_iter().find_map(|e| {
+                let Expr::Match(m) = e else { return None };
+                let mut arms = m.arms.iter().filter(|a| walk::binds(&a.pat, name));
+                arms.next().map(|_| match &*m.expr {
+                    Expr::Reference(_) => true,
+                    e => is_name(e, "self") && item.sig.receiver().is_some_and(|r| r.reference.is_some()),
+                })
+            });
+        }
         lets.found
     }
 

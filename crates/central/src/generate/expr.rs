@@ -1549,7 +1549,7 @@ impl Gen<'_> {
             return "None".into();
         }
         if *self.f.shape(to) == Shape::Fn {
-            return self.lend_function(e);
+            return self.lend_function(e, null);
         }
         if exclusive {
             let v = self.val(e, true);
@@ -1558,6 +1558,9 @@ impl Gen<'_> {
             return format!("{mark}{}", self.adapt_mut(v, null));
         }
         let v = self.val(e, false);
+        if v.null && null && self.is_counted(v.ty) {
+            return self.lend_counted(e, v);
+        }
         let code = self.adapt_ref(&v, null);
         // The items are lent as a slice, which needs no vector.
         if is_literal(e)
@@ -2533,7 +2536,9 @@ impl Gen<'_> {
             super::body::Ret::Lent(ty) => {
                 let (a, b) = (self.group_of(&key), self.group.clone());
                 let (a, b) = (self.d.mutable_returns.contains(&a), self.d.mutable_returns.contains(&b));
-                self.lends(&key) && a == b && self.param_ty(given, a) == self.param_ty(ty, b)
+                self.lends(&key)
+                    && a == b
+                    && self.loan_ty(given, self.f.null(given), a) == self.loan_ty(ty, self.f.null(ty), b)
             }
             _ => false,
         };

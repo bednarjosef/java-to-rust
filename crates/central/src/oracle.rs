@@ -228,16 +228,21 @@ impl Oracle<'_> {
                 }
                 return Ok(Repaired::Fine(draft, checked));
             }
-            let methods_at = |e: &Complaint| draft.written.methods_at(e.spans.first().map_or(0, |s| s.0));
+            let places = draft.written.places();
+            let methods_at = |e: &Complaint| -> Vec<&MethodKey> {
+                let at = e.spans.first().map_or(0, |s| s.0);
+                places.iter().filter(|(place, _)| place.contains(&at)).map(|(_, k)| *k).collect()
+            };
             blamed = checked.errors.iter().flat_map(methods_at).cloned().collect();
             blamed.dedup();
             // Two complaints about one place want one remedy: each is led to what this text can move.
             repairs = draft.repairs.clone();
             let mut moved = false;
+            let marks = marks(&draft.written.main);
             let mut found: Vec<(&Complaint, Option<Repair>)> = checked
                 .errors
                 .iter()
-                .map(|e| (e, remedy(&draft.written, e, &draft.repairs, banned)))
+                .map(|e| (e, remedy(&draft.written, &marks, e, &draft.repairs, banned)))
                 .collect();
             // One cause can bring several complaints. Objects go to a pool only for those that are
             // left once what is cheaper has been tried.
@@ -958,12 +963,12 @@ fn marks(text: &str) -> Vec<Mark> {
 /// whose next form costs least; else one in the same function.
 fn remedy(
     written: &Written,
+    marks: &[Mark],
     e: &Complaint,
     done: &HashSet<Repair>,
     banned: &HashSet<Repair>,
 ) -> Option<Repair> {
     let text = &written.main;
-    let marks = marks(text);
     let new = |n: usize| {
         let open = |r: &&Repair| !matches!(r, Repair::Here(_)) && !done.contains(*r) && !banned.contains(*r);
         written.marks.get(n).filter(open)
@@ -978,17 +983,17 @@ fn remedy(
         }
     }
     if e.vague
-        && let Some(r) = declared(text, e, &marks, &new)
+        && let Some(r) = declared(text, e, marks, &new)
     {
         return Some(r.clone());
     }
     if e.overflow {
         let all = Repair::Wrap(0);
-        return if done.contains(&all) { operation(text, e, &marks, &new).cloned() } else { Some(all) };
+        return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
     }
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
-        for (from, to, n, exact) in &marks {
+        for (from, to, n, exact) in marks {
             if *exact && to != start {
                 continue;
             }

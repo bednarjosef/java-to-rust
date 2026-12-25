@@ -856,7 +856,7 @@ impl Gen<'_> {
             Ret::Value(t) => self.ty(t),
             Ret::Lent(t) => {
                 let write = self.d.mutable_returns.contains(&self.group);
-                self.param_ty(t, write)
+                self.loan_ty(t, self.f.null(t), write)
             }
             Ret::Ordering => "Ordering".to_string(),
             Ret::Display => "fmt::Result".to_string(),

@@ -380,6 +380,36 @@ pub fn reaches(code: &str, word: &str) -> bool {
     })
 }
 
+/// Whether the code reads the name only like that, or to give it to a function: a loan of a loan
+/// is as good for that.
+pub fn gives(code: &str, word: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(word).all(|(i, _)| {
+        let (before, after) = (&code[..i], &code[i + word.len()..]);
+        if before.ends_with(is_name) || after.starts_with(is_name) {
+            return true;
+        }
+        if after.starts_with('.') {
+            return !before.ends_with(['*', '&']);
+        }
+        if !after.starts_with([')', ',']) || !before.ends_with(['(', ' ']) {
+            return false;
+        }
+        let mut depth = 0;
+        let open = before.char_indices().rev().find(|(_, c)| {
+            depth += match c {
+                ')' | ']' | '}' => 1,
+                '(' | '[' | '{' => -1,
+                _ => 0,
+            };
+            depth < 0
+        });
+        let Some((open, '(')) = open else { return false };
+        let function = before[..open].rsplit(|c: char| !is_name(c)).next().unwrap_or_default();
+        function.starts_with(|c: char| c.is_lowercase()) && !before[..open].ends_with('!')
+    })
+}
+
 /// Whether the code leaves the function, or a loop, on its way.
 pub fn leaves(code: &str) -> bool {
     let mut quoted = false;

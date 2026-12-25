@@ -1151,7 +1151,8 @@ impl Gen<'_> {
                 self.top = false;
                 let literal = matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty);
                 let local = matches!(&e.kind, ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.mode == Mode::Own && !self.is_copy(l.ty)));
-                if v.mode == Mode::Own && !literal || local {
+                let bare = self.is_counted(ty) && self.is_bare_loan(e);
+                if v.mode == Mode::Own && !literal || local || bare {
                     self.d.repair(Repair::Return(self.group.clone()));
                 }
                 let mark = self.mark(Repair::Return(self.group.clone()));
@@ -2200,6 +2201,7 @@ impl Gen<'_> {
                 null: null,
                 declared: true,
                 item,
+                string: (mode == Mode::Ref && !owned && !lent).then_some(!items.strs),
                 ..Local::new(
                     "",
                     if owned {

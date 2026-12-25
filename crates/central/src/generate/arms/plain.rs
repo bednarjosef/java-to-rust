@@ -4,7 +4,8 @@
 use super::walk::{Part, walk};
 use super::{Function, Item, bound_in};
 use crate::generate::edits::{At, Edits, at};
-use crate::generate::syntax::{arguments, goes_first, is_name, names_in};
+use crate::generate::syntax::{arguments, goes_first, is_name, names_in, renamed};
+use proc_macro2::TokenStream;
 use quote::ToTokens;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -32,6 +33,141 @@ impl Function<'_> {
             .or_else(|| self.one_failure(item))
             .or_else(|| self.unnamed(item))
             .or_else(|| self.lent_items(item))
+            .or_else(|| self.shadowed(item))
+            .or_else(|| self.shown(item))
+            .or_else(|| self.lent_once(item))
+    }
+
+    /// `if let Some(x) = &filter`, where `filter` is a loan already.
+    fn lent_once(&self, item: Item) -> Option<String> {
+        for e in all(item) {
+            let of = match e {
+                Expr::Let(l) => &*l.expr,
+                Expr::Match(m) => &*m.expr,
+                _ => continue,
+            };
+            if let Expr::Reference(r) = of
+                && r.mutability.is_none()
+                && let Expr::Path(p) = &*r.expr
+                && let Some(name) = p.path.get_ident()
+                && self.is_loan(item, &name.to_string())
+            {
+                let mut edits = Edits::new(&self.text);
+                edits.instead(at(of), name.to_string());
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// Whether the name is always one of a loan: a parameter, or a part of something lent.
+    fn is_loan(&self, item: Item, name: &str) -> bool {
+        struct Given<'n>(&'n str, bool);
+        impl<'a> Visit<'a> for Given<'_> {
+            fn visit_local(&mut self, l: &'a syn::Local) {
+                self.1 |= super::walk::binds(&l.pat, self.0);
+                visit::visit_local(self, l);
+            }
+            fn visit_expr_let(&mut self, l: &'a syn::ExprLet) {
+                self.1 |= super::walk::binds(&l.pat, self.0);
+                visit::visit_expr_let(self, l);
+            }
+            fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
+                self.1 |= super::walk::binds(&l.pat, self.0);
+                visit::visit_expr_for_loop(self, l);
+            }
+            fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+                self.1 |= c.inputs.iter().any(|p| super::walk::binds(p, self.0));
+                visit::visit_expr_closure(self, c);
+            }
+        }
+        let mut given = Given(name, false);
+        given.visit_block(&item.block);
+        !given.1 && name != "self" && self.is_borrow(item, name) == Some(true)
+    }
+
+    /// `if let Some(filter2) = &filter { .. }`: what is in it can have its name, where nothing in
+    /// the block needs the whole.
+    fn shadowed(&self, item: Item) -> Option<String> {
+        for e in all(item) {
+            let Expr::If(i) = e else { continue };
+            let mut parts = Vec::new();
+            conditions(&i.cond, &mut parts);
+            for (n, part) in parts.iter().enumerate() {
+                let Expr::Let(l) = part else { continue };
+                let Pat::TupleStruct(p) = &*l.pat else { continue };
+                let (1, Some(Pat::Ident(name))) = (p.elems.len(), p.elems.first()) else { continue };
+                let whole = match bare(&l.expr) {
+                    Expr::Reference(r) => bare(&r.expr),
+                    e => e,
+                };
+                let Expr::Path(whole) = whole else { continue };
+                let Some(whole) = whole.path.get_ident().map(ToString::to_string) else { continue };
+                let mine = name.ident.to_string();
+                let number = mine.strip_prefix(&whole).unwrap_or_default();
+                if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let mut after: Vec<TokenStream> =
+                    parts[n + 1..].iter().map(ToTokens::to_token_stream).collect();
+                after.push(i.then_branch.to_token_stream());
+                let mut names = HashSet::new();
+                after.iter().for_each(|t| names_in(t.clone(), &mut names));
+                if names.contains(&whole) {
+                    continue;
+                }
+                let mut edits = Edits::new(&self.text);
+                edits.instead(at(&name.ident), whole.clone());
+                after.into_iter().for_each(|t| renamed(t, &mine, &whole, &mut edits));
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// `println!("{}", *x)`: a loan is shown as what it lends.
+    fn shown(&self, item: Item) -> Option<String> {
+        const SHOW: [&str; 7] = ["format", "println", "print", "eprintln", "eprint", "write", "writeln"];
+        struct Macros(Vec<&'static syn::Macro>);
+        impl Visit<'static> for Macros {
+            fn visit_macro(&mut self, m: &'static syn::Macro) {
+                self.0.push(m);
+                arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+            }
+        }
+        let mut macros = Macros(Vec::new());
+        macros.visit_block(&item.block);
+        for m in macros.0 {
+            if !SHOW.iter().any(|s| m.path.is_ident(s)) {
+                continue;
+            }
+            let all = arguments(m).unwrap_or_default();
+            let text = all.iter().position(|e| matches!(e, Expr::Lit(_)));
+            let Some(text) = text else { continue };
+            let said = self.at(all[text]);
+            // A number that says how wide something is has to be one.
+            if ["$", ".*", "\\u{"].iter().any(|s| said.contains(s)) {
+                continue;
+            }
+            for (n, e) in all[text + 1..].iter().enumerate() {
+                let shown = match e {
+                    Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => &*u.expr,
+                    e => e,
+                };
+                if let Expr::Path(p) = shown
+                    && let Some(name) = p.path.get_ident()
+                    && name != "self"
+                    && let Some(place) = nth_place(said, n)
+                {
+                    let mut edits = Edits::new(&self.text);
+                    let start = at(all[text]).start + place;
+                    edits.instead(start..start, name.to_string());
+                    edits.without(at(all[text + n]).end..at(*e).end);
+                    return self.edited(&edits);
+                }
+            }
+        }
+        None
     }
 
     /// `if let Some(_x) = &place`, where nothing uses the name.
@@ -436,13 +572,45 @@ impl Assigned<'_, '_> {
     }
 }
 
+/// Where the name of what fills the `n`th place of a text belongs, if the place has none.
+fn nth_place(text: &str, n: usize) -> Option<usize> {
+    let mut open = 0;
+    let mut found = Vec::new();
+    while let Some(i) = text[open..].find('{') {
+        let at = open + i + 1;
+        if text[at..].starts_with('{') {
+            open = at + 1;
+            continue;
+        }
+        if text[at..].starts_with(['}', ':']) {
+            found.push(at);
+        }
+        open = at;
+    }
+    found.get(n).copied()
+}
+
+/// The parts of a condition, in the order in which they are tested.
+fn conditions<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+            conditions(&b.left, out);
+            conditions(&b.right, out);
+        }
+        e => out.push(e),
+    }
+}
+
 /// All the expressions of a function.
-fn all(item: Item) -> Vec<&'static Expr> {
+pub fn all(item: Item) -> Vec<&'static Expr> {
     struct All(Vec<&'static Expr>);
     impl Visit<'static> for All {
         fn visit_expr(&mut self, e: &'static Expr) {
             self.0.push(e);
             visit::visit_expr(self, e);
+        }
+        fn visit_macro(&mut self, m: &'static syn::Macro) {
+            arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
         }
     }
     let mut out = All(Vec::new());

@@ -2,7 +2,7 @@
 //! `x.is_none_or(|x| ..)`, and a name that a value gets only if there is one.
 
 use super::body::{Known, Tail, Then};
-use super::chains::{leaves, marked, names, reaches};
+use super::chains::{gives, leaves, marked, names, reaches};
 use super::expr::{same_place, tight};
 use super::*;
 
@@ -211,7 +211,11 @@ impl Gen<'_> {
             self.declare(name, l);
             self.offered = Some((name.clone(), v));
             let (code, more) = self.stmt(next, after, if after.is_empty() { tail } else { &Tail::None });
-            if self.offered.take().is_none() {
+            // What comes after the test needs the name: only `let Some(x) = .. else` gives it that.
+            let leaves = matches!(&next.kind, StmtKind::If { t, e, .. }
+                if e.is_empty() && super::body::diverges(t));
+            let lost = leaves && count(after) > 0 && !marked(code.trim_start()).1.starts_with("let Some(");
+            if self.offered.take().is_none() && !lost {
                 return Some((code, 1 + more));
             }
             self.leave(known);
@@ -265,7 +269,8 @@ impl Gen<'_> {
             .collect();
         let tests = tests.join(" && ");
         self.leave(known);
-        if leaves(&tests) || self.pre != pre || !copy && !reaches(&tests, &l.rust) {
+        if leaves(&tests) || self.pre != pre || !copy && !reaches(&tests, &l.rust) && !gives(&tests, &l.rust)
+        {
             self.pre = pre;
             self.offered = offered;
             return None;
@@ -274,7 +279,7 @@ impl Gen<'_> {
         let boxed = mode == Mode::Own && l.boxed;
         self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
         let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
-        let mark = if reaches(&tests, &l.rust) { "" } else { "&" };
+        let mark = if copy && !reaches(&tests, &l.rust) { "&" } else { "" };
         Some(format!(
             "let Some({word}{0}) = {marks}{bare}.filter(|{mark}{0}| {tests}) else {{\n{other}}};",
             l.rust

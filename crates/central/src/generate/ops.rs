@@ -1130,18 +1130,58 @@ impl Gen<'_> {
     }
 
     /// A function lent to a call.
-    pub fn lend_function(&mut self, e: &Expr) -> String {
-        match &e.kind {
-            ExprKind::Lambda { .. } => format!("&{}", self.closure(e, false)),
-            _ => {
-                let v = self.val(e, false);
-                let v = self.solid(v, false);
-                match v.mode {
-                    Mode::Ref => v.code,
-                    _ => format!("&*{}", tight(&v.code, v.prec, UNARY)),
-                }
-            }
+    pub fn lend_function(&mut self, e: &Expr, null: bool) -> String {
+        if let ExprKind::Lambda { .. } = &e.kind {
+            let code = format!("&{}", self.closure(e, false));
+            return if null { format!("Some({code})") } else { code };
         }
+        let v = self.val(e, false);
+        if v.null && null {
+            return self.lend_counted(e, v);
+        }
+        let v = self.solid(v, false);
+        let code = match v.mode {
+            Mode::Ref if self.is_bare_loan(e) => v.code,
+            Mode::Ref => format!("&**{}", tight(&v.code, v.prec, UNARY)),
+            _ => format!("&*{}", tight(&v.code, v.prec, UNARY)),
+        };
+        if null { format!("Some({code})") } else { code }
+    }
+
+    /// Lends what is behind an `Rc` that can be missing.
+    pub fn lend_counted(&mut self, e: &Expr, v: Val) -> String {
+        let base = tight(&v.code, v.prec, ATOM);
+        match v.mode {
+            _ if v.code == "None" => v.code,
+            Mode::Ref if self.is_bare_loan(e) => v.code,
+            Mode::Ref | Mode::Mut => format!("{base}.map(Rc::as_ref)"),
+            Mode::Own | Mode::Place => format!("{base}.as_deref()"),
+        }
+    }
+
+    /// Whether a loan is one of the value itself, not of the `Rc` that holds it: parameters lend
+    /// what is behind it.
+    pub fn is_bare_loan(&self, e: &Expr) -> bool {
+        let ExprKind::Local(n) = &e.kind else { return false };
+        self.narrow.get(n).or_else(|| self.locals.get(n)).is_some_and(|l| l.param.is_some() && !l.owned)
+    }
+
+    /// Whether values of the type are behind an `Rc` that is copied with them.
+    pub fn is_counted(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Fn => true,
+            Shape::Class(c) => !self.is_exception(c) && !self.pooled(c) && self.is_shared(c),
+            _ => false,
+        }
+    }
+
+    /// The type of the loans that methods return: of an `Rc` itself, which can be copied then.
+    pub fn loan_ty(&mut self, t: Ty, null: bool, exclusive: bool) -> String {
+        if !self.is_counted(t) || exclusive {
+            return self.param_ty_as(t, null, exclusive);
+        }
+        let inner = format!("&{}", self.ty_there(t));
+        if null { format!("Option<{inner}>") } else { inner }
     }
 
     /// The closure that runs `f` on elements as an iterator gives them: its parameters and body.
@@ -2203,6 +2243,70 @@ impl Gen<'_> {
         format!("|it| {star}it == {code}")
     }
 
+    /// Whether something that can be missing is in a container that has nothing missing in it.
+    fn holds_what_may_miss(&mut self, of: &Val, elem: Ty, e: &Expr) -> Option<String> {
+        if self.f.null(elem) || !self.f.null(self.f.of(e)) || self.is_queue(of.ty) {
+            return None;
+        }
+        let v = self.val_there(e, false);
+        if !v.null || v.code == "None" || self.is_text(elem) != self.is_text(v.ty) {
+            return None;
+        }
+        let set = matches!(self.f.shape(of.ty), Shape::Set | Shape::Map);
+        let copy = self.is_copy(elem);
+        if !copy && !(self.is_text(elem) && set) {
+            return None;
+        }
+        if set {
+            self.need_key(of.ty)
+        } else {
+            self.need_eq(elem)
+        }
+        let how = if *self.f.shape(of.ty) == Shape::Map { "contains_key" } else { "contains" };
+        let text = self.is_text(elem);
+        let base = if text { self.adapt_ref(&v, true) } else { v.code.clone() };
+        let it = if text && set { "it" } else { "&it" };
+        let b = tight(&of.code, of.prec, ATOM);
+        Some(format!("{}.is_some_and(|it| {b}.{how}({it}))", tight(&base, v.prec, ATOM)))
+    }
+
+    /// Whether something is one of a few constants: `matches!(name, "x" | "y")`.
+    fn one_of(&mut self, among: &Expr, e: &Expr) -> Option<(String, u8)> {
+        let items = match &among.kind {
+            ExprKind::Items(items) => items,
+            ExprKind::Op(name, args) if matches!(name.as_str(), "set.of" | "set.enum_of" | "list.of") => args,
+            _ => return None,
+        };
+        let shown: Option<BTreeSet<String>> = items
+            .iter()
+            .map(unboxed)
+            .map(|e| match &e.kind {
+                ExprKind::Str(s) => Some(super::text::literal(s)),
+                ExprKind::Int(n) => Some(n.to_string()),
+                ExprKind::Char(_) => Some(self.val(e, false).code),
+                ExprKind::Enum { .. } => Some(self.val(e, false).code).filter(|c| c.contains("::")),
+                _ => None,
+            })
+            .collect();
+        let shown = shown.filter(|s| !s.is_empty() && s.len() <= 16)?;
+        let ty = self.f.of(&items[0]);
+        let e = unboxed(e);
+        let v = match e.ty {
+            Type::I32 | Type::I64 | Type::Char => self.own_as(e, false, false).0,
+            _ if self.is_copy(ty) && !self.is_text(ty) && !self.f.null(self.f.of(e)) => {
+                let v = self.val(e, false);
+                tight(&v.code, v.prec, 51)
+            }
+            _ if self.is_text(ty) && !self.f.null(self.f.of(e)) => self.look(e, ty),
+            _ => return None,
+        };
+        let all = Vec::from_iter(shown);
+        match &all[..] {
+            [one] => Some((format!("{v} == {one}"), 50)),
+            all => Some((format!("matches!({v}, {})", all.join(" | ")), ATOM)),
+        }
+    }
+
     /// The loan of a key that a map or set is asked about.
     pub fn look(&mut self, k: &Expr, key: Ty) -> String {
         if self.f.null(key) {
@@ -2221,6 +2325,19 @@ impl Gen<'_> {
             }
             if v.mode == Mode::Own && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
+            }
+            // What a loop or a function value gets is a loan of a `String`.
+            if v.mode == Mode::Ref
+                && self.f.dynamic(v.ty)
+                && !self.f.dynamic(key)
+                && let ExprKind::Local(n) = &k.kind
+                && let Some(l) = self.locals.get(n).filter(|l| l.param.is_none())
+            {
+                return match l.string {
+                    Some(true) => format!("{}.as_str()", v.code),
+                    Some(false) => v.code,
+                    None => format!("&{}[..]", v.code),
+                };
             }
             return self.text_ref(&v);
         }
@@ -2340,9 +2457,15 @@ impl Gen<'_> {
                     again[0] = inner[0].clone();
                     return self.op(e, if view == "map.keys" { "map.has" } else { name }, &again, false);
                 }
+                if let Some(found) = self.one_of(&args[0], &args[1]) {
+                    return self.own_val(found.0, found.1, ty);
+                }
                 let v = self.container(&args[0], false);
                 let b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
+                if let Some(found) = self.holds_what_may_miss(&v, elem, &args[1]) {
+                    return self.own_val(found, ATOM, ty);
+                }
                 match self.f.shape(v.ty) {
                     Shape::Set | Shape::Map => {
                         self.need_key(v.ty);
@@ -2352,7 +2475,11 @@ impl Gen<'_> {
                     }
                     _ if self.is_copy(elem) && !self.f.null(elem) => {
                         self.need_eq(elem);
-                        let k = self.own_as(&args[1], false, false).0;
+                        let text = *self.f.shape(elem) == Shape::Str && self.f.dynamic(self.f.of(&args[1]));
+                        let k = match text {
+                            true => self.look(&args[1], elem),
+                            false => self.own_as(&args[1], false, false).0,
+                        };
                         if self.is_queue(v.ty) {
                             let items = self.queue_iter(v.ty, &b);
                             return out!("{items}.any(|it| *it == {k})");
@@ -5193,5 +5320,13 @@ fn place(e: &Expr) -> bool {
             place(array) && matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_))
         }
         _ => false,
+    }
+}
+
+/// What is put in a box, without the box.
+fn unboxed(e: &Expr) -> &Expr {
+    match (&e.kind, &e.ty) {
+        (ExprKind::Cast(inner), Type::Boxed(t)) if inner.ty == **t => inner,
+        _ => e,
     }
 }

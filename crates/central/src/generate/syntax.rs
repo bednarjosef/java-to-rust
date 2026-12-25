@@ -1,6 +1,6 @@
 //! The parts of a program's text, and what is known of them.
 
-use super::edits::{At, at};
+use super::edits::{At, Edits, at};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
 use syn::punctuated::Punctuated;
@@ -140,6 +140,30 @@ pub fn takes_world(input: Option<&syn::FnArg>) -> Option<(bool, String)> {
     let lifetime = r.lifetime.as_ref().map(|l| format!("{l} ")).unwrap_or_default();
     let changes = r.mutability.is_some();
     Some((changes, format!("&{lifetime}{}self", if changes { "mut " } else { "" })))
+}
+
+/// Gives a name in the code, and in the texts that are filled in, to `at` as another one.
+pub fn renamed(code: TokenStream, from: &str, to: &str, edits: &mut Edits) {
+    let mut part = false;
+    for t in code {
+        let before = part;
+        part = false;
+        match t {
+            TokenTree::Group(g) => renamed(g.stream(), from, to, edits),
+            TokenTree::Ident(i) if !before && i == from => edits.instead(at(&i), to),
+            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Literal(l) => {
+                let text = l.to_string();
+                let new = text
+                    .replace(&format!("{{{from}}}"), &format!("{{{to}}}"))
+                    .replace(&format!("{{{from}:"), &format!("{{{to}:"));
+                if new != text {
+                    edits.instead(at(&l), new);
+                }
+            }
+            TokenTree::Ident(_) => {}
+        }
+    }
 }
 
 /// The names that the code has on their own: those of fields and methods are something else's.

@@ -61,6 +61,7 @@ pub use expr::same_place;
 pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// How a piece of Rust gives its value.
@@ -120,6 +121,8 @@ pub struct Local {
     pub item: bool,
     /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
     pub strs: bool,
+    /// Whether it lends a `String`, which is no `&str` by itself, where that is known.
+    pub string: Option<bool>,
     /// It lends an object of a pool: it is not the place of one.
     pub object: bool,
 }
@@ -142,6 +145,7 @@ impl Local {
             declared: false,
             item: false,
             strs: false,
+            string: None,
             object: false,
         }
     }
@@ -1063,11 +1067,24 @@ pub struct Written {
 }
 
 impl Written {
-    /// The methods whose functions have the place in the text.
-    pub fn methods_at(&self, at: usize) -> Vec<&MethodKey> {
-        let there =
-            |text: &str| self.main.match_indices(text).any(|(i, _)| (i..i + text.len()).contains(&at));
-        self.texts.iter().filter(|(_, text)| there(text)).map(|(k, _)| k).collect()
+    /// The functions of the methods, by where they stand in the text.
+    pub fn places(&self) -> Vec<(Range<usize>, &MethodKey)> {
+        let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut at = 0;
+        for line in self.main.split_inclusive('\n') {
+            lines.entry(line.trim_end()).or_default().push(at);
+            at += line.len();
+        }
+        let mut out = Vec::new();
+        for (k, text) in &self.texts {
+            let first = text.split_inclusive('\n').next().unwrap_or_default().trim_end();
+            for &at in lines.get(first).into_iter().flatten() {
+                if self.main[at..].starts_with(text.as_str()) {
+                    out.push((at..at + text.len(), k));
+                }
+            }
+        }
+        out
     }
 }
 

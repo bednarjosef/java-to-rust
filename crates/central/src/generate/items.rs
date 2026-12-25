@@ -386,7 +386,7 @@ impl Gen<'_> {
             "()".to_string()
         } else if lends {
             self.ret = Ret::Lent(ret);
-            self.param_ty(ret, self.d.mutable_returns.contains(&self.group))
+            self.loan_ty(ret, self.f.null(ret), self.d.mutable_returns.contains(&self.group))
         } else {
             self.ret = Ret::Value(ret);
             self.ty(ret)
@@ -1074,7 +1074,7 @@ impl Gen<'_> {
         self.start(&key);
         let copy = self.is_copy(t);
         let boxed = self.field_boxed(class, name);
-        let lent = if copy { self.ty_with(t, null) } else { self.param_ty(t, false) };
+        let lent = if copy { self.ty_with(t, null) } else { self.loan_ty(t, null, false) };
         let there = |g: &mut Self| {
             // The pattern lends the field.
             let v = Val {
