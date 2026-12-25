@@ -3,12 +3,16 @@
 
 use super::expr::{sign, tight};
 use super::*;
+use crate::facts::is_length;
 use crate::ir::*;
 use crate::positions::{Counted, Numbers, Sum};
 
 impl Numbers for Gen<'_> {
-    fn is_size(&self, local: &str) -> bool {
-        self.locals.get(local).is_some_and(|l| l.size)
+    fn is_size(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size),
+            _ => self.f.exprs.get(e.id as usize).copied().flatten().is_some_and(|t| self.is_size_type(t)),
+        }
     }
 
     fn is_natural(&self, place: &Expr) -> bool {
@@ -16,12 +20,12 @@ impl Numbers for Gen<'_> {
             || self.f.positions.natural(&self.method, place)
     }
 
-    fn proven(&self, e: &Expr) -> bool {
-        self.f.positions.proven(e)
-    }
-
     fn is_short(&self, place: &Expr) -> bool {
         self.f.positions.short(&self.method, place)
+    }
+
+    fn proved(&self, e: &Expr) -> Option<bool> {
+        self.f.positions.proved(e)
     }
 }
 
@@ -31,10 +35,6 @@ pub struct Limit {
     local: String,
     most: Expr,
     by: i64,
-}
-
-fn is_length(name: &str) -> bool {
-    matches!(name, "len" | "array.len" | "str.len")
 }
 
 fn alike(a: &Expr, b: &Expr) -> bool {
@@ -62,7 +62,44 @@ pub fn undecided(e: &Expr) -> bool {
     }
 }
 
+/// `e` where a box around its number, or one taken off, makes no difference.
+fn unboxed(e: &Expr) -> &Expr {
+    let whole = |t: &Type| matches!(t, Type::I32) || matches!(t, Type::Boxed(t) if **t == Type::I32);
+    match &e.kind {
+        ExprKind::Cast(inner) if whole(&e.ty) && whole(&inner.ty) => unboxed(inner),
+        _ => e,
+    }
+}
+
 impl Gen<'_> {
+    pub fn is_size_type(&self, t: Ty) -> bool {
+        *self.f.shape(t) == Shape::Prim(Type::Size)
+    }
+
+    /// What a place that is a `usize` holds, as the number that the program works with.
+    pub fn as_int(&self, v: Val) -> Val {
+        if !self.is_size_type(v.ty) {
+            return v;
+        }
+        let ty = self.f.int(v.ty);
+        if v.null {
+            let code = format!("{}.map(|n| n as i32)", tight(&v.code, v.prec, ATOM));
+            return Val { null: true, ..self.own_val(code, ATOM, ty) };
+        }
+        self.own_val(format!("{} as i32", tight(&v.code, v.prec, AS)), AS, ty)
+    }
+
+    /// Two values to compare: both as a `usize` if they are.
+    pub fn both(&mut self, a: &Expr, b: &Expr) -> (Val, Val) {
+        let ty = self.f.of(a);
+        if let Some(l) = self.plain_size(a)
+            && let Some(r) = self.plain_size(b)
+        {
+            return (self.own_val(l.0, l.1, ty), self.own_val(r.0, r.1, ty));
+        }
+        (self.val(a, false), self.val(b, false))
+    }
+
     /// Whether the local, just declared, is a `usize`.
     pub fn is_position(&self, core: &str) -> bool {
         self.f.positions.size(&self.method, core)
@@ -77,11 +114,11 @@ impl Gen<'_> {
         if e.ty == Type::Index {
             return self.prim(e);
         }
+        let e = unboxed(e);
         if let ExprKind::Update { target, op, value, at, post } = &e.kind
-            && let ExprKind::Local(n) = &target.kind
-            && self.is_size(n)
+            && self.is_size(target)
         {
-            let name = self.locals[n].rust.clone();
+            let name = self.val_as_is(target, false).code;
             let code = self.update(target, *op, value, at);
             let code = if *post {
                 let before = self.free_name("before");
@@ -118,19 +155,28 @@ impl Gen<'_> {
 
     /// How many of the parts that `e` is worked out from are a `usize`, and how many are not.
     fn leaves(&self, e: &Expr) -> (u32, u32) {
+        let e = unboxed(e);
         let both = |a: (u32, u32), b: (u32, u32)| (a.0 + b.0, a.1 + b.1);
         match &e.kind {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
-            ExprKind::Local(n) if self.is_size(n) => (1, 0),
+            _ if self.is_size(e) => (1, 0),
             ExprKind::Op(name, _) if is_length(name) => (1, 0),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 both(self.leaves(&args[0]), self.leaves(&args[1]))
             }
             ExprKind::Cond { t, e, .. } => both(self.leaves(t), self.leaves(e)),
             ExprKind::Binary {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Rem | BinOp::Div | BinOp::And | BinOp::Shr,
+                op:
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Rem
+                    | BinOp::Div
+                    | BinOp::And
+                    | BinOp::Shr
+                    | BinOp::UShr,
                 l,
                 r,
             } => both(self.leaves(l), self.leaves(r)),
@@ -141,7 +187,7 @@ impl Gen<'_> {
     /// Whether `e` is worked out from positions alone, and comes out right in `usize`.
     fn all_size(&self, e: &Expr) -> bool {
         let length = matches!(&e.kind, ExprKind::Op(name, _) if is_length(name));
-        length || e.ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
+        length || unboxed(e).ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
     }
 
     /// Whether the last 32 bits of `e` in `usize` are the number that the program works out.
@@ -156,6 +202,7 @@ impl Gen<'_> {
 
     /// `e` in `usize`, where `indexes` says that it can be.
     fn in_size(&mut self, e: &Expr) -> (String, u8) {
+        let e = unboxed(e);
         if let ExprKind::Int(n) = e.kind {
             return (if n >= 100_000 { expr::grouped(n) } else { n.to_string() }, ATOM);
         }
@@ -169,6 +216,11 @@ impl Gen<'_> {
         }
         match &e.kind {
             ExprKind::Local(n) => (self.locals[n].rust.clone(), ATOM),
+            _ if self.is_size(e) => {
+                let v = self.val_there(e, false);
+                let v = self.solid(v, false);
+                (v.code, v.prec)
+            }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
@@ -184,7 +236,14 @@ impl Gen<'_> {
             }
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);
-                let (a, b) = (self.in_size(l), self.in_size(r));
+                let part = |g: &mut Self, e: &Expr| {
+                    if *op != BinOp::And || g.indexes(e) || g.wraps(e) {
+                        return g.in_size(e);
+                    }
+                    let v = g.prim(e);
+                    (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
+                };
+                let (a, b) = (part(self, l), part(self, r));
                 let code =
                     format!("{} {} {}", tight(&a.0, a.1, level), sign(*op), tight(&b.0, b.1, level + 1));
                 (code, level)

@@ -622,6 +622,21 @@ impl Grow<'_> {
                 return true;
             }
         }
+        // `a[i] = a[--n];`
+        if let Some((array, at, value)) = s(0).and_then(|s| self.put(s))
+            && let Some((from, last)) = self.at(value)
+            && let Some((count, -1)) = step(last)
+            && !matches!(last.kind, ExprKind::Update { post: true, .. })
+            && self.together(array, count)
+            && same(array, from)
+            && pure(at)
+            && !self.touches(at)
+        {
+            let (array, at) = (array.clone(), at.clone());
+            rest.pop();
+            self.last_to(array, at, out, line);
+            return true;
+        }
         // `a[n] = x; n++;`
         if let Some((array, index, value)) = s(0).and_then(|s| self.put(s))
             && self.together(array, index)
@@ -747,6 +762,18 @@ impl Grow<'_> {
         false
     }
 
+    /// The last element goes where the one at `at` was, unless it is that one.
+    fn last_to(&self, array: Expr, at: Expr, out: &mut Vec<Stmt>, line: u32) {
+        // `T x = a[i];` before it.
+        if let Some(Stmt { kind: StmtKind::Let { init: Some(e), .. }, .. }) = out.last_mut()
+            && matches!(self.at(e), Some((b, i)) if same(&array, b) && same(&at, i))
+        {
+            *e = Self::op("list.swap_remove", vec![array, at], e.ty.clone(), e.line);
+        } else {
+            out.push(Self::run("list.swap_remove", vec![array, at], line));
+        }
+    }
+
     /// `n--;`: the statements that read `a[n]` come first, and then the last element goes.
     fn shorter(&mut self, rest: &mut Vec<Stmt>, out: &mut Vec<Stmt>, count: &Expr) -> bool {
         let n = rest.len();
@@ -816,18 +843,16 @@ impl Grow<'_> {
             rest.pop();
             return true;
         }
-        // `T x = a[i]; n--; a[i] = a[n];`
+        // `n--; a[i] = a[n];`
         if last == 1
-            && let Some((a, index, value)) = self.put(&rest[n - 2])
+            && let Some((a, at, value)) = self.put(&rest[n - 2])
             && left(self, value)
-            && let Some(Stmt { kind: StmtKind::Let { init: Some(e), .. }, .. }) = out.last_mut()
-            && let Some((b, at)) = self.at(e)
-            && same(a, b)
-            && same(index, at)
             && pure(at)
+            && !self.touches(at)
         {
-            *e = Self::op("list.swap_remove", vec![b.clone(), at.clone()], element(e), e.line);
+            let (a, at) = (a.clone(), at.clone());
             rest.truncate(n - 2);
+            self.last_to(a, at, out, line);
             return true;
         }
         rest.pop();

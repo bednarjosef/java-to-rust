@@ -177,6 +177,12 @@ impl Gen<'_> {
     // ---- values
 
     pub fn val(&mut self, e: &Expr, write: bool) -> Val {
+        let v = self.val_there(e, write);
+        self.as_int(v)
+    }
+
+    /// The same, but a `usize` stays one.
+    pub fn val_there(&mut self, e: &Expr, write: bool) -> Val {
         self.doing.push(e.id);
         let v = self.val_as_is(e, write);
         let v = self.needed(v, e, write);
@@ -184,7 +190,7 @@ impl Gen<'_> {
         v
     }
 
-    fn val_as_is(&mut self, e: &Expr, write: bool) -> Val {
+    pub fn val_as_is(&mut self, e: &Expr, write: bool) -> Val {
         self.doing.push(e.id);
         let v = self.val_of(e, write);
         self.doing.pop();
@@ -601,8 +607,8 @@ impl Gen<'_> {
     }
 
     pub fn local_val(&self, l: &Local) -> Val {
-        if l.size && *self.f.shape(l.ty) == Shape::Prim(Type::I32) {
-            return self.own_val(format!("{} as i32", l.rust), AS, l.ty);
+        if l.size {
+            return self.own_val(&l.rust, ATOM, self.f.size(l.ty));
         }
         let mode = if l.mode == Mode::Own { Mode::Place } else { l.mode };
         let prec = if l.rust.starts_with(['*', '&']) { UNARY } else { ATOM };
@@ -1067,7 +1073,16 @@ impl Gen<'_> {
 
     /// A value of its own, for a place of type `to`.
     pub fn own(&mut self, e: &Expr, to: Ty) -> String {
-        self.own_as(e, self.f.null(to), self.f.dynamic(to)).0
+        let null = self.f.null(to);
+        self.own_there(e, to, null, self.in_box(to, null)).0
+    }
+
+    /// The same for a place of the type `to`, and how tightly the text binds.
+    pub fn own_there(&mut self, e: &Expr, to: Ty, null: bool, boxed: bool) -> (String, u8) {
+        if self.is_size_type(to) {
+            return self.index_code(e);
+        }
+        self.own_in(e, null, boxed, self.f.dynamic(to))
     }
 
     /// The same, and how tightly the text binds.
@@ -1467,8 +1482,9 @@ impl Gen<'_> {
 
     /// A number, a truth value or a character: its code and how tightly it binds.
     pub fn prim(&mut self, e: &Expr) -> (String, u8) {
-        let v = self.val(e, false);
+        let v = self.val_there(e, false);
         let v = self.solid(v, false);
+        let v = self.as_int(v);
         (v.code, v.prec)
     }
 
@@ -1476,7 +1492,7 @@ impl Gen<'_> {
     pub fn lend(&mut self, e: &Expr, to: Ty, exclusive: bool) -> String {
         let null = self.f.null(to);
         if self.is_copy(to) {
-            return self.own_as(e, null, self.f.dynamic(to)).0;
+            return self.own(e, to);
         }
         if matches!(e.kind, ExprKind::Null) {
             return "None".into();
@@ -2315,8 +2331,6 @@ impl Gen<'_> {
                         format!("{mark}&{}", self.object(a, &c, false))
                     }
                 }
-            } else if self.f.positions.size(&key, &p.name) {
-                self.index(a)
             } else if self.d.owned_params.contains(&at) || self.is_copy(to) {
                 self.own(a, to)
             } else {
@@ -2769,7 +2783,7 @@ impl Gen<'_> {
             Shape::Prim(Type::Bool) => "false".into(),
             Shape::Prim(Type::F32 | Type::F64) => "0.0".into(),
             Shape::Prim(Type::Char) => "'\\0'".into(),
-            Shape::Prim(Type::I32) => "0".into(),
+            Shape::Prim(Type::I32 | Type::Size) => "0".into(),
             Shape::Prim(p) => format!("0{}", prim(p)),
             Shape::Str if !self.f.dynamic(t) => "\"\"".into(),
             Shape::Str | Shape::Builder => "String::new()".into(),
@@ -2847,7 +2861,7 @@ impl Gen<'_> {
             self.aliases.retain(|(p, _)| !same_place(p, target));
             self.emptied.push(target.clone());
         }
-        let code = self.own_in(value, null, boxed, self.f.dynamic(to)).0;
+        let code = self.own_there(value, to, null, boxed).0;
         if empties {
             self.emptied.pop();
         }
@@ -2981,7 +2995,10 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
+        let size = Type::Size;
+        let at = if self.is_size(target) { &size } else { at };
         let ty = match &target.ty {
+            _ if *at == size => Type::Size,
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
         };
@@ -3082,7 +3099,7 @@ impl Gen<'_> {
         old: Option<String>,
         first: bool,
     ) -> String {
-        let r = self.prim(value);
+        let r = if *ty == Type::Size { self.index_code(value) } else { self.prim(value) };
         let r = distance(op, ty, value).unwrap_or(r);
         let first = first || at.is_int() && self.d.has(&Repair::Wrap(value.id));
         let divides = matches!(op, BinOp::Div | BinOp::Rem)

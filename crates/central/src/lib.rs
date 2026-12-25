@@ -19,6 +19,7 @@ mod construct;
 mod dissolve;
 mod elements;
 mod endings;
+mod facts;
 mod failures;
 mod fill;
 mod generate;
@@ -242,7 +243,8 @@ fn written(program: &ir::Program, closed: specialize::Closed, options: &Options)
     let mut closed = first.clone();
     loop {
         let mut facts = infer::infer(&closed);
-        facts.positions = positions::find(&closed);
+        facts.positions = positions::find(&closed, &facts);
+        facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         let mut next = None;
         let done = oracle::settle(program, &closed, &facts, options, &mut |ask| {

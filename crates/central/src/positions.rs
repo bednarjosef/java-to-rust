@@ -6,60 +6,66 @@
 //! while everything that flows into it is known not to be negative. Of those that stay, the ones
 //! are `usize` for which that leaves the fewest conversions.
 
+mod sizes;
+
+use crate::facts::{Env, Fact, Line, Needs, Shared, What, is_length, key, mentions};
+use crate::infer::{Facts, Shape};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::touches::{Deeds, Touches};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::mem::{Discriminant, discriminant};
+use std::rc::Rc;
 
 /// What is known about whole numbers by their form, given what is known about places.
 ///
 /// *Natural*: never negative. *Short*: natural and no more than the length of something, or a small
 /// constant, so that adding two of them stays in range.
 pub trait Numbers {
-    /// Whether the local is a `usize`.
-    fn is_size(&self, local: &str) -> bool;
+    /// Whether `e` reads a place that is a `usize`.
+    fn is_size(&self, e: &Expr) -> bool;
     fn is_natural(&self, place: &Expr) -> bool;
     fn is_short(&self, place: &Expr) -> bool;
 
-    /// Whether `e` is known not to be negative where it stands, whatever its form says.
-    fn proven(&self, _e: &Expr) -> bool {
-        false
-    }
-
-    /// Whether a sum with `e` in it proves anything.
-    fn adds(&self, _e: &Expr) -> bool {
-        true
-    }
+    /// Whether `e` is natural where it stands, and if so, whether it is short.
+    fn proved(&self, e: &Expr) -> Option<bool>;
 
     fn natural(&self, e: &Expr) -> bool {
-        self.proven(e)
-            || match &e.kind {
-                ExprKind::Int(n) => *n >= 0,
-                ExprKind::Local(_)
-                | ExprKind::Field { .. }
-                | ExprKind::Static { .. }
-                | ExprKind::Call { .. } => self.is_natural(e),
-                ExprKind::Cast(inner) => {
-                    let wide = matches!(e.ty, Type::I32 | Type::I64);
-                    wide && inner.ty == Type::Char
-                        || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
-                }
-                ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
-                ExprKind::Op(name, args) => match name.as_str() {
-                    "len" | "array.len" | "str.len" => true,
-                    "math.max" => args.iter().any(|a| self.natural(a)),
-                    "math.min" => args.iter().all(|a| self.natural(a)),
-                    _ => false,
-                },
-                ExprKind::Binary { op: BinOp::And, l, r } => self.natural(l) || self.natural(r),
-                // What is left of a division has the sign of what was divided.
-                ExprKind::Binary { op: BinOp::Rem | BinOp::Shr | BinOp::UShr, l, .. } => self.natural(l),
-                ExprKind::Binary { op: BinOp::Div, l, r } => self.natural(l) && self.natural(r),
-                ExprKind::Binary { op: BinOp::Add, l, r } => self.sum_is_short(l, r),
-                _ => false,
+        self.proved(e).is_some() || self.natural_by_form(e)
+    }
+
+    fn natural_by_form(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(n) => *n >= 0,
+            ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Call { .. } => {
+                self.is_natural(e)
             }
+            ExprKind::Cast(inner) => {
+                let wide = matches!(e.ty, Type::I32 | Type::I64);
+                wide && inner.ty == Type::Char
+                    || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
+            }
+            ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
+            ExprKind::Op(name, args) => match name.as_str() {
+                name if is_length(name) => true,
+                "math.max" => args.iter().any(|a| self.natural(a)),
+                "math.min" => args.iter().all(|a| self.natural(a)),
+                _ => false,
+            },
+            ExprKind::Binary { op: BinOp::And, l, r } => self.natural(l) || self.natural(r),
+            // What is left of a division has the sign of what was divided.
+            ExprKind::Binary { op: BinOp::Rem | BinOp::Shr | BinOp::UShr, l, .. } => self.natural(l),
+            ExprKind::Binary { op: BinOp::Div, l, r } => self.natural(l) && self.natural(r),
+            ExprKind::Binary { op: BinOp::Add, l, r } => self.sum_is_short(l, r),
+            _ => false,
+        }
     }
 
     fn short(&self, e: &Expr) -> bool {
+        self.proved(e) == Some(true) || self.short_by_form(e)
+    }
+
+    fn short_by_form(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(n) => (0..=1 << 24).contains(n),
             ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Call { .. } => {
@@ -72,7 +78,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                "len" | "array.len" | "str.len" => true,
+                name if is_length(name) => true,
                 "math.max" => args.iter().all(|a| self.short(a)),
                 "math.min" => self.natural(e) && args.iter().any(|a| self.short(a)),
                 _ => false,
@@ -86,16 +92,8 @@ pub trait Numbers {
         }
     }
 
-    /// Whether `e` is no more than something short, though it may be negative.
-    fn bounded(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Binary { op: BinOp::Sub, l, r } => self.bounded(l) && self.natural(r),
-            _ => self.short(e),
-        }
-    }
-
     fn sum_is_short(&self, l: &Expr, r: &Expr) -> bool {
-        self.short(l) && self.short(r) && self.adds(l) && self.adds(r)
+        self.short(l) && self.short(r)
     }
 
     /// Whether `e`, worked out in `usize` with what is not one made one, is the number that the
@@ -103,19 +101,23 @@ pub trait Numbers {
     fn fits(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(n) => (0..1 << 31).contains(n),
-            ExprKind::Local(n) => self.is_size(n) || self.natural(e),
+            _ if self.is_size(e) => true,
             ExprKind::Cond { t, e, .. } => self.fits(t) && self.fits(e),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().all(|a| self.fits(a))
             }
-            ExprKind::Binary { op: BinOp::Rem | BinOp::Div | BinOp::And, l, r } => {
-                self.fits(l) && self.fits(r)
-            }
-            ExprKind::Binary { op: BinOp::Shr, l, r } => {
+            ExprKind::Binary { op: BinOp::Rem | BinOp::Div, l, r } => self.fits(l) && self.fits(r),
+            // The one keeps none of the bits that the other has only in `usize`.
+            ExprKind::Binary { op: BinOp::And, l, r } => self.fits(l) || self.fits(r),
+            // Of what is not negative, both shifts are the same.
+            ExprKind::Binary { op: BinOp::Shr | BinOp::UShr, l, r } => {
                 self.fits(l) && matches!(r.kind, ExprKind::Int(0..32))
             }
             ExprKind::Binary { op: BinOp::Add, l, r } => {
-                self.fits(l) && self.fits(r) && self.short(l) && self.short(r)
+                self.fits(l) && self.fits(r) && (self.short(l) && self.short(r) || self.proved(e).is_some())
+            }
+            ExprKind::Binary { op: BinOp::Sub | BinOp::Mul, l, r } => {
+                self.fits(l) && self.fits(r) && self.proved(e).is_some()
             }
             ExprKind::Binary { .. } => false,
             _ => self.natural(e),
@@ -130,6 +132,8 @@ pub trait Numbers {
             ExprKind::Binary { op: BinOp::Mul, l, r } => {
                 self.indexes(l) && self.indexes(r) && self.short(l) && self.short(r)
             }
+            // Both have the bits of the 32 that they are cut from, and the sign from there on.
+            ExprKind::Binary { op: BinOp::And, l, r } => self.indexes(l) || self.indexes(r),
             _ => self.fits(e),
         }
     }
@@ -172,24 +176,23 @@ enum Place {
     Field(String, String),
     Static(String, String),
     Return(MethodKey),
+    /// The elements of a container, named by its node.
+    Elements(u32),
+    /// What a `match` gives.
+    Value(ExprId),
 }
 
-/// How a local that a loop counts with stays in range.
-#[derive(Clone, Copy)]
-enum Guard<'a> {
-    /// It is less than this (or equal, if the flag is set) before the step.
-    Below(&'a Expr, bool),
-    Above(&'a Expr),
-    /// The step is in an index, which something has the position before it.
-    Indexed,
-    /// It counts down in a `for` that becomes a range, from the first to the second.
-    Range(&'a Expr, &'a Expr),
-}
+type Method = Rc<MethodKey>;
 
 enum Flow<'a> {
-    Value(MethodKey, &'a Expr),
-    /// It moves by so much, up or down.
-    Step(MethodKey, Guard<'a>, i64),
+    Value(Method, &'a Expr),
+    /// What a `target op= value` leaves in the target.
+    Update(Method, &'a Expr),
+    /// It counts down in a `for` that becomes a range, from the first to the second.
+    Down(Method, &'a Expr, &'a Expr),
+    From(Place),
+    /// It ends the program right there if it is negative: it is an index first of all.
+    Checked,
     Unknown,
 }
 
@@ -198,18 +201,33 @@ pub struct Positions {
     natural: HashSet<Place>,
     short: HashSet<Place>,
     size: HashSet<Place>,
-    /// Expressions that are not negative where they stand.
-    proven: HashSet<ExprId>,
+    /// The expressions that read or set a place that is a `usize`, apart from locals.
+    pub sized: Vec<ExprId>,
+    /// The expressions that are natural where they stand, and whether they are short, too.
+    proved: HashMap<ExprId, (Discriminant<ExprKind>, bool)>,
 }
 
 impl Positions {
-    pub fn proven(&self, e: &Expr) -> bool {
-        self.proven.contains(&e.id)
-    }
-
     /// Whether the local or parameter is a `usize`.
     pub fn size(&self, method: &MethodKey, local: &str) -> bool {
         self.size.contains(&Place::Local(method.clone(), local.to_string()))
+    }
+
+    /// The containers whose elements are a `usize`, by their nodes.
+    pub fn containers(&self) -> impl Iterator<Item = u32> {
+        self.size.iter().filter_map(|p| if let Place::Elements(node) = p { Some(*node) } else { None })
+    }
+
+    pub fn field(&self, class: &str, name: &str) -> bool {
+        self.size.contains(&Place::Field(class.to_string(), name.to_string()))
+    }
+
+    pub fn fixed(&self, class: &str, name: &str) -> bool {
+        self.size.contains(&Place::Static(class.to_string(), name.to_string()))
+    }
+
+    pub fn result(&self, method: &MethodKey) -> bool {
+        self.size.contains(&Place::Return(method.clone()))
     }
 
     pub fn natural(&self, method: &MethodKey, e: &Expr) -> bool {
@@ -218,6 +236,11 @@ impl Positions {
 
     pub fn short(&self, method: &MethodKey, e: &Expr) -> bool {
         place(method, e).is_some_and(|p| self.short.contains(&p))
+    }
+
+    /// Whether the tests on the way to `e` say that it is natural, and if so, whether it is short.
+    pub fn proved(&self, e: &Expr) -> Option<bool> {
+        self.proved.get(&e.id).filter(|p| p.0 == discriminant(&e.kind)).map(|p| p.1)
     }
 }
 
@@ -230,101 +253,167 @@ fn place(method: &MethodKey, e: &Expr) -> Option<Place> {
     })
 }
 
+/// No limit is known.
+const ANY: i128 = i64::MAX as i128 + 1;
+/// How long something is, and how often something is counted up, as far as sums and products of
+/// them go: no container is so large that twice a position in it has no place in 32 bits.
+const LENGTH: i128 = 1 << 15;
+const COUNT: i128 = 1 << 20;
+/// How often the limit of a place is raised until it is taken to have none.
+const ROUNDS: u32 = 80;
+/// Two of them, and a little more, stay in range.
+const SHORT: i128 = 1 << 29;
+
+fn plain(ty: &Type) -> &Type {
+    if let Type::Boxed(t) = ty { t } else { ty }
+}
+
+fn whole(ty: &Type) -> bool {
+    matches!(plain(ty), Type::I32 | Type::I64)
+}
+
+fn limit(ty: &Type) -> i128 {
+    if *plain(ty) == Type::I64 { i64::MAX.into() } else { i32::MAX.into() }
+}
+
 struct Find<'a> {
     p: &'a Closed,
+    facts: &'a Facts,
+    touches: &'a Touches,
     flows: BTreeMap<Place, Vec<Flow<'a>>>,
-    /// Places of 64 bits, which are never a `usize`.
+    /// Places of 64 bits and those that can be empty, which are never a `usize`.
     wide: HashSet<Place>,
     /// The parameters that some call gives a value.
     given: HashSet<Place>,
-    /// Places that something other than their first value flows into, and what these flow into: a
-    /// sum with one of them can grow with each round of a loop.
-    grown: HashSet<Place>,
-    /// Steps that a loop's condition or an index keeps in range.
-    guards: HashMap<ExprId, Guard<'a>>,
+    /// Parameters that index something before anything else is done with them, and what methods
+    /// give that is never used for more than that.
+    indexing: HashSet<Place>,
+    /// The expressions that are an index, or that a local gets which is one first of all.
+    checked: HashSet<ExprId>,
+    /// Those that are not negative in a program that stops when a number leaves its range.
+    bounds: HashSet<ExprId>,
+    /// Whether the program catches failures: it can tell a negative index from a large one.
+    caught: bool,
     known: Positions,
+    /// The most that each place can be.
+    most: HashMap<Place, i128>,
+    /// What holds where each expression has been worked out.
+    envs: HashMap<ExprId, Env<'a>>,
+    seen: Vec<(Method, &'a Expr)>,
+    targets: Vec<(Method, &'a Expr)>,
+    /// Places that are a `usize` only together.
+    together: Vec<(Place, Place)>,
+    /// Places that something needs as they are.
+    fixed: HashSet<Place>,
+    // Where the walk stands.
+    env: Env<'a>,
+    method: Method,
+    /// In the body of a function value, whose `return` is not the method's.
+    inner: bool,
+    matches: Vec<ExprId>,
+    /// The steps of loops that become ranges.
+    ranged: HashSet<ExprId>,
 }
 
-/// The view of one method while places are still being ruled out.
+/// The view of one method once it is known what holds.
 struct Scope<'f, 'a> {
     find: &'f Find<'a>,
     method: &'f MethodKey,
 }
 
-impl Scope<'_, '_> {
-    fn all(&self, e: &Expr, set: &HashSet<Place>) -> bool {
-        if let ExprKind::Call { class, method, direct, .. } = &e.kind {
-            let targets = self.find.targets(class, method, *direct);
-            return !targets.is_empty() && targets.into_iter().all(|k| set.contains(&Place::Return(k)));
-        }
-        place(self.method, e).is_some_and(|p| set.contains(&p))
-    }
-}
-
 impl Numbers for Scope<'_, '_> {
-    fn is_size(&self, local: &str) -> bool {
-        self.find.known.size(self.method, local)
+    fn is_size(&self, e: &Expr) -> bool {
+        self.find.holder(self.method, e).is_some_and(|p| self.find.known.size.contains(&p))
     }
 
     fn is_natural(&self, e: &Expr) -> bool {
-        self.all(e, &self.find.known.natural)
-    }
-
-    fn proven(&self, e: &Expr) -> bool {
-        self.find.known.proven(e)
+        self.find.holds(self.method, e, &self.find.known.natural)
     }
 
     fn is_short(&self, e: &Expr) -> bool {
-        self.all(e, &self.find.known.short)
+        self.find.holds(self.method, e, &self.find.known.short)
     }
 
-    fn adds(&self, e: &Expr) -> bool {
-        !self.find.grows(self.method, e)
+    fn proved(&self, e: &Expr) -> Option<bool> {
+        self.find.known.proved(e)
     }
 }
 
-pub fn find(p: &Closed) -> Positions {
+pub fn find(p: &Closed, facts: &Facts) -> Positions {
+    let touches = Touches::find(p);
     let mut f = Find {
         p,
+        facts,
+        touches: &touches,
         flows: BTreeMap::new(),
         wide: HashSet::new(),
         given: HashSet::new(),
-        grown: HashSet::new(),
-        guards: HashMap::new(),
+        indexing: HashSet::new(),
+        checked: HashSet::new(),
+        bounds: HashSet::new(),
+        caught: false,
         known: Positions::default(),
+        most: HashMap::new(),
+        envs: HashMap::new(),
+        seen: Vec::new(),
+        targets: Vec::new(),
+        together: Vec::new(),
+        fixed: HashSet::new(),
+        env: Env::default(),
+        method: Rc::new(MethodKey::default()),
+        inner: true,
+        matches: Vec::new(),
+        ranged: HashSet::new(),
     };
+    // Where failures are caught, the program can tell a negative index from one that is too large.
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            f.caught |= matches!(&s.kind, StmtKind::Try { catches, .. } if !catches.is_empty());
+        });
+    }
+    for (k, m) in p.methods.iter().filter(|_| !f.caught) {
+        let body = m.body.as_deref().unwrap_or_default();
+        let first = m.params.iter().filter(|x| x.ty == Type::I32 && indexes_first(body, &x.name));
+        f.indexing.extend(first.map(|x| Place::Local(k.clone(), x.name.clone())));
+    }
     for s in &p.statics {
         if let Some(e) = &s.init {
-            f.value(&(s.class.clone(), format!("static {}", s.name)), e);
-            f.flow(
-                Place::Static(s.class.clone(), s.name.clone()),
-                &s.ty,
-                Flow::Value(MethodKey::default(), e),
-            );
+            f.enter((s.class.clone(), format!("static {}", s.name)), true);
+            f.expr(e);
+            f.flow(Place::Static(s.class.clone(), s.name.clone()), &s.ty, f.value(e));
         }
     }
     for (name, c) in &p.classes {
         for k in &c.constants {
-            let from = (name.clone(), format!("constant {}", k.name));
-            f.arguments(&from, &(name.clone(), k.ctor.clone()), &k.args);
-            k.args.iter().for_each(|a| f.value(&from, a));
+            f.enter((name.clone(), format!("constant {}", k.name)), true);
+            k.args.iter().for_each(|a| f.expr(a));
+            f.arguments(&(name.clone(), k.ctor.clone()), &k.args);
         }
     }
     for (k, m) in &p.methods {
-        f.stmts(k, m.body.as_deref().unwrap_or_default(), false);
+        f.enter(k.clone(), false);
+        f.block(m.body.as_deref().unwrap_or_default());
     }
     // What a function value or the library calls gets anything.
     for (k, m) in &p.methods {
         for x in &m.params {
             let place = Place::Local(k.clone(), x.name.clone());
             if !f.given.contains(&place) {
-                f.flow(place, &x.ty, Flow::Unknown);
+                let flow = if f.indexing.contains(&place) { Flow::Checked } else { Flow::Unknown };
+                f.flow(place, &x.ty, flow);
             }
         }
     }
-    f.known.proven = crate::bounds::find(p);
+    f.find_results();
+    f.bounds = crate::bounds::find(p);
     f.settle();
-    f.choose();
+    f.known.size = sizes::choose(&f);
+    let sized = |(m, e): &(Method, &Expr)| {
+        let there = !matches!(e.kind, ExprKind::Local(_))
+            && f.holder(m, e).is_some_and(|p| f.known.size.contains(&p));
+        there.then_some(e.id)
+    };
+    f.known.sized = f.seen.iter().chain(&f.targets).filter_map(sized).collect();
     f.known
 }
 
@@ -336,438 +425,1468 @@ impl<'a> Find<'a> {
         self.p.targets(class, method).into_iter().map(|(_, owner)| (owner, method.to_string())).collect()
     }
 
+    fn enter(&mut self, method: MethodKey, inner: bool) {
+        self.method = Rc::new(method);
+        self.inner = inner;
+        self.env = Env::default();
+    }
+
     fn flow(&mut self, to: Place, ty: &Type, flow: Flow<'a>) {
-        if matches!(ty, Type::I32 | Type::I64) {
-            if *ty == Type::I64 {
+        if whole(ty) {
+            if *ty != Type::I32 {
                 self.wide.insert(to.clone());
             }
             self.flows.entry(to).or_default().push(flow);
         }
     }
 
-    /// A local that gets its value in a way that says nothing about it.
-    fn unknown(&mut self, m: &MethodKey, name: &str, ty: &Type) {
-        self.flow(Place::Local(m.clone(), name.to_string()), ty, Flow::Unknown);
+    fn local(&self, name: &str) -> Place {
+        Place::Local((*self.method).clone(), name.to_string())
     }
 
-    fn pattern(&mut self, m: &MethodKey, p: &Pat) {
+    fn value(&self, e: &'a Expr) -> Flow<'a> {
+        Flow::Value(self.method.clone(), e)
+    }
+
+    /// A local that gets its value in a way that says nothing about it.
+    fn unknown(&mut self, name: &str, ty: &Type) {
+        self.flow(self.local(name), ty, Flow::Unknown);
+    }
+
+    fn pattern(&mut self, p: &Pat) {
         match p {
             Pat::Type { class, bind: Some(n) } => {
-                self.unknown(m, n, class);
-                self.unknown(m, n, &Type::I32);
+                self.unknown(n, class);
+                self.unknown(n, &Type::I32);
             }
-            Pat::Record { subs, .. } => subs.iter().for_each(|p| self.pattern(m, p)),
+            Pat::Record { subs, .. } => subs.iter().for_each(|p| self.pattern(p)),
             _ => {}
         }
     }
 
-    fn arguments(&mut self, from: &MethodKey, to: &MethodKey, args: &'a [Expr]) {
+    fn arguments(&mut self, to: &MethodKey, args: &'a [Expr]) {
         let Some(m) = self.p.methods.get(to) else { return };
         for (a, p) in args.iter().zip(&m.params) {
             let place = Place::Local(to.clone(), p.name.clone());
             self.given.insert(place.clone());
-            self.flow(place, &p.ty, Flow::Value(from.clone(), a));
+            let flow = if self.indexing.contains(&place) { Flow::Checked } else { self.value(a) };
+            self.flow(place, &p.ty, flow);
         }
     }
 
-    // ---- what flows where
-
-    fn stmts(&mut self, m: &MethodKey, body: &'a [Stmt], inner: bool) {
-        for s in body {
-            self.stmt(m, s, inner);
+    /// The place of the elements of the container `e`, and what they are, if they are whole numbers.
+    fn elements(&self, e: &Expr) -> Option<(Place, Type)> {
+        let mut ty = self.facts.exprs.get(e.id as usize).copied().flatten()?;
+        while *self.facts.shape(ty) == Shape::Opt {
+            ty = self.facts.arg(ty, 0);
+        }
+        if !matches!(self.facts.shape(ty), Shape::Array | Shape::List | Shape::Deque | Shape::Set) {
+            return None;
+        }
+        let node = self.facts.root(ty.node);
+        match self.facts.shape(self.facts.arg(ty, 0)) {
+            Shape::Prim(t) if whole(t) => Some((Place::Elements(node), t.clone())),
+            _ => None,
         }
     }
 
-    /// `inner`: in the body of a function value, whose `return` is not the method's.
-    fn stmt(&mut self, m: &MethodKey, s: &'a Stmt, inner: bool) {
+    // ---- what flows where, and what is known on the way
+
+    /// Whether the end is reached.
+    fn block(&mut self, body: &'a [Stmt]) -> bool {
+        let mut goes = true;
+        for (i, s) in body.iter().enumerate() {
+            if let StmtKind::Let { name, ty: Type::I32, init: Some(e) } = &s.kind
+                && !self.caught
+                && indexes_first(&body[i + 1..], name)
+            {
+                self.checked.insert(e.id);
+            }
+            goes = self.stmt(s) && goes;
+        }
+        goes
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) -> bool {
         match &s.kind {
-            StmtKind::Let { name, ty, init: Some(e) } => {
-                self.flow(Place::Local(m.clone(), name.clone()), ty, Flow::Value(m.clone(), e));
-            }
-            StmtKind::Return(Some(e)) if !inner => {
-                let ty = self.p.methods[m].ret.clone();
-                self.flow(Place::Return(m.clone()), &ty, Flow::Value(m.clone(), e));
-            }
-            StmtKind::Construct { on: Type::Class(c, _), ctor, args } => {
-                self.arguments(m, &(c.clone(), ctor.clone()), args);
-            }
-            StmtKind::Each { name, ty, .. } => self.unknown(m, name, ty),
-            StmtKind::Block(b) => {
-                if self.range(b) {
-                    let StmtKind::Let { init: Some(start), .. } = &b[0].kind else {
-                        unreachable!("it counts")
-                    };
-                    self.expr(m, start, inner);
-                    return b[1..].iter().for_each(|s| self.stmt(m, s, inner));
+            StmtKind::Let { name, ty, init } => {
+                if let Some(e) = init {
+                    self.expr(e);
+                    let flow =
+                        if self.checked.contains(&e.id) { Flow::Checked } else { self.value(e) };
+                    self.flow(self.local(name), ty, flow);
+                    self.gets(name, e);
+                    if let ExprKind::Op(op, _) = &e.kind
+                        && (op.starts_with("deque.") || op == "list.remove_last")
+                        && let Some(from) = self.place(e)
+                    {
+                        self.together.push((self.local(name), from));
+                    }
                 }
             }
-            StmtKind::Loop { cond, update, body, after: false, .. } => {
-                self.guarded(cond.as_ref(), update, body);
+            StmtKind::Expr(e) => {
+                self.expr(e);
+                return !matches!(&e.kind, ExprKind::Op(name, _) if name == "sys.exit");
             }
-            _ => {}
+            StmtKind::If { c, t, e } => {
+                self.expr(c);
+                let no = self.learnt(self.env.clone(), c, false);
+                self.learn(c, true);
+                let first = self.block(t);
+                let then = std::mem::replace(&mut self.env, no);
+                let second = self.block(e);
+                if first && second {
+                    self.env.meet(&then);
+                } else if first {
+                    self.env = then;
+                }
+                return first || second;
+            }
+            StmtKind::Loop { .. } => return self.repeated(s, None),
+            StmtKind::Each { name, ty, over, body, .. } => {
+                self.expr(over);
+                self.forget(&self.changes(body));
+                let after = self.env.clone();
+                match (&over.kind, self.elements(over)) {
+                    (ExprKind::Items(items), _) => {
+                        items.iter().for_each(|i| self.flow(self.local(name), ty, self.value(i)));
+                    }
+                    (_, Some((place, _))) => {
+                        self.together.push((self.local(name), place.clone()));
+                        self.flow(self.local(name), ty, Flow::From(place));
+                    }
+                    _ => self.unknown(name, ty),
+                }
+                self.env.forget(&|t| t.what.mentions(name));
+                self.block(body);
+                self.env = after;
+            }
+            StmtKind::Block(b) => return self.counts(b),
+            StmtKind::Labeled { label, body } => {
+                self.forget(&self.changes(body));
+                let after = self.env.clone();
+                let goes = self.block(body);
+                if leaves(body, Some(label), false) {
+                    self.env = after;
+                    return true;
+                }
+                return goes;
+            }
+            StmtKind::Return(e) => {
+                if let Some(e) = e {
+                    self.expr(e);
+                    if !self.inner {
+                        let ty = self.p.methods[&*self.method].ret.clone();
+                        self.flow(Place::Return((*self.method).clone()), &ty, self.value(e));
+                    }
+                }
+                return false;
+            }
+            StmtKind::Yield(e) => {
+                self.expr(e);
+                if let Some(id) = self.matches.last() {
+                    self.flow(Place::Value(*id), &e.ty, self.value(e));
+                }
+                return false;
+            }
+            StmtKind::Throw(e) => {
+                self.expr(e);
+                return false;
+            }
+            StmtKind::Break(_) | StmtKind::Continue(_) => return false,
+            StmtKind::Try { resources, body, catches, last } => {
+                for r in resources {
+                    self.expr(&r.init);
+                }
+                let mut all = self.changes(body);
+                self.forget(&all);
+                let after = self.env.clone();
+                self.block(body);
+                resources.iter().for_each(|r| self.expr(&r.close));
+                for c in catches {
+                    self.env = after.clone();
+                    self.block(&c.body);
+                    self.gather(&c.body, &mut all);
+                }
+                self.env = after;
+                self.forget(&all);
+                self.block(last);
+            }
+            StmtKind::Construct { on, ctor, args } => {
+                args.iter().for_each(|a| self.expr(a));
+                if let Type::Class(c, _) = on {
+                    self.arguments(&(c.clone(), ctor.clone()), args);
+                }
+                self.env = Env::default();
+            }
+            StmtKind::Fields => {}
         }
-        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
-        stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| self.expr(m, e, inner));
-        stmts.into_iter().for_each(|s| self.stmt(m, s, inner));
+        true
     }
 
-    fn value(&mut self, m: &MethodKey, e: &'a Expr) {
-        self.expr(m, e, true);
+    fn learn(&mut self, test: &'a Expr, truth: bool) {
+        let env = std::mem::take(&mut self.env);
+        self.env = self.learnt(env, test, truth);
     }
 
-    fn expr(&mut self, m: &MethodKey, e: &'a Expr, inner: bool) {
-        match &e.kind {
-            ExprKind::Assign { target, value } => {
-                if let Some(to) = place(m, target) {
-                    self.grown.insert(to.clone());
-                    self.flow(to, &target.ty, Flow::Value(m.clone(), value));
+    /// What holds once `test` came out as `truth`.
+    fn learnt(&self, mut env: Env<'a>, test: &'a Expr, truth: bool) -> Env<'a> {
+        match &test.kind {
+            ExprKind::Logic { and, l, r } if *and == truth => {
+                env = self.learnt(env, l, truth);
+                self.learnt(env, r, truth)
+            }
+            ExprKind::Unary { op: UnOp::Not, e } => self.learnt(env, e, !truth),
+            // `isEmpty()`, which is `size == 0`.
+            ExprKind::Call { class, method, recv: Some(on), args, direct, .. }
+                if args.is_empty() && matches!(on.kind, ExprKind::This) =>
+            {
+                let says = match &self.targets(class, method, *direct)[..] {
+                    [one] => self.p.methods.get(one).and_then(|m| m.body.as_deref()),
+                    _ => None,
+                };
+                match says {
+                    Some([Stmt { kind: StmtKind::Return(Some(e)), .. }])
+                        if !matches!(e.kind, ExprKind::Call { .. }) && crate::infer::pure(e) =>
+                    {
+                        self.learnt(env, e, truth)
+                    }
+                    _ => env,
                 }
             }
-            ExprKind::Update { target, value, .. } => {
-                if let Some(to) = place(m, target) {
-                    let guard = self.guards.get(&e.id).copied();
-                    let flow = match (&value.kind, guard) {
-                        (ExprKind::Int(by), Some(g)) => Flow::Step(m.clone(), g, *by),
-                        _ => Flow::Unknown,
-                    };
-                    self.flow(to, &target.ty, flow);
-                }
+            _ => {
+                env.learn(test, truth);
+                env
             }
-            ExprKind::Index { index, .. } => self.indexed(index),
-            ExprKind::Op(name, args) if matches!(name.as_str(), "list.get" | "list.set" | "str.char_at") => {
-                self.indexed(&args[1]);
-            }
-            ExprKind::Call { class, method, args, direct, .. } => {
-                for to in self.targets(class, method, *direct) {
-                    self.arguments(m, &to, args);
-                }
-            }
-            ExprKind::New { ctor, args } => {
-                if let Type::Class(c, _) = &e.ty {
-                    self.arguments(m, &(c.clone(), ctor.clone()), args);
-                }
-            }
-            ExprKind::Lambda { params, .. } => {
-                params.iter().for_each(|p| self.unknown(m, &p.name, &p.ty));
-            }
-            ExprKind::Match { arms, .. } => {
-                arms.iter().flat_map(|a| &a.pats).for_each(|p| self.pattern(m, p));
-            }
-            _ => {}
         }
-        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
-        children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        let function = matches!(e.kind, ExprKind::Lambda { .. });
-        exprs.into_iter().for_each(|e| self.expr(m, e, inner));
-        stmts.into_iter().for_each(|s| self.stmt(m, s, inner || function));
     }
 
-    /// `a[n++]`: past the end of `a` there is no next step.
-    fn indexed(&mut self, index: &'a Expr) {
-        if let ExprKind::Update { target, op: BinOp::Add, .. } = &index.kind
-            && matches!(target.kind, ExprKind::Local(_))
+    /// Notes that the local now has the value `e`.
+    fn gets(&mut self, name: &'a str, e: &'a Expr) {
+        self.env.forget(&|t| t.what.mentions(name));
+        if !whole(&e.ty) || mentions(e, name) {
+            return;
+        }
+        let local = Line::local(name);
+        if let Some(line) = Line::of(e) {
+            self.env.least(&local, &line, 0);
+            self.env.least(&line, &local, 0);
+        }
+        if let ExprKind::Op(op, args) = &e.kind
+            && let Some(least) = match op.as_str() {
+                "math.min" => Some(true),
+                "math.max" => Some(false),
+                _ => None,
+            }
         {
-            self.guards.insert(index.id, Guard::Indexed);
+            for line in args.iter().filter_map(Line::of) {
+                if least {
+                    self.env.least(&line, &local, 0);
+                } else {
+                    self.env.least(&local, &line, 0);
+                }
+            }
         }
     }
 
-    /// `for (int i = a; i >= 0; i--)`, which becomes a range: all that is seen of `i` is in it.
-    fn range(&mut self, body: &'a [Stmt]) -> bool {
-        let Some(c) = counted(body) else { return false };
+    fn counts(&mut self, b: &'a [Stmt]) -> bool {
+        let Some(c) = counted(b) else { return self.block(b) };
         let fixed = match &c.bound.kind {
             ExprKind::Int(_) => true,
             ExprKind::Local(n) => !crate::specialize::assigns(c.body, n),
             _ => false,
         };
+        // `for (int i = a; i >= 0; i--)`, which becomes a range: all that is seen of `i` is in it.
         if !c.up && fixed {
-            self.guards.insert(c.step, Guard::Range(c.start, c.bound));
+            self.expr(c.start);
+            self.ranged.insert(c.step);
+            self.flow(self.local(c.name), &c.start.ty, Flow::Down(self.method.clone(), c.start, c.bound));
+            self.gets(c.name, c.start);
+        } else {
+            self.stmt(&b[0]);
         }
-        !c.up && fixed
+        self.repeated(&b[1], Some((c.name, c.start, c.up)))
     }
 
-    /// The steps of a loop that its condition keeps in range: each is the only change that a round
-    /// makes to the local, so that the condition still holds before it.
-    fn guarded(&mut self, cond: Option<&'a Expr>, update: &'a [Stmt], body: &'a [Stmt]) {
-        let mut tests = Vec::new();
-        let mut work: Vec<&Expr> = cond.into_iter().collect();
-        while let Some(c) = work.pop() {
-            match &c.kind {
-                ExprKind::Logic { and: true, l, r } => work.extend([&**l, r]),
-                ExprKind::Binary { op, l, r } if l.ty == Type::I32 => tests.push((*op, &**l, &**r)),
-                _ => {}
+    /// `counter`: a local that a loop counts with, where it starts, and whether it goes up.
+    fn repeated(&mut self, s: &'a Stmt, counter: Option<(&'a str, &'a Expr, bool)>) -> bool {
+        let StmtKind::Loop { label, cond, update, body, after } = &s.kind else { unreachable!("a loop") };
+        let label = label.as_deref();
+        let cond = cond.as_ref().filter(|c| !matches!(c.kind, ExprKind::Bool(true)));
+        let mut inside = self.changes(body);
+        let mut again = self.changes(update);
+        cond.into_iter().for_each(|c| self.look(c, &mut again));
+        let first = counter.and_then(|(name, start, up)| {
+            let start = Line::of(start)?;
+            let steady = |c: &Changes| !start.terms.iter().any(|(t, _)| c.touch(&t.what));
+            (steady(&inside) && steady(&again)).then_some((name, start, up))
+        });
+        self.forget(&inside);
+        self.forget(&again);
+        if let Some((name, start, up)) = first {
+            let counter = Line::local(name);
+            if up {
+                self.env.least(&counter, &start, 0);
+            } else {
+                self.env.least(&start, &counter, 0);
             }
         }
-        if tests.is_empty() {
+        let before = self.env.clone();
+        let mut out = before.clone();
+        if !after {
+            if let Some(c) = cond {
+                self.expr(c);
+                out = self.learnt(self.env.clone(), c, false);
+                self.learn(c, true);
+            }
+            let head = self.env.clone();
+            self.block(body);
+            if leaves(body, label, true) {
+                self.env = head;
+                self.forget(&inside);
+            }
+            self.block(update);
+        } else {
+            self.block(body);
+            if leaves(body, label, true) {
+                self.env = before.clone();
+            }
+            if let Some(c) = cond {
+                self.expr(c);
+                out = self.learnt(self.env.clone(), c, false);
+            }
+        }
+        let stops = leaves(body, label, false);
+        inside.locals.clear();
+        self.env = if stops { before } else { out };
+        stops || cond.is_some()
+    }
+
+    fn forget(&mut self, changes: &Changes) {
+        if !changes.none() {
+            self.env.forget(&|t| changes.touch(&t.what));
+        }
+    }
+
+    fn nothing(&self) -> Changes<'a> {
+        Changes {
+            facts: self.facts,
+            locals: HashSet::new(),
+            places: HashSet::new(),
+            calls: Vec::new(),
+            containers: HashSet::new(),
+            elements: false,
+            any: false,
+        }
+    }
+
+    fn changes(&self, body: &'a [Stmt]) -> Changes<'a> {
+        let mut out = self.nothing();
+        self.gather(body, &mut out);
+        out
+    }
+
+    fn gather(&self, body: &'a [Stmt], out: &mut Changes<'a>) {
+        walk(body, &mut |e| self.one(e, out), &mut |_| {});
+    }
+
+    fn look(&self, e: &'a Expr, out: &mut Changes<'a>) {
+        walk_expr(e, &mut |e| self.one(e, out), &mut |_| {});
+    }
+
+    /// Adds what `e` itself changes, its parts aside.
+    fn one(&self, e: &'a Expr, out: &mut Changes<'a>) {
+        match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
+                ExprKind::Local(n) => {
+                    out.locals.insert(n);
+                }
+                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                    out.places.insert((class, name));
+                }
+                ExprKind::Index { array, .. } => match container(self.facts, array) {
+                    Some(node) => drop(out.containers.insert(node)),
+                    None => out.elements = true,
+                },
+                _ => out.elements = true,
+            },
+            ExprKind::Call { class, method, direct, .. } => {
+                for to in self.targets(class, method, *direct) {
+                    out.calls.extend(self.touches.of(&to));
+                }
+            }
+            ExprKind::New { ctor, .. } => {
+                if let Type::Class(c, _) = &e.ty {
+                    out.calls.extend(self.touches.of(&(c.clone(), ctor.clone())));
+                }
+            }
+            ExprKind::Op(name, args) => {
+                const APART: [&str; 5] = ["out.", "err.", "input.", "rand.", "sys."];
+                let changed = match name.as_str() {
+                    "array.copy" => args.get(2),
+                    _ if crate::touches::reads(name) || APART.iter().any(|a| name.starts_with(a)) => None,
+                    _ => args.first().filter(|a| !a.ty.is_prim()),
+                };
+                match changed.map(|a| container(self.facts, a)) {
+                    Some(Some(node)) => drop(out.containers.insert(node)),
+                    Some(None) => out.elements = true,
+                    None => {}
+                }
+                out.any |= name == "call" || args.iter().any(|a| matches!(a.ty, Type::Fn(..)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes what holds where `e` has been worked out.
+    fn note(&mut self, e: &'a Expr) {
+        if whole(&e.ty) && !matches!(e.kind, ExprKind::Int(_)) {
+            self.envs.insert(e.id, self.env.clone());
+            self.seen.push((self.method.clone(), e));
+        }
+    }
+
+    /// Forgets what `e` itself changes.
+    fn after(&mut self, e: &'a Expr) {
+        let mut changes = self.nothing();
+        self.one(e, &mut changes);
+        self.forget(&changes);
+    }
+
+    fn expr(&mut self, e: &'a Expr) {
+        self.check_index(e);
+        match &e.kind {
+            ExprKind::Logic { and, l, r } => {
+                self.expr(l);
+                let after = self.env.clone();
+                self.learn(l, *and);
+                self.expr(r);
+                self.env.meet(&after);
+                return;
+            }
+            ExprKind::Cond { c, t, e: other } => {
+                self.expr(c);
+                let no = self.learnt(self.env.clone(), c, false);
+                self.learn(c, true);
+                self.expr(t);
+                let yes = std::mem::replace(&mut self.env, no);
+                self.expr(other);
+                self.env.meet(&yes);
+                return self.note(e);
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let env = std::mem::take(&mut self.env);
+                let inner = std::mem::replace(&mut self.inner, true);
+                let matches = std::mem::take(&mut self.matches);
+                params.iter().for_each(|p| self.unknown(&p.name, &p.ty));
+                self.block(body);
+                (self.env, self.inner, self.matches) = (env, inner, matches);
+                return self.forget(&self.changes(body));
+            }
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject);
+                let before = self.env.clone();
+                let mut all = self.nothing();
+                self.matches.push(e.id);
+                for a in arms {
+                    self.env = before.clone();
+                    a.pats.iter().for_each(|p| self.pattern(p));
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                        self.learn(g, true);
+                        self.look(g, &mut all);
+                    }
+                    self.block(&a.body);
+                    self.gather(&a.body, &mut all);
+                }
+                self.matches.pop();
+                self.env = before;
+                self.forget(&all);
+                return self.note(e);
+            }
+            ExprKind::Assign { target, value } => {
+                self.parts(target);
+                self.targets.push((self.method.clone(), target));
+                self.expr(value);
+                if let Some(to) = self.place(target) {
+                    // What a constructor only hands on is given to the field itself.
+                    if let (ExprKind::Field { obj, .. }, ExprKind::Local(n)) = (&target.kind, &value.kind)
+                        && matches!(obj.kind, ExprKind::This)
+                        && self.p.methods.get(&*self.method).is_some_and(|m| m.kind == MethodKind::Ctor)
+                    {
+                        self.together.push((to.clone(), self.local(n)));
+                    }
+                    self.flow(to, &target.ty, self.value(value));
+                }
+                self.after(e);
+                match &target.kind {
+                    ExprKind::Local(n) => self.gets(n, value),
+                    ExprKind::Index { array, index } => self.inside(array, index),
+                    _ => {}
+                }
+                return self.note(e);
+            }
+            ExprKind::Update { target, op, value, .. } => {
+                self.parts(target);
+                self.note(target);
+                self.expr(value);
+                self.note(e);
+                if let Some(to) = self.place(target)
+                    && !self.ranged.contains(&e.id)
+                {
+                    self.flow(to, &target.ty, Flow::Update(self.method.clone(), e));
+                }
+                let by = match (op, &value.kind) {
+                    (BinOp::Add, ExprKind::Int(n)) => Some(*n),
+                    (BinOp::Sub, ExprKind::Int(n)) => Some(-n),
+                    _ => None,
+                };
+                return match by.and_then(|by| Some((by, key(target)?))) {
+                    Some((by, key)) => {
+                        let mut changes = self.nothing();
+                        self.one(e, &mut changes);
+                        self.env.moved(&key, by, &|what| changes.touch(what));
+                    }
+                    None => self.after(e),
+                };
+            }
+            _ => {}
+        }
+        self.parts(e);
+        match &e.kind {
+            ExprKind::Index { array, index } => self.inside(array, index),
+            ExprKind::Call { class, method, args, direct, .. } => {
+                for to in self.targets(class, method, *direct) {
+                    self.arguments(&to, args);
+                }
+            }
+            ExprKind::New { ctor, args } => {
+                if let Type::Class(c, _) = &e.ty {
+                    self.arguments(&(c.clone(), ctor.clone()), args);
+                }
+            }
+            ExprKind::Items(items) => {
+                if let Some((place, ty)) = self.elements(e) {
+                    items.iter().for_each(|i| self.flow(place.clone(), &ty, self.value(i)));
+                }
+            }
+            ExprKind::Op(name, args) => {
+                for (i, a) in args.iter().enumerate() {
+                    if !takes_sizes(name, i) {
+                        self.fix(a);
+                    }
+                }
+                self.operation(e, name, args)
+            }
+            ExprKind::Cast(inner) | ExprKind::Is { e: inner, .. } => self.fix(inner),
+            ExprKind::Binary { op: BinOp::Div, l, r } if whole(&e.ty) => {
+                if let ExprKind::Int(by @ 2..=1024) = r.kind {
+                    self.env.divided(e, l, by);
+                }
+            }
+            ExprKind::Binary { op: BinOp::Shr | BinOp::UShr, l, r } if whole(&e.ty) => {
+                if let ExprKind::Int(by @ 1..=10) = r.kind {
+                    self.env.divided(e, l, 1 << by);
+                }
+            }
+            _ => {}
+        }
+        self.after(e);
+        self.note(e);
+    }
+
+    fn parts(&mut self, e: &'a Expr) {
+        self.check_index(e);
+        let mut parts = Vec::new();
+        children(e, &mut |x| parts.push(x), &mut |_| {});
+        parts.into_iter().for_each(|x| self.expr(x));
+    }
+
+    /// Notes the index that `e` reads or sets an element at.
+    fn check_index(&mut self, e: &Expr) {
+        if let Some((_, index)) = index_in(e)
+            && !self.caught
+        {
+            self.checked.insert(index.id);
+        }
+    }
+
+    /// The program goes on only if `index` is one of the container.
+    fn inside(&mut self, container: &'a Expr, index: &'a Expr) {
+        if let Some(at) = Line::of(index) {
+            self.env.least(&at, &Line::default(), 0);
+            if let Some(length) = Line::length(container) {
+                self.env.least(&length, &at, -1);
+            }
+        }
+    }
+
+    /// What an operation of the library puts into containers.
+    fn operation(&mut self, e: &'a Expr, name: &str, args: &'a [Expr]) {
+        if matches!(name, "list.get" | "list.set" | "str.char_at") {
+            self.inside(&args[0], &args[1]);
+        }
+        if let Some(added) = added(name) {
+            if let Some((place, ty)) = self.elements(&args[0]) {
+                self.flow(place, &ty, self.value(&args[added]));
+            }
             return;
         }
-        let mut changes: HashMap<&str, usize> = HashMap::new();
-        let mut count = |e: &'a Expr| {
-            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
-                && let ExprKind::Local(n) = &target.kind
-            {
-                *changes.entry(n).or_default() += 1;
+        let from = |n: usize| self.elements(&args[n]).map_or(Flow::Unknown, |(p, _)| Flow::From(p));
+        let (to, flows) = match name {
+            "array.copy" => (&args[2], vec![from(0)]),
+            "add_all" => (&args[0], vec![from(1)]),
+            "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy" => {
+                (e, vec![from(0)])
+            }
+            "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
+            _ if name.contains(".new") => return,
+            _ => {
+                if let Some((to, ty)) = self.elements(e) {
+                    self.flow(to, &ty, Flow::Unknown);
+                }
+                match args.first() {
+                    Some(a) if !keeps_elements(name) => (a, vec![Flow::Unknown]),
+                    _ => return,
+                }
             }
         };
-        cond.into_iter().for_each(|c| walk_expr(c, &mut count, &mut |_| {}));
-        for part in [body, update] {
-            walk(part, &mut count, &mut |_| {});
+        if let Some((to, ty)) = self.elements(to) {
+            flows.into_iter().for_each(|f| self.flow(to.clone(), &ty, f));
         }
-        let mut steps: Vec<(ExprId, &str, BinOp)> = Vec::new();
-        for part in [body, update] {
-            own_steps(part, &mut steps);
+    }
+
+    /// The place whose value `e` is.
+    fn place(&self, e: &Expr) -> Option<Place> {
+        self.place_in(&self.method, e)
+    }
+
+    fn place_in(&self, m: &MethodKey, e: &Expr) -> Option<Place> {
+        match &e.kind {
+            ExprKind::Index { array, .. } => self.elements(array).map(|(p, _)| p),
+            ExprKind::Op(name, args) if takes_element(name) => self.elements(&args[0]).map(|(p, _)| p),
+            ExprKind::Match { .. } => Some(Place::Value(e.id)),
+            _ => place(m, e),
         }
-        for (id, name, op) in steps {
-            let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-            if changes[name] != 1 || self.guards.contains_key(&id) {
-                continue;
+    }
+
+    /// Notes that the library knows what is in the containers that `e` is and holds.
+    fn fix(&mut self, e: &Expr) {
+        let Some(ty) = self.facts.exprs.get(e.id as usize).copied().flatten() else { return };
+        let mut next = vec![ty];
+        let mut seen = HashSet::new();
+        while let Some(ty) = next.pop() {
+            let node = self.facts.root(ty.node);
+            if seen.insert(node) && !matches!(self.facts.shape(ty), Shape::Class(_) | Shape::Fn) {
+                self.fixed.insert(Place::Elements(node));
+                next.extend(&self.facts.node(ty).args);
             }
-            for (test, l, r) in &tests {
-                let guard = match (op, test) {
-                    (BinOp::Add, BinOp::Lt | BinOp::Le) if is_it(l) => Guard::Below(r, *test == BinOp::Le),
-                    (BinOp::Add, BinOp::Gt | BinOp::Ge) if is_it(r) => Guard::Below(l, *test == BinOp::Ge),
-                    (BinOp::Sub, BinOp::Gt) if is_it(l) => Guard::Above(r),
-                    (BinOp::Sub, BinOp::Lt) if is_it(r) => Guard::Above(l),
-                    _ => continue,
-                };
-                self.guards.insert(id, guard);
+        }
+    }
+
+    /// The place that `e` reads: that of what a call gives, too.
+    fn holder(&self, m: &MethodKey, e: &Expr) -> Option<Place> {
+        match &e.kind {
+            ExprKind::Call { class, method, direct, .. } => {
+                self.targets(class, method, *direct).into_iter().next().map(Place::Return)
             }
+            _ => self.place_in(m, e),
         }
     }
 
     // ---- what holds
 
-    fn grows(&self, m: &MethodKey, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::Static { .. } => true,
-            ExprKind::Local(n) => self.grown.contains(&Place::Local(m.clone(), n.clone())),
-            // A length is what it is, whatever the thing is kept in.
-            ExprKind::Op(name, _) if matches!(name.as_str(), "len" | "array.len" | "str.len") => false,
-            _ => {
-                let mut found = false;
-                children(e, &mut |x| found |= self.grows(m, x), &mut |_| {});
-                found
+    fn holds(&self, m: &MethodKey, e: &Expr, set: &HashSet<Place>) -> bool {
+        if let ExprKind::Call { class, method, direct, .. } = &e.kind {
+            let targets = self.targets(class, method, *direct);
+            return !targets.is_empty() && targets.into_iter().all(|k| set.contains(&Place::Return(k)));
+        }
+        self.place_in(m, e).is_some_and(|p| set.contains(&p))
+    }
+
+    /// The most that a place can be.
+    fn most_of(&self, m: &MethodKey, e: &Expr) -> i128 {
+        let of = |p: Place| self.most.get(&p).copied().unwrap_or(ANY);
+        if let ExprKind::Call { class, method, direct, .. } = &e.kind {
+            let targets = self.targets(class, method, *direct);
+            return targets.into_iter().map(|k| of(Place::Return(k))).max().unwrap_or(ANY);
+        }
+        self.place_in(m, e).map_or(ANY, of)
+    }
+
+    /// Whether `e` is not negative, and the number that the program would get without a limit to
+    /// its numbers. With `env`, where it stands.
+    fn natural(&self, m: &MethodKey, e: &Expr, env: bool) -> bool {
+        if !whole(&e.ty) {
+            return false;
+        }
+        let of = |e: &Expr| self.natural(m, e, env);
+        let by_form = match &e.kind {
+            ExprKind::Int(n) => return *n >= 0,
+            ExprKind::Cast(inner) => {
+                inner.ty == Type::Char || of(inner) && self.most(m, inner, env) <= limit(&e.ty)
             }
+            ExprKind::Cond { t, e, .. } => of(t) && of(e),
+            ExprKind::Assign { value, .. } => return of(value),
+            ExprKind::Update { target, op, value, post, .. } => {
+                return if *post { of(target) } else { self.natural_op(m, e, (*op, target, value), env) };
+            }
+            ExprKind::Binary { op, l, r } => self.natural_op(m, e, (*op, l, r), env),
+            ExprKind::Op(name, args) => match name.as_str() {
+                "len" | "array.len" | "str.len" | "int.bit_count" | "enum.ordinal" | "stream.count"
+                | "rand.below" | "int.trailing_zeros" | "int.leading_zeros" | "list.frequency" => true,
+                "math.max" => args.iter().any(of),
+                "math.min" => args.iter().all(of),
+                // Of the least number it is negative, and that is no index of anything.
+                "math.abs" => true,
+                "math.floor_mod" => of(&args[1]),
+                "same_value" | "non_null" | "num.to_i32" | "num.to_i64" => {
+                    of(&args[0]) && self.most(m, &args[0], env) <= limit(&e.ty)
+                }
+                _ => self.holds(m, e, &self.known.natural),
+            },
+            _ => self.holds(m, e, &self.known.natural),
+        };
+        by_form || self.bounds.contains(&e.id) || env && self.proved_natural(m, e)
+    }
+
+    /// Whether the tests on the way to `e` say so.
+    fn proved_natural(&self, m: &MethodKey, e: &Expr) -> bool {
+        let Some(env) = self.envs.get(&e.id) else { return false };
+        Line::of(e).is_some_and(|line| (!line.summed || self.tame(m, &line)) && self.proves(m, line, env, 2))
+    }
+
+    fn natural_op(&self, m: &MethodKey, e: &Expr, (op, l, r): (BinOp, &Expr, &Expr), env: bool) -> bool {
+        let of = |e: &Expr| self.natural(m, e, env);
+        let bits = if *plain(&e.ty) == Type::I64 { 64 } else { 32 };
+        match op {
+            BinOp::And => of(l) || of(r),
+            BinOp::Rem | BinOp::Shr => of(l),
+            BinOp::UShr => of(l) || matches!(r.kind, ExprKind::Int(n) if n % bits != 0),
+            BinOp::Div | BinOp::Or | BinOp::Xor => of(l) && of(r),
+            BinOp::Add | BinOp::Mul | BinOp::Shl => {
+                of(l) && of(r) && self.most_op(m, (op, l, r), env) <= limit(&e.ty)
+            }
+            BinOp::Sub => {
+                env && of(l)
+                    && of(r)
+                    && self.envs.get(&e.id).is_some_and(|env| {
+                        Line::of_op(op, l, r).is_some_and(|line| self.proves(m, line, env, 2))
+                    })
+            }
+            _ => false,
         }
     }
 
-    /// Values that go round, from a method to itself: with a sum of two of them on the way, they
-    /// can double each time. A small constant added each time is no more than the stack is deep.
-    fn circles(&self) -> HashSet<Place> {
-        let mut to: HashMap<&Place, HashSet<Place>> = HashMap::new();
-        for (p, flows) in &self.flows {
-            for f in flows {
-                let (m, exprs) = match f {
-                    Flow::Value(m, e) => (m, vec![*e]),
-                    Flow::Step(m, Guard::Below(e, _) | Guard::Above(e), _) => (m, vec![*e]),
-                    Flow::Step(m, Guard::Range(a, b), _) => (m, vec![*a, *b]),
-                    _ => continue,
-                };
-                for e in exprs {
-                    walk_expr(e, &mut |x| to.entry(p).or_default().extend(place(m, x)), &mut |_| {});
-                }
+    /// Whether the sum is what the program works out: nothing in it is so large that it wraps.
+    fn tame(&self, m: &MethodKey, line: &Line) -> bool {
+        let mut sum = i128::from(line.by.unsigned_abs());
+        for (t, n) in &line.terms {
+            if !self.natural_term(m, &t.what) {
+                return false;
             }
+            sum += self.most_term(m, &t.what) * i128::from(n.unsigned_abs());
         }
-        let reaches = |from: &Place, goal: &Place| {
-            let mut seen: HashSet<&Place> = HashSet::new();
-            let mut work = vec![from];
-            while let Some(p) = work.pop() {
-                for next in to.get(p).into_iter().flatten() {
-                    if next == goal {
-                        return true;
-                    }
-                    if seen.insert(next) {
-                        work.push(next);
-                    }
+        sum <= i32::MAX.into()
+    }
+
+    fn natural_term(&self, m: &MethodKey, t: &What) -> bool {
+        match t {
+            What::Expr(e) => self.natural(m, e, false),
+            What::Local(n) => self.known.natural.contains(&Place::Local(m.clone(), n.to_string())),
+            What::Length(_) => true,
+        }
+    }
+
+    fn most_term(&self, m: &MethodKey, t: &What) -> i128 {
+        match t {
+            What::Expr(e) => self.most(m, e, false),
+            What::Local(n) => self.most.get(&Place::Local(m.clone(), n.to_string())).copied().unwrap_or(ANY),
+            What::Length(_) => LENGTH,
+        }
+    }
+
+    /// Whether the fact holds, and by how much more than its sum says.
+    fn stands(&self, m: &MethodKey, f: &Fact) -> Option<i64> {
+        if f.line.summed && !self.tame(m, &f.line) {
+            return None;
+        }
+        match f.needs {
+            Needs::Nothing => Some(0),
+            Needs::Natural => self.plainly(m, &f.line).then_some(1),
+            Needs::Of(e) => self.natural(m, e, true).then_some(0),
+        }
+    }
+
+    /// Whether nothing in the sum can make it negative.
+    fn plainly(&self, m: &MethodKey, line: &Line) -> bool {
+        line.by >= 0 && line.terms.iter().all(|(t, n)| *n > 0 && self.natural_term(m, &t.what))
+    }
+
+    /// Whether `line` is not negative, by the facts of `env`.
+    fn proves(&self, m: &MethodKey, line: Line, env: &Env, depth: u32) -> bool {
+        if self.plainly(m, &line) {
+            return true;
+        }
+        depth > 0
+            && env.facts().any(|f| {
+                let helps = f.line.terms.iter().any(|(t, n)| line.times(&t.key).signum() == n.signum());
+                helps
+                    && self.stands(m, f).is_some_and(|more| {
+                        let mut rest = line.clone().plus(&f.line, -1);
+                        rest.by += more;
+                        self.proves(m, rest, env, depth - 1)
+                    })
+            })
+    }
+
+    /// The most that `e` can be; for one that can be negative, too.
+    fn most(&self, m: &MethodKey, e: &Expr, env: bool) -> i128 {
+        let of = |e: &Expr| self.most(m, e, env);
+        let by_form = match &e.kind {
+            ExprKind::Int(n) => return i128::from(*n).max(0),
+            ExprKind::Cast(inner) => match inner.ty {
+                Type::Char => 0xffff,
+                Type::I32 | Type::I64 => of(inner),
+                _ => ANY,
+            },
+            ExprKind::Cond { t, e, .. } => of(t).max(of(e)),
+            ExprKind::Assign { value, .. } => of(value),
+            ExprKind::Update { target, op, value, post, .. } => {
+                if *post {
+                    of(target)
+                } else {
+                    self.most_op(m, (*op, target, value), env)
                 }
             }
-            false
+            ExprKind::Binary { op, l, r } => self.most_op(m, (*op, l, r), env),
+            ExprKind::Op(name, args) => match name.as_str() {
+                "len" | "array.len" | "str.len" | "list.frequency" => LENGTH,
+                "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros" => 1 << 10,
+                "stream.count" => COUNT,
+                "math.max" => args.iter().map(of).max().unwrap_or(ANY),
+                "math.min" => args.iter().map(of).min().unwrap_or(ANY),
+                "math.floor_mod" => of(&args[1]) - 1,
+                "rand.below" => args.get(1).map_or(ANY, |n| of(n) - 1),
+                "math.abs" => limit(&e.ty),
+                "same_value" | "non_null" | "num.to_i32" | "num.to_i64" => of(&args[0]),
+                _ => self.most_of(m, e),
+            },
+            _ => self.most_of(m, e),
         };
-        let mut out = HashSet::new();
-        for (p, flows) in &self.flows {
-            for f in flows {
-                let Flow::Value(m, e) = f else { continue };
-                if sums(e) {
-                    walk_expr(
-                        e,
-                        &mut |x| out.extend(place(m, x).filter(|q| q == p || reaches(q, p))),
-                        &mut |_| {},
-                    );
+        let most = by_form.min(limit(&e.ty) + 1);
+        let bound = if env { self.bound(m, e) } else { ANY };
+        most.min(bound).max(0)
+    }
+
+    /// The most that `e` can be by the tests on the way to it.
+    fn bound(&self, m: &MethodKey, e: &Expr) -> i128 {
+        let Some(env) = self.envs.get(&e.id) else { return ANY };
+        let Some(line) = Line::of(e) else { return ANY };
+        if line.terms.is_empty() || line.summed && !self.tame(m, &line) {
+            return ANY;
+        }
+        let mut most = ANY;
+        if let [(t, 1)] = &line.terms[..] {
+            for f in env.facts() {
+                most = most.min(self.root(m, &t.key, f).saturating_add(line.by.into()));
+            }
+        }
+        most.min(self.bounded(m, line, env, 2))
+    }
+
+    fn bounded(&self, m: &MethodKey, line: Line, env: &Env, depth: u32) -> i128 {
+        let mut most = ANY;
+        for f in env.facts() {
+            let helps = f.line.terms.iter().any(|(t, n)| *n < 0 && line.times(&t.key) >= -n);
+            let Some(more) = (helps).then(|| self.stands(m, f)).flatten() else { continue };
+            let mut sum = line.clone().plus(&f.line, 1);
+            sum.by -= more;
+            most = most.min(self.most_line(m, &sum));
+            if depth > 1 {
+                most = most.min(self.bounded(m, sum, env, depth - 1));
+            }
+        }
+        most
+    }
+
+    /// The most that `key` is by a fact about its square: `i * i <= n`.
+    fn root(&self, m: &MethodKey, key: &str, f: &Fact) -> i128 {
+        let square = |t: &What| {
+            let What::Expr(Expr { kind: ExprKind::Binary { op: BinOp::Mul, l, r }, .. }) = t else {
+                return false;
+            };
+            let is_it = |e: &Expr| crate::facts::key(e).is_some_and(|k| k == key);
+            is_it(l) && is_it(r)
+        };
+        let squared = f.line.terms.iter().any(|(t, n)| *n == -1 && square(&t.what));
+        if !squared || self.stands(m, f).is_none() {
+            return ANY;
+        }
+        let mut rest = f.line.clone();
+        rest.terms.retain(|(t, _)| !square(&t.what));
+        match self.most_line(m, &rest) {
+            ANY.. => ANY,
+            most => (most.max(0) as u64).isqrt().into(),
+        }
+    }
+
+    fn most_line(&self, m: &MethodKey, line: &Line) -> i128 {
+        let mut sum = i128::from(line.by);
+        for (t, n) in &line.terms {
+            if *n > 0 {
+                let most = self.most_term(m, &t.what);
+                if most >= limit(&Type::I32) {
+                    return ANY;
+                }
+                sum += most * i128::from(*n);
+            } else if !self.natural_term(m, &t.what) {
+                return ANY;
+            }
+        }
+        sum.min(ANY)
+    }
+
+    fn most_op(&self, m: &MethodKey, (op, l, r): (BinOp, &Expr, &Expr), env: bool) -> i128 {
+        let natural = |e: &Expr| self.natural(m, e, env);
+        let (a, b) = (self.most(m, l, env), self.most(m, r, env));
+        match op {
+            BinOp::Add | BinOp::Or | BinOp::Xor => a.saturating_add(b),
+            BinOp::Sub if natural(r) => a,
+            BinOp::Mul if natural(l) && natural(r) => a.saturating_mul(b),
+            BinOp::Div => match r.kind {
+                ExprKind::Int(n) if n > 0 => a / i128::from(n),
+                _ if natural(r) => a,
+                _ => ANY,
+            },
+            BinOp::Rem => match r.kind {
+                ExprKind::Int(n) if n != 0 => a.min(i128::from(n).abs() - 1),
+                _ if natural(r) => a.min(b - 1),
+                _ => a,
+            },
+            BinOp::And => match (natural(l), natural(r)) {
+                (true, true) => a.min(b),
+                (true, _) => a,
+                (_, true) => b,
+                _ => ANY,
+            },
+            BinOp::Shl => match r.kind {
+                ExprKind::Int(n @ 0..=31) => a.saturating_mul(1 << n),
+                _ => ANY,
+            },
+            BinOp::Shr | BinOp::UShr => match r.kind {
+                ExprKind::Int(n @ 1..=31) if op == BinOp::Shr || natural(l) => a >> n,
+                ExprKind::Int(n @ 1..=31) if *plain(&l.ty) == Type::I32 => i128::from(u32::MAX) >> n,
+                _ => a,
+            },
+            _ => ANY,
+        }
+        .min(ANY)
+    }
+
+    /// Finds the methods that only give indices.
+    fn find_results(&mut self) {
+        let mut asked = HashSet::new();
+        for (_, e) in &self.seen {
+            if let ExprKind::Call { class, method, direct, .. } = &e.kind {
+                let given = self.targets(class, method, *direct).into_iter().map(Place::Return);
+                if self.checked.contains(&e.id) {
+                    self.indexing.extend(given);
+                } else {
+                    asked.extend(given);
                 }
             }
         }
-        out
+        self.indexing.retain(|p| !asked.contains(p));
+        // Parameters are asked where they are given.
+        self.indexing.retain(|p| matches!(p, Place::Return(_)));
     }
 
     fn settle(&mut self) {
-        self.grown.extend(self.circles());
+        let known = |p: &Place| {
+            self.indexing.contains(p) || !self.flows[p].iter().any(|f| matches!(f, Flow::Unknown))
+        };
+        self.known.natural = self.flows.keys().filter(|p| known(p)).cloned().collect();
+        self.most = self.flows.keys().map(|p| (p.clone(), 0)).collect();
+        let mut raised = HashMap::new();
         loop {
-            let more: Vec<Place> = self
-                .flows
-                .iter()
-                .filter(|(p, flows)| {
-                    !self.grown.contains(*p)
-                        && flows.iter().any(|f| matches!(f, Flow::Value(m, e) if self.grows(m, e)))
-                })
-                .map(|(p, _)| p.clone())
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            self.grown.extend(more);
-        }
-        self.known.natural = self.flows.keys().cloned().collect();
-        self.known.short = self.known.natural.clone();
-        loop {
-            let holds = |place: &Place, short: bool| {
-                self.flows[place].iter().all(|f| match f {
-                    Flow::Unknown => false,
-                    Flow::Value(m, e) => {
-                        let s = Scope { find: self, method: m };
-                        if short { s.short(e) } else { s.natural(e) }
-                    }
-                    Flow::Step(m, guard, by) => {
-                        let s = Scope { find: self, method: m };
-                        let by = (1..=1 << 20).contains(by).then_some(*by);
-                        match (guard, by) {
-                            (_, None) => false,
-                            (Guard::Below(e, _), _) if short => s.short(e),
-                            (Guard::Below(e, or_equal), Some(by)) => by == 1 && !or_equal || s.short(e),
-                            (Guard::Above(e), Some(by)) => by == 1 && s.natural(e),
-                            (Guard::Indexed, Some(by)) => by == 1,
-                            (Guard::Range(from, _), _) if short => s.bounded(from),
-                            (Guard::Range(_, to), _) => s.natural(to),
-                        }
-                    }
-                })
-            };
+            self.limits(&mut raised);
             let natural: HashSet<Place> =
-                self.known.natural.iter().filter(|p| holds(p, false)).cloned().collect();
-            let short: HashSet<Place> =
-                self.known.short.iter().filter(|p| natural.contains(p) && holds(p, true)).cloned().collect();
-            if natural.len() == self.known.natural.len() && short.len() == self.known.short.len() {
+                self.known.natural.iter().filter(|p| self.stays(p)).cloned().collect();
+            if natural.len() == self.known.natural.len() {
                 break;
             }
             self.known.natural = natural;
-            self.known.short = short;
         }
+        self.known.short = self.known.natural.iter().filter(|p| self.most[*p] <= SHORT).cloned().collect();
+        for (m, e) in &self.seen {
+            if self.natural(m, e, true) {
+                let short = self.most(m, e, true) <= SHORT;
+                self.known.proved.insert(e.id, (discriminant(&e.kind), short));
+            }
+        }
+    }
+
+    fn stays(&self, p: &Place) -> bool {
+        self.indexing.contains(p)
+            || self.flows[p].iter().all(|f| match f {
+                Flow::Unknown => false,
+                Flow::Checked => true,
+                Flow::Value(m, e) => self.natural(m, e, true),
+                Flow::Update(m, e) => match &e.kind {
+                    ExprKind::Update { target, op, value, .. } => {
+                        step(*op, value).is_some() || self.natural_op(m, e, (*op, target, value), true)
+                    }
+                    _ => false,
+                },
+                // Each round has passed the test.
+                Flow::Down(m, _, to) => self.natural(m, to, true),
+                Flow::From(p) => self.known.natural.contains(p) || !self.flows.contains_key(p),
+            })
+    }
+
+    /// The most that each place can be, given what is natural: the least numbers that hold together.
+    fn limits(&mut self, raised: &mut HashMap<Place, u32>) {
+        loop {
+            let mut next = Vec::new();
+            for (p, flows) in &self.flows {
+                let old = self.most[p];
+                if old >= ANY {
+                    continue;
+                }
+                let new = if self.indexing.contains(p) { LENGTH } else { self.most_in(flows) };
+                if new > old {
+                    next.push((p.clone(), new));
+                }
+            }
+            if next.is_empty() {
+                return;
+            }
+            for (p, new) in next {
+                // What still grows does so with each round of a loop.
+                let times = raised.entry(p.clone()).or_insert(0);
+                *times += 1;
+                self.most.insert(p, if *times > ROUNDS { ANY } else { new });
+            }
+        }
+    }
+
+    fn most_in(&self, flows: &[Flow]) -> i128 {
+        let mut most = 0;
+        // How far steps go that no test ends.
+        let mut open = 0;
+        for f in flows {
+            most = most.max(match f {
+                Flow::Unknown => ANY,
+                Flow::Checked => LENGTH,
+                Flow::Value(m, e) => self.most(m, e, true),
+                Flow::Update(m, e) => {
+                    let ExprKind::Update { target, op, value, .. } = &e.kind else { return ANY };
+                    match step(*op, value) {
+                        Some(by) => match self.bound(m, target) {
+                            ANY.. => {
+                                open += COUNT * i128::from(by);
+                                0
+                            }
+                            most => most + i128::from(by),
+                        },
+                        None => self.most_op(m, (*op, target, value), true),
+                    }
+                }
+                Flow::Down(m, from, _) => self.most(m, from, true),
+                Flow::From(p) => self.most.get(p).copied().unwrap_or(0),
+            });
+        }
+        (most + open).min(ANY)
     }
 
     // ---- which are `usize`
 
-    /// The parameters that every implementation of a method has alike, under one name.
+    /// The places that are alike only together, each under one name: a parameter, and what is
+    /// given back, of every implementation of a method; a loop's local and what it goes through.
     fn alike(&self) -> HashMap<Place, Place> {
-        let mut root: HashMap<&str, &str> = HashMap::new();
-        fn top<'n>(root: &HashMap<&'n str, &'n str>, mut n: &'n str) -> &'n str {
-            while let Some(up) = root.get(n) {
-                n = up;
+        fn top<T: Clone + Eq + std::hash::Hash>(up: &HashMap<T, T>, of: &T) -> T {
+            let mut at = of;
+            while let Some(next) = up.get(at) {
+                at = next;
             }
-            n
+            at.clone()
         }
+        fn join<T: Clone + Eq + std::hash::Hash>(up: &mut HashMap<T, T>, a: &T, b: &T) {
+            let (a, b) = (top(up, a), top(up, b));
+            if a != b {
+                up.insert(a, b);
+            }
+        }
+        let mut classes: HashMap<String, String> = HashMap::new();
         for n in self.p.classes.keys() {
             for s in self.p.supers(n) {
-                let (a, b) = (top(&root, n), top(&root, s));
-                if a != b {
-                    root.insert(a, b);
-                }
+                join(&mut classes, n, &s.to_string());
             }
         }
-        let mut out = HashMap::new();
+        let mut up: HashMap<Place, Place> = HashMap::new();
+        let mut places: Vec<Place> = self.flows.keys().cloned().collect();
         for ((class, name), m) in &self.p.methods {
+            let own = (class.clone(), name.clone());
+            let class = if m.kind == MethodKind::Instance { top(&classes, class) } else { class.clone() };
+            let all = (class, name.clone());
+            let result = Place::Return(own.clone());
+            join(&mut up, &result, &Place::Local(all.clone(), "what it gives".into()));
+            places.push(result);
             for (i, p) in m.params.iter().enumerate() {
-                let own = Place::Local((class.clone(), name.clone()), p.name.clone());
-                let class = if m.kind == MethodKind::Instance { top(&root, class) } else { class };
-                out.insert(own, Place::Local((class.to_string(), name.clone()), format!("parameter {i}")));
+                let param = Place::Local(own.clone(), p.name.clone());
+                join(&mut up, &param, &Place::Local(all.clone(), format!("parameter {i}")));
+                places.push(param);
             }
         }
-        out
+        for (a, b) in &self.together {
+            join(&mut up, a, b);
+            places.extend([a.clone(), b.clone()]);
+        }
+        places.into_iter().map(|p| (p.clone(), top(&up, &p))).collect()
     }
 
-    fn choose(&mut self) {
-        let alike = self.alike();
-        let group = |p: &Place| alike.get(p).unwrap_or(p).clone();
-        let unset = self.unset();
-        let mut possible: HashSet<Place> = HashSet::new();
-        let mut never: HashSet<Place> = HashSet::new();
-        for p in self.flows.keys() {
-            let Place::Local(m, n) = p else { continue };
-            let constructor = self
-                .p
-                .methods
-                .get(m)
-                .is_some_and(|x| x.kind == MethodKind::Ctor && x.params.iter().any(|p| p.name == *n));
-            if self.known.natural.contains(p) && !self.wide.contains(p) && !constructor && !unset.contains(p)
-            {
-                possible.insert(p.clone());
-            } else {
-                never.insert(group(p));
-            }
-        }
-        for (k, m) in &self.p.methods {
-            for x in &m.params {
-                let own = Place::Local(k.clone(), x.name.clone());
-                if !possible.contains(&own) {
-                    never.insert(group(&own));
-                }
-            }
-        }
-        possible.retain(|p| !never.contains(&group(p)));
-        self.known.size = possible.clone();
-        for round in 0..12 {
-            let mut costs = Costs { find: self, possible: &possible, costs: HashMap::new() };
-            for (k, m) in &self.p.methods {
-                costs.stmts(k, m.body.as_deref().unwrap_or_default());
-            }
-            let mut sums: HashMap<Place, (u32, u32)> = HashMap::new();
-            for (p, (a, b)) in costs.costs {
-                let sum = sums.entry(group(&p)).or_default();
-                sum.0 += a;
-                sum.1 += b;
-            }
-            let size: HashSet<Place> = possible
-                .iter()
-                .filter(|p| {
-                    let (as_size, as_int) = sums.get(&group(p)).copied().unwrap_or_default();
-                    as_int > 0 && as_size <= as_int && (round < 6 || self.known.size.contains(*p))
-                })
-                .cloned()
-                .collect();
-            if size == self.known.size {
-                return;
-            }
-            self.known.size = size;
-        }
-        // The last rounds only take away, so what is left holds together.
+    /// Whether the program has the place: a method that has no body gives nothing.
+    fn is_there(&self, p: &Place) -> bool {
+        !matches!(p, Place::Return(m) if self.p.methods.get(m).is_none_or(|m| m.body.is_none()))
     }
 
-    /// Locals that are declared before they have a value.
-    fn unset(&self) -> HashSet<Place> {
-        let mut out = HashSet::new();
-        for (k, m) in &self.p.methods {
-            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-                if let StmtKind::Let { name, init: None, .. } = &s.kind {
-                    out.insert(Place::Local(k.clone(), name.clone()));
+    /// Whether the place can be a `usize` at all.
+    fn free(&self, p: &Place) -> bool {
+        // What the library calls, it knows the type of.
+        const KNOWN: [&str; 3] = ["compareTo/1", "compare/2", "hashCode/0"];
+        let plain = |class: &str| {
+            let kind = self.p.classes.get(class).map(|c| c.kind);
+            !matches!(kind, Some(ClassKind::Exception | ClassKind::Enum))
+        };
+        let there = |t: Option<&crate::infer::Ty>| t.is_some_and(|t| !self.facts.null(*t));
+        !self.fixed.contains(p)
+            && !self.wide.contains(p)
+            && match p {
+                Place::Local(m, n) => {
+                    let made = self.p.methods.get(m).is_some_and(|x| {
+                        x.kind == MethodKind::Ctor && x.params.iter().any(|p| p.name == *n) && !plain(&m.0)
+                    });
+                    !made && !KNOWN.contains(&m.1.as_str())
                 }
-            });
-        }
-        out
+                Place::Return(m) => {
+                    *m != self.p.entry
+                        && plain(&m.0)
+                        && !KNOWN.contains(&m.1.as_str())
+                        && there(self.facts.returns.get(m))
+                }
+                Place::Field(class, name) => {
+                    plain(class) && there(self.facts.fields.get(&(class.clone(), name.clone())))
+                }
+                Place::Static(class, name) => {
+                    there(self.facts.statics.get(&(class.clone(), name.clone())))
+                }
+                Place::Elements(node) => there(self.facts.nodes[*node as usize].args.first()),
+                Place::Value(_) => false,
+            }
     }
 }
 
-/// Whether something other than a small constant is added in `e`.
-fn sums(e: &Expr) -> bool {
-    let small = |e: &Expr| matches!(e.kind, ExprKind::Int(0..=1024));
-    let mut found = false;
-    walk_expr(
-        e,
-        &mut |x| {
-            if let ExprKind::Binary { op: BinOp::Add, l, r } = &x.kind {
-                found |= !small(l) && !small(r);
-            }
-        },
-        &mut |_| {},
+/// What a piece of the program can change.
+struct Changes<'a> {
+    facts: &'a Facts,
+    locals: HashSet<&'a str>,
+    places: HashSet<(&'a str, &'a str)>,
+    /// What the methods that it calls do.
+    calls: Vec<&'a Deeds>,
+    /// The elements of these containers, by their nodes, or how many there are.
+    containers: HashSet<u32>,
+    /// The elements of any container.
+    elements: bool,
+    /// Anything but locals.
+    any: bool,
+}
+
+impl Changes<'_> {
+    fn none(&self) -> bool {
+        self.locals.is_empty()
+            && self.places.is_empty()
+            && self.calls.is_empty()
+            && self.containers.is_empty()
+            && !self.elements
+            && !self.any
+    }
+
+    fn touch(&self, what: &What) -> bool {
+        self.locals.iter().any(|n| what.mentions(n))
+            || what.reads(&|s| match s {
+                Shared::Place(class, name) => {
+                    self.any
+                        || self.places.contains(&(class, name))
+                        || self.calls.iter().any(|d| d.gives(class, name))
+                }
+                Shared::Elements(of) => {
+                    self.any
+                        || self.elements
+                        || container(self.facts, of).is_none_or(|n| self.containers.contains(&n))
+                        || self.calls.iter().any(|d| d.changes_elements())
+                }
+            })
+    }
+}
+
+/// The node of the container that `e` gives, if it is one.
+fn container(facts: &Facts, e: &Expr) -> Option<u32> {
+    let mut ty = facts.exprs.get(e.id as usize).copied().flatten()?;
+    while *facts.shape(ty) == Shape::Opt {
+        ty = facts.arg(ty, 0);
+    }
+    let is_one = matches!(
+        facts.shape(ty),
+        Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map | Shape::Builder
     );
-    found
+    is_one.then(|| facts.root(ty.node))
+}
+
+/// By how much `target op= value` counts up, where it does no more than that. Nothing is counted up
+/// so often that it leaves its range.
+fn step(op: BinOp, value: &Expr) -> Option<i64> {
+    match value.kind {
+        ExprKind::Int(by @ 0..=64) if op == BinOp::Add => Some(by),
+        _ => None,
+    }
+}
+
+/// Whether a `break` (or with `again`, a `continue`) in `body` is one of the loop around it.
+fn leaves(body: &[Stmt], label: Option<&str>, again: bool) -> bool {
+    fn stmt(s: &Stmt, label: Option<&str>, again: bool, inner: bool) -> bool {
+        let ours = |to: &Option<String>| match to {
+            Some(to) => label == Some(to),
+            None => !inner,
+        };
+        match &s.kind {
+            StmtKind::Break(to) => return !again && ours(to),
+            StmtKind::Continue(to) => return again && ours(to),
+            _ => {}
+        }
+        let inner = inner || matches!(s.kind, StmtKind::Loop { .. } | StmtKind::Each { .. });
+        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
+        stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
+        exprs.into_iter().any(|e| expr(e, label, again, inner))
+            || stmts.into_iter().any(|s| stmt(s, label, again, inner))
+    }
+    fn expr(e: &Expr, label: Option<&str>, again: bool, inner: bool) -> bool {
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            return false;
+        }
+        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
+        children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
+        exprs.into_iter().any(|e| expr(e, label, again, inner))
+            || stmts.into_iter().any(|s| stmt(s, label, again, inner))
+    }
+    body.iter().any(|s| stmt(s, label, again, false))
+}
+
+/// Whether the parameter indexes something before anything is done that others can tell: whatever
+/// it is, the program goes on only if it is a position.
+fn indexes_first(body: &[Stmt], name: &str) -> bool {
+    /// Whether it does so in `e`; none if it is still to come.
+    fn expr(e: &Expr, name: &str) -> Option<bool> {
+        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+        let index = match &e.kind {
+            ExprKind::Local(n) if n == name => return Some(false),
+            _ => index_in(e),
+        };
+        if let Some((container, index)) = index
+            && is_it(index)
+        {
+            return expr(container, name).or(Some(true));
+        }
+        if matches!(e.kind, ExprKind::Logic { .. } | ExprKind::Cond { .. } | ExprKind::Match { .. }) {
+            return Some(false);
+        }
+        let mut parts = Vec::new();
+        children(e, &mut |x| parts.push(x), &mut |_| {});
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+            && let ExprKind::Local(_) = target.kind
+        {
+            parts.remove(0);
+        }
+        if let Some(found) = parts.into_iter().find_map(|x| expr(x, name)) {
+            return Some(found);
+        }
+        match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                (!matches!(target.kind, ExprKind::Local(_))).then_some(false)
+            }
+            _ => (!crate::infer::pure(e)).then_some(false),
+        }
+    }
+    for s in body {
+        let found = match &s.kind {
+            StmtKind::Let { init, .. } => init.as_ref().and_then(|e| expr(e, name)),
+            StmtKind::Expr(e) => expr(e, name),
+            StmtKind::Return(Some(e)) => expr(e, name).or(Some(false)),
+            StmtKind::If { c, .. } => expr(c, name).or(Some(false)),
+            _ => Some(false),
+        };
+        if let Some(found) = found {
+            return found;
+        }
+    }
+    false
+}
+
+/// The container that `e` reads an element of, and the index.
+fn index_in(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match &e.kind {
+        ExprKind::Index { array, index } => Some((array, index)),
+        ExprKind::Op(name, args) if matches!(name.as_str(), "list.get" | "str.char_at") => {
+            Some((&args[0], &args[1]))
+        }
+        _ => None,
+    }
+}
+
+/// Which operand the operation makes an element of its first one.
+fn added(op: &str) -> Option<usize> {
+    match op {
+        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
+        | "deque.offer_front" | "deque.push_back_value" | "set.add" | "array.fill" => Some(1),
+        "list.insert" | "list.set" => Some(2),
+        "array.fill_range" => Some(3),
+        _ => None,
+    }
+}
+
+/// Whether the operation is the same for a container of `usize` as its operand `i`.
+fn takes_sizes(op: &str, i: usize) -> bool {
+    // As an element, or as the value of an entry; written, they are the same.
+    i > 0 && (added(op).is_some() || op.starts_with("map.put"))
+        || op == "text"
+        || op.starts_with("out.print")
+        || op.starts_with("err.print")
+        || i == 0
+            && matches!(
+                op,
+                "len"
+                    | "array.len"
+                    | "is_empty"
+                    | "clear"
+                    | "same_value"
+                    | "non_null"
+                    | "is_null"
+                    | "list.get"
+                    | "list.set"
+                    | "list.push"
+                    | "list.insert"
+                    | "list.first"
+                    | "list.last"
+                    | "list.remove_at"
+                    | "list.swap_remove"
+                    | "list.remove_first"
+                    | "list.remove_last"
+                    | "list.swap"
+                    | "list.reverse"
+                    | "array.fill"
+                    | "array.fill_range"
+                    | "array.copy_of"
+                    | "array.copy_range"
+                    | "array.clone"
+                    | "deque.push_front"
+                    | "deque.push_back"
+                    | "deque.push_back_value"
+                    | "deque.offer"
+                    | "deque.offer_front"
+                    | "deque.poll_front"
+                    | "deque.poll_back"
+                    | "deque.pop_front"
+                    | "deque.pop_back"
+                    | "deque.first"
+                    | "deque.last"
+            )
+}
+
+/// Whether the operation gives an element of its first operand.
+fn takes_element(op: &str) -> bool {
+    matches!(
+        op,
+        "list.get"
+            | "list.set"
+            | "list.first"
+            | "list.last"
+            | "list.remove_at"
+            | "list.swap_remove"
+            | "list.remove_first"
+            | "list.remove_last"
+            | "list.max"
+            | "list.min"
+            | "deque.poll_front"
+            | "deque.poll_back"
+            | "deque.pop_front"
+            | "deque.pop_back"
+            | "deque.peek_front"
+            | "deque.peek_back"
+            | "deque.first"
+            | "deque.last"
+            | "set.first"
+            | "set.last"
+            | "set.poll_first"
+            | "set.poll_last"
+    )
+}
+
+/// Whether the operation puts nothing else into its first operand, and nothing that it gives can.
+fn keeps_elements(op: &str) -> bool {
+    takes_element(op)
+        || op.starts_with("into.")
+        || op.starts_with("deque.pe")
+        || matches!(
+            op,
+            "len"
+                | "is_empty"
+                | "clear"
+                | "has"
+                | "has_all"
+                | "text"
+                | "equals"
+                | "hash"
+                | "stream"
+                | "for_each"
+                | "remove_if"
+                | "remove_all"
+                | "retain_all"
+                | "to_array"
+                | "same_value"
+                | "non_null"
+                | "is_null"
+                | "array.len"
+                | "array.text"
+                | "array.sort"
+                | "array.sort_by"
+                | "array.sort_range"
+                | "array.equals"
+                | "array.stream"
+                | "array.copy"
+                | "array.copy_of"
+                | "array.copy_range"
+                | "list.sort"
+                | "list.sort_natural"
+                | "list.reverse"
+                | "list.reversed"
+                | "list.swap"
+                | "list.shuffle"
+                | "list.remove"
+                | "list.index_of"
+                | "list.last_index_of"
+                | "list.binary_search"
+                | "list.reserve"
+                | "list.trim"
+                | "list.frequency"
+                | "list.max_by"
+                | "list.min_by"
+                | "deque.remove"
+                | "set.remove"
+                | "set.floor"
+                | "set.ceiling"
+                | "set.higher"
+                | "set.lower"
+        )
 }
 
 /// A `for` over one counter.
@@ -885,278 +2004,4 @@ pub fn letters(body: &[Stmt]) -> Option<Letters<'_>> {
         label: label.as_deref(),
         body,
     })
-}
-
-/// The steps in a loop's body, without those of the loops and function values in it.
-fn own_steps<'a>(body: &'a [Stmt], out: &mut Vec<(ExprId, &'a str, BinOp)>) {
-    fn expr<'a>(e: &'a Expr, out: &mut Vec<(ExprId, &'a str, BinOp)>) {
-        if matches!(e.kind, ExprKind::Lambda { .. }) {
-            return;
-        }
-        if let ExprKind::Update { target, op, value, .. } = &e.kind
-            && let ExprKind::Local(n) = &target.kind
-            && matches!(value.kind, ExprKind::Int(_))
-        {
-            out.push((e.id, n, *op));
-        }
-        let mut stmts = Vec::new();
-        let mut exprs = Vec::new();
-        children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| expr(e, out));
-        stmts.into_iter().for_each(|s| own_steps(std::slice::from_ref(s), out));
-    }
-    for s in body {
-        if matches!(s.kind, StmtKind::Loop { .. } | StmtKind::Each { .. }) {
-            continue;
-        }
-        let mut stmts = Vec::new();
-        let mut exprs = Vec::new();
-        stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| expr(e, out));
-        stmts.into_iter().for_each(|s| own_steps(std::slice::from_ref(s), out));
-    }
-}
-
-/// The parts of a sum or a product.
-#[derive(Default)]
-struct Parts<'e> {
-    /// Those that can be a `usize`.
-    places: Vec<Place>,
-    /// Whether another one is.
-    length: bool,
-    /// Whether another one is not.
-    other: bool,
-    /// The expressions in it that are worked out on their own.
-    rest: Vec<&'e Expr>,
-}
-
-/// How many conversions each place asks for, as a `usize` and as what the program calls it.
-struct Costs<'f, 'a> {
-    find: &'f Find<'a>,
-    possible: &'f HashSet<Place>,
-    costs: HashMap<Place, (u32, u32)>,
-}
-
-impl Costs<'_, '_> {
-    fn candidate(&self, m: &MethodKey, e: &Expr) -> Option<Place> {
-        place(m, e).filter(|p| self.possible.contains(p))
-    }
-
-    fn as_size(&mut self, p: &Place) {
-        self.costs.entry(p.clone()).or_default().0 += 1;
-    }
-
-    fn as_int(&mut self, p: &Place) {
-        self.costs.entry(p.clone()).or_default().1 += 1;
-    }
-
-    fn parts<'e>(&self, m: &MethodKey, e: &'e Expr, out: &mut Parts<'e>) {
-        match &e.kind {
-            ExprKind::Int(_) => {}
-            ExprKind::Binary {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Rem | BinOp::Div | BinOp::And | BinOp::Shr,
-                l,
-                r,
-            } => {
-                self.parts(m, l, out);
-                self.parts(m, r, out);
-            }
-            ExprKind::Cond { c, t, e } => {
-                out.rest.push(c);
-                self.parts(m, t, out);
-                self.parts(m, e, out);
-            }
-            ExprKind::Op(name, args) => match name.as_str() {
-                "len" | "array.len" | "str.len" => {
-                    out.length = true;
-                    out.rest.push(&args[0]);
-                }
-                "math.min" | "math.max" => args.iter().for_each(|a| self.parts(m, a, out)),
-                _ => {
-                    out.other = true;
-                    out.rest.push(e);
-                }
-            },
-            _ => match self.candidate(m, e) {
-                Some(p) => out.places.push(p),
-                None => {
-                    out.other = true;
-                    out.rest.push(e);
-                }
-            },
-        }
-    }
-
-    fn parts_of<'e>(&self, m: &MethodKey, e: &'e Expr) -> Parts<'e> {
-        let mut out = Parts::default();
-        self.parts(m, e, &mut out);
-        out
-    }
-
-    fn stmts(&mut self, m: &MethodKey, body: &[Stmt]) {
-        for s in body {
-            self.stmt(m, s);
-        }
-    }
-
-    fn stmt(&mut self, m: &MethodKey, s: &Stmt) {
-        if let StmtKind::Let { name, init: Some(e), ty: Type::I32 } = &s.kind {
-            return self.flow(m, Place::Local(m.clone(), name.clone()), e);
-        }
-        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
-        stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| self.value(m, e));
-        stmts.into_iter().for_each(|s| self.stmt(m, s));
-    }
-
-    /// `e` where its own type is wanted.
-    fn value(&mut self, m: &MethodKey, e: &Expr) {
-        match &e.kind {
-            ExprKind::Local(_) => {
-                if let Some(p) = self.candidate(m, e) {
-                    self.as_size(&p);
-                }
-                return;
-            }
-            ExprKind::Index { array, index } => {
-                self.value(m, array);
-                return self.position(m, index);
-            }
-            ExprKind::Op(name, args) => {
-                let places: &[usize] = match name.as_str() {
-                    "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove"
-                    | "str.sub_from" | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat"
-                    | "sb.insert" | "sb.set_len" => &[1],
-                    "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub"
-                    | "array.fill_range" | "array.copy_range" => &[1, 2],
-                    "array.copy" => &[1, 3, 4],
-                    "array.copy_of" => &[1],
-                    _ => &[],
-                };
-                let printed =
-                    name == "text" || name.starts_with("out.print") || name.starts_with("err.print");
-                for (i, a) in args.iter().enumerate() {
-                    if places.contains(&i) {
-                        self.position(m, a);
-                    } else if !printed || self.candidate(m, a).is_none() {
-                        self.value(m, a);
-                    }
-                }
-                return;
-            }
-            ExprKind::Concat(parts) => {
-                for p in parts {
-                    if self.candidate(m, p).is_none() {
-                        self.value(m, p);
-                    }
-                }
-                return;
-            }
-            ExprKind::Cast(inner) if e.ty == Type::Index && inner.ty == Type::I32 => {
-                return self.position(m, inner);
-            }
-            ExprKind::Cast(inner) if matches!(e.ty, Type::I64 | Type::F64 | Type::F32) => {
-                if self.candidate(m, inner).is_none() {
-                    self.value(m, inner);
-                }
-                return;
-            }
-            ExprKind::NewArray(dims) => return dims.iter().for_each(|d| self.position(m, d)),
-            ExprKind::Binary {
-                op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
-                l,
-                r,
-            } if l.ty == Type::I32 && r.ty == Type::I32 => {
-                let s = Scope { find: self.find, method: m };
-                if s.sum(l).is_some() && s.sum(r).is_some() || s.fits(l) && s.fits(r) {
-                    let (a, b) = (self.parts_of(m, l), self.parts_of(m, r));
-                    for (own, other) in [(&a, &b), (&b, &a)] {
-                        for p in &own.places {
-                            let size = |q: &Place| self.find.known.size.contains(q);
-                            if other.length || other.places.iter().any(size) {
-                                self.as_int(p);
-                            } else if other.other || !other.places.is_empty() {
-                                self.as_size(p);
-                            }
-                        }
-                    }
-                    return a.rest.into_iter().chain(b.rest).for_each(|e| self.value(m, e));
-                }
-            }
-            ExprKind::Assign { target, value } => {
-                if let ExprKind::Local(_) = &target.kind {
-                    return match place(m, target) {
-                        Some(p) if target.ty == Type::I32 => self.flow(m, p, value),
-                        _ => self.value(m, value),
-                    };
-                }
-            }
-            ExprKind::Update { target, value, .. } if matches!(target.kind, ExprKind::Local(_)) => {
-                return self.value(m, value);
-            }
-            ExprKind::Call { class, method, args, direct, recv, .. } => {
-                if let Some(r) = recv {
-                    self.value(m, r);
-                }
-                let Some(to) = self.find.targets(class, method, *direct).into_iter().next() else { return };
-                let Some(callee) = self.find.p.methods.get(&to) else { return };
-                for (a, p) in args.iter().zip(&callee.params) {
-                    if p.ty == Type::I32 {
-                        self.flow(m, Place::Local(to.clone(), p.name.clone()), a);
-                    } else {
-                        self.value(m, a);
-                    }
-                }
-                return;
-            }
-            _ => {}
-        }
-        let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
-        children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| self.value(m, e));
-        stmts.into_iter().for_each(|s| self.stmt(m, s));
-    }
-
-    /// `e` where Rust wants a `usize`.
-    fn position(&mut self, m: &MethodKey, e: &Expr) {
-        if let ExprKind::Update { target, .. } = &e.kind
-            && let Some(p) = self.candidate(m, target)
-        {
-            return self.as_int(&p);
-        }
-        let s = Scope { find: self.find, method: m };
-        if s.indexes(e) {
-            let parts = self.parts_of(m, e);
-            parts.places.iter().for_each(|p| self.as_int(p));
-            return parts.rest.into_iter().for_each(|e| self.value(m, e));
-        }
-        self.value(m, e);
-    }
-
-    /// `e` becomes the value of `to`.
-    fn flow(&mut self, m: &MethodKey, to: Place, e: &Expr) {
-        let s = Scope { find: self.find, method: m };
-        let to_size = self.find.known.size.contains(&to);
-        if matches!(e.kind, ExprKind::Int(_)) {
-            return;
-        }
-        if s.indexes(e) {
-            let parts = self.parts_of(m, e);
-            for p in &parts.places {
-                if to_size { self.as_int(p) } else { self.as_size(p) }
-            }
-            if self.possible.contains(&to) {
-                if parts.length || parts.places.iter().any(|p| self.find.known.size.contains(p)) {
-                    self.as_int(&to);
-                } else if parts.other || !parts.places.is_empty() {
-                    self.as_size(&to);
-                }
-            }
-            return parts.rest.into_iter().for_each(|e| self.value(m, e));
-        }
-        if self.possible.contains(&to) {
-            self.as_size(&to);
-        }
-        self.value(m, e);
-    }
 }

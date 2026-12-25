@@ -14,7 +14,7 @@ pub const UNSAID: [&str; 6] =
 
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone)]
-struct Deeds {
+pub struct Deeds {
     /// The fields and statics that it reads or changes.
     places: Places,
     /// Those that it gives another value.
@@ -49,6 +49,16 @@ impl Deeds {
         new || flags(self) != before
     }
 
+    /// Whether it can give the field or static another value.
+    pub fn gives(&self, class: &str, name: &str) -> bool {
+        self.unknown || self.given.contains(&(class.to_string(), name.to_string()))
+    }
+
+    /// Whether it can change what is in a container.
+    pub fn changes_elements(&self) -> bool {
+        self.unknown || self.changes_any || !self.changed.is_empty()
+    }
+
     /// Whether `other` can see what this changes. A container is the same one after a change: only
     /// what looks into it can tell.
     fn shows_in(&self, other: &Deeds) -> bool {
@@ -77,6 +87,11 @@ impl Touches {
         }
         spread(&mut does, &calls, Deeds::join);
         Touches(does)
+    }
+
+    /// What the method does.
+    pub fn of(&self, method: &MethodKey) -> Option<&Deeds> {
+        self.0.get(method)
     }
 
     /// Whether the method prints something.

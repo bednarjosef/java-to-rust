@@ -1043,6 +1043,7 @@ pub fn prim(t: &Type) -> &'static str {
         Type::I8 => "i8",
         Type::I16 => "i16",
         Type::I32 => "i32",
+        Type::Size => "usize",
         Type::I64 => "i64",
         Type::Char => "char",
         Type::F32 => "f32",

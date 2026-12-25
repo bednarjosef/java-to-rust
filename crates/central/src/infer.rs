@@ -109,6 +109,8 @@ pub struct Facts {
     pub positions: Positions,
     /// The containers that are only written before anything else has them, by their nodes.
     pub settled: HashSet<u32>,
+    /// The nodes of a `usize`, and of an `i32` that is no place's.
+    numbers: (u32, u32),
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
@@ -158,6 +160,7 @@ pub fn infer(p: &Closed) -> Facts {
         errors: Vec::new(),
         positions: Positions::default(),
         settled: HashSet::new(),
+        numbers: (0, 0),
         fixed: HashMap::new(),
         growing: Vec::new(),
         paired: false,
@@ -281,6 +284,53 @@ impl Facts {
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()
+    }
+
+    fn add(&mut self, shape: Shape, args: Vec<Ty>) -> u32 {
+        let node = self.nodes.len() as u32;
+        self.nodes.push(Node {
+            parent: node,
+            shape,
+            args,
+            made: BTreeSet::new(),
+            ordered: false,
+            written: false,
+            frozen: false,
+            by: false,
+            mixed: false,
+            kinds: Vec::new(),
+        });
+        node
+    }
+
+    /// Gives the places that are a `usize` that type.
+    pub fn set_sizes(&mut self) {
+        let size = self.add(Shape::Prim(Type::Size), Vec::new());
+        self.numbers = (size, self.add(Shape::Prim(Type::I32), Vec::new()));
+        let at = &self.positions;
+        let locals = self.locals.iter_mut().filter(|((m, n), _)| at.size(m, n)).map(|p| p.1);
+        let fields = self.fields.iter_mut().filter(|((c, n), _)| at.field(c, n)).map(|p| p.1);
+        let statics = self.statics.iter_mut().filter(|((c, n), _)| at.fixed(c, n)).map(|p| p.1);
+        let results = self.returns.iter_mut().filter(|(m, _)| at.result(m)).map(|p| p.1);
+        locals.chain(fields).chain(statics).chain(results).for_each(|t| t.node = size);
+        for e in &at.sized {
+            if let Some(t) = &mut self.exprs[*e as usize] {
+                t.node = size;
+            }
+        }
+        for n in at.containers() {
+            self.nodes[n as usize].args[0].node = size;
+        }
+    }
+
+    /// The type of what a place of type `t` holds once it is an `i32`.
+    pub fn int(&self, t: Ty) -> Ty {
+        Ty { node: self.numbers.1, ..t }
+    }
+
+    /// The type of a place of type `t` that is a `usize`.
+    pub fn size(&self, t: Ty) -> Ty {
+        Ty { node: self.numbers.0, ..t }
     }
 
     /// Whether the program has values of the library's type.
@@ -421,20 +471,7 @@ impl Infer<'_> {
     }
 
     fn new(&mut self, shape: Shape, args: Vec<Ty>) -> Ty {
-        let node = self.f.nodes.len() as u32;
-        let made = BTreeSet::new();
-        self.f.nodes.push(Node {
-            parent: node,
-            shape,
-            args,
-            made,
-            ordered: false,
-            written: false,
-            frozen: false,
-            by: false,
-            mixed: false,
-            kinds: Vec::new(),
-        });
+        let node = self.f.add(shape, args);
         self.ty(node)
     }
 

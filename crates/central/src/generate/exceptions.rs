@@ -510,9 +510,8 @@ impl Gen<'_> {
                 {
                     let ExprKind::Field { class, name, .. } = &target.kind else { unreachable!("checked") };
                     let (t, null) = self.repr_of_field(class, name);
-                    let dynamic = self.f.dynamic(t);
                     let boxed = self.field_boxed(class, name);
-                    let code = self.own_in(value, null, boxed, dynamic).0;
+                    let code = self.own_there(value, t, null, boxed).0;
                     fields.retain(|(n, _)| n != name);
                     fields.push((name.clone(), code));
                 }

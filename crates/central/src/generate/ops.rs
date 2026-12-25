@@ -656,7 +656,7 @@ impl Gen<'_> {
                 if let Some(order) = self.sizes_compared(&args[0], &args[1]) {
                     return order;
                 }
-                let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
+                let (a, b) = self.both(&args[0], &args[1]);
                 self.compare_vals(a, b)
             }
             ExprKind::Op(name, args) if name == "call" && args.len() == 3 => {
@@ -3667,7 +3667,7 @@ impl Gen<'_> {
                     };
                     return out!("{}.{name}({b}{world})", tight(&a.code, a.prec, ATOM));
                 }
-                let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
+                let (a, b) = self.both(&args[0], &args[1]);
                 let v = self.compare_vals(a, b);
                 self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&e.ty)), AS, ty)
             }
