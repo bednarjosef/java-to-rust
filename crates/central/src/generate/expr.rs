@@ -2926,7 +2926,9 @@ impl Gen<'_> {
             let code = if self.d.owned_params.contains(&at) || self.is_copy(to) {
                 self.own(a, to)
             } else {
-                self.lend_beside(a, to, self.d.mutable_params.contains(&at), self.world_of(&key) == 2)
+                let changing =
+                    self.world_of(&key) == 2 || args[i + 1..].iter().any(|a| self.changes_world(a));
+                self.lend_beside(a, to, self.d.mutable_params.contains(&at), changing)
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
