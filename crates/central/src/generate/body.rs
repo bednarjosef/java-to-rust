@@ -2509,6 +2509,10 @@ impl Gen<'_> {
                 } else if v.mode == Mode::Place && !self.is_copy(v.ty)
                     || v.mode == Mode::Own && !self.is_copy(v.ty)
                     || subject_local.as_ref().is_some_and(|l| l.item && self.f.dynamic(l.ty))
+                    // A field that a pattern gave a name.
+                    || matches!(subject.kind, ExprKind::Field { .. })
+                        && self.f.dynamic(v.ty)
+                        && v.code.chars().all(|c| c.is_alphanumeric() || c == '_')
                 {
                     format!("{base}.as_str()")
                 } else {
