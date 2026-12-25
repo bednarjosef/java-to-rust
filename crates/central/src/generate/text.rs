@@ -813,7 +813,7 @@ impl Gen<'_> {
             && let [Piece::Code(code, spec)] = pieces
             && spec.is_empty()
             && let bare = code.trim_start_matches(['*', '&'])
-            && (is_name(bare) || bare.ends_with(')') && !bare.contains(' '))
+            && (is_name(bare) || bare.ends_with(')') && !bare.contains(' ') || is_place(bare))
         {
             return format!("{bare}.to_string()");
         }
@@ -1350,4 +1350,14 @@ fn lends_part(e: &Expr) -> bool {
             what,
             "get" | "first" | "last" | "floor" | "ceiling" | "higher" | "lower" | "peek" | "key" | "value"
         )
+}
+
+/// Whether the text is a way through fields and elements to a value: `jobs[i].name`.
+fn is_place(code: &str) -> bool {
+    let mut code = code;
+    while let Some((_, rest)) = code.strip_prefix("/*").and_then(|c| c.split_once("*/")) {
+        code = rest;
+    }
+    code.starts_with(|c: char| c.is_alphabetic())
+        && code.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c))
 }

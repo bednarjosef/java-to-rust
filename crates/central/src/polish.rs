@@ -1,6 +1,7 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod elements;
 mod functions;
 mod inferred;
 mod lifetimes;
@@ -56,7 +57,9 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     for _ in 0..6 {
         let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
         maybe = seen.maybe;
-        let changes = apart(seen.changes);
+        let mut changes = seen.changes;
+        changes.extend(elements::lent(&texts.main));
+        let changes = apart(changes);
         if changes.is_empty() {
             break;
         }

@@ -560,6 +560,7 @@ whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
 whole-program/RunningEffects
 whole-program/SameBoxes
+whole-program/SameFromTheStart
 whole-program/SameNamedAnonymousClasses
 whole-program/ScannerLooksAhead
 whole-program/Scans

@@ -468,12 +468,17 @@ impl Gen<'_> {
             let v = self.index_code(e);
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
         }
+        // One less than the number, and one more again.
+        if let ExprKind::Binary { op: BinOp::Sub, l, r } = &e.kind
+            && matches!(r.kind, ExprKind::Int(n) if n == by)
+        {
+            return self.end(l, 0);
+        }
         let v = self.prim(e);
-        let place = super::expr::compared(&v.0, v.1);
         if by == 0 {
-            (format!("{place}.max(0) as usize"), AS)
+            (format!("{}.max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
         } else {
-            (format!("({place}.max(-{by}) + {by}) as usize"), AS)
+            (format!("({} + {by}).max(0) as usize", tight(&v.0, v.1, 75)), AS)
         }
     }
 
