@@ -1416,8 +1416,8 @@ impl Infer<'_> {
                 self.call(t[1], &[a, a]);
                 self.present(a)
             }
-            "list.remove_at" | "list.remove_first" | "list.remove_last" | "deque.pop_front"
-            | "deque.pop_back" => {
+            "list.remove_at" | "list.swap_remove" | "list.remove_first" | "list.remove_last"
+            | "deque.pop_front" | "deque.pop_back" => {
                 self.write(t[0]);
                 let a = self.arg(t[0], 0);
                 self.view(a)

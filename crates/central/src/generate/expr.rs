@@ -2621,6 +2621,7 @@ fn takes_element(op: &str) -> bool {
             | "list.first"
             | "list.last"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.remove_first"
             | "list.remove_last"
             | "deque.first"

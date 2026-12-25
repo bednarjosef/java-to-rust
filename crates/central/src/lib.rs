@@ -12,6 +12,7 @@ mod construct;
 mod failures;
 mod fill;
 mod generate;
+mod grown;
 mod infer;
 pub mod ir;
 mod oracle;

@@ -556,6 +556,9 @@ impl Steps<'_> {
     /// `if (c) return true; return false;` is `return c;`.
     fn together(body: &mut Vec<Stmt>) {
         body.retain(|s| !matches!(&s.kind, StmtKind::Block(b) if b.is_empty()));
+        while let Some((at, swap)) = (0..body.len()).find_map(|i| Some((i, swapped(&body[i..])?))) {
+            body.splice(at..at + 3, [swap]);
+        }
         let n = body.len();
         let says = |s: &Stmt| match &s.kind {
             StmtKind::Return(Some(Expr { kind: ExprKind::Bool(b), .. })) => Some(*b),
@@ -592,6 +595,37 @@ fn same_place(a: &ExprKind, b: &ExprKind) -> bool {
         (ExprKind::Static { class: a, name: x }, ExprKind::Static { class: b, name: y }) => a == b && x == y,
         _ => false,
     }
+}
+
+/// `T t = a[i]; a[i] = a[j]; a[j] = t;` changes the places of two elements.
+fn swapped(body: &[Stmt]) -> Option<Stmt> {
+    use crate::fill::same;
+    let [Stmt { kind: StmtKind::Let { name, init: Some(first), .. }, line }, one, two, rest @ ..] = body
+    else {
+        return None;
+    };
+    let put = |s: &'_ Stmt| match &s.kind {
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
+            Some(((**target).clone(), (**value).clone()))
+        }
+        _ => None,
+    };
+    let ((a, second), (b, third)) = (put(one)?, put(two)?);
+    let ExprKind::Index { array, index: i } = &a.kind else { return None };
+    let ExprKind::Index { array: other, index: j } = &b.kind else { return None };
+    let mut used = false;
+    walk(rest, &mut |e| used |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    let fits = same(first, &a)
+        && same(&second, &b)
+        && matches!(&third.kind, ExprKind::Local(n) if n == name)
+        && same(array, other)
+        && [array, i, j].iter().all(|e| crate::infer::pure(e))
+        && !used;
+    fits.then(|| {
+        let args = vec![(**array).clone(), (**i).clone(), (**j).clone()];
+        let kind = ExprKind::Op("list.swap".into(), args);
+        Stmt { line: *line, kind: StmtKind::Expr(Expr { id: 0, ty: Type::Void, line: *line, kind }) }
+    })
 }
 
 /// `x = c ? a[i++] : b[j++]` as an `if` with an assignment, and so a place for the step, in each branch.

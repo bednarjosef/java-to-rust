@@ -77,7 +77,9 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             out.push("Size")
         }
         ExprKind::Op(name, _) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.insert" | "list.sub" => out.push("Index"),
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" | "list.sub" => {
+                out.push("Index")
+            }
             "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
             _ => {}
         },

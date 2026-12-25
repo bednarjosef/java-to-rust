@@ -1439,7 +1439,9 @@ impl Gen<'_> {
         let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let size = self.is_position(name);
-        let kind = Repair::Typed(self.method.clone(), name.to_string());
+        // Where the bound has a name, its type is said with that.
+        let named = if let ExprKind::Local(bound) = &r.kind { bound } else { name };
+        let kind = Repair::Typed(self.method.clone(), named.to_string());
         let typed = self.d.has(&kind);
         let range = if size {
             self.size_range(&c, typed)
@@ -2509,6 +2511,7 @@ impl Gen<'_> {
                     self.adapt_ref(&v, true)
                 } else if v.mode == Mode::Place && !self.is_copy(v.ty)
                     || v.mode == Mode::Own && !self.is_copy(v.ty)
+                    || subject_local.as_ref().is_some_and(|l| l.item && self.f.dynamic(l.ty))
                 {
                     format!("{base}.as_str()")
                 } else {

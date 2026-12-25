@@ -7,6 +7,7 @@ use crate::specialize::{Closed, MethodKey};
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
+    crate::grown::grown(p);
     let strict = strict(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
