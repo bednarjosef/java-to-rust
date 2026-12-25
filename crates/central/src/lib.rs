@@ -263,7 +263,8 @@ fn is_nicer(one: &Output, other: &Output) -> bool {
     let count = |of: &Output, what: &str| of.main.matches(what).count();
     let ids = |of: &Output| count(of, "(usize);") + count(of, "unreachable!()");
     let length = |of: &Output| of.main.chars().filter(|c| !c.is_whitespace()).count();
-    ids(one) <= ids(other) && length(one) * 10 <= length(other) * 11
+    let most = if ids(one) < ids(other) { 13 } else { 11 };
+    ids(one) <= ids(other) && length(one) * 10 <= length(other) * most
 }
 
 /// The program with a struct of its own for each class that is used by itself, and that is also one

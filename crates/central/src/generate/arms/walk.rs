@@ -32,12 +32,12 @@ pub enum Part<'a> {
 }
 
 /// Calls `f` on each expression in the parts that sees the name `root` as it is outside of them, and
-/// `shown` on the names in the texts there.
+/// `shown` on the names in the texts there, with the text.
 pub fn walk<'a>(
     parts: &[Part<'a>],
     root: &str,
     f: &mut dyn FnMut(&'a Expr, &Parent),
-    shown: &mut dyn FnMut(&str),
+    shown: &mut dyn FnMut(&str, At),
 ) {
     let mut w = Walk { root, hidden: false, parent: Parent::Other, f, shown };
     for p in parts {
@@ -73,7 +73,7 @@ struct Walk<'w, 'a> {
     hidden: bool,
     parent: Parent,
     f: &'w mut dyn FnMut(&'a Expr, &Parent),
-    shown: &'w mut dyn FnMut(&str),
+    shown: &'w mut dyn FnMut(&str, At),
 }
 
 impl<'a> Walk<'_, 'a> {
@@ -154,13 +154,13 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         });
         if shows && !self.hidden {
             let texts = m.tokens.clone().into_iter().filter_map(|t| match t {
-                proc_macro2::TokenTree::Literal(l) => Some(l.to_string()),
+                proc_macro2::TokenTree::Literal(l) => Some((l.to_string(), l.span().byte_range())),
                 _ => None,
             });
-            for text in texts {
+            for (text, all) in texts {
                 for inside in text.split('{').skip(1) {
                     let end = inside.find(|c: char| !c.is_alphanumeric() && c != '_');
-                    (self.shown)(&inside[..end.unwrap_or(inside.len())]);
+                    (self.shown)(&inside[..end.unwrap_or(inside.len())], all.clone());
                 }
             }
         }

@@ -491,6 +491,7 @@ impl Function<'_> {
             .or_else(|| self.guarded(item))
             .or_else(|| self.let_else(item))
             .or_else(|| self.borrowed(item))
+            .or_else(|| self.unnumbered(item))
     }
 
     fn at<'t>(&'t self, node: &impl syn::spanned::Spanned) -> &'t str {
@@ -904,12 +905,67 @@ impl Function<'_> {
                             edits.put(at(e), if short { format!("{name}: {old}") } else { old.clone() });
                         }
                     },
-                    &mut |shown| fine &= shown != name,
+                    &mut |shown, _| fine &= shown != name,
                 );
                 if fine {
                     edits.without(at(s));
                     return Some(edits.rendered(&(0..self.text.len())));
                 }
+            }
+        }
+        None
+    }
+
+    /// `let item2 = ..;`, where nothing asks for the `item` before it any more, is another `item`.
+    fn unnumbered(&self, item: Item) -> Option<String> {
+        let words = self.words(item);
+        for (block, _) in self.blocks(item) {
+            for (i, s) in block.stmts.iter().enumerate() {
+                let Stmt::Local(l) = s else { continue };
+                let Pat::Ident(new) = &l.pat else { continue };
+                let name = new.ident.to_string();
+                let base = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+                if base == name || !words.contains(base) || syn::parse_str::<syn::Ident>(base).is_err() {
+                    continue;
+                }
+                let rest = &block.stmts[i + 1..];
+                let mut inner = HashSet::new();
+                rest.iter().for_each(|s| bound_in(s, &mut inner));
+                let taken = std::cell::Cell::new(inner.contains(base));
+                walk(
+                    &[Part::Stmts(rest)],
+                    base,
+                    &mut |e, _| taken.set(taken.get() || super::syntax::is_name(e, base)),
+                    &mut |shown, _| taken.set(taken.get() || shown == base),
+                );
+                if taken.get() {
+                    continue;
+                }
+                let mut edits = Edits::new(&self.text);
+                edits.put(at(&new.ident), base);
+                let texts = std::cell::RefCell::new(Vec::new());
+                walk(
+                    &[Part::Stmts(rest)],
+                    &name,
+                    &mut |e, parent| {
+                        if super::syntax::is_name(e, &name) {
+                            let short = *parent == Parent::Shorthand;
+                            edits
+                                .put(at(e), if short { format!("{name}: {base}") } else { base.to_string() });
+                        }
+                    },
+                    &mut |shown, all| {
+                        if shown == name {
+                            texts.borrow_mut().push(all);
+                        }
+                    },
+                );
+                for all in texts.into_inner() {
+                    let text = self.text[all.clone()].to_string();
+                    let text = text.replace(&format!("{{{name}}}"), &format!("{{{base}}}"));
+                    edits.put(all, text.replace(&format!("{{{name}:"), &format!("{{{base}:")));
+                }
+                return Some(edits.rendered(&(0..self.text.len())));
             }
         }
         None
@@ -996,7 +1052,7 @@ impl Function<'_> {
                     out.push((name, at(e), parent.clone()));
                 }
             },
-            &mut |_| {},
+            &mut |_, _| {},
         );
         out
     }
@@ -1249,7 +1305,7 @@ impl Function<'_> {
                                 edits.put(at(e), Self::used(&b.name, true, true, false, parent));
                             }
                         },
-                        &mut |_| {},
+                        &mut |_, _| {},
                     );
                 }
                 let binds = pattern.alts.iter_mut().flat_map(|a| &mut a.binds);
