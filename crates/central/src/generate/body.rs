@@ -276,7 +276,10 @@ impl Gen<'_> {
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
             let whole = self.chain(&body[i], rest, tail);
-            let (code, mut used) = match whole.or_else(|| self.named_at_once(&body[i], rest, tail)) {
+            let whole = whole
+                .or_else(|| self.named_at_once(&body[i], rest, tail))
+                .or_else(|| self.sign(&body[i], rest, tail));
+            let (code, mut used) = match whole {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
@@ -1148,15 +1151,24 @@ impl Gen<'_> {
                         Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32)
                     )
             }
+            // Where a function is called, rustc has to know its type.
+            ExprKind::Lambda { .. } => self.f.is_pointer(ty),
+            ExprKind::Cond { .. } => *self.f.shape(ty) == Shape::Fn,
             _ => false,
         };
-        if needed { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
+        let mut made = e;
+        while let ExprKind::Cast(inner) = &made.kind {
+            made = inner;
+        }
+        let written = matches!(made.kind, ExprKind::Op(..) | ExprKind::NewArray(_) | ExprKind::Items(_));
+        let functions = written && self.f.node(ty).args.iter().any(|a| *self.f.shape(*a) == Shape::Fn);
+        if needed || functions { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
     }
 
     /// Whether what is put into an empty place later tells rustc its type. A number does not, but
     /// for the one that it is with nothing said: an `i32` or an `f64`.
     fn tells(&self, code: &str, kind: &str) -> bool {
-        let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn"];
+        let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn", "fn"];
         (code == "None" || code.ends_with("::new()"))
             && !kind.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| numbers.contains(&w))
     }
@@ -1690,6 +1702,11 @@ impl Gen<'_> {
             }
             if let Some(code) = self.cursor_loop(label, cond, update, body) {
                 return code;
+            }
+            let mut fewer = body.to_vec();
+            let more = if update.is_empty() { None } else { crate::early::sooner(Some(cond), &mut fewer) };
+            if let Some(cond) = more {
+                return self.loop_(label, Some(&cond), update, &fewer, after);
             }
             let outer = std::mem::take(&mut self.pre);
             let test = self.condition(cond, Then::Loop(body, update));
@@ -2633,7 +2650,6 @@ impl Gen<'_> {
         )
     }
 
-    /// A loop over a map's entries, which has names for their keys and values.
     /// Finds out whether the loop can go over sorted loans of what it copies to sort it.
     fn lend_sorted(&mut self, over: &Expr, body: &[Stmt]) {
         let copy = match &over.kind {
@@ -2648,6 +2664,7 @@ impl Gen<'_> {
         }
     }
 
+    /// A loop over a map's entries, which has names for their keys and values.
     fn each_entry(
         &mut self,
         label: Option<&str>,
@@ -2713,6 +2730,9 @@ impl Gen<'_> {
                 Mode::Own
             } else if i == 1 && write {
                 Mode::Mut
+            } else if g.f.null(t) {
+                // The loan of what can be missing is one of the `Option` itself.
+                Mode::Place
             } else {
                 Mode::Ref
             };

@@ -196,6 +196,14 @@ impl Gen<'_> {
         if null { format!("{code}.map(Some)") } else { code }
     }
 
+    /// The first of several functions, of the type that all of them have.
+    fn as_function(&mut self, code: String, ty: Ty) -> String {
+        match self.f.shape(ty) {
+            Shape::Fn => super::given::as_type(&code, &self.ty(ty)),
+            _ => code,
+        }
+    }
+
     /// The function `f` over the elements of `s`.
     fn over(&mut self, f: &Expr, s: &Items, lent: bool, kind: Inline) -> (String, Val) {
         let outer = std::mem::replace(&mut self.pair, s.pair);
@@ -743,6 +751,7 @@ impl Gen<'_> {
                 let s = self.whole(s);
                 let acc = ty;
                 let first = self.own(&args[1], acc);
+                let first = self.as_function(first, acc);
                 if let Some(op) = simple_fold(&args[2], &args[1]) {
                     let kind = match self.f.shape(s.elem) {
                         Shape::Prim(p) if p.is_int() => Some(super::prim(p)),
@@ -884,6 +893,7 @@ impl Gen<'_> {
             }
             "into.fold" => {
                 let start = self.own(&args[0], to);
+                let start = self.as_function(start, to);
                 let s = if args.len() == 3 {
                     let (p, made) = self.over(&args[1], &s, false, Inline::Own);
                     Items::own(format!("{}.map(|{p}| {})", s.code, made.code), made.ty)
@@ -925,10 +935,28 @@ impl Gen<'_> {
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
-                if args.len() < 3 {
+                let kept = args.get(2).and_then(|f| match &f.kind {
+                    ExprKind::Lambda { params, body, .. } => match &body[..] {
+                        [
+                            Stmt {
+                                kind: StmtKind::Return(Some(Expr { kind: ExprKind::Local(n), .. })), ..
+                            },
+                        ] => params.iter().position(|p| p.name == *n),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                // A map takes the last value of a key, in the key's first place.
+                if args.len() < 3 || kept == Some(1) {
                     return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
                 }
                 let map = self.free_name("map");
+                if kept == Some(0) {
+                    return format!(
+                        "{{\nlet mut {map}: {whole} = {kind}::new();\nfor {p} in {} {{\n{map}.entry({k}).or_insert({v});\n}}\n{map}\n}}",
+                        s.code
+                    );
+                }
                 let (q, made) =
                     self.inline(&args[2], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
                 let mut names = q.split(", ").map(|n| n.trim_start_matches('&').to_string());
@@ -1122,10 +1150,9 @@ impl Gen<'_> {
             "into.count" => Some(Sink { empty: "0".into(), add: Box::new(|p, _| format!("*{p} += 1")) }),
             "into.sum" => {
                 let (_, x) = self.renamed(&args[0], s, item);
-                if matches!(self.f.shape(x.ty), Shape::Prim(Type::F32 | Type::F64)) {
-                    return None;
-                }
-                Some(Sink { empty: "0".into(), add: Box::new(move |p, _| format!("*{p} += {}", x.code)) })
+                let float = matches!(self.f.shape(x.ty), Shape::Prim(Type::F32 | Type::F64));
+                let zero = if float { "0.0" } else { "0" };
+                Some(Sink { empty: zero.into(), add: Box::new(move |p, _| format!("*{p} += {}", x.code)) })
             }
             "into.mapping" => {
                 let more = matches!(&args[1].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "into.list" | "into.set"));

@@ -41,6 +41,7 @@ pub mod root;
 mod scopes;
 mod shown;
 mod signed;
+mod signs;
 pub mod stacks;
 mod streams;
 pub mod syntax;
@@ -257,6 +258,8 @@ pub struct Gen<'a> {
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
     pub kinds: BTreeSet<String>,
+    /// Names for what a comparison found, as an `Ordering`.
+    pub signs: HashMap<String, String>,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
     /// The value that the next statement gives all elements of the array that this one makes: the
@@ -506,6 +509,7 @@ impl<'a> Gen<'a> {
             tables: Default::default(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
+            signs: HashMap::new(),
             cleared: None,
             even: None,
             error_names: BTreeSet::new(),
@@ -590,8 +594,14 @@ impl<'a> Gen<'a> {
                 let inside = family.name.split_once('<').map_or("", |x| x.1);
                 inside
                     .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| w.len() > 1)
-                    .map(|w| camel(w.rsplit('.').next().unwrap_or(w)))
+                    .filter(|w| w.len() > 1 && *w != "Boxed")
+                    .map(|w| match w {
+                        "Str" => "String".to_string(),
+                        "I32" => "Int".to_string(),
+                        "I64" => "Long".to_string(),
+                        "F64" => "Double".to_string(),
+                        _ => camel(w),
+                    })
                     .collect()
             };
             let mut name = base.clone();
@@ -960,6 +970,7 @@ impl<'a> Gen<'a> {
                 if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
             }
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
+            Shape::Fn if self.f.is_pointer(t) => self.function_ty(t).replacen("dyn Fn(", "fn(", 1),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
             Shape::Iter => "usize".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),

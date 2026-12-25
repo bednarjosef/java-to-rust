@@ -114,6 +114,8 @@ pub struct Facts {
     numbers: [(u32, u32); 2],
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
+    /// The functions that capture nothing where they are kept, by their nodes.
+    pub pointers: HashSet<u32>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
@@ -163,6 +165,7 @@ pub fn infer(p: &Closed) -> Facts {
         settled: HashSet::new(),
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
+        pointers: HashSet::new(),
         growing: Vec::new(),
         paired: false,
     };
@@ -312,6 +315,11 @@ impl Facts {
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()
+    }
+
+    /// Whether the functions of the type are plain `fn`s.
+    pub fn is_pointer(&self, t: Ty) -> bool {
+        self.pointers.contains(&self.root(t.node))
     }
 
     fn add(&mut self, shape: Shape, args: Vec<Ty>) -> u32 {

@@ -37,6 +37,16 @@ fn part(list: &str, from: (String, u8), to: (String, u8)) -> String {
     if from.is_empty() && to.is_empty() { list.to_string() } else { format!("{list}[{from}..{to}]") }
 }
 
+/// What gives a function, where it is called. A field in this place would be a method.
+fn callee(v: &Val) -> String {
+    let code = &v.code;
+    if v.prec == ATOM && code.ends_with([']', ')']) || is_name(code) {
+        code.clone()
+    } else {
+        format!("({code})")
+    }
+}
+
 /// The elements of a list or a set that is written out, if there are some.
 fn listed(e: &Expr) -> Option<&[Expr]> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
@@ -949,7 +959,15 @@ impl Gen<'_> {
                         _ => (format!("({}).cmp({})", sides.0, self.exact_str(&b)), ATOM),
                     };
                 }
-                let (a, b) = (self.exact_str(&a), self.exact_str(&b));
+                // What a loan of a text is compared with is lent as one, too.
+                let whole =
+                    |g: &Self, v: &Val| matches!(v.mode, Mode::Place | Mode::Own) && g.f.dynamic(v.ty);
+                let other = if !whole(self, &a) && whole(self, &b) && !b.code.starts_with('*') {
+                    format!("&{}", tight(&b.code, b.prec, UNARY))
+                } else {
+                    self.exact_str(&b)
+                };
+                let (a, b) = (self.exact_str(&a), other);
                 (format!("{}.cmp({b})", tight(&a, if a.starts_with('&') { UNARY } else { ATOM }, ATOM)), ATOM)
             }
             Shape::Class(c) => {
@@ -1267,7 +1285,12 @@ impl Gen<'_> {
         let v = |n: &str| Val {
             code: if copy && !id { format!("*{n}") } else { n.to_string() },
             prec: if copy && !id { UNARY } else { ATOM },
-            mode: if copy { Mode::Own } else { Mode::Ref },
+            // The loan of an element that can be missing is one of the `Option` itself.
+            mode: match (copy, null) {
+                (true, _) => Mode::Own,
+                (_, true) => Mode::Place,
+                _ => Mode::Ref,
+            },
             ty: elem,
             null,
             boxed: false,
@@ -1346,7 +1369,7 @@ impl Gen<'_> {
             _ => {
                 let v = self.val(f, false);
                 let v = self.solid(v, false);
-                if matches!(f.kind, ExprKind::Local(_)) { v.code } else { format!("({})", v.code) }
+                if matches!(f.kind, ExprKind::Local(_)) { v.code } else { callee(&v) }
             }
         };
         self.called(callee, ty, args)
@@ -1375,6 +1398,17 @@ impl Gen<'_> {
         }
     }
 
+    /// `map.contains_key(k)`, where the program looks whether a map has a value for a key.
+    pub fn has_key(&mut self, value: &Expr, there: bool, ty: Ty) -> Option<Val> {
+        let ExprKind::Op(get, args) = &value.kind else { return None };
+        if get != "map.get" || self.f.null(self.f.arg(self.f.of(&args[0]), 1)) {
+            return None;
+        }
+        let has = Val { ty, null: false, ..self.op(value, "map.has", args, false) };
+        let not = Val { code: format!("!{}", tight(&has.code, has.prec, UNARY)), prec: UNARY, ..has.clone() };
+        Some(if there { has } else { not })
+    }
+
     /// A function as a value that outlives this place: `move |x: i32| ..`, with copies of what it
     /// uses from here.
     pub fn closure_value(&mut self, e: &Expr) -> String {
@@ -1387,6 +1421,10 @@ impl Gen<'_> {
         for n in reads {
             let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
             moved = true;
+            if *self.f.shape(l.ty) == Shape::Fn && !self.is_copy(l.ty) && l.param.is_some() && !l.owned {
+                // What a loan of a function leads to has no copy.
+                self.own_param(&n);
+            }
             if l.object {
                 self.need_place(self.group.clone(), l.param);
             }
@@ -1481,7 +1519,9 @@ impl Gen<'_> {
             let rust = self.declare(&p.name, Local { null, declared: true, ..Local::new("", mode, *t) });
             let kind = self.param_ty(*t, false);
             let used = super::body::uses(body, &p.name);
-            names.push(format!("{}{rust}: {kind}", if used { "" } else { "_" }));
+            // What a plain function takes is known where it goes.
+            let kind = if self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
+            names.push(format!("{}{rust}{kind}", if used { "" } else { "_" }));
         }
         let ret = *types.last().expect("a function has a result");
         let outer = self.function.replace(node);
@@ -1499,10 +1539,15 @@ impl Gen<'_> {
                     format!("{{\n{}{code}\n}}", std::mem::take(&mut self.pre))
                 }
             }
-            _ => format!(
-                "{{\n{}}}",
-                self.block(body, if nothing { &super::body::Tail::None } else { &super::body::Tail::Return })
-            ),
+            _ => {
+                let tail = if nothing { super::body::Tail::None } else { super::body::Tail::Return };
+                let code = self.block(body, &tail);
+                match super::given::unmarked(&code).strip_suffix(";\n") {
+                    // All that it does is to print something.
+                    Some(one) if one.starts_with("println!(") && !one.contains('\n') => one.to_string(),
+                    _ => format!("{{\n{code}}}"),
+                }
+            }
         };
         (self.pre, self.top) = (pre, top);
         self.around.pop();
@@ -1576,7 +1621,7 @@ impl Gen<'_> {
     /// Whether values of the type are behind an `Rc` that is copied with them.
     pub fn is_counted(&self, t: Ty) -> bool {
         match self.f.shape(t) {
-            Shape::Fn => true,
+            Shape::Fn => !self.f.is_pointer(t),
             Shape::Class(c) => !self.is_exception(c) && !self.pooled(c) && self.is_shared(c),
             _ => false,
         }
@@ -1614,6 +1659,8 @@ impl Gen<'_> {
             };
             let mark = if copy && !lent && elems[i].1 == Mode::Ref { "&" } else { mark };
             let null = self.f.null(*t);
+            // The loan of an element that can be missing is one of the `Option` itself.
+            let mode = if null && mode == Mode::Ref { Mode::Place } else { mode };
             let l = Local { null, declared: true, ..Local::new("", mode, *t) };
             let core = params
                 .get(i)
@@ -4003,10 +4050,14 @@ impl Gen<'_> {
                     Some(ExprKind::Items(items)) => items.iter().collect(),
                     _ => args.iter().collect(),
                 };
-                let pairs: Vec<String> = items
+                let mut pairs: Vec<String> = items
                     .chunks(2)
                     .map(|p| format!("({}, {})", self.own(p[0], kt), self.own(p[1], vt)))
                     .collect();
+                if *self.f.shape(vt) == Shape::Fn && !items.is_empty() {
+                    let value = super::given::as_type(&self.own(items[1], vt), &self.ty(vt));
+                    pairs[0] = format!("({}, {value})", self.own(items[0], kt));
+                }
                 let code = self.filled(ty, &pairs);
                 self.made(code, ty)
             }
@@ -4674,6 +4725,9 @@ impl Gen<'_> {
                 out!("{i}")
             }
             "is_null" | "non_null_test" => {
+                if let Some(v) = self.has_key(&args[0], name != "is_null", ty) {
+                    return v;
+                }
                 let v = self.val(&args[0], false);
                 if !v.null {
                     return out!("{}", name == "non_null_test");
@@ -5718,8 +5772,7 @@ impl Gen<'_> {
                     vals = vals.into_iter().map(|v| self.apart_from_world(v)).collect();
                 }
                 let v = self.solid(v, false);
-                let callee =
-                    if matches!(args[0].kind, ExprKind::Local(_)) { v.code } else { format!("({})", v.code) };
+                let callee = if matches!(args[0].kind, ExprKind::Local(_)) { v.code } else { callee(&v) };
                 self.called(callee, v.ty, &vals)
             }
             _ if name.starts_with("cmp.") || name.starts_with("fn.") => self.function_op(e, name, args, ty),
@@ -5963,8 +6016,11 @@ impl Gen<'_> {
                 boxed: false,
             })
             .collect();
-        let mut shown: Vec<String> =
-            names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect();
+        let mut shown: Vec<String> = if self.f.is_pointer(ty) {
+            names.clone()
+        } else {
+            names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect()
+        };
         let saved = (self.locals.clone(), self.narrow.clone());
         let mut reads = BTreeSet::new();
         for a in args {
@@ -5991,7 +6047,11 @@ impl Gen<'_> {
             let word = if mentions(&body, "world") { "" } else { "_" };
             shown.push(format!("{word}world: &{}World", if *level == 2 { "mut " } else { "" }));
         }
-        let closure = format!("Rc::new({}|{}| {body})", if moved { "move " } else { "" }, shown.join(", "));
+        let closure = format!("{}|{}| {body}", if moved { "move " } else { "" }, shown.join(", "));
+        if self.f.is_pointer(ty) {
+            return self.own_val(closure, BLOCK, ty);
+        }
+        let closure = format!("Rc::new({closure})");
         if lets.is_empty() {
             self.own_val(closure, ATOM, ty)
         } else {

@@ -574,6 +574,7 @@ impl Plan {
         match &n.shape {
             Shape::Prim(_) | Shape::Void | Shape::Unknown => true,
             Shape::Str => !f.dynamic(t),
+            Shape::Fn => f.is_pointer(t),
             Shape::Class(c) => {
                 let family = self.family(c);
                 family.copy || family.storage == Storage::Pooled

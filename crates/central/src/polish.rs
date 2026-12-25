@@ -194,6 +194,8 @@ fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bo
     match lint {
         // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
         "assign_op_pattern" => settled(new),
+        // `|a, b| a.max(b)` says more than `std::cmp::Ord::max`.
+        "redundant_closure" | "redundant_closure_for_method_calls" => !new.contains("std::cmp::"),
         // `if a != b` is as good as `if a == b`.
         "if_not_else" => text[part].starts_with("if !"),
         // The type of a field has its name.

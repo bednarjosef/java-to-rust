@@ -665,12 +665,14 @@ impl Gen<'_> {
                             };
                             // The field that it goes into has a type.
                             let typed = Repair::Typed(self.method.clone(), format!("this.{name}"));
-                            let (mark, kind) =
-                                if kind.is_empty() || kind.contains("dyn") || self.d.has(&typed) {
-                                    (String::new(), kind)
-                                } else {
-                                    (self.mark(typed), String::new())
-                                };
+                            let (mark, kind) = if kind.is_empty()
+                                || ["dyn ", "fn("].iter().any(|k| kind.contains(k))
+                                || self.d.has(&typed)
+                            {
+                                (String::new(), kind)
+                            } else {
+                                (self.mark(typed), String::new())
+                            };
                             if value != local || changed || place {
                                 let word = if changed || place { "mut " } else { "" };
                                 code.push_str(&format!("{mark}let {word}{local}{kind} = {value};\n"));
