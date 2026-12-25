@@ -307,5 +307,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    Ok(missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed))
+    let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
+    simplify::there_first(&mut out);
+    Ok(out)
 }

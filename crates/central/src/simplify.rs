@@ -781,6 +781,23 @@ fn there(k: &ExprKind) -> bool {
     )
 }
 
+/// `x == null ? a : f(x)`: the way where there is one goes first.
+pub fn there_first(p: &mut Closed) {
+    for m in p.methods.values_mut() {
+        rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
+            if let ExprKind::Cond { c, t, e: other } = &mut e.kind
+                && let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
+                && matches!(r.kind, ExprKind::Null)
+                && names(other, l)
+                && !names(t, l)
+            {
+                *op = BinOp::Ne;
+                std::mem::swap(t, other);
+            }
+        });
+    }
+}
+
 /// Whether `e` reads the place.
 fn names(e: &Expr, place: &Expr) -> bool {
     let mut found = false;
@@ -799,18 +816,6 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
-        // `x == null ? a : f(x)`: the way where there is one goes first.
-        ExprKind::Cond { c, t, e: other } => {
-            if let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
-                && matches!(r.kind, ExprKind::Null)
-                && names(other, l)
-                && !names(t, l)
-            {
-                *op = BinOp::Ne;
-                std::mem::swap(t, other);
-            }
-            None
-        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"
