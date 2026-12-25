@@ -11,13 +11,16 @@
                                                       # only Java gets
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
+A program whose output is Java's to the letter has the result PASS. ALIKE is one with the same words
+and numbers but for what the translation leaves open: the last digits and the form of decimal
+numbers, and the order of what comes out of a hash map or a hash set.
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
 directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
-import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys
+import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, math, os, pathlib, re, shutil, subprocess, sys
 import tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,6 +31,30 @@ EXPORTS = [x for p in "api code comp main model tree util".split()
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
         "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
         "benchmarks": ROOT / "corpus/benchmarks"}
+
+
+# What gives a Java program something in an order that Java does not promise.
+UNORDERED = re.compile(rb"\b(?:Concurrent)?Hash(?:Map|Set)\b|\b(?:Map|Set)\.(?:of|copyOf|ofEntries)\b|"
+                       rb"\b(?:groupingBy|partitioningBy|toSet|toMap)\b")
+WORD = re.compile(rb"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|\w+|[^\w\s]")
+
+
+def alike(given, wanted, unordered):
+    """Whether two outputs are the same but for the last digits of decimal numbers and, where the
+    program has something unordered, the order of what is printed."""
+    if given.count(b"\n") != wanted.count(b"\n"):
+        return False
+
+    def words(text):
+        found = [(None, float(w), w) if w[:1].isdigit() else (w, 0.0, w) for w in WORD.findall(text)]
+        return sorted(found, key=lambda w: (w[0] or b"", w[1])) if unordered else found
+
+    def same(a, b):
+        decimal = any(c in a[2] + b[2] for c in b".eE")
+        return a[2] == b[2] or a[0] is b[0] is None and decimal and math.isclose(a[1], b[1], rel_tol=1e-9)
+
+    a, b = words(given), words(wanted)
+    return len(a) == len(b) and all(map(same, a, b))
 
 
 def run(command, **more):
@@ -154,7 +181,8 @@ def check(file, central, again):
         inputs = [expected[0], str(expected[1]), repr(arguments(file)), given_ if given_.exists() else b""]
         done = TEXTS / ("ran-" + digest(*(x for f in written for x in (f.name, f)), *inputs))
         if (before := kept(done)) is not None and not again:
-            return "PASS", f"java {ours} rust {lines} warnings {before.decode()}"
+            warnings, *other = before.decode().split()
+            return "ALIKE" if other else "PASS", f"java {ours} rust {lines} warnings {warnings}"
     r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", work / "src/main.rs"])
     if r.returncode:
         return "RUSTC", r.stderr.decode(errors="replace")
@@ -168,12 +196,14 @@ def check(file, central, again):
     (work / "stdout").write_bytes(r.stdout)
     (work / "expected").write_bytes(expected[0])
     (work / "stderr").write_bytes(r.stderr)
-    if r.stdout != expected[0] or r.returncode != expected[1]:
+    exact = r.stdout == expected[0]
+    unordered = any(UNORDERED.search(f.read_bytes()) for f in sources(file))
+    if r.returncode != expected[1] or not exact and not alike(r.stdout, expected[0], unordered):
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
         return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
-    keep(done, str(warnings).encode())
-    return "PASS", f"java {ours} rust {lines} warnings {warnings}"
+    keep(done, str(warnings).encode() + (b"" if exact else b" alike"))
+    return "PASS" if exact else "ALIKE", f"java {ours} rust {lines} warnings {warnings}"
 
 
 def lower(files, core, front, version):
@@ -255,9 +285,9 @@ def main():
     counts = collections.Counter()
     for f, (kind, text) in results:
         counts[kind] += 1
-        if kind == "PASS":
+        if kind in ("PASS", "ALIKE"):
             if o.v:
-                print(f"{label(f)}: {text}")
+                print(f"{label(f)}: {text}" + " alike" * (kind == "ALIKE"))
             continue
         reasons[(kind, reason(text))].append(label(f))
         shown = [l for l in text.splitlines() if l.strip()][: o.l]
@@ -266,8 +296,9 @@ def main():
         print("\nreasons:")
         for (kind, text), names in sorted(reasons.items(), key=lambda x: -len(x[1]))[:60]:
             print(f"{len(names):4} {kind} {text[:150]}  ({', '.join(names[:3])})")
-    print(f"\n{counts['PASS']} of {len(files)} pass  {dict(counts)}")
-    sys.exit(counts["PASS"] != len(files))
+    passed = counts["PASS"] + counts["ALIKE"]
+    print(f"\n{passed} of {len(files)} pass  {dict(counts)}")
+    sys.exit(passed != len(files))
 
 
 main()

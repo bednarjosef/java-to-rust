@@ -506,16 +506,15 @@ public class SupportCases {
     }
 
     /**
-     * Maps and sets that get the same calls. After each {@code o} in the calls comes the order of
+     * Maps and sets in insertion order that get the same calls. After each {@code o} in the calls comes the order of
      * the keys then.
      */
     static void maps() {
         for (int i = 0; i < cases * 2; i++) {
             String kind = List.copyOf(KEYS.keySet()).get(i % KEYS.size());
             Keys keys = KEYS.get(kind);
-            int size = random.nextInt(3) == 0 ? random.nextInt(200) : -1;
-            Map<Object, Integer> map = i % 4 == 3 ? new LinkedHashMap<>() : size < 0 ? new HashMap<>() : new HashMap<>(size);
-            Set<Object> set = i % 4 == 3 ? new LinkedHashSet<>() : size < 0 ? new HashSet<>() : new HashSet<>(size);
+            Map<Object, Integer> map = new LinkedHashMap<>();
+            Set<Object> set = new LinkedHashSet<>();
             StringJoiner calls = new StringJoiner(" ");
             StringJoiner orders = new StringJoiner(" ");
             int range = random.nextInt(3) == 0 ? 12 : random.nextInt(2) == 0 ? 100 : 2000;
@@ -567,8 +566,8 @@ public class SupportCases {
                         call = "P" + shown(more);
                     }
                     case 23 -> {
-                        map = i % 4 == 3 ? new LinkedHashMap<>(map) : new HashMap<>(map);
-                        set = i % 4 == 3 ? new LinkedHashSet<>(set) : new HashSet<>(set);
+                        map = new LinkedHashMap<>(map);
+                        set = new LinkedHashSet<>(set);
                         call = "K";
                     }
                     case 24 -> {
@@ -590,7 +589,7 @@ public class SupportCases {
                 calls.add(call);
             }
             orders.add(shown(map.keySet())).add(shown(set));
-            line(i % 4 == 3 ? "linked" : "chained", kind, size, calls, orders);
+            line("linked", kind, calls, orders);
         }
     }
 }

@@ -629,13 +629,8 @@ impl<'a> Gen<'a> {
                         self.helpers.insert("Fast");
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
-                    kind => {
-                        let name = match (kind, map) {
-                            ("Linked", true) => "LinkedMap",
-                            ("Linked", false) => "LinkedSet",
-                            (_, true) => "ChainedMap",
-                            (_, false) => "ChainedSet",
-                        };
+                    _ => {
+                        let name = if map { "LinkedMap" } else { "LinkedSet" };
                         self.helpers.insert(name);
                         format!("{name}<{args}>")
                     }
@@ -645,7 +640,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Which map a map is: the fastest whose order nobody can tell from the program's own.
+    /// Which map a map is. A hash map promises no order, and has Rust's here, also where the
+    /// program shows it. One in insertion order needs that only where something sees it.
     pub fn map_kind(&mut self, t: Ty) -> &'static str {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
@@ -657,21 +653,7 @@ impl<'a> Gen<'a> {
             }
             return "Tree";
         }
-        if !n.ordered {
-            return "Fast";
-        }
-        if n.made.contains(&Made::Linked) {
-            if n.made.contains(&Made::Hash) && !n.frozen {
-                self.error(
-                    "one variable that holds both a hash map and one in insertion order, and shows its order",
-                );
-            }
-            return "Linked";
-        }
-        if n.made.contains(&Made::Concurrent) {
-            self.error("the order of a ConcurrentHashMap, which the program shows");
-        }
-        "Chained"
+        if n.ordered && n.made.contains(&Made::Linked) { "Linked" } else { "Fast" }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {
