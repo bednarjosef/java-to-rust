@@ -18,6 +18,17 @@ pub fn tight(code: &str, prec: u8, least: u8) -> String {
     if prec < least { format!("({code})") } else { code.to_string() }
 }
 
+/// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
+/// arguments of a type.
+pub fn ends_as_type(code: &str, prec: u8) -> bool {
+    prec == AS
+        || prec < AS
+            && code.rsplit_once(" as ").is_some_and(|(_, last)| {
+                last.starts_with(|c: char| c.is_ascii_lowercase())
+                    && last.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+}
+
 /// Whether `code` names `word` on its own.
 pub fn mentions(code: &str, word: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -1790,7 +1801,8 @@ impl Gen<'_> {
         let level = level(op);
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
-        let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
+        let generic = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) && ends_as_type(&a.0, a.1);
+        let left = if generic { ATOM } else { left };
         let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
         let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
         self.own_val(code, level, ty)

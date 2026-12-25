@@ -2314,6 +2314,23 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal.to_string(),
             _ => items.code,
         };
+        // Rust can ask what kind of numbers a literal holds, which its first one can say.
+        let mut kind = String::new();
+        let walked = match self.f.shape(items.elem) {
+            Shape::Prim(t) if t.is_number() && super::expr::is_literal(over) => {
+                let typed = Repair::Typed(self.method.clone(), name.to_string());
+                let first = walked.strip_prefix('[').and_then(|r| r.split([',', ']']).next()).unwrap_or("");
+                if !self.d.has(&typed) {
+                    kind = self.mark(typed);
+                    walked
+                } else if first.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit()) {
+                    walked.replacen(first, &format!("{first}_{}", prim(t)), 1)
+                } else {
+                    walked
+                }
+            }
+            _ => walked,
+        };
         let (position, first) = element.as_ref().map_or((None, 0), |e| (e.position.clone(), e.first));
         let position = position.as_deref().or(counter);
         let (shown, walked) = numbered(position, first, shown, walked, items.mode);
@@ -2334,7 +2351,7 @@ impl Gen<'_> {
             self.local_mark(name, items.elem)
         };
         let (before, walked) = out_of_head(&walked);
-        format!("{before}{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
+        format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.

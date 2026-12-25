@@ -765,8 +765,16 @@ impl Gen<'_> {
             None => format!("&{}", tight(&b.code, b.prec, UNARY)),
         };
         match self.f.shape(a.ty).clone() {
-            Shape::Prim(Type::F32 | Type::F64) => {
-                (format!("{}.total_cmp({})", tight(&a.code, a.prec, ATOM), lend(&b)), ATOM)
+            Shape::Prim(kind @ (Type::F32 | Type::F64)) => {
+                // A literal does not say which kind it is of.
+                let first = if a.code.ends_with(|c: char| c.is_ascii_digit())
+                    && a.code.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit())
+                {
+                    format!("{}_{}", a.code, prim(&kind))
+                } else {
+                    a.code
+                };
+                (format!("{}.total_cmp({})", tight(&first, a.prec, ATOM), lend(&b)), ATOM)
             }
             Shape::Prim(_) => {
                 let code = format!("{}.cmp({})", tight(&a.code, a.prec, ATOM), lend(&b));
@@ -1400,7 +1408,11 @@ impl Gen<'_> {
             } else {
                 ""
             };
-            patterns.push(if used { format!("{mark}{word}{rust}") } else { "_".to_string() });
+            patterns.push(match used {
+                true if !mark.is_empty() && !word.is_empty() => format!("{mark}({word}{rust})"),
+                true => format!("{mark}{word}{rust}"),
+                false => "_".to_string(),
+            });
             let l = self.locals[&core].clone();
             args.push(self.local_val(&l));
         }
@@ -2468,6 +2480,11 @@ impl Gen<'_> {
     /// The loan of a key that a map or set is asked about.
     pub fn look(&mut self, k: &Expr, key: Ty) -> String {
         if self.f.null(key) {
+            if *self.f.shape(key) == Shape::Str && !self.f.dynamic(key) {
+                // The keys are literals, and any loan is compared with them.
+                let v = self.val(k, false);
+                return format!("&{}", self.adapt_ref(&v, true));
+            }
             return format!("&{}", self.own(k, key));
         }
         let v = self.val(k, false);

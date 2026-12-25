@@ -442,6 +442,7 @@ whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrdersOfFields
 whole-program/OutOfField
+whole-program/OverloadsByArrays
 whole-program/PassedAlong
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal
