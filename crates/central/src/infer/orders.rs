@@ -203,6 +203,14 @@ fn one_of_a_kind(t: &Type) -> bool {
 pub fn views(name: &str) -> bool {
     matches!(
         name,
-        "map.keys" | "map.values" | "map.entries" | "stream" | "list.view" | "map.head" | "map.tail" | "iter"
+        "map.keys"
+            | "map.values"
+            | "map.entries"
+            | "stream"
+            | "list.view"
+            | "map.head"
+            | "map.tail"
+            | "map.range"
+            | "iter"
     )
 }

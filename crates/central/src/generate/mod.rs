@@ -6,6 +6,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod library;
 mod literal;
 mod moves;
 mod numbers;
@@ -482,10 +483,16 @@ impl<'a> Gen<'a> {
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| !self.plan.families[*i].members.is_empty());
         order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
+        let library: Vec<&str> = [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..])]
+            .into_iter()
+            .filter(|(kind, _)| self.f.uses_library(kind))
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
         for i in order {
             let family = &self.plan.families[i];
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
+            let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
             let arguments = || -> String {
                 let inside = family.name.split_once('<').map_or("", |x| x.1);
                 inside
@@ -495,10 +502,10 @@ impl<'a> Gen<'a> {
                     .collect()
             };
             let mut name = base.clone();
-            if TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            if taken(&name) || used.contains_key(&name) {
                 name = format!("{base}{}", arguments());
             }
-            if TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.
                 let around = family
                     .name
@@ -512,7 +519,7 @@ impl<'a> Gen<'a> {
                 name = format!("{}{name}", camel(&around));
             }
             let mut n = 2;
-            while TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            while taken(&name) || used.contains_key(&name) {
                 name = format!("{base}{n}");
                 n += 1;
             }
@@ -745,6 +752,10 @@ impl<'a> Gen<'a> {
             Shape::Void | Shape::Unknown => "()".to_string(),
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
             Shape::Builder => "String".to_string(),
+            Shape::Lib(name) => match crate::kinds::kind(name) {
+                Some(kind) => kind.owned.to_string(),
+                None => self.error(format!("the type {name}")),
+            },
             Shape::Class(c) => {
                 let name = self.type_name(c);
                 if self.is_exception(c) {
@@ -798,6 +809,10 @@ impl<'a> Gen<'a> {
         let exclusive_ = if exclusive { "mut " } else { "" };
         let inner = match self.f.shape(t) {
             Shape::Str => "&str".to_string(),
+            Shape::Lib(name) => {
+                let kind = crate::kinds::kind(name);
+                format!("&{exclusive_}{}", kind.map_or("()", |k| if exclusive { k.owned } else { k.lent }))
+            }
             Shape::Builder if !exclusive => "&str".to_string(),
             Shape::Fn => format!("&{}", self.function_ty(t)),
             Shape::Array | Shape::List if !exclusive => {

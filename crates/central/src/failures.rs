@@ -53,6 +53,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "float.parse" => "Number",
         "enum.value_of" => "Argument",
+        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
+        | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
@@ -60,7 +62,9 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "map.at" | "map.take" | "set.take_out" => "Key",
         "list.place_of" | "str.place_of" | "list.take_out" | "or_empty" | "float.in_domain" => "Argument",
         "math.floor_div" | "math.floor_mod" | "float.quotient" | "int.quotient" | "math.add_exact"
-        | "math.mul_exact" | "math.sub_exact" => "Arithmetic",
+        | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact" | "math.narrow_exact" => {
+            "Arithmetic"
+        }
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         "input.next_line" | "input.next_word" => "Missing",
         "iter.remove" | "iter.set" => "State",
@@ -96,7 +100,8 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             out.push("Size")
         }
         ExprKind::Op(name, args) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" => {
+            "int.div_unsigned" | "int.rem_unsigned" if zero(&args[1]) => out.push("Arithmetic"),
+            "list.get" | "list.set" | "list.remove_at" | "list.swap_remove" | "list.insert" | "list.sub" => {
                 out.push("Index")
             }
             "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),

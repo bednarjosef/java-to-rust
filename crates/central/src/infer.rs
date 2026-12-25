@@ -41,6 +41,8 @@ pub enum Shape {
     Prim(Type),
     Str,
     Class(String),
+    /// A library's value: a document, a path.
+    Lib(String),
     Array,
     List,
     Deque,
@@ -86,7 +88,7 @@ pub struct Node {
 }
 
 pub struct Facts {
-    nodes: Vec<Node>,
+    pub nodes: Vec<Node>,
     edges: Vec<Vec<Q>>,
     on: Vec<bool>,
     pub exprs: Vec<Option<Ty>>,
@@ -189,6 +191,13 @@ pub fn infer(p: &Closed) -> Facts {
         i.f.returns.insert(k.clone(), ret);
     }
     i.overrides();
+    // The program's arguments are texts that are made when it starts.
+    for param in &p.methods[&p.entry].params {
+        let list = i.f.locals[&(p.entry.clone(), param.name.clone())];
+        if let Some(text) = i.f.node(list).args.first().copied() {
+            i.mark(text.dynamic);
+        }
+    }
     for s in &p.statics {
         if let Some(init) = &s.init {
             i.method = (s.class.clone(), format!("static {}", s.name));
@@ -250,6 +259,11 @@ impl Facts {
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()
+    }
+
+    /// Whether the program has values of the library's type.
+    pub fn uses_library(&self, name: &str) -> bool {
+        self.nodes.iter().any(|n| matches!(&n.shape, Shape::Lib(of) if of == name))
     }
 
     pub fn shape(&self, t: Ty) -> &Shape {
@@ -422,6 +436,7 @@ impl Infer<'_> {
             }
             Type::Random => self.new(Shape::Random, vec![]),
             Type::Input => self.new(Shape::Input, vec![]),
+            Type::Lib(name) => self.new(Shape::Lib(name.clone()), vec![]),
             Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
             Type::Boxed(t) => self.fresh(t),
             Type::Array(t) => one(self, Shape::Array, t),
@@ -1166,7 +1181,7 @@ impl Infer<'_> {
         let n = self.node(t).clone();
         match &n.shape {
             Shape::Prim(Type::Char) | Shape::Str => out.push(t.wide),
-            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input => {}
+            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input | Shape::Lib(_) => {}
             Shape::Class(c) if objects => {
                 // Its text.
                 for (_, owner) in self.p.targets(c, "toString/0") {
@@ -1463,7 +1478,7 @@ impl Infer<'_> {
                 self.flow(t[2], to);
                 if name == "list.set" { self.view(to) } else { out(self) }
             }
-            "array.fill" => {
+            "array.fill" | "list.fill" => {
                 self.write(t[0]);
                 let to = self.arg(t[0], 0);
                 self.flow(t[1], to);
@@ -1530,7 +1545,7 @@ impl Infer<'_> {
                 out(self)
             }
             "list.sort_natural" | "list.reverse" | "list.swap" | "array.sort" | "array.sort_range"
-            | "list.shuffle" | "list.reserve" | "list.trim" => {
+            | "list.shuffle" | "list.reserve" | "list.trim" | "list.rotate" => {
                 self.write(t[0]);
                 out(self)
             }
@@ -1686,6 +1701,12 @@ impl Infer<'_> {
                 }
                 r
             }
+            "map.remove_if" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.call(t[1], &[k, v]);
+                out(self)
+            }
             "map.for_each" => {
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.call(t[1], &[k, v]);
@@ -1701,7 +1722,7 @@ impl Infer<'_> {
                 self.missing(k)
             }
             "map.first_entry" | "map.last_entry" | "map.floor_entry" | "map.ceiling_entry"
-            | "map.poll_first" => {
+            | "map.lower_entry" | "map.higher_entry" | "map.poll_first" | "map.poll_last" => {
                 let r = out(self);
                 for i in 0..2 {
                     let (from, to) = (self.arg(t[0], i), self.arg(r, i));
@@ -1710,7 +1731,7 @@ impl Infer<'_> {
                 self.mark(r.null);
                 r
             }
-            "map.head" | "map.tail" | "set.head" | "set.tail" => {
+            "map.head" | "map.tail" | "map.range" | "set.head" | "set.tail" | "set.range" => {
                 let r = self.view(t[0]);
                 self.present(r)
             }
@@ -1764,6 +1785,13 @@ impl Infer<'_> {
             "opt.or_else_get" => {
                 let a = self.arg(t[0], 0);
                 let r = self.view(a);
+                let made = self.call(t[1], &[]);
+                self.flow(made, r);
+                r
+            }
+            "opt.or" => {
+                let r = out(self);
+                self.flow(t[0], r);
                 let made = self.call(t[1], &[]);
                 self.flow(made, r);
                 r
@@ -2005,7 +2033,7 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
-            "input.line" => {
+            "sys.env" | "input.line" => {
                 let r = out(self);
                 self.mark(r.dynamic);
                 self.mark(r.wide);
@@ -2023,6 +2051,15 @@ impl Infer<'_> {
                     }
                 }
                 r
+            }
+            "json.get" | "json.get_at" | "path.parent" => {
+                let r = out(self);
+                self.missing(r)
+            }
+            "json.str" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.missing(r)
             }
             "exc.cause" => {
                 let r = out(self);
@@ -2136,6 +2173,23 @@ impl Infer<'_> {
             "into.mapping" => {
                 let made = self.call(t[0], &[a]);
                 return self.collected(&args[1], made);
+            }
+            "into.then" => {
+                let inner = self.collected(&args[0], a);
+                self.f.exprs[args[0].id as usize] = Some(inner);
+                let made = self.call(t[1], &[inner]);
+                self.flow(made, result);
+            }
+            "into.filtering" => {
+                self.call(t[0], &[a]);
+                return self.collected(&args[1], a);
+            }
+            "into.fold" => {
+                let one = if t.len() == 3 { self.call(t[1], &[a]) } else { a };
+                self.flow(t[0], result);
+                self.flow(one, result);
+                let made = self.call(t[t.len() - 1], &[result, result]);
+                self.flow(made, result);
             }
             "into.collection" => {
                 let made = self.call(t[0], &[]);

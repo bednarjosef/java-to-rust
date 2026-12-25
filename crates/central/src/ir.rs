@@ -160,6 +160,8 @@ pub enum Type {
     Random,
     Input,
     Class(String, Vec<Type>),
+    /// A value of a library's own type, by the name that `kinds` has for it.
+    Lib(String),
     Var(String),
     /// A number, a truth value or a character that may also be missing.
     Boxed(Box<Type>),
@@ -377,7 +379,53 @@ pub enum ExprKind {
         #[serde(default)]
         method: Option<String>,
     },
-    /// One of the operations every language's library has: `list.push`, `map.get`, ...
+    /// One of the operations every language's library has: `list.push`, `map.get`, ... The name says
+    /// what it works on and what it does; the first operand is what it works on. Those whose name
+    /// does not say enough:
+    ///
+    /// | operation | meaning |
+    /// |---|---|
+    /// | `non_null` | the operand, or the failure `Null` where it is missing |
+    /// | `identity` | a number that is the object's own |
+    /// | `opt.need` | what an optional value holds, or the failure `Missing` |
+    /// | `opt.or` | the optional value, or the one that a function gives where it is empty |
+    /// | `array.clone` | a new array of the same elements |
+    /// | `list.reversed` | the elements from the last to the first, also of a sorted set |
+    /// | `list.at`, `list.put`, `list.take_at`, `str.at` | an element by its position, which counts from the end where it is negative |
+    /// | `list.slice`, `str.slice` | the part between two such positions, or as much of it as there is; `slice_by`: each so many |
+    /// | `list.take_out`, `list.place_of`, `set.take_out`, `map.take`, `map.at` | what is there, or a failure |
+    /// | `list.heap_push`, `list.heap_pop`, `list.heap_make` | a list whose first element is its least |
+    /// | `set.common`, `set.union`, `set.without`, `set.either` | a new set from two |
+    /// | `or_empty` | what the optional value holds, or the failure that the second operand words |
+    /// | `literal` | the text of a value as it is in a container |
+    /// | `list.rotate` | moves the elements up by a number of places, those at the end to the front |
+    /// | `list.fill` | puts one value in all places |
+    /// | `list.disjoint` | whether two containers have no element in common |
+    /// | `map.head`, `set.head` | the part before a key; with it, if the third operand is true |
+    /// | `map.tail`, `set.tail` | the part from a key on; without it, if the third operand is false |
+    /// | `map.range`, `set.range` | the part between two keys; with five operands, each is followed by whether it is in |
+    /// | `map.lower_entry`, `map.higher_entry` | the entry next to a key, or none |
+    /// | `map.poll_first`, `map.poll_last` | takes the entry at that end out, or none |
+    /// | `into.filtering` | collects the elements that pass a test |
+    /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
+    /// | `into.then` | what a function makes of what was collected |
+    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
+    /// | `str.replace_first` | the text with the first match of a pattern replaced |
+    /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
+    /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
+    /// | `int.text_radix`, `int.octal` | the digits of a number in a base |
+    /// | `int.compare_unsigned`, `int.div_unsigned`, `int.rem_unsigned`, `int.text_unsigned`, `int.widen_unsigned` | the same bits taken as a number without a sign |
+    /// | `int.lowest_one`, `int.reverse_bits`, `int.swap_bytes` | the lowest bit that is set; the bits, or the bytes, turned around |
+    /// | `math.neg_exact`, `math.abs_exact`, `math.narrow_exact` | the number, or the failure `Arithmetic` where it does not fit |
+    /// | `math.ceil_div` | the quotient, rounded up |
+    /// | `math.floor_div`, `math.floor_mod` | the quotient, rounded down, and what is left of it, which has the divisor's sign |
+    /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
+    /// | `float.in_domain` | the function that the first operand names, or a failure where it has no value |
+    /// | `text.laid_out` | a value in a field: what fills it, the side it is on, flags, width, places and form |
+    /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
+    /// | `input.line` | the next line, or none at the end |
+    /// | `sys.env` | a variable of the environment, or none |
     Op(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Match {

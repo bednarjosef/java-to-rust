@@ -66,6 +66,8 @@ const PARTS: &[Part] = &[
     part("offset", &[], &[], file!("offset")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
+    part("json_text", &["json_text"], &[], file!("json_text")),
+    part("json_len", &["json_len"], &[], file!("json_len")),
     part("position", &[], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
@@ -77,15 +79,14 @@ const PARTS: &[Part] = &[
     part("average", &["average"], &[], file!("average")),
     part("sign", &["sign"], &[], file!("sign")),
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
+    part("to_radix", &["to_radix"], &[], file!("to_radix")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
-    part("highest_one", &["highest_one"], &[], file!("highest_one")),
     part("output", &["Flush"], &[], file!("output")),
     part("print", &["print!"], &["output"], file!("print")),
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
-    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
 /// Those for the operations of languages whose positions count from either end and whose whole numbers
@@ -202,6 +203,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {
             uses.push_str(&format!("use {path};\n"));
         }
+    }
+    if code.contains("json_") {
+        uses.insert_str(0, "use serde_json::Value;\n");
     }
     Some(format!("//! What this program uses beyond Rust's own library.\n\n{uses}\n{code}"))
 }
