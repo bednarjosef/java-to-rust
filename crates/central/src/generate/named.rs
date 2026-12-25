@@ -200,7 +200,7 @@ pub fn returned(text: &str) -> Option<String> {
 }
 
 fn short(class: &str) -> &str {
-    class.rsplit(['.', '$']).next().unwrap_or(class)
+    class.split('<').next().unwrap_or(class).rsplit(['.', '$']).next().unwrap_or(class)
 }
 
 /// Whether Rust keeps the word for itself; `gen` is one that syn does not know of.

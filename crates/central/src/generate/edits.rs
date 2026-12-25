@@ -61,8 +61,4 @@ impl<'a> Edits<'a> {
         out.push_str(&self.text[from..part.end]);
         out
     }
-
-    pub fn text(&self, part: &At) -> &'a str {
-        &self.text[part.clone()]
-    }
 }
