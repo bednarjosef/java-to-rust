@@ -151,6 +151,7 @@ features/GenericVarargs
 features/GenericsReal
 features/GenericsRealInference
 features/GivenForNothing
+features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
 features/HeapArrayBoundsGuards

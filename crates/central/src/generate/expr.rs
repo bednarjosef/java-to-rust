@@ -3337,6 +3337,10 @@ impl Gen<'_> {
             self.emptied.pop();
             return format!("{} = {code}", l.rust);
         }
+        if l.param.is_some() && self.d.has(&Repair::Own(self.method.clone(), n.to_string())) {
+            // What it gets is not there as long as what the caller lends.
+            self.own_param(n);
+        }
         let write = l.mode == Mode::Mut;
         let v = self.val(value, write);
         if v.mode == Mode::Own && !v.null | !matches!(value.kind, ExprKind::Null) && !self.is_copy(v.ty) {
