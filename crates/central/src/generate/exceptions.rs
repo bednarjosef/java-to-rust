@@ -690,7 +690,7 @@ impl Gen<'_> {
         };
         let some: Vec<String> = classes.iter().filter(|k| named(k)).cloned().collect();
         // Whether each has a message decides what `message` gives, which the code before knows.
-        let mut told = |of: &[String]| of.iter().all(|k| self.made_with(k).message == (true, false));
+        let told = |of: &[String]| of.iter().all(|k| self.made_with(k).message == (true, false));
         if !some.is_empty() && told(&some) == told(&classes) {
             classes = some;
         }
