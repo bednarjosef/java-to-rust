@@ -1148,6 +1148,14 @@ final class ClassLowering {
         if (operation == null) {
             return unsupported(at, owner.getQualifiedName() + "." + name + "/" + sym.type.getParameterTypes().size());
         }
+        if (operation.equals("array.equals") && owner.getQualifiedName().contentEquals("java.util.Objects")
+                && !given.stream().allMatch(e -> e.type.hasTag(TypeTag.ARRAY))) {
+            return unsupported(at, "Objects.deepEquals of what need not be arrays");
+        }
+        if (operation.startsWith("big.") && self.getQualifiedName().toString().startsWith(Library.PREFIX)) {
+            // The classes of the library here look at what they divide by.
+            operation = operation.equals("big.div") ? "big.quotient" : operation.equals("big.rem") ? "big.rest" : operation;
+        }
         if (operation.equals("for_each") && siteType != null && type(siteType).equals(DOCUMENT)) {
             receiver = op(Json.tuple("List", DOCUMENT), at, "json.array", List.of(receiver));
         }

@@ -1284,6 +1284,15 @@ impl Gen<'_> {
             }
             _ => {}
         }
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "opt.some"
+            && !null
+            && !boxed
+        {
+            self.top = false;
+            let code = self.own_as(&args[0], false, self.f.dynamic(self.f.arg(self.f.of(e), 0))).0;
+            return (format!("Some({code})"), ATOM);
+        }
         let v = self.val(e, false);
         if let Some(depth) = self.constant_part(e)
             && v.mode == Mode::Place

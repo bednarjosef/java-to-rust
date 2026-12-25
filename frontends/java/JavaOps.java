@@ -145,7 +145,7 @@ final class JavaOps {
         ops("java.lang.Enum", "ordinal/0=enum.ordinal name/0=enum.name compareTo/1=compare");
         ops("java.lang.Comparable", "compareTo/1=compare");
         ops("java.util.Objects", """
-            equals/2=equals hash/v=hash_all hashCode/1=hash toString/1=text requireNonNull/1=non_null
+            equals/2=equals deepEquals/2=array.equals hash/v=hash_all hashCode/1=hash toString/1=text requireNonNull/1=non_null
             requireNonNull/2=non_null isNull/1=is_null nonNull/1=non_null_test""");
         ops("java.lang.Character", """
             isDigit/1=char.is_digit isLetter/1=char.is_letter isLetterOrDigit/1=char.is_letter_or_digit
@@ -242,7 +242,7 @@ final class JavaOps {
         ops("java.util.stream.Stream java.util.stream.IntStream java.util.stream.LongStream java.util.stream.DoubleStream java.util.stream.BaseStream", """
             filter/1=stream.filter map/1=stream.map mapToInt/1=stream.map mapToLong/1=stream.map mapToDouble/1=stream.map
             mapToObj/1=stream.map flatMap/1=stream.flat_map sorted/0=stream.sorted sorted/1=stream.sorted_by
-            distinct/0=stream.distinct limit/1=stream.limit skip/1=stream.skip reduce/2=stream.fold reduce/1=stream.reduce
+            distinct/0=stream.distinct limit/1=stream.limit skip/1=stream.skip reduce/2=stream.fold reduce/3=stream.fold reduce/1=stream.reduce
             sum/0=stream.sum average/0=stream.average count/0=stream.count anyMatch/1=stream.any allMatch/1=stream.all
             noneMatch/1=stream.none findFirst/0=stream.first findAny/0=stream.first min/0=stream.min max/0=stream.max
             min/1=stream.min_by max/1=stream.max_by collect/1=stream.collect toList/0=stream.to_frozen_list
