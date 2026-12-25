@@ -1,0 +1,9 @@
+{
+  "table": "planets",
+  "version": "1.2",
+  "rows": {
+    "Mercury": {"index": 0, "class": "Rocky", "columns": {"Name": "Mercury", "Speed": 47, "Moons": 0}},
+    "Jupiter": {"index": 1, "class": "Giant", "global_id": 5, "columns": {"Name": "Jupiter", "Speed": 13.9, "Rings": true}},
+    "Pluto": {"index": 2, "class": null, "columns": {"Name": null, "Tags": ["far", "small"]}}
+  }
+}

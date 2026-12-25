@@ -116,8 +116,11 @@ impl Oracle<'_> {
     ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, Refusal> {
         for round in 0..rounds {
             let draft = self.draft(repairs)?;
-            let mut checked = self.checker.check(&[&draft])?;
-            let checked = checked.pop().expect("one for the draft");
+            let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                // A build also follows constants through the operations, and refuses those that overflow.
+                checked = self.checker.check(&[&draft], true)?.pop().expect("one for the draft");
+            }
             self.say(|| format!("round {round}: {} errors from rustc", checked.errors.len()));
             if checked.errors.is_empty() {
                 return Ok(Ok((draft, checked)));
@@ -157,7 +160,9 @@ impl Oracle<'_> {
     /// and those that never were the remedy.
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
-        let mut open: Vec<Repair> = best.repairs.iter().cloned().collect();
+        // What wraps around has to stay: only a build can tell.
+        let mut open: Vec<Repair> =
+            best.repairs.iter().filter(|r| !matches!(r, Repair::Wrap(_))).cloned().collect();
         // The costliest first, and always in the same order.
         open.sort_by_cached_key(|r| (cost(r), format!("{r:?}")));
         let mut groups: Vec<Vec<Repair>> = Vec::new();
@@ -183,7 +188,7 @@ impl Oracle<'_> {
                     _ => needed.extend(group),
                 }
             }
-            let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>())?;
+            let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>(), false)?;
             let mut better = None;
             for ((group, draft), checked) in drafts.into_iter().zip(checked) {
                 if !checked.errors.is_empty() {
@@ -230,7 +235,7 @@ impl Oracle<'_> {
             let mut library = trim::Library::new(&whole);
             loop {
                 draft.support = Some(library.text(&draft.written.main));
-                let again = self.checker.check(&[&draft])?.pop().expect("one for the draft");
+                let again = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
                 if again.errors.is_empty() {
                     checked = again;
                     break;
@@ -271,7 +276,7 @@ impl Oracle<'_> {
                 written: Written { main, helpers: Default::default(), marks: Vec::new() },
                 support,
             };
-            let again = self.checker.check(&[&less])?.pop().expect("one for the draft");
+            let again = self.checker.check(&[&less], false)?.pop().expect("one for the draft");
             if !again.errors.is_empty() {
                 self.say(|| format!("what is unused is not: {}", again.errors[0].rendered));
                 break;
@@ -298,6 +303,8 @@ struct Complaint {
     borrows: bool,
     /// Rust cannot tell what kind of number something is.
     vague: bool,
+    /// Rust works out that an operation overflows, or divides by zero.
+    overflow: bool,
     rendered: String,
     /// All that it says, without what it quotes of the program and what it proposes.
     says: String,
@@ -335,13 +342,14 @@ impl Checker {
         Ok(Checker { directory: std::env::temp_dir().join(format!("central-{}", std::process::id())) })
     }
 
-    /// Checks the drafts, all at the same time.
-    fn check(&self, drafts: &[&Draft]) -> Result<Vec<Checked>, Refusal> {
+    /// Checks the drafts, all at the same time. With `built`, rustc also looks at what only a build
+    /// tells it; that takes twice as long.
+    fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         let mut runs = Vec::new();
         for (i, draft) in drafts.iter().enumerate() {
-            let kept = kept.as_ref().map(|d| d.join(key(draft)));
+            let kept = kept.as_ref().map(|d| d.join(key(draft, built)));
             if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
                 runs.push(Err(report));
                 continue;
@@ -354,7 +362,9 @@ impl Checker {
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let run = Command::new("rustc")
-                .args(["--edition", "2024", "--emit=metadata", "--error-format=json"])
+                .args(crate::kinds::externs(&draft.written.main)?)
+                .args(["--edition", "2024", "--error-format=json"])
+                .arg(if built { "--emit=mir" } else { "--emit=metadata" })
                 .args(["-C", "overflow-checks=off", "--out-dir"])
                 .arg(&directory)
                 .arg(&file)
@@ -393,10 +403,10 @@ impl Checker {
 }
 
 /// The name that what rustc says of a draft is kept under.
-fn key(draft: &Draft) -> String {
+fn key(draft: &Draft, built: bool) -> String {
     let hash = |seed: u8| {
         let mut h = std::hash::DefaultHasher::new();
-        (seed, &draft.written.main, &draft.support).hash(&mut h);
+        (seed, built, &draft.written.main, &draft.support).hash(&mut h);
         h.finish()
     };
     format!("{:016x}{:016x}", hash(0), hash(1))
@@ -429,7 +439,8 @@ fn read(report: &str) -> Checked {
                 }
             }
             let rendered = d["rendered"].as_str().unwrap_or_default().to_string();
-            out.errors.push(Complaint { message, borrows, vague, rendered, says, spans });
+            let overflow = matches!(code, "arithmetic_overflow" | "unconditional_panic" | "E0080");
+            out.errors.push(Complaint { message, borrows, vague, overflow, rendered, says, spans });
         } else if code == "unused_imports" {
             for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
                 let (start, end) = (at(s, "byte_start"), at(s, "byte_end"));
@@ -507,7 +518,7 @@ const POOL: u32 = 7;
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
-        Repair::Start(..) | Repair::Typed(..) => 0,
+        Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
@@ -553,6 +564,10 @@ fn remedy(
     if e.vague {
         return declared(text, e, &marks, &new).cloned();
     }
+    if e.overflow {
+        let all = Repair::Wrap(0);
+        return if done.contains(&all) { operation(text, e, &marks, &new).cloned() } else { Some(all) };
+    }
     let mut found: Vec<&Repair> = Vec::new();
     for (start, end) in &e.spans {
         for (from, to, n, exact) in &marks {
@@ -572,7 +587,7 @@ fn remedy(
             };
             let inside = from >= start && to <= end;
             if (before || inside)
-                && let Some(r) = new(*n)
+                && let Some(r) = new(*n).filter(|r| !matches!(r, Repair::Wrap(_)))
             {
                 found.push(r);
             }
@@ -582,8 +597,32 @@ fn remedy(
         let start = e.spans.first()?.0;
         let (from, to) = function_around(text, start);
         found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
+        found.retain(|r| !matches!(r, Repair::Wrap(_)));
     }
     found.into_iter().min_by_key(|r| cost(r)).cloned()
+}
+
+/// The operation that a complaint names: the one marked where the place starts and where it ends.
+fn operation<'a>(
+    text: &str,
+    e: &Complaint,
+    marks: &[Mark],
+    new: &dyn Fn(usize) -> Option<&'a Repair>,
+) -> Option<&'a Repair> {
+    // What stands between a mark and the place: parentheses, and the marks of other operations.
+    let near = |from: usize, to: usize| {
+        let mut rest = text[from.min(to)..from.max(to)].trim_start_matches(['(', ')', ' ']);
+        while let Some(next) = rest.strip_prefix("/*~").and_then(|r| r.split_once("~*/")) {
+            rest = next.1.trim_start_matches(['(', ')', ' ']);
+        }
+        rest.is_empty()
+    };
+    e.spans.iter().find_map(|&(start, end)| {
+        let starts = |m: &&Mark| near(m.1, start);
+        let ends = |n: usize| marks.iter().any(|m| m.2 == n && near(end, m.0));
+        let mut found = marks.iter().filter(starts).filter(|m| ends(m.2));
+        found.find_map(|m| new(m.2).filter(|r| matches!(r, Repair::Wrap(_))))
+    })
 }
 
 /// The declaration behind a number whose kind Rust cannot tell: the one that rustc points at, else

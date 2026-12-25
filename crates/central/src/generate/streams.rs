@@ -28,7 +28,9 @@ impl Gen<'_> {
     pub fn stream_of(&mut self, e: &Expr) -> Items {
         match &e.kind {
             ExprKind::Op(name, _)
-                if name.starts_with("stream") || name == "array.stream" || name.starts_with("str.") =>
+                if name.starts_with("stream")
+                    || name == "array.stream"
+                    || name.starts_with("str.") && name != "str.split" =>
             {
                 self.stream(e)
             }
@@ -38,6 +40,9 @@ impl Gen<'_> {
 
     /// The same of a container, as an iterator.
     pub fn source(&mut self, e: &Expr) -> Items {
+        if let Some(items) = self.document_items(e) {
+            return items;
+        }
         let ty = self.f.of(e);
         let of = |code: String, elem: Ty, mode: Mode| Items {
             code,
@@ -74,11 +79,11 @@ impl Gen<'_> {
                     }
                     return Items { pair: true, ..of(format!("{base}.iter()"), elem, Mode::Ref) };
                 }
-                "map.head" | "map.tail" | "set.head" | "set.tail" => {
+                "map.head" | "map.tail" | "map.range" | "set.head" | "set.tail" | "set.range" => {
                     let m = self.container(&args[0], false);
                     let base = tight(&m.code, m.prec, ATOM);
                     let kt = self.f.arg(m.ty, 0);
-                    let bounds = self.bounds(&args[1], kt, &name[4..]);
+                    let bounds = self.part_of(name, args, kt);
                     if name.starts_with("set") {
                         return self.copied(of(format!("{base}.range{bounds}"), kt, Mode::Ref));
                     }
@@ -183,6 +188,12 @@ impl Gen<'_> {
         let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
         match name.as_str() {
             "stream" | "array.stream" => self.source(&args[0]),
+            "fs.list" => {
+                self.doing.push(e.id);
+                let listed = self.path(e, name, args);
+                self.doing.pop();
+                of(listed.code, elem, Mode::Own)
+            }
             "stream.same" | "same_value" => self.stream(&args[0]),
             "stream.range" | "stream.range_closed" => {
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
@@ -616,6 +627,40 @@ impl Gen<'_> {
                     strs,
                 };
                 self.collected(s, &args[1], to)
+            }
+            "into.then" => {
+                let inner = self.f.of(&args[0]);
+                let made = self.collected(s, &args[0], inner);
+                let (p, then) = self.inline(&args[1], &[(inner, Mode::Own)], false, Inline::Own);
+                if super::ops::is_name(&p) && then.code.matches(p.as_str()).count() == 1 {
+                    return super::ops::replace_word(&then.code, &p, &made);
+                }
+                format!("{{\nlet {p} = {made};\n{}\n}}", then.code)
+            }
+            "into.filtering" => {
+                let (p, test) = self.over(&args[0], &s, true, Inline::Own);
+                let s = Items { code: format!("{}.filter(|{p}| {})", s.code, test.code), ..s };
+                self.collected(s, &args[1], to)
+            }
+            "into.fold" => {
+                let start = self.own(&args[0], to);
+                let s = if args.len() == 3 {
+                    let (p, made) = self.over(&args[1], &s, false, Inline::Own);
+                    Items {
+                        code: format!("{}.map(|{p}| {})", s.code, made.code),
+                        elem: made.ty,
+                        mode: Mode::Own,
+                        temp: false,
+                        pair: false,
+                        strs: false,
+                    }
+                } else {
+                    let code = self.owned_items(s, to);
+                    Items { code, elem: to, mode: Mode::Own, temp: false, pair: false, strs: false }
+                };
+                let by = args.last().expect("a collector that folds has a function");
+                let (p, made) = self.inline(by, &[(to, Mode::Own), (s.elem, Mode::Own)], false, Inline::Own);
+                format!("{}.fold({start}, |{p}| {})", s.code, made.code)
             }
             "into.sum" | "into.average" => {
                 let (p, made) = self.over(&args[0], &s, false, Inline::Own);

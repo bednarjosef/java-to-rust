@@ -42,6 +42,22 @@ fn alike(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// Whether nothing but literals says what kind of number it is.
+pub fn undecided(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Cast(inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::Unary { op: UnOp::Neg, e } => undecided(e),
+        ExprKind::Binary { op, l, r } => {
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+                && undecided(l)
+                && undecided(r)
+        }
+        ExprKind::Cond { t, e, .. } => undecided(t) && undecided(e),
+        _ => false,
+    }
+}
+
 impl Gen<'_> {
     /// Whether the local, just declared, is a `usize`.
     pub fn is_position(&self, core: &str) -> bool {
@@ -351,19 +367,27 @@ impl Gen<'_> {
     /// A number that a method is called on: Rust does not guess the type of a literal there.
     pub fn operand(&mut self, e: &Expr) -> String {
         let v = self.prim(e);
-        let mut bare = e;
-        while let ExprKind::Cast(inner) = &bare.kind {
-            bare = inner;
+        if !undecided(e) {
+            return tight(&v.0, v.1, ATOM);
         }
-        let digits = v.0.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit());
-        if digits && matches!(bare.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
-            let ty = match &e.ty {
-                Type::Boxed(t) => prim(t),
-                t => prim(t),
+        let ty = match &e.ty {
+            Type::Boxed(t) => prim(t),
+            t => prim(t),
+        };
+        // The first of the literals says it for all of them.
+        let start = v.0.len() - v.0.trim_start_matches(['-', '(']).len();
+        let rest = &v.0[start..];
+        let one = rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        let n = if one { rest.len() } else { rest.find(' ').unwrap_or(0) };
+        if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            // `i32::MAX` says it itself.
+            return if one || rest.contains("::") {
+                tight(&v.0, v.1, ATOM)
+            } else {
+                format!("({} as {ty})", tight(&v.0, v.1, AS))
             };
-            return tight(&format!("{}_{ty}", v.0), v.1, ATOM);
         }
-        tight(&v.0, v.1, ATOM)
+        tight(&format!("{}_{ty}{}", &v.0[..start + n], &rest[n..]), v.1, ATOM)
     }
 
     /// The numbers that a loop counts through, in `usize`.
