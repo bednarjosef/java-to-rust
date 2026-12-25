@@ -409,6 +409,7 @@ whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
+whole-program/ExactMoney
 whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues
 whole-program/FieldInitializedFromANullConstant
