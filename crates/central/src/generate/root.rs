@@ -3,8 +3,10 @@
 
 use super::edits::{At, Edits, at};
 use super::ids::Pool;
-use super::methods::{arguments, bare, is_name, names_in, takes_world, type_name};
 use super::snake;
+use super::syntax::{
+    Brackets, all_fields, all_functions, arguments, bare, is_name, names_in, takes_world, times, type_name,
+};
 use crate::ir::{ExprKind, MethodKind, walk};
 use crate::specialize::Closed;
 use quote::ToTokens;
@@ -132,38 +134,6 @@ fn is_id_type(ty: &syn::Type, root: &Pool) -> bool {
 
 fn is_lent_object(ty: &syn::Type, root: &Pool) -> bool {
     matches!(ty, syn::Type::Reference(r) if type_name(&r.elem).is_some_and(|n| n == root.of))
-}
-
-/// The structs and variants of the program, with their fields.
-fn all_fields(file: &syn::File) -> impl Iterator<Item = (String, &syn::Fields)> {
-    file.items.iter().flat_map(|item| -> Vec<(String, &syn::Fields)> {
-        match item {
-            syn::Item::Struct(s) => vec![(s.ident.to_string(), &s.fields)],
-            syn::Item::Enum(e) => {
-                e.variants.iter().map(|v| (format!("{}::{}", e.ident, v.ident), &v.fields)).collect()
-            }
-            _ => Vec::new(),
-        }
-    })
-}
-
-/// The functions of the program, with the type whose `impl` they are in, and whether it is one of a
-/// trait.
-fn all_functions(file: &syn::File) -> impl Iterator<Item = (String, bool, &syn::Signature, &syn::Block)> {
-    file.items.iter().flat_map(|item| -> Vec<(String, bool, &syn::Signature, &syn::Block)> {
-        match item {
-            syn::Item::Fn(f) => vec![(String::new(), false, &f.sig, &f.block)],
-            syn::Item::Impl(i) => {
-                let of = type_name(&i.self_ty).unwrap_or_default();
-                let functions = i.items.iter().filter_map(|f| match f {
-                    syn::ImplItem::Fn(f) => Some((of.clone(), i.trait_.is_some(), &f.sig, &f.block)),
-                    _ => None,
-                });
-                functions.collect()
-            }
-            _ => Vec::new(),
-        }
-    })
 }
 
 impl<'a> Walk<'a> {
@@ -384,31 +354,11 @@ impl<'a> Walk<'a> {
     fn written(&self, file: &syn::File) -> String {
         let is = |item: &syn::Item, name: &str| matches!(item, syn::Item::Struct(s) if s.ident == name);
         let mut out = String::new();
-        let mut last: Option<String> = None;
         for item in &file.items {
             if is(item, "World") || is(item, &self.root.id) {
                 continue;
             }
-            let of = match item {
-                syn::Item::Impl(i) if i.trait_.is_none() && i.generics.params.is_empty() => {
-                    type_name(&i.self_ty).map(|n| if n == "World" { self.root.of.clone() } else { n })
-                }
-                _ => None,
-            };
-            let text = self.edits.rendered(&at(item));
-            let start = format!("impl {} {{", of.as_deref().unwrap_or_default());
-            if of.is_some()
-                && of == last
-                && let Some(more) = text.strip_prefix(&start)
-            {
-                // The functions of one type that stand together are in one block.
-                out.truncate(out.trim_end().len() - 1);
-                out.push_str(more);
-                out.push_str("\n\n");
-                continue;
-            }
-            last = of;
-            out.push_str(&text);
+            out.push_str(&self.edits.rendered(&at(item)));
             out.push_str(if matches!(item, syn::Item::Use(_)) { "\n" } else { "\n\n" });
         }
         out
@@ -650,21 +600,6 @@ fn constants(text: &str, file: &syn::File, maker: &str) -> HashMap<usize, String
     constants
 }
 
-/// How often a name is in a part of a program.
-fn times(code: proc_macro2::TokenStream, name: &syn::Ident) -> usize {
-    code.into_iter()
-        .map(|t| match t {
-            proc_macro2::TokenTree::Ident(i) => usize::from(i == *name),
-            proc_macro2::TokenTree::Group(g) => times(g.stream(), name),
-            // One in a format cannot be replaced.
-            proc_macro2::TokenTree::Literal(l) => {
-                2 * usize::from(l.to_string().contains(&format!("{{{name}")))
-            }
-            proc_macro2::TokenTree::Punct(_) => 0,
-        })
-        .sum()
-}
-
 /// The arguments of the call that makes the object that are the same whatever happens before.
 struct Constants<'a> {
     text: &'a str,
@@ -720,17 +655,6 @@ fn goes(of: &str, sig: &syn::Signature, root: &Pool) -> Vec<Goes> {
 
 fn is_zero(e: &Expr) -> bool {
     matches!(e, Expr::Lit(l) if matches!(&l.lit, syn::Lit::Int(i) if i.base10_digits() == "0"))
-}
-
-/// What is between two brackets.
-trait Brackets {
-    fn inside(&self) -> At;
-}
-
-impl Brackets for proc_macro2::extra::DelimSpan {
-    fn inside(&self) -> At {
-        self.open().byte_range().end..self.close().byte_range().start
-    }
 }
 
 impl<'a> Visit<'a> for Walk<'a> {

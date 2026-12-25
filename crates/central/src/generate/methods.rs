@@ -6,11 +6,10 @@ mod walk;
 use super::edits::{At, at};
 use super::ids::Pool;
 use super::snake;
-use proc_macro2::{TokenStream, TokenTree};
+use super::syntax::{names_in, takes_world, type_name};
 use quote::ToTokens;
 use std::collections::{HashMap, HashSet};
 use walk::Walk;
-pub use walk::{arguments, bare, is_name};
 
 /// Between the name of a method that objects have by their ids, and the type of the ids: it tells
 /// which method a call is for until the program is done.
@@ -110,26 +109,6 @@ pub fn of_world(
     }
 }
 
-pub fn type_name(ty: &syn::Type) -> Option<String> {
-    match ty {
-        syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
-}
-
-/// How a function takes all that is shared: whether it changes it, and the borrow as `self`'s.
-pub fn takes_world(input: Option<&syn::FnArg>) -> Option<(bool, String)> {
-    let Some(syn::FnArg::Typed(p)) = input else { return None };
-    let syn::Pat::Ident(name) = &*p.pat else { return None };
-    let syn::Type::Reference(r) = &*p.ty else { return None };
-    if name.ident != "world" || type_name(&r.elem)? != "World" {
-        return None;
-    }
-    let lifetime = r.lifetime.as_ref().map(|l| format!("{l} ")).unwrap_or_default();
-    let changes = r.mutability.is_some();
-    Some((changes, format!("&{lifetime}{}self", if changes { "mut " } else { "" })))
-}
-
 fn found(file: &syn::File, pools: &[Pool], stay: &HashSet<String>) -> Vec<Function> {
     let mut out = Vec::new();
     let mut add = |of: &str, sig: &syn::Signature, block: &syn::Block| {
@@ -196,28 +175,6 @@ fn found(file: &syn::File, pools: &[Pool], stay: &HashSet<String>) -> Vec<Functi
         }
     }
     out
-}
-
-/// The names that the code has on their own: those of fields and methods are something else's.
-pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
-    let mut part = false;
-    for t in code {
-        let before = part;
-        part = false;
-        match t {
-            TokenTree::Group(g) => names_in(g.stream(), out),
-            TokenTree::Ident(i) if !before => _ = out.insert(i.to_string()),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
-            TokenTree::Literal(l) => {
-                // `{name}` in a text that is filled in.
-                for inside in l.to_string().split('{').skip(1) {
-                    let end = inside.find(|c: char| !c.is_alphanumeric() && c != '_');
-                    out.insert(inside[..end.unwrap_or(inside.len())].to_string());
-                }
-            }
-            TokenTree::Ident(_) => {}
-        }
-    }
 }
 
 /// What an object of each list is called: the last word of its type, if that tells them apart.

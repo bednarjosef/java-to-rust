@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, hashes, methods, root};
+use crate::generate::{alike, first, hashes, methods, root, syntax};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -129,15 +129,15 @@ pub fn settle(
         let (other, with, pools) = oracle.finished(draft, checked, Some(&class))?;
         let flat = pools.iter().find(|p| p.of == class).and_then(|p| root::flattened(&other, p, &pools));
         let (flat, with) = match flat {
-            Some(flat) => oracle.accepted(Some((flat, with)), String::new(), None)?,
-            None => (String::new(), None),
+            Some(flat) => (oracle.settled(flat, &with)?, with),
+            None => (None, None),
         };
-        if flat.is_empty() {
-            oracle.say(|| format!("{class} does not hold what is shared"));
-        } else {
-            (main, support) = (flat, with);
+        match flat {
+            Some(flat) => (main, support) = (flat, with),
+            None => oracle.say(|| format!("{class} does not hold what is shared")),
         }
     }
+    let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -345,6 +345,34 @@ impl Oracle<'_> {
             return Ok((main, support));
         }
         Ok((draft.written.main, draft.support))
+    }
+
+    /// The program if rustc accepts it, with parts of its statements worked out before them where a
+    /// borrow is in the way.
+    fn settled(&self, main: String, support: &Option<String>) -> Result<Option<String>, Refusal> {
+        let mut main = main;
+        for _ in 0..8 {
+            let written = Written { main, ..Written::default() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            main = draft.written.main;
+            if checked.errors.is_empty() {
+                return Ok(Some(main));
+            }
+            let places: Vec<first::Places> =
+                checked.errors.iter().map(|e| e.about.iter().chain(&e.spans).copied().collect()).collect();
+            let other = checked.errors.iter().find(|e| !e.borrows);
+            let settled = if other.is_none() { first::settled(&main, &places) } else { None };
+            let Some(settled) = settled else {
+                self.say(|| format!("not settled: {}", other.unwrap_or(&checked.errors[0]).rendered));
+                return Ok(None);
+            };
+            for e in &checked.errors {
+                self.say(|| format!("worked out before: {}", e.rendered));
+            }
+            main = settled;
+        }
+        Ok(None)
     }
 
     /// The program with the one object that all the others belong to among what it shares, if it has
@@ -575,6 +603,8 @@ struct Complaint {
     says: String,
     /// The places in the text that it names.
     spans: Vec<(usize, usize)>,
+    /// The one of them that it is about.
+    about: Option<(usize, usize)>,
 }
 
 /// A change to the text that rustc knows to be safe.
@@ -698,7 +728,8 @@ fn read(report: &str) -> Checked {
                 || message.contains("{float}")
                 || message.starts_with("type annotations needed");
             collect(&d, vague, &mut spans);
-            let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382")
+            let about = list(&d["spans"]).iter().find(|s| s["is_primary"] == true).and_then(named_place);
+            let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382" | "E0499")
                 || code.starts_with("E05")
                 || code.starts_with("E07");
             let mut says = message.clone();
@@ -713,7 +744,7 @@ fn read(report: &str) -> Checked {
             }
             let rendered = d["rendered"].as_str().unwrap_or_default().to_string();
             let overflow = matches!(code, "arithmetic_overflow" | "unconditional_panic" | "E0080");
-            out.errors.push(Complaint { message, borrows, vague, overflow, rendered, says, spans });
+            out.errors.push(Complaint { message, borrows, vague, overflow, rendered, says, spans, about });
         } else if code == "unused_imports" {
             for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
                 let (start, end) = (at(s, "byte_start"), at(s, "byte_end"));
@@ -775,20 +806,20 @@ fn in_main(span: &Value) -> bool {
     span["file_name"].as_str().is_some_and(|f| f.ends_with("main.rs"))
 }
 
+/// The place in the program, also for what a macro wrote.
+fn named_place(s: &Value) -> Option<(usize, usize)> {
+    let mut s = s;
+    while !in_main(s) && s["expansion"]["span"].is_object() {
+        s = &s["expansion"]["span"];
+    }
+    let at = |k: &str| s[k].as_u64().unwrap_or(0) as usize;
+    in_main(s).then(|| (at("byte_start"), at("byte_end")))
+}
+
 /// The places that a message names; with `help`, those of its advice, too.
 fn collect(d: &Value, help: bool, out: &mut Vec<(usize, usize)>) {
     for s in d["spans"].as_array().into_iter().flatten() {
-        // The place in the program, for what a macro wrote.
-        let mut s = s;
-        while !in_main(s) && s["expansion"]["span"].is_object() {
-            s = &s["expansion"]["span"];
-        }
-        if in_main(s) {
-            out.push((
-                s["byte_start"].as_u64().unwrap_or(0) as usize,
-                s["byte_end"].as_u64().unwrap_or(0) as usize,
-            ));
-        }
+        out.extend(named_place(s));
     }
     for c in d["children"].as_array().into_iter().flatten() {
         if help || c["level"] != "help" {

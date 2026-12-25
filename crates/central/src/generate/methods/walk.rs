@@ -1,9 +1,10 @@
 //! Walks a program, and collects what changes in it when functions become methods of what the
 //! program shares.
 
-use super::{Function, How, MARK, type_name};
+use super::{Function, How, MARK};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::ids::Pool;
+use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -135,8 +136,8 @@ impl<'a> Walk<'a> {
         if let Some(f) = method {
             words.extend([f.id.clone(), f.object.clone()]);
         } else {
-            super::names_in(quote::ToTokens::to_token_stream(block), &mut words);
-            super::names_in(quote::ToTokens::to_token_stream(&sig.inputs), &mut words);
+            names_in(quote::ToTokens::to_token_stream(block), &mut words);
+            names_in(quote::ToTokens::to_token_stream(&sig.inputs), &mut words);
         }
         self.here = Here { method, of: of.to_string(), words };
         self.changes = 0;
@@ -465,50 +466,12 @@ impl<'a> Visit<'a> for Walk<'a> {
             Some(args) => args.into_iter().for_each(|a| self.visit_expr(a)),
             None => {
                 let mut words = HashSet::new();
-                super::names_in(m.tokens.clone(), &mut words);
+                names_in(m.tokens.clone(), &mut words);
                 self.lost |= m.tokens.to_string().contains(MARK)
                     || ["self", "world", "Self"].iter().any(|w| words.contains(*w));
             }
         }
     }
-}
-
-/// The expressions that a macro is given. They stay in memory, as the program does.
-pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
-    let keep = |e: Expr| -> &'static Expr { Box::leak(Box::new(e)) };
-    if m.path.is_ident("matches") {
-        let first = |input: syn::parse::ParseStream| {
-            let e: Expr = input.parse()?;
-            let _: Token![,] = input.parse()?;
-            let rest: proc_macro2::TokenStream = input.parse()?;
-            Ok((e, rest))
-        };
-        let (e, rest) = m.parse_body_with(first).ok()?;
-        let mut words = HashSet::new();
-        super::names_in(rest, &mut words);
-        return (!words.contains("self") && !words.contains("world")).then(|| vec![keep(e)]);
-    }
-    if let Ok(args) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-        return Some(args.into_iter().map(keep).collect());
-    }
-    let repeated = |input: syn::parse::ParseStream| {
-        let item: Expr = input.parse()?;
-        let _: Token![;] = input.parse()?;
-        let times: Expr = input.parse()?;
-        Ok(vec![item, times])
-    };
-    Some(m.parse_body_with(repeated).ok()?.into_iter().map(keep).collect())
-}
-
-pub fn bare(e: &Expr) -> &Expr {
-    match e {
-        Expr::Paren(p) => bare(&p.expr),
-        _ => e,
-    }
-}
-
-pub fn is_name(e: &Expr, name: &str) -> bool {
-    matches!(e, Expr::Path(p) if p.path.is_ident(name))
 }
 
 /// Whether a place is in what the program shares.
@@ -521,94 +484,6 @@ fn shared(e: &Expr) -> bool {
         Expr::Paren(p) => shared(&p.expr),
         Expr::Try(t) => shared(&t.expr),
         _ => is_name(e, "world"),
-    }
-}
-
-/// Whether the expression is the same whatever else is worked out before it.
-fn still(e: &Expr) -> bool {
-    match e {
-        Expr::Lit(_) | Expr::Closure(_) => true,
-        Expr::Path(_) => !is_name(e, "world"),
-        Expr::Reference(r) => still(&r.expr),
-        Expr::Paren(p) => still(&p.expr),
-        Expr::Field(f) => still(&f.base),
-        Expr::Unary(u) => still(&u.expr),
-        Expr::Cast(c) => still(&c.expr),
-        _ => false,
-    }
-}
-
-/// Whether the part of a statement at `part` is the first of it that does something, and is worked
-/// out in any case.
-fn goes_first(s: &syn::Stmt, part: &At) -> bool {
-    match s {
-        syn::Stmt::Local(l) => l.init.as_ref().is_some_and(|i| first_in(&i.expr, part)),
-        syn::Stmt::Expr(e, _) => first_in(e, part),
-        syn::Stmt::Macro(m) => match arguments(&m.mac) {
-            Some(args) => first_of(&args, part),
-            None => false,
-        },
-        syn::Stmt::Item(_) => false,
-    }
-}
-
-fn first_of(parts: &[&Expr], part: &At) -> bool {
-    for p in parts {
-        let all = at(*p);
-        if all.start <= part.start && part.end <= all.end {
-            return first_in(p, part);
-        }
-        if !still(p) {
-            return false;
-        }
-    }
-    false
-}
-
-fn first_in(e: &Expr, part: &At) -> bool {
-    if at(e) == *part {
-        return true;
-    }
-    let of = |parts: &[&Expr]| first_of(parts, part);
-    match e {
-        Expr::Assign(a) => of(&[&a.right]),
-        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => of(&[&b.left]),
-        Expr::Binary(b) => {
-            use syn::BinOp::*;
-            let assigns = matches!(
-                b.op,
-                AddAssign(_)
-                    | SubAssign(_)
-                    | MulAssign(_)
-                    | DivAssign(_)
-                    | RemAssign(_)
-                    | BitXorAssign(_)
-                    | BitAndAssign(_)
-                    | BitOrAssign(_)
-                    | ShlAssign(_)
-                    | ShrAssign(_)
-            );
-            if assigns { of(&[&b.right, &b.left]) } else { of(&[&b.left, &b.right]) }
-        }
-        Expr::Call(c) => of(&c.args.iter().collect::<Vec<_>>()),
-        Expr::MethodCall(c) => of(&std::iter::once(&*c.receiver).chain(&c.args).collect::<Vec<_>>()),
-        Expr::Field(f) => of(&[&f.base]),
-        Expr::Index(i) => of(&[&i.expr, &i.index]),
-        Expr::Paren(p) => of(&[&p.expr]),
-        Expr::Reference(r) => of(&[&r.expr]),
-        Expr::Try(t) => of(&[&t.expr]),
-        Expr::Unary(u) => of(&[&u.expr]),
-        Expr::Cast(c) => of(&[&c.expr]),
-        Expr::Return(r) => r.expr.as_ref().is_some_and(|e| of(&[e])),
-        Expr::Tuple(t) => of(&t.elems.iter().collect::<Vec<_>>()),
-        Expr::Array(a) => of(&a.elems.iter().collect::<Vec<_>>()),
-        Expr::Struct(s) => of(&s.fields.iter().map(|f| &f.expr).collect::<Vec<_>>()),
-        Expr::If(i) => of(&[&i.cond]),
-        Expr::Match(m) => of(&[&m.expr]),
-        Expr::ForLoop(l) => of(&[&l.expr]),
-        Expr::Let(l) => of(&[&l.expr]),
-        Expr::Macro(m) => arguments(&m.mac).is_some_and(|args| of(&args)),
-        _ => false,
     }
 }
 
