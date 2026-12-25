@@ -38,8 +38,8 @@ pub enum Ret {
 
 /// What a condition added to what is known, to take back after its scope.
 pub struct Known {
-    narrow: HashMap<String, Local>,
-    aliases: Vec<(Expr, Local)>,
+    pub narrow: HashMap<String, Local>,
+    pub aliases: Vec<(Expr, Local)>,
 }
 
 pub enum Then<'a> {
@@ -258,8 +258,9 @@ impl Gen<'_> {
             self.aliases = kept.iter().cloned().chain(last_use).collect();
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
-            let (code, mut used) = match self.chain(&body[i], rest, tail) {
-                Some(chain) => chain,
+            let whole = self.chain(&body[i], rest, tail);
+            let (code, mut used) = match whole.or_else(|| self.named_at_once(&body[i], rest, tail)) {
+                Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
             self.emptied = emptied;
@@ -507,7 +508,7 @@ impl Gen<'_> {
     }
 
     /// `let Some(x) = x`, if anything after it uses `x`.
-    fn name_there(&mut self, place: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
+    pub fn name_there(&mut self, place: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
         let mut found = 0;
         let mut see = |e: &Expr, narrowed: &HashSet<ExprId>| {
             found += usize::from(match &place.kind {
@@ -630,11 +631,13 @@ impl Gen<'_> {
     }
 
     /// The place as an `Option` of what a pattern can bind, and how the name then holds it.
-    fn lent_option(&mut self, place: &Expr, key: &str) -> (String, Mode) {
+    pub fn lent_option(&mut self, place: &Expr, key: &str) -> (String, Mode) {
         let name = (self.method.clone(), key.to_string());
         let write = self.d.exclusive_locals.contains(&name);
-        let v = self.val(place, write);
-        if self.is_copy(v.ty) {
+        let offered = self.offered.take_if(|(n, _)| matches!(&place.kind, ExprKind::Local(m) if m == n));
+        let given = offered.is_some();
+        let v = offered.map_or_else(|| self.val(place, write), |(_, v)| v);
+        if self.is_copy(v.ty) || given && v.mode == Mode::Own {
             return (v.code, Mode::Own);
         }
         let lend = Repair::Lend(name.0.clone(), name.1.clone());
@@ -1374,6 +1377,12 @@ impl Gen<'_> {
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
                 return (format!("let Some({word}{}) = {subject} else {{\n{other}}};", l.rust), 0);
             }
+        }
+        if e.is_empty()
+            && diverges(t)
+            && let Some(code) = self.there_or_leaves(c, t, rest)
+        {
+            return (code, 0);
         }
         if e.is_empty()
             && diverges(t)

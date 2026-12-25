@@ -72,7 +72,7 @@ fn is_local(e: &Expr, name: &str) -> bool {
     matches!(&e.kind, ExprKind::Local(n) if n == name)
 }
 
-fn names(e: &Expr, name: &str) -> bool {
+pub fn names(e: &Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= is_local(x, name), &mut |_| {});
     found
@@ -368,7 +368,7 @@ fn inlined(code: &str, word: &str) -> bool {
 }
 
 /// Whether the code reads the name only to reach a field or a method of it.
-fn reaches(code: &str, word: &str) -> bool {
+pub fn reaches(code: &str, word: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
     code.match_indices(word).all(|(i, _)| {
         let before = code[..i].chars().next_back();
@@ -381,7 +381,7 @@ fn reaches(code: &str, word: &str) -> bool {
 }
 
 /// Whether the code leaves the function, or a loop, on its way.
-fn leaves(code: &str) -> bool {
+pub fn leaves(code: &str) -> bool {
     let mut quoted = false;
     let mut bare = String::with_capacity(code.len());
     let mut chars = code.chars();
@@ -399,7 +399,7 @@ fn leaves(code: &str) -> bool {
 }
 
 /// The marks that the code starts with, and the rest.
-fn marked(code: &str) -> (&str, &str) {
+pub fn marked(code: &str) -> (&str, &str) {
     let mut end = 0;
     while code[end..].starts_with("/*~") {
         end += code[end..].find("~*/").map_or(code.len() - end, |i| i + 3);

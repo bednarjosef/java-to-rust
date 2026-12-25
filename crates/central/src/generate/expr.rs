@@ -246,6 +246,9 @@ impl Gen<'_> {
                 None => self.binary(*op, l, r, ty),
             },
             ExprKind::Logic { and, l, r } => {
+                if let Some(v) = self.with_there(e, ty) {
+                    return v;
+                }
                 let (level, sign) = if *and { (45, "&&") } else { (40, "||") };
                 let a = self.prim(l);
                 let shown = self.there.len();
@@ -1707,6 +1710,14 @@ impl Gen<'_> {
             {
                 let v = if *x { self.prim(c) } else { self.negated(c) };
                 return self.own_val(v.0, v.1, ty);
+            }
+            // Whichever is there: `x.unwrap_or(y)`.
+            if let Some((name, place)) = super::present::found(&test.0)
+                && a.0 == name
+                && b.1 == ATOM
+                && crate::infer::pure(other)
+            {
+                return Val { null, ..self.own_val(format!("{place}.unwrap_or({})", b.0), ATOM, ty) };
             }
             let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
             return Val { null, ..self.own_val(code, BLOCK, ty) };

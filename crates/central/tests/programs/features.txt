@@ -222,6 +222,7 @@ SwitchOnFieldThenMutate
 SwitchesThatReturn
 SynchronizedInFinally
 TailReturns
+TestsForThere
 ThreeLevelConstructors
 ThrowAndCatch
 ThrowingConstructorsCaught

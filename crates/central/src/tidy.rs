@@ -30,6 +30,7 @@ pub fn tidy(p: &mut Closed) {
         });
         names.extend(declared);
         rewrite_stmts(&mut body, &mut expr);
+        turned(&mut body, false);
         Steps { caught: &caught, names, tries }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
@@ -140,15 +141,94 @@ fn expr(e: &mut Expr) {
                 return;
             }
             // Where the value is there goes first: a test can give it a name.
-            if let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
-                && matches!(r.kind, ExprKind::Null)
-                && reads_through(other, l)
-            {
-                *op = BinOp::Ne;
+            if missing(c).iter().any(|place| reads_through(other, place)) {
+                **c = opposite(c);
                 std::mem::swap(t, other);
             }
         }
         _ => {}
+    }
+}
+
+/// The places that a test finds missing where it holds, alone or besides other reasons.
+fn missing(c: &Expr) -> Vec<Expr> {
+    match &c.kind {
+        ExprKind::Logic { and: false, l, r } => [missing(l), missing(r)].concat(),
+        ExprKind::Binary { op: BinOp::Eq, l, r } if matches!(r.kind, ExprKind::Null) => vec![(**l).clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The test that holds where `c` does not, with every part of it turned around.
+fn opposite(c: &Expr) -> Expr {
+    match &c.kind {
+        ExprKind::Logic { and, l, r } => {
+            let kind = ExprKind::Logic { and: !and, l: Box::new(opposite(l)), r: Box::new(opposite(r)) };
+            Expr { id: 0, ty: Type::Bool, line: c.line, kind }
+        }
+        ExprKind::Binary { op, l, r } if !l.ty.is_float() && !r.ty.is_float() => {
+            let op = match op {
+                BinOp::Eq => BinOp::Ne,
+                BinOp::Ne => BinOp::Eq,
+                BinOp::Lt => BinOp::Ge,
+                BinOp::Ge => BinOp::Lt,
+                BinOp::Gt => BinOp::Le,
+                BinOp::Le => BinOp::Gt,
+                _ => return not(c),
+            };
+            Expr { kind: ExprKind::Binary { op, l: l.clone(), r: r.clone() }, ..c.clone() }
+        }
+        _ => not(c),
+    }
+}
+
+/// Turns an `if` around whose second branch uses what the test finds there, and lets the second
+/// branch go on after the first where that leaves.
+fn turned(body: &mut Vec<Stmt>, else_if: bool) {
+    for s in body.iter_mut() {
+        match &mut s.kind {
+            StmtKind::If { c, t, e } => {
+                let through = |place: &Expr| {
+                    let mut found = false;
+                    walk(e, &mut |x| found |= reads_through(x, place), &mut |_| {});
+                    found
+                };
+                if matches!(c.kind, ExprKind::Logic { .. }) && !e.is_empty() && missing(c).iter().any(through)
+                {
+                    *c = opposite(c);
+                    std::mem::swap(t, e);
+                }
+                turned(t, false);
+                turned(e, matches!(e[..], [Stmt { kind: StmtKind::If { .. }, .. }]));
+            }
+            StmtKind::Loop { body, .. }
+            | StmtKind::Each { body, .. }
+            | StmtKind::Block(body)
+            | StmtKind::Labeled { body, .. } => turned(body, false),
+            StmtKind::Try { body, catches, last, .. } => {
+                turned(body, false);
+                catches.iter_mut().for_each(|c| turned(&mut c.body, false));
+                turned(last, false);
+            }
+            _ => {}
+        }
+    }
+    if else_if {
+        return;
+    }
+    use crate::generate::diverges;
+    let mut i = 0;
+    while i < body.len() {
+        i += 1;
+        if let StmtKind::If { t, e, .. } = &mut body[i - 1].kind
+            && diverges(t)
+            && !e.is_empty()
+            && !diverges(e)
+            && !matches!(e[..], [Stmt { kind: StmtKind::If { .. }, .. }])
+        {
+            let e = std::mem::take(e);
+            body.splice(i..i, e);
+        }
     }
 }
 
