@@ -97,17 +97,21 @@ public class JavaFrontend {
                 try {
                     program = lower(List.of(f), null, classpath, null, errors);
                 } catch (Throwable t) {
-                    errors.append("the front end fails: ").append(t).append('\n');
-                    for (StackTraceElement at : List.of(t.getStackTrace()).subList(0, Math.min(6, t.getStackTrace().length))) {
-                        errors.append("  at ").append(at).append('\n');
-                    }
+                    errors.append(failure(t));
                 }
                 Files.writeString(Path.of(batch, name + (program == null ? ".err" : ".json")), program == null ? errors : program);
             }
             return;
         }
         StringBuilder errors = new StringBuilder();
-        String program = lower(files, mainClass, classpath, processors, errors);
+        String program = null;
+        try {
+            program = lower(files, mainClass, classpath, processors, errors);
+        } catch (Throwable t) {
+            // The exit code tells a mistake of the front end from one of the program.
+            System.err.print(failure(t));
+            System.exit(3);
+        }
         if (program == null) {
             System.err.print(errors);
             System.exit(1);
@@ -115,6 +119,11 @@ public class JavaFrontend {
         PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, StandardCharsets.UTF_8);
         out.print(program);
         out.flush();
+    }
+
+    static String failure(Throwable t) {
+        String places = Arrays.stream(t.getStackTrace()).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
+        return "the front end fails: " + t + "\n" + places;
     }
 
     /**
@@ -219,7 +228,7 @@ public class JavaFrontend {
         Map<JCTree, List<String>> broken = new IdentityHashMap<>();
         for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
             if (d.getKind() == Diagnostic.Kind.ERROR) {
-                String text = (d.getSource() == null ? "" : d.getSource().getName()) + ":" + d.getLineNumber() + ": "
+                String text = (d.getSource() == null ? "" : d.getSource().getName()) + ":" + d.getLineNumber() + ": error: "
                         + d.getMessage(Locale.ROOT).replace(Library.PREFIX, "");
                 JCTree member = parsed && d.getSource() != null ? member(units, d) : null;
                 if (member == null) {
@@ -242,9 +251,6 @@ public class JavaFrontend {
         }
         problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
                 survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
-        if (!survey) {
-            errors.append(problems.size()).append(" construct(s) without a counterpart in Core\n");
-        }
         return null;
     }
 }

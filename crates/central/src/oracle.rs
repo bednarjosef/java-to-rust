@@ -8,7 +8,7 @@ use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::plan::{Decisions, Repair};
 use crate::specialize::Closed;
-use crate::{Options, Output, support, trim};
+use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -49,7 +49,7 @@ pub fn settle(
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-) -> Result<Output, String> {
+) -> Result<Output, Refusal> {
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
         main,
@@ -68,11 +68,11 @@ pub fn settle(
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
             let _ = std::fs::write(&kept, &draft.written.main);
             let texts: Vec<&str> = errors.iter().take(5).map(|e| e.rendered.as_str()).collect();
-            return Err(format!(
+            return Err(Refusal::Mistake(format!(
                 "rustc refuses what was written ({}):\n{}",
                 kept.display(),
                 texts.join("\n")
-            ));
+            )));
         }
     };
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
@@ -92,7 +92,7 @@ impl Oracle<'_> {
     }
 
     /// Writes the program until writing it changes none of the decisions it is written by.
-    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, String> {
+    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let mut decisions = Decisions { repairs, ..Decisions::default() };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions, &self.program.language).finish();
@@ -102,7 +102,7 @@ impl Oracle<'_> {
                 return Ok(Draft { repairs: decisions.repairs, written, support });
             }
         }
-        Err("the decisions about the program do not settle".into())
+        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
     }
 
     /// Moves decisions, but none of `banned`, until rustc accepts the program; or gives the last
@@ -113,7 +113,7 @@ impl Oracle<'_> {
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, String> {
+    ) -> Result<Result<(Draft, Checked), (Draft, Vec<Complaint>)>, Refusal> {
         for round in 0..rounds {
             let draft = self.draft(repairs)?;
             let mut checked = self.checker.check(&[&draft])?;
@@ -150,12 +150,12 @@ impl Oracle<'_> {
                 return Ok(Err((draft, checked.errors)));
             }
         }
-        Err("the decisions about the program do not settle".into())
+        Err(Refusal::Mistake("the decisions about the program do not settle".into()))
     }
 
     /// Takes back the repairs that the program does without: those that a later one made needless,
     /// and those that never were the remedy.
-    fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), String> {
+    fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let started = Instant::now();
         let mut open: Vec<Repair> = best.repairs.iter().cloned().collect();
         // The costliest first, and always in the same order.
@@ -223,7 +223,7 @@ impl Oracle<'_> {
     }
 
     /// The accepted program, with the changes that rustc proposes, and without what nothing uses.
-    fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), String> {
+    fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), Refusal> {
         if let Some(whole) = draft.support.take() {
             let mut library = trim::Library::new(&whole);
             loop {
@@ -332,7 +332,7 @@ impl Checker {
     }
 
     /// Checks the drafts, all at the same time.
-    fn check(&self, drafts: &[&Draft]) -> Result<Vec<Checked>, String> {
+    fn check(&self, drafts: &[&Draft]) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         let mut runs = Vec::new();
@@ -373,7 +373,10 @@ impl Checker {
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let checked = read(&String::from_utf8_lossy(&run.stderr));
             if checked.errors.is_empty() && !run.status.success() {
-                return Err(format!("rustc failed: {}", String::from_utf8_lossy(&run.stderr)));
+                return Err(Refusal::Mistake(format!(
+                    "rustc failed: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                )));
             }
             if let Some(kept) = kept {
                 let part = kept.with_extension(std::process::id().to_string());

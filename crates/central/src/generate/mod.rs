@@ -15,6 +15,7 @@ mod text;
 pub use body::frozen;
 pub use expr::mentions;
 
+use crate::Refusal;
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
@@ -782,7 +783,7 @@ impl<'a> Gen<'a> {
         name
     }
 
-    pub fn finish(mut self) -> Result<Written, String> {
+    pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.taken
             .entry(String::new())
@@ -802,7 +803,7 @@ impl<'a> Gen<'a> {
             }
         }
         if !self.errors.is_empty() {
-            return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
+            return Err(Refusal::program(self.errors.into_iter().collect()));
         }
         Ok(Written { main, helpers: self.helpers, marks: self.marks })
     }

@@ -1958,7 +1958,8 @@ impl Infer<'_> {
     /// What collecting elements `a` with the collector `c` gives.
     fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
         let ExprKind::Op(name, args) = &c.kind else {
-            self.f.errors.push(format!("line {}: a collector that is not named where it is used", c.line));
+            let place = self.p.place(&self.method.0, c.line);
+            self.f.errors.push(format!("{place}: a collector that is not named where it is used"));
             return self.fresh(&Type::Any);
         };
         let t: Vec<Ty> = args.iter().map(|x| self.f.of(x)).collect();

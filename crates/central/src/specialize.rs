@@ -213,12 +213,10 @@ impl Closed {
             })
     }
 
-    /// Where a line of the class's code is, for messages: with its file where there are several.
+    /// Where a line of the class's code is, for messages.
     pub fn place(&self, class: &str, line: u32) -> String {
-        let mut files = self.classes.values().map(|c| &c.file).filter(|f| !f.is_empty());
-        let first = files.next();
         match self.classes.get(class) {
-            Some(c) if !c.file.is_empty() && files.any(|f| Some(f) != first) => format!("{}:{line}", c.file),
+            Some(c) if !c.file.is_empty() => format!("{}:{line}", c.file),
             _ => format!("line {line}"),
         }
     }
