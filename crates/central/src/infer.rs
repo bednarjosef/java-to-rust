@@ -100,6 +100,8 @@ pub struct Facts {
     pub errors: Vec<String>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// Whether a text of the program holds a character that takes two of Java's `char`s.
+    pub paired: bool,
 }
 
 struct Infer<'a> {
@@ -110,6 +112,8 @@ struct Infer<'a> {
     known: HashSet<String>,
     returns: Vec<Ty>,
     yields: Vec<Ty>,
+    /// The steps of loops that go no further than a letter.
+    letters: HashSet<ExprId>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -127,6 +131,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        paired: false,
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
@@ -137,6 +142,7 @@ pub fn infer(p: &Closed) -> Facts {
         known: HashSet::new(),
         returns: Vec::new(),
         yields: Vec::new(),
+        letters: HashSet::new(),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -722,7 +728,10 @@ impl Infer<'_> {
                 true
             }
             StmtKind::Break(_) | StmtKind::Continue(_) => true,
-            StmtKind::Block(b) => self.stmts(b),
+            StmtKind::Block(b) => {
+                self.letters.extend(crate::positions::letters(b).map(|l| l.step));
+                self.stmts(b)
+            }
             StmtKind::Labeled { body, .. } => {
                 self.scope(body, &[]);
                 false
@@ -790,6 +799,7 @@ impl Infer<'_> {
                 {
                     self.mark(t.wide);
                 }
+                self.f.paired |= matches!(&e.kind, ExprKind::Str(s) if s.chars().any(|c| c > '\u{ffff}'));
                 t
             }
             ExprKind::Local(n) => {
@@ -844,6 +854,9 @@ impl Infer<'_> {
             ExprKind::Update { target, value, .. } => {
                 let t = self.expr(target);
                 self.expr(value);
+                if target.ty == Type::Char && !self.letters.contains(&e.id) {
+                    self.mark(t.wide);
+                }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
                     self.node(a).written = true;
