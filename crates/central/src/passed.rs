@@ -199,7 +199,9 @@ fn can_ask(p: &Closed, k: &MethodKey, i: usize, (j, class, name): &Source) -> bo
         Some(j) => m.params[*j].ty.clone(),
         None => Type::Class(k.0.clone(), Vec::new()),
     };
-    if !matches!(&holder, Type::Class(c, _) if p.declaring(c, name) == Some(class)) {
+    if !matches!(&holder, Type::Class(c, _) if p.declaring(c, name) == Some(class)
+        && (j.is_none() || !crate::opened::is_kind(p, c)))
+    {
         return false;
     }
     let param = &m.params[i].name;

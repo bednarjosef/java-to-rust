@@ -36,6 +36,7 @@ mod laid;
 mod layout;
 pub mod left;
 mod missing;
+mod opened;
 mod oracle;
 mod other;
 mod passed;

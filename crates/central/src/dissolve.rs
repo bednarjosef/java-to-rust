@@ -32,10 +32,10 @@ fn idle(e: &Expr, wanted: &HashSet<ExprId>) -> bool {
 }
 
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
-struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
+pub struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
 
 impl Targets {
-    fn new(p: &Closed) -> Targets {
+    pub fn new(p: &Closed) -> Targets {
         let mut out = HashMap::new();
         each_expr(p, &mut |e| {
             if let ExprKind::Call { class, method, direct, .. } = &e.kind {
@@ -53,7 +53,7 @@ impl Targets {
         Targets(out)
     }
 
-    fn of(&self, e: &Expr) -> Vec<MethodKey> {
+    pub fn of(&self, e: &Expr) -> Vec<MethodKey> {
         match &e.kind {
             ExprKind::Call { class, method, direct, .. } => {
                 self.0.get(&(class.clone(), method.clone(), *direct)).cloned().unwrap_or_default()
@@ -107,7 +107,7 @@ fn sites(p: &Closed, targets: &Targets) -> HashMap<MethodKey, usize> {
 }
 
 /// Whether something other than a call in the program can run the method.
-fn is_fixed(p: &Closed, k: &MethodKey) -> bool {
+pub fn is_fixed(p: &Closed, k: &MethodKey) -> bool {
     *k == p.entry || UNSAID.contains(&k.1.as_str()) || p.classes[&k.0].kind == ClassKind::Exception
 }
 
@@ -162,7 +162,7 @@ impl Numbers {
         });
     }
 
-    fn copy(&mut self, from: ExprId, to: ExprId) {
+    pub fn copy(&mut self, from: ExprId, to: ExprId) {
         if self.needed.contains(&from) {
             self.needed.insert(to);
         }
@@ -322,7 +322,7 @@ fn filled(
 
 /// Whether a value of the type `from` can stand where one of the type `to` is expected.
 fn fits(from: &Type, to: &Type) -> bool {
-    from == to || matches!((from, to), (Type::Class(..), Type::Class(..)))
+    from == to || matches!((from, to), (Type::Class(..), Type::Class(..)) | (_, Type::Any))
 }
 
 /// Whether the value is one of several, which has a better place in a function than in a line.

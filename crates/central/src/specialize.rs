@@ -203,6 +203,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.out.exprs = s.next;
     crate::simplify::simplify(&mut s.out);
     dissolved(&mut s.out);
+    crate::opened::open(&mut s.out);
     Ok(s.out)
 }
 

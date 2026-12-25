@@ -2455,6 +2455,10 @@ impl Gen<'_> {
             if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
                 return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
             }
+            // There are such objects, but none of this class.
+            if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
+                return self.own_val("unreachable!()", ATOM, ty);
+            }
             let star = if v.mode == Mode::Own { "" } else { "*" };
             return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
