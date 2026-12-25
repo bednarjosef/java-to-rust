@@ -198,21 +198,48 @@ impl Gen<'_> {
         (self.adapt_ref(&x, null), self.adapt_ref(&y, null))
     }
 
-    /// `==` on objects: which object it is, or where that cannot be told, what is in it.
-    pub fn same_object(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+    /// `==` on objects: whether they are the same one. The code, and how strongly it binds.
+    pub fn same_object(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
         let (x, y) = (self.val(a, false), self.val(b, false));
+        let equals = if not { "!=" } else { "==" };
         if let Shape::Class(c) = self.f.shape(x.ty).clone() {
             let family = self.family(&c);
             if family.form == Form::Constants {
                 self.need_eq(x.ty);
             } else if family.storage != Storage::Pooled && !self.is_exception(&c) {
-                self.d.repair(Repair::Pool(family.name.clone()));
+                // Objects that nothing copies are the same where their addresses are.
+                let (a, b) = (self.object_ref(&x), self.object_ref(&y));
+                let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
+                let raw = |code: &str, null: bool| match null {
+                    true => format!("{code}.map(ptr::from_ref)"),
+                    false => format!("Some(ptr::from_ref({code}))"),
+                };
+                let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
+                return match x.null || y.null {
+                    false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
+                    false => (format!("ptr::eq({a}, {b})"), ATOM),
+                    true if x.null != y.null && simple(there) => {
+                        let test = if not { "is_none_or" } else { "is_some_and" };
+                        let not = if not { "!" } else { "" };
+                        (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
+                    }
+                    true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
+                };
             }
         }
         let null = x.null || y.null;
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
-        (a, b)
+        (format!("{a} {equals} {b}"), 50)
+    }
+
+    /// A reference to the object, or an `Option` of one where it may be missing.
+    fn object_ref(&mut self, v: &Val) -> String {
+        let code = self.adapt_ref(v, v.null);
+        match code.strip_prefix('&') {
+            Some(boxed) if v.boxed && !v.null => format!("&*{boxed}"),
+            _ => code,
+        }
     }
 
     /// The type is compared with `==`.

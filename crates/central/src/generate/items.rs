@@ -104,8 +104,7 @@ impl Gen<'_> {
                     let name = super::text::literal(&if full {
                         crate::simplify::binary(class.source.as_ref().unwrap_or(&class.name))
                     } else {
-                        let own = class.source.as_ref().and_then(|s| s.rsplit('.').next());
-                        own.unwrap_or(&class.short).to_string()
+                        crate::simplify::simple(class.source.as_ref().unwrap_or(&class.name)).to_string()
                     });
                     let pattern = self.pattern_of(std::slice::from_ref(m));
                     arms.push_str(&format!("{pattern} => {name},\n"));
@@ -410,6 +409,22 @@ impl Gen<'_> {
         let plan = construct::plan(&body);
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
+        // A value that waits for the struct is worked out after those that get a name before it: it
+        // gets one too where the program could tell.
+        let mut ahead = vec![false; plan.parts.len()];
+        for (i, part) in plan.parts.iter().enumerate().rev() {
+            let Part::Field(name, e) = part else { continue };
+            let later = &plan.parts[i + 1..];
+            ahead[i] = later.iter().zip(&ahead[i + 1..]).any(|(p, named)| match p {
+                Part::Field(_, x) => {
+                    reads_field(x, name) || *named && self.plan.touches.ordered(self.p, e, x)
+                }
+                Part::Code(s) => {
+                    construct::uses_field(s, name)
+                        || !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_))
+                }
+            });
+        }
         for (i, part) in plan.parts.iter().enumerate() {
             match part {
                 Part::Code(s) => code.push_str(&self.stmts(std::slice::from_ref(s), &Tail::None)),
@@ -436,9 +451,7 @@ impl Gen<'_> {
                                 && later
                                     .iter()
                                     .any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
-                    let ordered = later.iter().any(|p| matches!(p, Part::Code(_)))
-                        && !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_));
-                    if read || ordered {
+                    if ahead[i] {
                         // A parameter of the field's name can stand for it.
                         let local = if value == rust && read && !changed && !place {
                             rust.clone()
@@ -862,8 +875,14 @@ impl Gen<'_> {
         let ty_name = self.names[&i].clone();
         if family.form == Form::Constants {
             let mut arms: Vec<(String, String)> = Vec::new();
+            let mut others = "";
             for c in &family.classes {
                 for k in self.p.classes[c].constants.clone() {
+                    // The constants whose body does not have the field are never asked for it.
+                    if !self.p.extends(k.class.as_deref().unwrap_or(c), class) {
+                        others = "_ => unreachable!(),\n";
+                        continue;
+                    }
                     let value = self.constant_field(c, &k, class, name);
                     let pattern = format!("{ty_name}::{}", camel(&k.name));
                     match arms.iter_mut().find(|(_, v)| *v == value) {
@@ -877,7 +896,7 @@ impl Gen<'_> {
                 format!("fn {fn_name}(self) -> {ty} {{\n{v}\n}}\n")
             } else {
                 let arms: String = arms.iter().map(|(p, v)| format!("{p} => {v},\n")).collect();
-                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}}}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}{others}}}\n}}\n")
             };
             self.put(Section::Type(i), &key, text);
             return;
@@ -946,6 +965,61 @@ impl Gen<'_> {
         self.put(Section::Type(i), &key, text);
     }
 
+    /// Refuses the constants of an enum whose making a program can tell from giving their fields'
+    /// values where they are asked for: one that runs code of its own, or that can fail.
+    fn check_constants(&mut self, i: usize) {
+        for c in self.plan.families[i].classes.clone() {
+            for k in self.p.classes[&c].constants.clone() {
+                let Some(m) = self.p.methods.get(&(c.clone(), k.ctor.clone())).cloned() else { continue };
+                self.method = (c.clone(), k.ctor.clone());
+                self.line = k.args.first().map_or(m.line, |a| a.line);
+                let body = m.body.unwrap_or_default();
+                let plan = construct::plan(&body);
+                if !plan.rest.is_empty() || plan.parts.iter().any(|p| matches!(p, Part::Code(_))) {
+                    self.error("an enum whose constructor does more than fill in its fields");
+                    return;
+                }
+                let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
+                if self.can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
+                    self.error(format!("the constant {} of an enum, whose making can fail", k.name));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether running the code can throw, or divide by what may be zero.
+    fn can_fail(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        let mut seen = HashSet::new();
+        let mut work: Vec<MethodKey> = Vec::new();
+        let mut look = |body: &[Stmt], work: &mut Vec<MethodKey>| {
+            let mut throws = false;
+            walk(
+                body,
+                &mut |e| {
+                    if let ExprKind::Binary { op: BinOp::Div | BinOp::Rem, r, .. }
+                    | ExprKind::Update { op: BinOp::Div | BinOp::Rem, value: r, .. } = &e.kind
+                    {
+                        found |= !e.ty.is_float() && !matches!(r.kind, ExprKind::Int(n) if n != 0);
+                    }
+                },
+                &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)),
+            );
+            found |= throws;
+            work.extend(crate::touches::calls(self.p, body));
+        };
+        look(body, &mut work);
+        while let Some(k) = work.pop() {
+            if seen.insert(k.clone())
+                && let Some(b) = self.p.methods.get(&k).and_then(|m| m.body.as_ref())
+            {
+                look(b, &mut work);
+            }
+        }
+        found
+    }
+
     /// The value that the constant `k` gives to a field.
     fn constant_field(&mut self, class: &str, k: &Constant, owner: &str, name: &str) -> String {
         if self.plan.written_fields.contains(&(owner.to_string(), name.to_string())) {
@@ -968,7 +1042,8 @@ impl Gen<'_> {
         self.bind(&m.params, &args);
         for part in &plan.parts {
             let Part::Field(n, e) = part else { continue };
-            let (ty, null_) = self.repr_of_field(owner_of(self.p, class, n), n);
+            let own = k.class.as_deref().unwrap_or(class);
+            let (ty, null_) = self.repr_of_field(owner_of(self.p, own, n), n);
             if *n != name {
                 let v = self.val(e, false);
                 self.built.insert(
@@ -997,6 +1072,7 @@ impl Gen<'_> {
         let derived = self.derives.get(&i).cloned().unwrap_or_default();
         let mut out = String::new();
         if family.form == Form::Constants {
+            self.check_constants(i);
             let mut derives = vec!["Clone", "Copy", "PartialEq", "Eq"];
             if derived.contains("Hash") {
                 derives.push("Hash");
@@ -1435,6 +1511,9 @@ impl Gen<'_> {
         }
         if mentions(code, "panic_any") {
             out.push_str("use std::panic::panic_any;\n");
+        }
+        if code.contains("ptr::") {
+            out.push_str("use std::ptr;\n");
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");

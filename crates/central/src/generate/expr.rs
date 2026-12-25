@@ -636,6 +636,12 @@ impl Gen<'_> {
                         boxed: false,
                     };
                 }
+                // Each use of a constant's field makes its value anew.
+                if form == Form::Constants && (write && !self.is_copy(ty) || self.pooled_node(ty)) {
+                    let code = self
+                        .error(format!("the field {name} of an enum's constants, which the program changes"));
+                    return self.own_val(code, ATOM, ty);
+                }
                 let base = self.object(obj, class, false);
                 self.want(Wanted::Accessor(class.to_string(), name.to_string()));
                 let own = self.is_copy(ty) || form == Form::Constants;
@@ -1276,12 +1282,8 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             if !l.ty.is_prim() || !r.ty.is_prim() {
-                let code = self.same_object(l, r);
-                return self.own_val(
-                    format!("{} {} {}", code.0, if not { "!=" } else { "==" }, code.1),
-                    50,
-                    ty,
-                );
+                let (code, prec) = self.same_object(l, r, not);
+                return self.own_val(code, prec, ty);
             }
             if l.ty == Type::Bool
                 && let ExprKind::Bool(b) = r.kind

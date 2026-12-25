@@ -214,7 +214,24 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.val(e, false);
-                out.push(self.piece(v));
+                let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
+                let mut piece = self.piece(v);
+                // The parts are all borrowed at once, also while a later one changes the object.
+                if let Piece::Code(code, _) = &mut piece
+                    && place
+                {
+                    let copy = Repair::Clone(e.id);
+                    if self.d.has(&copy) {
+                        *code = if self.is_copy(self.f.of(e)) {
+                            format!("{{ {code} }}")
+                        } else {
+                            format!("{code}.clone()")
+                        };
+                    } else {
+                        code.insert_str(0, &self.mark(copy));
+                    }
+                }
+                out.push(piece);
             }
         }
     }

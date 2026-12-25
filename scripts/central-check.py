@@ -14,11 +14,11 @@ Prints a line for each program that does not pass, and then the reasons, the mos
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
 directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
-Everything written for a program is in target/central-check/NAME, or in SET-NAME where several sets
-have a program of that name.
+Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
+a program of that name.
 """
-import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys, threading
-import time
+import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys
+import tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "central-check"
@@ -52,14 +52,10 @@ def find(patterns):
     return found
 
 
-def of_set(file):
-    return next(name for name, d in SETS.items() if d == file.parent)
-
-
-def place(file):
-    """The directory for what is written for the program."""
-    same = [d for d in SETS.values() if (d / file.name).exists()]
-    return OUT / (file.stem if len(same) < 2 else f"{of_set(file)}-{file.stem}")
+def label(file):
+    """The name of the program among all of them."""
+    same = sum((d / file.name).exists() for d in SETS.values())
+    return f"{file.parent.name}-{file.stem}" if same > 1 else file.stem
 
 
 def sources(file):
@@ -137,10 +133,10 @@ def reason(text):
 
 
 def check(file, central, again):
-    work = place(file)
-    core = OUT / "core" / of_set(file) / f"{file.stem}.json"
+    work = OUT / label(file)
+    core = OUT / "core" / f"{label(file)}.json"
     if not core.exists():
-        return "FRONT", core.with_suffix(".err").read_text()
+        return "FRONT", (OUT / "core" / f"{label(file)}.err").read_text()
     shutil.rmtree(work / "src", ignore_errors=True)
     try:
         r = run([central, core, "--crate", work], timeout=120, env={**os.environ, "CENTRAL_CHECKED": str(TEXTS)})
@@ -181,19 +177,19 @@ def check(file, central, again):
 
 
 def lower(files, core, front, version):
-    """The Core of each program of one set, or why there is none, in the directory `core`."""
-    keys = {f: CORES / digest(version, of_set(f), f.stem, *sources(f)) for f in files}
+    """The Core of each program, or why there is none, in the directory `core`."""
+    keys = {f: CORES / digest(version, label(f), *sources(f)) for f in files}
     left = []
     for f, key in keys.items():
         if (before := kept(key)) is None:
             left.append(f)
         else:
             ending, text = gzip.decompress(before).split(b"\n", 1)
-            core.joinpath(f.stem + ending.decode()).write_bytes(text)
+            core.joinpath(label(f) + ending.decode()).write_bytes(text)
     lower_new(left, core, front)
     for f in left:
         for ending in (".json", ".err"):
-            text = core / (f.stem + ending)
+            text = core / (label(f) + ending)
             if text.exists():
                 keep(keys[f], gzip.compress(ending.encode() + b"\n" + text.read_bytes(), 1))
                 break
@@ -204,11 +200,20 @@ def lower_new(files, core, front):
     for project in [f for f in files if f.is_dir()]:
         parts = [project / d for d in ("src", "lib") if (project / d).exists()]
         r = run([*command, "--main", project.joinpath("main").read_text().strip(), *parts])
-        name, text = (f"{project.name}.err", r.stderr) if r.returncode else (f"{project.name}.json", r.stdout)
+        name, text = (f"{label(project)}.err", r.stderr) if r.returncode else (f"{label(project)}.json", r.stdout)
         core.joinpath(name).write_bytes(text)
-    single = [f for f in files if not f.is_dir()]
-    if single:
-        run([*command, "--batch", core, *single])
+    # It names what it writes after the file alone, so each set gets a directory of its own.
+    single = collections.defaultdict(list)
+    for f in files:
+        if not f.is_dir():
+            single[f.parent].append(f)
+    for part in single.values():
+        with tempfile.TemporaryDirectory(dir=core) as made:
+            run([*command, "--batch", made, *part])
+            for f in part:
+                for ending in (".json", ".err"):
+                    if (text := pathlib.Path(made) / (f.stem + ending)).exists():
+                        text.rename(core / (label(f) + ending))
 
 
 def main():
@@ -235,14 +240,13 @@ def main():
         sys.exit(made.stderr.decode())
     version = digest(*sorted((ROOT / "frontends/java").rglob("*.java")))
     core = OUT / "core"
+    core.mkdir(exist_ok=True)
     for f in files:
-        core.joinpath(of_set(f)).mkdir(parents=True, exist_ok=True)
-        core.joinpath(of_set(f), f"{f.stem}.json").unlink(missing_ok=True)
-        core.joinpath(of_set(f), f"{f.stem}.err").unlink(missing_ok=True)
+        core.joinpath(f"{label(f)}.json").unlink(missing_ok=True)
+        core.joinpath(f"{label(f)}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        parts = [(name, [f for f in files if of_set(f) == name][i::workers]) for name in SETS for i in range(workers)]
-        list(pool.map(lambda part: lower(part[1], core / part[0], front, version), [p for p in parts if p[1]]))
+        list(pool.map(lambda part: lower(part, core, front, version), [files[i::workers] for i in range(workers)]))
         results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central", o.again), files)))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()
@@ -250,11 +254,11 @@ def main():
         counts[kind] += 1
         if kind == "PASS":
             if o.v:
-                print(f"{f.stem}: {text}")
+                print(f"{label(f)}: {text}")
             continue
-        reasons[(kind, reason(text))].append(f.stem)
+        reasons[(kind, reason(text))].append(label(f))
         shown = [l for l in text.splitlines() if l.strip()][: o.l]
-        print(f"{f.stem}: {kind} " + "\n    ".join(l[:200] for l in shown))
+        print(f"{label(f)}: {kind} " + "\n    ".join(l[:200] for l in shown))
     if len(files) > 10 and reasons:
         print("\nreasons:")
         for (kind, text), names in sorted(reasons.items(), key=lambda x: -len(x[1]))[:60]:
