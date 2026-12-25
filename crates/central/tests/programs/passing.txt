@@ -452,6 +452,7 @@ whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
+whole-program/QueuesOfSharedObjects
 whole-program/RangesAndCollectors
 whole-program/ReceiverFirst
 whole-program/ReturnedCastOfBorrowedParameter

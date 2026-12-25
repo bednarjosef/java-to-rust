@@ -1645,7 +1645,7 @@ impl Gen<'_> {
             && let Some(taken) = code.strip_suffix(".map(|it| it.0)")
         {
             code = taken.to_string();
-            found = self.queued(q.ty, &found);
+            found = self.queued_name(q.ty, &found);
         }
         Some(format!("{}while let Some({found}) = {code} {{\n{}}}", mark.0, mark.1))
     }

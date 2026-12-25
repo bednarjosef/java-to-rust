@@ -59,7 +59,7 @@ use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::left::Place;
-use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage, User};
+use crate::plan::{Decisions, Family, Form, Plan, QueueOrder, Repair, Storage, User};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
@@ -316,7 +316,9 @@ pub struct Gen<'a> {
     /// The sorted copies that need no more than loans of what they sort.
     lent_copies: HashSet<ExprId>,
     /// The types that wrap the elements of queues, by the element and the order.
-    queued: BTreeMap<(String, String), String>,
+    queued: BTreeMap<(String, QueueOrder), String>,
+    /// The order of a queue is written: what its elements are compared by comes along with them.
+    queues_order: bool,
     /// The elements of which streams around here make streams of their own.
     flattened: Vec<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
@@ -510,6 +512,7 @@ impl<'a> Gen<'a> {
             given_later: HashSet::new(),
             lent_copies: HashSet::new(),
             queued: BTreeMap::new(),
+            queues_order: false,
             flattened: Vec::new(),
             top: false,
             pre: String::new(),

@@ -805,6 +805,12 @@ impl Gen<'_> {
                     return (self.error(format!("the natural order of {c}, which has none")), ATOM);
                 };
                 let key = (owner, "compareTo/1".to_string());
+                if self.queues_order
+                    && self.pooled(&c)
+                    && let Some(order) = self.compared_within(&key, &a, &b)
+                {
+                    return order;
+                }
                 let level = self.world_of(&key);
                 if level == 0 {
                     let i = self.family_index(&c);
@@ -840,6 +846,26 @@ impl Gen<'_> {
             }
             s => (self.error(format!("the order of two {s:?}")), ATOM),
         }
+    }
+
+    /// What the method compares two objects by, written out for these two.
+    fn compared_within(&mut self, method: &MethodKey, a: &Val, b: &Val) -> Option<(String, u8)> {
+        let p = self.p;
+        let m = &p.methods[method];
+        let mut order = super::orders::compared(m.body.as_ref()?)?;
+        let this = Param { name: "this".into(), ty: Type::Class(method.0.clone(), Vec::new()) };
+        rewrite(&mut order, &mut |e| {
+            if matches!(e.kind, ExprKind::This) {
+                e.kind = ExprKind::Local(this.name.clone());
+            }
+        });
+        let locals = self.locals.clone();
+        let within = std::mem::replace(&mut self.method, method.clone());
+        self.bind(&[this, m.params[0].clone()], &[a.clone(), b.clone()]);
+        let out = self.ordering(&order);
+        self.method = within;
+        self.locals = locals;
+        Some(out)
     }
 
     /// The order of two sizes that are `usize` as they are, such as lengths.
@@ -2184,6 +2210,10 @@ impl Gen<'_> {
                 let base = tight(&l.code, l.prec, ATOM);
                 let elem = self.f.arg(l.ty, 0);
                 let test = self.equals_element(&args[1], elem);
+                if self.is_queue(l.ty) {
+                    let (first, _) = self.leave_queue(l.ty, &base, &test);
+                    return first;
+                }
                 format!("if let Some(i) = {base}.iter().position({test}) {{ {base}.remove(i); }}")
             }
             "for_each" | "stream.for_each" | "iter.for_each" => {
@@ -3133,15 +3163,11 @@ impl Gen<'_> {
                 let b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
                 let test = self.equals_element(&args[1], elem);
-                let i = self.free_name("i");
                 if self.is_queue(v.ty) {
-                    let items = self.free_name("items");
-                    let iter = self.queue_iter(v.ty, &items);
-                    let code = format!(
-                        "{{ let mut {items} = std::mem::take(&mut {b}).into_vec(); let {i} = {iter}.position({test}); {i}.map(|{i}| {items}.swap_remove({i})); {b} = {items}.into(); {i}.is_some() }}"
-                    );
-                    return self.own_val(code, BLOCK, ty);
+                    let (code, gone) = self.leave_queue(v.ty, &b, &test);
+                    return self.own_val(format!("{{\n{code}\n{gone}\n}}"), BLOCK, ty);
                 }
+                let i = self.free_name("i");
                 out!("{b}.iter().position({test}).map(|{i}| {b}.remove({i})).is_some()")
             }
             "set.remove" => {
