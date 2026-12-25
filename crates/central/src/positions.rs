@@ -1837,7 +1837,10 @@ impl<'a> Find<'a> {
             let kind = self.p.classes.get(class).map(|c| c.kind);
             !matches!(kind, Some(ClassKind::Exception | ClassKind::Enum))
         };
+        // What counts up from a number that may be missing asks for it each time.
+        let counts = |f: &Flow| matches!(f, Flow::Update(..) | Flow::Down(..));
         !self.fixed.contains(p)
+            && !(self.wide.contains(p) && self.flows.get(p).is_some_and(|f| f.iter().any(counts)))
             && match p {
                 Place::Local(m, n) => {
                     let made = self.p.methods.get(m).is_some_and(|x| {

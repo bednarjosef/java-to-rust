@@ -273,6 +273,10 @@ impl Wishes<'_, '_> {
             let to = self.kind(&to);
             let kind = self.number(m, e, false);
             self.join(kind, to);
+            // What may be missing takes a closure to convert.
+            if matches!(ty, Type::Boxed(_)) && matches!(e.ty, Type::Boxed(_)) {
+                self.join(kind, to);
+            }
         } else {
             self.value(m, e);
         }

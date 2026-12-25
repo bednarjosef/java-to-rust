@@ -676,7 +676,7 @@ impl Gen<'_> {
 
     /// The value whose text is wanted: one that is asked for it itself has to be there.
     fn asked(&mut self, e: &Expr) -> Val {
-        let v = self.val(e, false);
+        let v = self.val_there(e, false);
         if self.p.needed.contains(&e.id) { self.solid(v, false) } else { v }
     }
 

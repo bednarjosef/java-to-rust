@@ -221,7 +221,9 @@ impl Gen<'_> {
             return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
         }
         match &e.kind {
-            ExprKind::Local(n) if self.locals[n].mode == Mode::Own => (self.locals[n].rust.clone(), ATOM),
+            ExprKind::Local(n) if self.locals[n].mode == Mode::Own && !self.locals[n].null => {
+                (self.locals[n].rust.clone(), ATOM)
+            }
             _ if self.is_size(e) => {
                 let v = self.val_there(e, false);
                 let v = self.solid(v, false);
