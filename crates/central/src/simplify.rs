@@ -16,6 +16,7 @@ pub fn simplify(p: &mut Closed) {
     crate::entries::entries(p);
     let caught = caught(p, "Cast");
     let strict = strict(p);
+    let changing = crate::tested::changing(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
@@ -25,6 +26,11 @@ pub fn simplify(p: &mut Closed) {
         subjects(&mut body);
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);
+        crate::tested::usual(&mut body);
+        crate::tested::ends(&mut body);
+        if p.methods[&k].kind != MethodKind::Ctor {
+            crate::tested::tested(&changing, &mut body);
+        }
         crate::laid::laid(p, &mut body);
         stmts(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
@@ -43,6 +49,11 @@ pub fn simplify(p: &mut Closed) {
         }
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
+    let mut statics = std::mem::take(&mut p.statics);
+    for init in statics.iter_mut().filter_map(|s| s.init.as_mut()) {
+        rewrite(init, &mut |e| expr(p, &strict, false, e));
+    }
+    p.statics = statics;
     crate::tidy::tidy(p);
     number(p);
     prune(p);
@@ -55,20 +66,22 @@ fn number(p: &mut Closed) {
     let mut taken = vec![false; next as usize + 1];
     taken[0] = true;
     let (needed, untested) = (&mut p.needed, &mut p.untested);
+    let mut renew = |e: &mut Expr| {
+        if !std::mem::replace(&mut taken[e.id as usize], true) {
+            return;
+        }
+        next += 1;
+        for marked in [&mut *needed, &mut *untested] {
+            if marked.contains(&e.id) {
+                marked.insert(next);
+            }
+        }
+        e.id = next;
+    };
     for m in p.methods.values_mut() {
-        rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
-            if !std::mem::replace(&mut taken[e.id as usize], true) {
-                return;
-            }
-            next += 1;
-            for marked in [&mut *needed, &mut *untested] {
-                if marked.contains(&e.id) {
-                    marked.insert(next);
-                }
-            }
-            e.id = next;
-        });
+        rewrite_stmts(m.body.get_or_insert_default(), &mut renew);
     }
+    p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|init| rewrite(init, &mut renew));
     p.exprs = next + 1;
 }
 
@@ -1009,6 +1022,12 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
+        // `mark.charValue()`: the conversion that Java makes where it is not said.
+        ExprKind::Op(name, args)
+            if name == "same_value" && e.ty != args[0].ty && *bare(&e.ty) == *bare(&args[0].ty) =>
+        {
+            Some(ExprKind::Cast(Box::new(args.remove(0))))
+        }
         // `filter(x -> x != null)` lets those through that are there.
         ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
             args.truncate(1);

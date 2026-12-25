@@ -86,6 +86,7 @@ mod still;
 mod stores;
 mod sunk;
 mod support;
+mod tested;
 mod there;
 mod thrown;
 mod tidy;

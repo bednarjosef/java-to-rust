@@ -66,6 +66,7 @@ features/CaughtToStringFailures
 features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
+features/CharactersInBoxes
 features/CharactersInPairs
 features/CheckedBoxesInConditions
 features/ClassCastCaught
@@ -639,6 +640,7 @@ whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
 whole-program/ValuesThroughFunctions
+whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists
