@@ -151,7 +151,7 @@ fn flat(body: &[Stmt]) -> Vec<&Stmt> {
     out
 }
 
-fn unboxed(t: &Type) -> &Type {
+pub fn unboxed(t: &Type) -> &Type {
     if let Type::Boxed(t) = t { t } else { t }
 }
 

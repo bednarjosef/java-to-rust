@@ -2,6 +2,7 @@
 //! patterns that say both: `if matches!(n, Node::Neg { .. }) { return -eval(n.inner()); }`, and more
 //! like it one after the other, are the arms of one `match n`.
 
+mod plain;
 mod walk;
 
 use super::edits::{At, Edits, at};
@@ -37,18 +38,28 @@ pub struct Kinds {
     accessors: HashMap<(String, String), Accessor>,
 }
 
-/// The program with patterns for its tests, and the functions that are new. Those of `refused` stay.
-pub fn armed(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
+/// What is still done to a function that rustc had something against.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Less {
+    /// Its tests become patterns, and no more than that.
+    Arms,
+    Nothing,
+}
+
+/// The program with patterns for its tests, and the functions that are new, with less for those of
+/// `refused`.
+pub fn armed(text: &str, refused: &HashMap<String, Less>) -> Option<(String, HashSet<String>)> {
     let file = syn::parse_file(text).ok()?;
     let kinds = Kinds::new(text, &file);
     let mut edits = Edits::new(text);
     let mut changed = HashSet::new();
     let mut each = |of: &str, all: At, name: &syn::Ident| {
         let key = format!("{of}::{name}");
-        if refused.contains(&key) {
+        let less = refused.get(&key).copied();
+        if less == Some(Less::Nothing) {
             return;
         }
-        if let Some(new) = kinds.rewritten(&text[all.clone()], of) {
+        if let Some(new) = kinds.rewritten(&text[all.clone()], of, less.is_none()) {
             edits.put(all, new);
             changed.insert(key);
         }
@@ -206,6 +217,8 @@ struct Function<'k> {
     kinds: &'k Kinds,
     text: String,
     of: String,
+    /// More than its tests can change.
+    more: bool,
 }
 
 impl Kinds {
@@ -402,8 +415,8 @@ impl Kinds {
     }
 
     /// The function with patterns for its tests, if that changes it.
-    fn rewritten(&self, text: &str, of: &str) -> Option<String> {
-        let mut f = Function { kinds: self, text: text.to_string(), of: of.to_string() };
+    fn rewritten(&self, text: &str, of: &str, more: bool) -> Option<String> {
+        let mut f = Function { kinds: self, text: text.to_string(), of: of.to_string(), more };
         let mut any = false;
         for _ in 0..60 {
             let item: syn::ImplItemFn = syn::parse_str(&f.text).ok()?;
@@ -500,6 +513,7 @@ impl Function<'_> {
             .or_else(|| self.let_else(item))
             .or_else(|| self.borrowed(item))
             .or_else(|| self.unnumbered(item))
+            .or_else(|| self.plainer(item).filter(|_| self.more))
     }
 
     fn at<'t>(&'t self, node: &impl syn::spanned::Spanned) -> &'t str {

@@ -1,0 +1,297 @@
+//! What is left of the order in which a program was put together: blocks that keep nothing apart,
+//! names that stand for a value on the way to the next statement, and the like.
+
+use super::walk::{Part, walk};
+use super::{Function, Item, bound_in};
+use crate::generate::edits::{At, Edits, at};
+use crate::generate::syntax::{arguments, goes_first, is_name, names_in};
+use quote::ToTokens;
+use std::cell::Cell;
+use std::collections::HashSet;
+use syn::visit::{self, Visit};
+use syn::{Expr, Pat, Stmt};
+
+/// Methods that are others on a loan of the element.
+const OTHERS: [&str; 8] = ["clone", "cmp", "max", "min", "clamp", "partial_cmp", "to_owned", "into"];
+
+/// The longest value that takes the place of its name.
+const SHORT: usize = 28;
+
+/// The methods of iterators whose function can as well take the elements themselves.
+const TAKES: [&str; 8] = ["map", "all", "any", "for_each", "filter_map", "flat_map", "map_while", "position"];
+
+impl Function<'_> {
+    pub fn plainer(&self, item: Item) -> Option<String> {
+        self.unblocked(item)
+            .or_else(|| self.given(item))
+            .or_else(|| self.with_value(item))
+            .or_else(|| self.in_place(item))
+            .or_else(|| self.uncopied(item))
+            .or_else(|| self.one_failure(item))
+    }
+
+    fn edited(&self, edits: &Edits) -> Option<String> {
+        Some(edits.rendered(&(0..self.text.len())))
+    }
+
+    /// `{ let a = b; f(a); }` among other statements, where nothing after it has a name of its.
+    fn unblocked(&self, item: Item) -> Option<String> {
+        for (block, _) in self.blocks(item) {
+            for (i, s) in block.stmts.iter().enumerate() {
+                let Stmt::Expr(Expr::Block(b), semi) = s else { continue };
+                if b.label.is_some() || !b.attrs.is_empty() || b.block.stmts.is_empty() {
+                    continue;
+                }
+                let mut names = HashSet::new();
+                b.block.stmts.iter().for_each(|s| bound_in(s, &mut names));
+                let mut after = HashSet::new();
+                block.stmts[i + 1..].iter().for_each(|s| names_in(s.to_token_stream(), &mut after));
+                if !names.is_disjoint(&after) {
+                    continue;
+                }
+                // What it gives is what the block around it gives, or nothing.
+                let last = i + 1 == block.stmts.len();
+                let value = matches!(b.block.stmts.last(), Some(Stmt::Expr(e, None)) if !ends_alone(e));
+                if value && !last {
+                    continue;
+                }
+                let mut inside = self.inside(&b.block).trim().to_string();
+                if value && semi.is_some() {
+                    inside.push(';');
+                }
+                let mut edits = Edits::new(&self.text);
+                edits.instead(at(s), inside);
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// `let x: T; x = value;`
+    fn given(&self, item: Item) -> Option<String> {
+        for (block, _) in self.blocks(item) {
+            for pair in block.stmts.windows(2) {
+                let [Stmt::Local(l), Stmt::Expr(Expr::Assign(a), Some(_))] = pair else { continue };
+                let name = match &l.pat {
+                    Pat::Ident(i) => i,
+                    Pat::Type(t) => match &*t.pat {
+                        Pat::Ident(i) => i,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if l.init.is_some() || !is_name(&a.left, &name.ident.to_string()) {
+                    continue;
+                }
+                let mut edits = Edits::new(&self.text);
+                let new = format!("let {} = {};", self.at(&l.pat), self.at(&*a.right));
+                edits.instead(at(l).start..at(&pair[1]).end, new);
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// `let x = value; x`, `let x = value; Ok(x)` and `let x = value?; Ok(x)`.
+    fn with_value(&self, item: Item) -> Option<String> {
+        for (block, _) in self.blocks(item) {
+            let [.., Stmt::Local(l), Stmt::Expr(last, None)] = &block.stmts[..] else { continue };
+            let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { continue };
+            if init.diverge.is_some() || name.by_ref.is_some() || name.subpat.is_some() {
+                continue;
+            }
+            let name = name.ident.to_string();
+            let value = self.at(&*init.expr);
+            let new = match last {
+                e if is_name(e, &name) => value.to_string(),
+                Expr::Call(c) if c.args.len() == 1 && is_name(&c.args[0], &name) => {
+                    match (&*c.func, &*init.expr) {
+                        (Expr::Path(p), Expr::Try(t)) if p.path.is_ident("Ok") => self.at(&*t.expr).into(),
+                        (Expr::Path(p), _) if p.path.is_ident("Ok") || p.path.is_ident("Some") => {
+                            format!("{}({value})", self.at(&*c.func))
+                        }
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(l).start..at(last).end, new);
+            return self.edited(&edits);
+        }
+        None
+    }
+
+    /// `let at = self.n; self.x[at] = 0;` where nothing else asks for `at`.
+    fn in_place(&self, item: Item) -> Option<String> {
+        for (block, _) in self.blocks(item) {
+            for (i, pair) in block.stmts.windows(2).enumerate() {
+                let [Stmt::Local(l), next] = pair else { continue };
+                let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { continue };
+                if name.mutability.is_some() || init.diverge.is_some() || !reads(&init.expr) {
+                    continue;
+                }
+                let value = self.at(&*init.expr);
+                if value.len() > SHORT || self.at(next).contains('\n') || self.at(next).len() > 90 {
+                    continue;
+                }
+                let name = name.ident.to_string();
+                let Some(place) = self.only_use(&block.stmts[i + 1..], &name) else { continue };
+                let target = match next {
+                    Stmt::Expr(Expr::Assign(a), _) if reads(&a.right) && !contains(&a.right, &place) => {
+                        Some(&a.left)
+                    }
+                    _ => None,
+                };
+                let first = match target {
+                    Some(target) => crate::generate::syntax::first_in(target, &place),
+                    None => goes_first(next, &place),
+                };
+                if !first {
+                    continue;
+                }
+                let atom = matches!(
+                    bare(&init.expr),
+                    Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Lit(_) | Expr::Index(_)
+                );
+                let around = self.text[..place.start].trim_end().ends_with(['(', '[', ','])
+                    && self.text[place.end..].trim_start().starts_with([')', ']', ',']);
+                let whole = self.text[..place.start].trim_end().ends_with(" =")
+                    && self.text[place.end..].starts_with(';');
+                let mut edits = Edits::new(&self.text);
+                edits.put(place, if atom || around || whole { value.into() } else { format!("({value})") });
+                edits.without(at(l));
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// The place of the only use of a name, if it is in the first of the statements and not in a
+    /// text, in what runs several times or under a condition.
+    fn only_use(&self, stmts: &'static [Stmt], name: &str) -> Option<At> {
+        let (uses, shown, short) = (Cell::new(0), Cell::new(false), Cell::new(false));
+        let mut place = 0..0;
+        walk(
+            &[Part::Stmts(stmts)],
+            name,
+            &mut |e, parent| {
+                if is_name(e, name) {
+                    uses.set(uses.get() + 1);
+                    short.set(short.get() || *parent == super::Parent::Shorthand);
+                    place = at(e);
+                }
+            },
+            &mut |n, _| shown.set(shown.get() || n == name),
+        );
+        let first = at(&stmts[0]);
+        let fine = uses.get() == 1 && !shown.get() && !short.get() && place.end <= first.end;
+        fine.then_some(place)
+    }
+
+    /// `items.iter().copied().map(|it| it.name())`
+    fn uncopied(&self, item: Item) -> Option<String> {
+        struct Calls(Vec<&'static syn::ExprMethodCall>);
+        impl Visit<'static> for Calls {
+            fn visit_expr_method_call(&mut self, c: &'static syn::ExprMethodCall) {
+                self.0.push(c);
+                visit::visit_expr_method_call(self, c);
+            }
+            fn visit_macro(&mut self, m: &'static syn::Macro) {
+                arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+            }
+        }
+        let mut calls = Calls(Vec::new());
+        calls.visit_block(&item.block);
+        for c in calls.0 {
+            let Expr::MethodCall(copied) = &*c.receiver else { continue };
+            let Expr::MethodCall(iter) = &*copied.receiver else { continue };
+            if copied.method != "copied" || iter.method != "iter" || !iter.args.is_empty() {
+                continue;
+            }
+            let how = c.method.to_string();
+            let (true, Some(Expr::Closure(f))) = (TAKES.contains(&how.as_str()), c.args.first()) else {
+                continue;
+            };
+            let (1, Some(Pat::Ident(p))) = (f.inputs.len(), f.inputs.first()) else { continue };
+            let (name, fine) = (p.ident.to_string(), Cell::new(true));
+            walk(
+                &[Part::Expr(&f.body)],
+                &name,
+                &mut |e, parent| {
+                    let called =
+                        matches!(parent, super::Parent::Receiver(m) if !OTHERS.contains(&m.as_str()));
+                    fine.set(fine.get() && (!is_name(e, &name) || called));
+                },
+                &mut |n, _| fine.set(fine.get() && n != name),
+            );
+            if fine.get() {
+                let mut edits = Edits::new(&self.text);
+                edits.instead(at(&*copied.receiver).end..at(copied).end, "");
+                return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// `_ => { panic!(..); }`
+    fn one_failure(&self, item: Item) -> Option<String> {
+        struct Arms<'a>(Vec<&'a syn::Arm>);
+        impl<'a> Visit<'a> for Arms<'a> {
+            fn visit_arm(&mut self, a: &'a syn::Arm) {
+                self.0.push(a);
+                visit::visit_arm(self, a);
+            }
+        }
+        let mut arms = Arms(Vec::new());
+        arms.visit_block(&item.block);
+        for a in arms.0 {
+            let Expr::Block(b) = &*a.body else { continue };
+            let [Stmt::Macro(m)] = &b.block.stmts[..] else { continue };
+            if b.label.is_some() || !super::fails(&m.mac) {
+                continue;
+            }
+            let mut edits = Edits::new(&self.text);
+            let comma = if a.comma.is_some() { "" } else { "," };
+            edits.instead(at(b), format!("{}{comma}", self.at(&m.mac)));
+            return self.edited(&edits);
+        }
+        None
+    }
+}
+
+fn bare(e: &Expr) -> &Expr {
+    crate::generate::syntax::bare(e)
+}
+
+fn contains(e: &Expr, part: &At) -> bool {
+    let all = at(e);
+    all.start <= part.start && part.end <= all.end
+}
+
+/// Whether the expression only looks at places and reckons with what is there.
+fn reads(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Paren(p) => reads(&p.expr),
+        Expr::Field(f) => reads(&f.base),
+        Expr::Cast(c) => reads(&c.expr),
+        Expr::Unary(u) => reads(&u.expr),
+        Expr::Index(i) => reads(&i.expr) && reads(&i.index),
+        Expr::Binary(b) => {
+            !crate::generate::syntax::is_assignment(&b.op) && reads(&b.left) && reads(&b.right)
+        }
+        Expr::MethodCall(c) => {
+            ["len", "is_empty", "abs", "min", "max"].iter().any(|m| c.method == m)
+                && reads(&c.receiver)
+                && c.args.iter().all(reads)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the expression is a statement without a semicolon, and gives nothing.
+fn ends_alone(e: &Expr) -> bool {
+    matches!(e, Expr::ForLoop(_) | Expr::While(_) | Expr::Assign(_))
+        || matches!(e, Expr::If(i) if i.else_branch.is_none())
+}

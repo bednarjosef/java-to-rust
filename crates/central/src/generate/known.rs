@@ -1,11 +1,11 @@
 //! What the generator asks of the whole program again and again, worked out once.
 
-use super::Gen;
+use super::{Gen, camel};
 use crate::ir::{ExprKind, walk};
 use crate::specialize::MethodKey;
 use crate::spread::{Set, Thing, spread};
 use crate::touches;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -14,13 +14,92 @@ pub struct Known {
     alone: OnceCell<HashSet<MethodKey>>,
     overloads: OnceCell<HashMap<(String, String), Vec<MethodKey>>>,
     makes: OnceCell<HashMap<MethodKey, Set<Thing>>>,
+    /// The names of the classes of each family among one another.
+    variants: RefCell<HashMap<usize, HashMap<String, String>>>,
 }
 
 fn short(method: &str) -> &str {
     method.split_once('/').map_or(method, |(name, _)| name)
 }
 
+/// Where a word begins inside of a name.
+fn words(name: &str) -> impl DoubleEndedIterator<Item = usize> {
+    name.char_indices().filter(|(i, c)| *i > 0 && c.is_ascii_uppercase()).map(|(i, _)| i)
+}
+
+/// Whether these can be the names of the variants of one enum.
+fn apart(names: &[String]) -> bool {
+    let first = |s: &String| s.starts_with(|c: char| c.is_ascii_uppercase()) && s != "Self";
+    names.iter().all(first) && names.iter().collect::<HashSet<_>>().len() == names.len()
+}
+
 impl Gen<'_> {
+    /// The name of a class among those of its family, without the word that they all end or begin
+    /// with: `Node::Add`, not `Node::AddNode`.
+    pub fn variant(&self, class: &str) -> String {
+        let i = self.family_index(class);
+        let known = self.known.variants.borrow().get(&i).map(|names| names[class].clone());
+        known.unwrap_or_else(|| {
+            let names = self.variants(i);
+            let mine = names[class].clone();
+            self.known.variants.borrow_mut().insert(i, names);
+            mine
+        })
+    }
+
+    fn variants(&self, i: usize) -> HashMap<String, String> {
+        let family = &self.plan.families[i];
+        let mut all: Vec<&String> =
+            family.members.iter().chain(&family.classes).chain([&family.name]).collect();
+        let mut seen = HashSet::new();
+        all.retain(|c| seen.insert(*c));
+        let short = |c: &String| camel(&self.p.classes[c].short);
+        let mut names: Vec<String> = all.iter().map(|c| short(c)).collect();
+        let many = |names: &[String], n: &String| names.iter().filter(|m| *m == n).count() > 1;
+        // The class around it tells two of the same name apart.
+        let outer = |c: &str| {
+            let path = c.split('<').next().unwrap_or(c);
+            path.rsplit('.').nth(1).filter(|o| o.starts_with(char::is_uppercase)).map(camel)
+        };
+        let before = names.clone();
+        for (c, n) in all.iter().zip(&mut names) {
+            if many(&before, n) {
+                n.insert_str(0, &outer(c).unwrap_or_default());
+            }
+        }
+        for i in 0..names.len() {
+            let mut n = 2;
+            while names[..i].contains(&names[i]) {
+                names[i] = format!("{}{n}", names[i].trim_end_matches(char::is_numeric));
+                n += 1;
+            }
+        }
+        let members = family.members.len();
+        if members > 1 {
+            let mine = &mut names[..members];
+            let last = words(&mine[0]).next_back().map(|at| mine[0][at..].to_string());
+            let first = words(&mine[0]).next().map(|at| mine[0][..at].to_string());
+            let without = |cut: &dyn Fn(&String) -> Option<String>| {
+                let short: Option<Vec<String>> = mine.iter().map(cut).collect();
+                short.filter(|s| apart(s))
+            };
+            let short = last
+                .and_then(|w| without(&|n| n.strip_suffix(&*w).map(str::to_string)))
+                .or_else(|| first.and_then(|w| without(&|n| n.strip_prefix(&*w).map(str::to_string))))
+                .or_else(|| {
+                    // `Statement::Let` for a `LetStatement` among others.
+                    let of = self.names.get(&i)?;
+                    let cut =
+                        |n: &String| n.strip_suffix(&**of).filter(|n| !n.is_empty()).unwrap_or(n).to_string();
+                    without(&|n| Some(cut(n)))
+                });
+            if let Some(short) = short {
+                mine.clone_from_slice(&short);
+            }
+        }
+        all.into_iter().cloned().zip(names).collect()
+    }
+
     /// Whether the program has the operation somewhere.
     pub fn asks(&self, op: &str) -> bool {
         let ops = self.known.ops.get_or_init(|| {

@@ -105,7 +105,7 @@ impl Gen<'_> {
 pub fn items(e: &Expr) -> Option<&[Expr]> {
     match &e.kind {
         ExprKind::Items(items) => Some(items),
-        ExprKind::Op(name, items) if name == "list.of" => Some(items),
+        ExprKind::Op(name, items) if matches!(name.as_str(), "list.of" | "list.with") => Some(items),
         _ => None,
     }
 }

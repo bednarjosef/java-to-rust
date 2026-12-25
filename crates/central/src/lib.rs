@@ -15,6 +15,7 @@
 
 mod among;
 mod bounds;
+mod constants;
 mod construct;
 mod dissolve;
 mod elements;
@@ -332,6 +333,7 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    constants::improve(&mut closed);
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}

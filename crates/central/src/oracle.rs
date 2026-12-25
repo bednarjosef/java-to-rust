@@ -15,7 +15,7 @@ use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -385,23 +385,27 @@ impl Oracle<'_> {
     /// The accepted program with patterns for its tests of what objects are, in the functions where
     /// rustc has nothing against it, and without the functions that only read a field for those.
     fn armed(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
-        let mut refused = HashSet::new();
-        for _ in 0..8 {
+        let mut refused: HashMap<String, arms::Less> = HashMap::new();
+        for _ in 0..12 {
             let Some((text, changed)) = arms::armed(&main, &refused) else { return Ok(main) };
             let written = Written { main: text, ..Written::default() };
             let mut draft = Draft { written, support: support.clone(), ..Draft::default() };
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
             if !checked.errors.is_empty() {
                 let text = &draft.written.main;
-                let before = refused.len();
+                let mut found = HashSet::new();
                 for e in &checked.errors {
                     self.say(|| format!("no patterns: {}", e.rendered));
                     let places = e.about.iter().chain(&e.spans);
                     let at = places.filter_map(|p| arms::function_at(text, p.0));
-                    refused.extend(at.filter(|f| changed.contains(f)));
+                    found.extend(at.filter(|f| changed.contains(f)));
                 }
-                if refused.len() == before {
+                if found.is_empty() {
                     return Ok(main);
+                }
+                for f in found {
+                    let less = if refused.contains_key(&f) { arms::Less::Nothing } else { arms::Less::Arms };
+                    refused.insert(f, less);
                 }
                 continue;
             }

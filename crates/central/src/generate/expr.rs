@@ -848,24 +848,21 @@ impl Gen<'_> {
         let ty = self.f.fields[&(class.to_string(), name.to_string())];
         let classes = family.classes.clone();
         // The same name with the same type is one field; no object has both.
-        let first = classes
-            .iter()
-            .filter(|c| self.p.classes[*c].fields.iter().any(|f| f.name == name))
-            .min_by_key(|c| self.p.classes[*c].order())
-            .cloned()
-            .unwrap_or_else(|| class.to_string());
-        if first == class {
-            return base;
-        }
-        let other = self.f.fields[&(first.clone(), name.to_string())];
+        let mut with: Vec<String> =
+            classes.into_iter().filter(|c| self.p.classes[c].fields.iter().any(|f| f.name == name)).collect();
+        with.sort_by_key(|c| self.p.classes[c].order());
         let null = |g: &Self, c: &str, t: Ty| {
             g.f.null(t) || g.plan.optional.contains(&(c.to_string(), name.to_string()))
         };
-        let same = self.ty_with(ty, null(self, class, ty)) == self.ty_with(other, null(self, &first, other));
-        if same && !self.p.extends(class, &first) {
-            base
-        } else {
-            format!("{}_{base}", snake(&self.p.classes[class].short))
+        let nulls = null(self, class, ty);
+        let mine = self.ty_with(ty, nulls);
+        let same = with.iter().position(|c| {
+            let other = self.f.fields[&(c.clone(), name.to_string())];
+            c == class || !self.p.extends(class, c) && self.ty_with(other, null(self, c, other)) == mine
+        });
+        match same {
+            Some(0) | None => base,
+            Some(i) => format!("{}_{base}", snake(&self.variant(&with[i]))),
         }
     }
 
@@ -875,6 +872,10 @@ impl Gen<'_> {
         self.statics_used.insert(key);
         if let Some(array) = self.constant(class, name) {
             let name = shout(&self.static_name(class, name));
+            if write && array {
+                // It is given to what changes others of its kind.
+                return Val { code: format!("{name}.to_vec()"), ..self.own_val(String::new(), ATOM, ty) };
+            }
             let mode = if array { Mode::Place } else { Mode::Own };
             return Val { code: name, prec: ATOM, mode, ty, null: false, boxed: false };
         }
@@ -907,7 +908,10 @@ impl Gen<'_> {
                 | ExprKind::Str(_)
                 | ExprKind::Enum { .. } => true,
                 ExprKind::Unary { e, .. } => literal(e),
-                ExprKind::Cast(inner) => e.ty.is_number() && inner.ty.is_number() && literal(inner),
+                ExprKind::Cast(inner) => {
+                    let (to, from) = (crate::layout::unboxed(&e.ty), crate::layout::unboxed(&inner.ty));
+                    (to == from || to.is_number() && from.is_number()) && literal(inner)
+                }
                 ExprKind::Binary { op, l, r } => {
                     e.ty.is_number()
                         && literal(l)
@@ -926,11 +930,13 @@ impl Gen<'_> {
         fn all_literal(e: &Expr) -> bool {
             super::tables::items(e).map_or_else(|| literal(e), |items| items.iter().all(all_literal))
         }
+        // What changes a list like it changes another one: this one refuses to.
+        let refuses = matches!(&init.kind, ExprKind::Op(name, _) if name == "list.of");
         let mut elem = ty;
         for _ in 0..super::tables::levels(init)? {
             let still = matches!(self.f.shape(elem), Shape::Array | Shape::List)
                 && !self.f.null(elem)
-                && !self.f.node(elem).written
+                && (refuses || !self.f.node(elem).written)
                 && !self.pooled_node(elem);
             if !still {
                 return None;
@@ -2097,41 +2103,6 @@ impl Gen<'_> {
             && (self.family(class).form == Form::Enum || self.varied(class, VALUE))
     }
 
-    /// The name of a class among those of its family, without the word that they all end or begin
-    /// with: `Node::Add`, not `Node::AddNode`.
-    pub fn variant(&self, class: &str) -> String {
-        let name = |c: &str| camel(&self.p.classes[c].short);
-        let family = &self.family(class).members;
-        let names: Vec<String> = family.iter().map(|c| name(c)).collect();
-        let mine = name(class);
-        let starts = |n: &str| -> Vec<usize> {
-            let inside = n.char_indices().skip(1);
-            inside.filter(|(_, c)| c.is_ascii_uppercase()).map(|(i, _)| i).collect()
-        };
-        let fine = |short: &[&str]| {
-            let first = |s: &&str| s.starts_with(|c: char| c.is_ascii_uppercase()) && **s != *"Self";
-            short.iter().all(first) && short.iter().collect::<HashSet<_>>().len() == short.len()
-        };
-        if names.len() < 2 {
-            return mine;
-        }
-        if let Some(at) = starts(&names[0]).pop() {
-            let word = names[0][at..].to_string();
-            let short: Vec<&str> = names.iter().filter_map(|n| n.strip_suffix(&*word)).collect();
-            if short.len() == names.len() && fine(&short) {
-                return mine.strip_suffix(&*word).unwrap_or(&mine).to_string();
-            }
-        }
-        if let Some(at) = starts(&names[0]).first() {
-            let word = names[0][..*at].to_string();
-            let short: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix(&*word)).collect();
-            if short.len() == names.len() && fine(&short) {
-                return mine.strip_prefix(&*word).unwrap_or(&mine).to_string();
-            }
-        }
-        mine
-    }
-
     fn is(&mut self, e: &Expr, class: &Type) -> (String, u8) {
         let Type::Class(class, _) = class else {
             // Shapes are known: a value of another shape is never here.
@@ -2702,7 +2673,13 @@ impl Gen<'_> {
         let m = &self.p.methods[k];
         let (kind, short, params) = (m.kind, m.short.clone(), m.params.len());
         let class = &self.p.classes[&k.0];
-        let class_short = snake(&class.short);
+        let class_short = match kind {
+            // One of the kinds of its family's objects is called what it is among them.
+            MethodKind::Ctor | MethodKind::Instance if self.family(&k.0).members.contains(&k.0) => {
+                snake(&self.variant(&k.0))
+            }
+            _ => snake(&class.short),
+        };
         let key = format!("{}.{}", k.0, k.1);
         let several = kind == MethodKind::Instance && {
             let family = self.family(&k.0);
