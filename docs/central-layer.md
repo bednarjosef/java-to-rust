@@ -46,6 +46,7 @@ exists in one language only, the front end takes apart: a comprehension is a str
 library has: `list.push`, `map.get`, `str.split`, `stream.sorted`, `math.max`, `out.println`. The
 front end maps its library onto them ([`calls.py`](../frontends/python/calls.py)), and the central
 layer writes each as Rust would: `str.words` is `split_whitespace()`, `stream.any` is `.any(..)`.
+Those whose names do not say enough are explained at `Op` in `ir.rs`.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
 
 | | from the start | from either end, or rounding down |
