@@ -62,14 +62,12 @@ pub enum Repair {
     Lift(ExprId),
     /// Walk the list by index instead of borrowing it for the loop.
     ByIndex(ExprId),
-    /// Work the arguments out before borrowing the receiver.
-    Hoist(ExprId),
     /// Give the caller a value of its own instead of a loan.
     Return(MethodKey),
-    /// Read the object through the pool each time instead of borrowing it once.
-    Reload(MethodKey),
     Pool(String),
     PoolNode(u32),
+    /// Reach the objects of pools anew each time in the method, instead of finding them once.
+    Reload(MethodKey),
     /// Give the method the place of an object in its pool instead of a loan of it: of the object it
     /// runs on, or of a parameter's.
     Place(MethodKey, Option<usize>),

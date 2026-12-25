@@ -57,8 +57,6 @@ pub enum Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Made {
     Hash,
-    /// A hash map for several threads, which has an order of its own.
-    Concurrent,
     Linked,
     Tree,
     Heap,
@@ -116,6 +114,8 @@ struct Infer<'a> {
     yields: Vec<Ty>,
     /// The steps of loops that go no further than a letter.
     letters: HashSet<ExprId>,
+    /// The keys, values and entries of maps, each with its map.
+    views: Vec<(Ty, Ty)>,
     there: crate::there::There,
 }
 
@@ -147,6 +147,7 @@ pub fn infer(p: &Closed) -> Facts {
         returns: Vec::new(),
         yields: Vec::new(),
         letters: HashSet::new(),
+        views: Vec::new(),
         there: crate::there::find(p),
     };
     for (name, c) in &p.classes {
@@ -212,6 +213,7 @@ pub fn infer(p: &Closed) -> Facts {
             }
         }
     }
+    i.keep_views();
     i.solve();
     i.f
 }
@@ -455,11 +457,9 @@ impl Infer<'_> {
             }
             (_, Shape::Unknown) => {}
             (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
-            (Shape::Class(x), Shape::Class(y)) if x != y => {
-                // The wider of the two, where one extends the other.
-                if self.p.extends(x, y) {
-                    into.shape = from.shape.clone();
-                }
+            // The wider of the two, where one extends the other.
+            (Shape::Class(x), Shape::Class(y)) if x != y && self.p.extends(x, y) => {
+                into.shape = from.shape.clone();
             }
             _ => {}
         }
@@ -711,10 +711,8 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 let from = self.arg(list, 0);
                 self.flow(from, to);
-                if !order_free(body) {
-                    self.node(list).ordered = true;
-                    self.order_of_views(over);
-                }
+                self.node(list).ordered = true;
+                self.order_of_views(over);
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
                 false
@@ -1223,6 +1221,25 @@ impl Infer<'_> {
         }
     }
 
+    /// What is kept of the keys of a map, or of its values, is in the order of the map.
+    fn keep_views(&mut self) {
+        let mut left = std::mem::take(&mut self.views);
+        loop {
+            let (seen, rest): (Vec<_>, _) = left.into_iter().partition(|(view, _)| self.node(*view).ordered);
+            if seen.is_empty() {
+                return;
+            }
+            for (view, map) in seen {
+                self.node(map).ordered = true;
+                let made = self.node(map).made.clone();
+                if self.node(view).shape == Shape::Set {
+                    self.node(view).made.extend(made);
+                }
+            }
+            left = rest;
+        }
+    }
+
     /// The order of `m.keys()` is the order of `m`.
     fn order_of_views(&mut self, e: &Expr) {
         if let ExprKind::Op(name, args) = &e.kind
@@ -1256,8 +1273,7 @@ impl Infer<'_> {
     fn operation(&mut self, e: &Expr, name: &str, args: &[Expr], t: &[Ty]) -> Ty {
         let out = |s: &mut Self| s.fresh(&e.ty);
         let kind = |n: &str| match n.rsplit('_').next() {
-            Some("hash") => Made::Hash,
-            Some("concurrent") => Made::Concurrent,
+            Some("hash" | "concurrent") => Made::Hash,
             Some("linked") => Made::Linked,
             _ => Made::Tree,
         };
@@ -1621,10 +1637,12 @@ impl Infer<'_> {
                 let from = self.arg(t[0], usize::from(name == "map.values"));
                 let to = self.arg(r, 0);
                 self.flow(from, to);
+                self.views.push((r, t[0]));
                 r
             }
             "map.entries" => {
                 let r = out(self);
+                self.views.push((r, t[0]));
                 let entry = self.arg(r, 0);
                 for i in 0..2 {
                     let (from, to) = (self.arg(t[0], i), self.arg(entry, i));
@@ -2002,7 +2020,8 @@ impl Infer<'_> {
     /// What collecting elements `a` with the collector `c` gives.
     fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
         let ExprKind::Op(name, args) = &c.kind else {
-            self.f.errors.push(format!("line {}: a collector that is not named where it is used", c.line));
+            let place = self.p.place(&self.method.0, c.line);
+            self.f.errors.push(format!("{place}: a collector that is not named where it is used"));
             return self.fresh(&Type::Any);
         };
         let t: Vec<Ty> = args.iter().map(|x| self.f.of(x)).collect();
@@ -2045,8 +2064,8 @@ impl Infer<'_> {
                 }
             }
             "into.map" => {
-                for i in 0..2 {
-                    let made = self.call(t[i], &[a]);
+                for (i, f) in t.iter().take(2).enumerate() {
+                    let made = self.call(*f, &[a]);
                     let to = self.arg(result, i);
                     self.flow(made, to);
                 }
@@ -2144,21 +2163,6 @@ fn labelled_breaks(body: &[Stmt]) -> bool {
     let mut found = false;
     walk(body, &mut |_| {}, &mut |s| found |= matches!(&s.kind, StmtKind::Break(Some(_))));
     found
-}
-
-/// Whether a loop's body gives the same whatever order it gets the elements in: it only adds
-/// whole numbers up.
-fn order_free(body: &[Stmt]) -> bool {
-    body.iter().all(|s| match &s.kind {
-        StmtKind::Expr(e) => match &e.kind {
-            ExprKind::Update { target, op: BinOp::Add | BinOp::Sub, value, at, .. } => {
-                at.is_int() && matches!(target.kind, ExprKind::Local(_)) && pure(value)
-            }
-            _ => false,
-        },
-        StmtKind::If { c, t, e } => pure(c) && order_free(t) && order_free(e),
-        _ => false,
-    })
 }
 
 /// Whether evaluating `e` does nothing but give its value, by its form alone.
