@@ -217,9 +217,29 @@ impl Gen<'_> {
                 if v.code.starts_with("world.") && self.is_copy(v.ty) {
                     self.copied.insert(v.code.clone());
                 }
+                if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
+                    let code = self.optional_text(&e.ty, v);
+                    out.push(Piece::Code(code, String::new()));
+                    return;
+                }
                 out.push(self.piece(v));
             }
         }
+    }
+
+    /// `Optional[5]` or `Optional.empty`, with the language's name for the type.
+    fn optional_text(&mut self, ty: &Type, v: Val) -> String {
+        let name = self.p.names.get(&format!("{ty:?}")).or(self.p.names.get("Opt")).cloned();
+        let Some(name) = name else { return self.error("the text of an optional value") };
+        let name = name.rsplit('.').next().unwrap_or("").to_string();
+        let v = self.solid(v, false);
+        let t = self.f.arg(v.ty, 0);
+        let code = self.adapt_ref(&v, false);
+        let mode = if self.is_copy(t) || v.mode == Mode::Own { Mode::Own } else { Mode::Ref };
+        let it = Val { code: "it".into(), prec: ATOM, mode, ty: t, null: false, boxed: false };
+        let pieces = [Piece::Text(format!("{name}[")), self.piece(it), Piece::Text("]".into())];
+        let there = self.code_of("format!", "", &pieces);
+        format!("{}.map_or_else(|| \"{name}.empty\".to_string(), |it| {there})", tight(&code, ATOM, ATOM))
     }
 
     /// A value as part of a text.
@@ -300,6 +320,9 @@ impl Gen<'_> {
                 } else {
                     v
                 };
+                if shape == Shape::Opt {
+                    return plain(self.error("the text of an optional value in another one"));
+                }
                 let heap = self.f.node(v.ty).made.contains(&Made::Heap);
                 if self.debugs(v.ty) && !heap {
                     return Piece::Code(v.code, "?".into());
@@ -392,13 +415,9 @@ impl Gen<'_> {
                     _ => false,
                 }
             }
-            Shape::List
-            | Shape::Array
-            | Shape::Deque
-            | Shape::Set
-            | Shape::Map
-            | Shape::Opt
-            | Shape::Entry => n.args.iter().all(|a| self.shows(*a, depth + 1)),
+            Shape::List | Shape::Array | Shape::Deque | Shape::Set | Shape::Map | Shape::Entry => {
+                n.args.iter().all(|a| self.shows(*a, depth + 1))
+            }
             _ => false,
         }
     }
@@ -434,7 +453,8 @@ impl Gen<'_> {
                 self.helpers.insert("join");
                 format!("format!(\"{{{{{{}}}}}}\", join({base}.iter().map(|(k, v)| {one}), \", \"))")
             }
-            _ => self.error("the text of an optional value or an entry that needs the world"),
+            _ => self
+                .error("the text of an optional value in another one, or of an entry that needs the world"),
         }
     }
 

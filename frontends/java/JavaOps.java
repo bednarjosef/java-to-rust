@@ -34,6 +34,11 @@ final class JavaOps {
             "I32", "java.lang.Integer", "I64", "java.lang.Long", "F32", "java.lang.Float", "F64", "java.lang.Double",
             "Str", "java.lang.String"));
 
+    static {
+        NAMES.putAll(Map.of("Opt", "java.util.Optional", "Opt(I32)", "java.util.OptionalInt", "Opt(I64)", "java.util.OptionalLong",
+                "Opt(F64)", "java.util.OptionalDouble"));
+    }
+
     private static final Map<String, String> TYPES = new HashMap<>();
     private static final Map<String, String> OPS = new HashMap<>();
 

@@ -1817,9 +1817,21 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            // No object of the class is ever made.
+            // No object of the class is ever made: what the call fails with is that it is missing.
             self.panics = true;
-            return self.own_val("unreachable!()", ATOM, ty);
+            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
+                return self.own_val("unreachable!()", ATOM, ty);
+            };
+            if !args.iter().all(crate::infer::pure) {
+                let code = self
+                    .error("a call on an object that is always missing, with arguments that do something");
+                return self.own_val(code, ATOM, ty);
+            }
+            let v = self.val(recv, false);
+            let v = self.needed(v, recv, false);
+            let v = self.solid(v, false);
+            let star = if v.mode == Mode::Own { "" } else { "*" };
+            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
         let key = (first.clone(), method.to_string());
         if !self.p.methods.contains_key(&key) {

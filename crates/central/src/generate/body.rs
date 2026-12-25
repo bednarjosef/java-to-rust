@@ -1175,7 +1175,7 @@ impl Gen<'_> {
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
     fn counted(&mut self, body: &[Stmt]) -> Option<String> {
-        let c = counted(body)?;
+        let Some(c) = counted(body) else { return self.counted_chars(body) };
         if !self.steady(c.bound, c.body) {
             return None;
         }
@@ -1233,6 +1233,51 @@ impl Gen<'_> {
             self.declare(name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let (mark, code) = self.looped(label, &[r], body, &[]);
         self.limits.truncate(limits);
+        self.locals = locals;
+        let rust = if uses(body, name) { rust } else { "_".to_string() };
+        Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
+    }
+
+    /// `for (char c = 'a'; c <= 'z'; c++)` as a range of characters.
+    fn counted_chars(&mut self, body: &[Stmt]) -> Option<String> {
+        let [
+            Stmt { kind: StmtKind::Let { name, init: Some(start), .. }, .. },
+            Stmt { kind: StmtKind::Loop { label, cond: Some(cond), update, body, after: false }, .. },
+        ] = body
+        else {
+            return None;
+        };
+        let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
+        let ExprKind::Update { target, op, value, .. } = &step.kind else { return None };
+        let ExprKind::Binary { op: test, l, r } = &cond.kind else { return None };
+        let plain = |e: &Expr| match &e.kind {
+            ExprKind::Cast(inner) => (**inner).clone(),
+            _ => e.clone(),
+        };
+        let (l, r) = (plain(l), plain(r));
+        let is_c = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+        if start.ty != Type::Char
+            || r.ty != Type::Char
+            || !matches!(value.kind, ExprKind::Int(1))
+            || !is_c(target)
+            || !is_c(&l)
+            || crate::specialize::assigns(body, name)
+            || !self.steady(&r, body)
+        {
+            return None;
+        }
+        let (a, b) = (self.prim(start), self.prim(&r));
+        let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
+        let range = match (op, test) {
+            (BinOp::Add, BinOp::Le) => format!("{a}..={b}"),
+            (BinOp::Add, BinOp::Lt) => format!("{a}..{b}"),
+            (BinOp::Sub, BinOp::Ge) => format!("({b}..={a}).rev()"),
+            _ => return None,
+        };
+        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let locals = self.locals.clone();
+        let rust = self.declare(name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+        let (mark, code) = self.looped(label.as_deref(), &[&r], body, &[]);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
