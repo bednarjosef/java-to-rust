@@ -1626,6 +1626,9 @@ impl Gen<'_> {
                     self.own_param(n);
                 } else {
                     self.note_copy(v.ty);
+                    if boxed && !v.boxed && self.pointer_to(v.ty) == "Rc" {
+                        self.share_instead(&v, e);
+                    }
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
@@ -1661,6 +1664,26 @@ impl Gen<'_> {
             }
         };
         self.wrap_null(code, prec, (v.null, v.boxed), (null, boxed), v.ty)
+    }
+
+    /// The object is kept, and only a loan of it is at hand: what lends it can give its `Rc` instead, and
+    /// nothing is copied.
+    fn share_instead(&mut self, v: &Val, e: Option<&Expr>) {
+        let repair = match e.map(|e| &e.kind) {
+            Some(ExprKind::Local(n))
+                if self
+                    .locals
+                    .get(n)
+                    .is_some_and(|l| l.param.is_none() && !l.item && l.declared && l.mode == Mode::Ref) =>
+            {
+                Some(Repair::Own(self.method.clone(), n.clone()))
+            }
+            Some(ExprKind::Local(_)) => None,
+            _ => self.lending_call(&v.code),
+        };
+        if let Some(repair) = repair.filter(|r| !self.d.has(r)) {
+            self.d.repair(repair);
+        }
     }
 
     /// The program copies a value of the type: what it leads to must not be copied with it.
