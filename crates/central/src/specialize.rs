@@ -225,6 +225,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     crate::views::views(&mut s.out);
     dissolved(&mut s.out);
     crate::opened::open(&mut s.out);
+    crate::unrelated::apart(&mut s.out);
     Ok(s.out)
 }
 

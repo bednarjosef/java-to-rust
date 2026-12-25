@@ -516,6 +516,7 @@ whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
+whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
