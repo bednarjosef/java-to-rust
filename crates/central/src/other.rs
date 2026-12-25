@@ -17,6 +17,8 @@ pub struct Tries {
     done: HashMap<(String, MethodKey), u8>,
     /// The program has names for objects that were given away.
     followed: bool,
+    /// The methods that were looked at for that.
+    seen: HashSet<MethodKey>,
     over: bool,
 }
 
@@ -58,6 +60,14 @@ impl Tries {
             self.followed = false;
             first.clone()
         })
+    }
+
+    /// The program with names for the objects that the methods give away, if they do.
+    pub fn followed(&mut self, p: &Closed, f: &Facts, methods: &[&MethodKey]) -> Option<Closed> {
+        let mut todo = methods.iter().filter(|m| self.seen.insert((**m).clone()));
+        let next = todo.find_map(|m| handed::followed(p, f, m, &self.pooled))?;
+        self.followed = true;
+        Some(next)
     }
 
     /// Whether the program is not as it was before; from now on it is.

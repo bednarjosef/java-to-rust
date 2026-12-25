@@ -17,6 +17,7 @@ pub mod holders;
 pub mod ids;
 mod items;
 mod known;
+mod lasting;
 mod lent;
 mod library;
 mod literal;
@@ -123,6 +124,8 @@ pub struct Local {
     pub strs: bool,
     /// Whether it lends a `String`, which is no `&str` by itself, where that is known.
     pub string: Option<bool>,
+    /// It lends the `Vec` of a list that can be missing, as a look-up does, and not its elements.
+    pub vec: bool,
     /// It lends an object of a pool: it is not the place of one.
     pub object: bool,
 }
@@ -146,6 +149,7 @@ impl Local {
             item: false,
             strs: false,
             string: None,
+            vec: false,
             object: false,
         }
     }

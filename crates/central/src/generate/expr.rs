@@ -1024,6 +1024,7 @@ impl Gen<'_> {
         let inner = self.inner(v.ty);
         let texts = self.is_text(inner) && self.f.dynamic(inner) || *self.f.shape(inner) == Shape::Builder;
         let code = match v.mode {
+            Mode::Ref if null && self.lends_vec(v) => format!("{base}.map(Vec::as_slice)"),
             Mode::Ref => v.code.clone(),
             Mode::Mut if opt || v.null => format!("{base}.as_deref()"),
             Mode::Mut => v.code.clone(),
@@ -1054,6 +1055,26 @@ impl Gen<'_> {
             return format!("Some({code})");
         }
         code
+    }
+
+    /// Whether the value is an `Option<&Vec<T>>`, as a look-up gives it, and no `Option<&[T]>`.
+    pub fn lends_vec(&self, v: &Val) -> bool {
+        const LOOKS: [&str; 10] =
+            ["get", "first", "last", "front", "back", "peek", "next", "find", "min_by_key", "max_by_key"];
+        if !v.null || v.mode != Mode::Ref || !matches!(self.f.shape(v.ty), Shape::List | Shape::Array) {
+            return false;
+        }
+        let code = super::chains::marked(&v.code).1;
+        if let Some(l) = self.locals.values().chain(self.narrow.values()).find(|l| l.rust == code) {
+            return l.vec;
+        }
+        let Some(inside) = code.strip_suffix(')') else { return false };
+        let mut depth = 0;
+        let open = inside.char_indices().rev().find(|(_, c)| {
+            depth += i32::from(*c == ')') - i32::from(*c == '(');
+            depth < 0
+        });
+        open.is_some_and(|(open, _)| LOOKS.contains(&inside[..open].rsplit('.').next().unwrap_or_default()))
     }
 
     /// Whether a place of the type that can be missing holds its value in a box: a recursive type's
@@ -1374,7 +1395,7 @@ impl Gen<'_> {
                 }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",
-                    (true, _, true) => ".map(<[_]>::to_vec)",
+                    (true, _, true) if !self.lends_vec(&v) => ".map(<[_]>::to_vec)",
                     (true, _, _) => ".cloned()",
                     (false, true, _) => ".to_string()",
                     (false, _, true) => ".to_vec()",
@@ -1738,7 +1759,12 @@ impl Gen<'_> {
         }
         if op == BinOp::UShr {
             let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let code = format!("{} as {unsigned} >> {}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
+            let bits = match l.kind {
+                ExprKind::Int(-1) => format!("{unsigned}::MAX"),
+                ExprKind::Int(n) if n < 0 => format!("({n}_{signed}) as {unsigned}"),
+                _ => format!("{} as {unsigned}", tight(&a.0, a.1, AS)),
+            };
+            let code = format!("{bits} >> {}", tight(&b.0, b.1, 71));
             let code = self.operation(code, r);
             return self.own_val(format!("({code}) as {signed}"), AS, ty);
         }
@@ -3061,15 +3087,15 @@ impl Gen<'_> {
 
     /// The local needs a value of its own.
     pub fn own_local(&mut self, n: &str, ty: Ty) {
-        if self.is_value(ty) || self.d.has(&Repair::Own(self.method.clone(), n.to_string())) {
-            self.d.repair(Repair::Own(self.method.clone(), n.to_string()));
-        } else if let Some(l) = self.locals.get(n)
-            && l.param.is_some()
-        {
+        let own = Repair::Own(self.method.clone(), n.to_string());
+        let param = self.locals.get(n).is_some_and(|l| l.param.is_some());
+        if self.is_value(ty) && !param || self.d.has(&own) {
+            self.d.repair(own);
+        } else if param {
             self.own_param(n);
         } else {
             // Moved in, where it can be; where not, the move asks for more.
-            self.d.repair(Repair::Own(self.method.clone(), n.to_string()));
+            self.d.repair(own);
         }
     }
 

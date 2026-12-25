@@ -463,7 +463,7 @@ fn iterator(items: &str, mode: Mode) -> String {
 }
 
 /// Whether the code is a range that is not in parentheses.
-fn span(code: &str) -> bool {
+pub fn span(code: &str) -> bool {
     let mut depth = 0;
     code.char_indices().any(|(i, c)| {
         depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));

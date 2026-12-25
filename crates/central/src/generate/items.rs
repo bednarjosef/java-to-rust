@@ -468,7 +468,8 @@ impl Gen<'_> {
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
-        let text = format!("fn {short}({}){result} {{\n{body}}}\n", list.join(", "));
+        let (loans, result) = self.lasting(std::slice::from_ref(key), &mut list, result);
+        let text = format!("fn {short}{loans}({}){result} {{\n{body}}}\n", list.join(", "));
         let section = if self.is_exception(&key.0) && m.kind == MethodKind::Instance {
             Section::Error
         } else if m.kind == MethodKind::Static && self.is_free(key) {
@@ -756,7 +757,9 @@ impl Gen<'_> {
         }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
-        let text = format!("fn {name}({}){result} {{\n{body}\n}}\n", list.join(", "));
+        let keys: Vec<MethodKey> = owners.iter().map(|o| (o.0.clone(), method.to_string())).collect();
+        let (loans, result) = self.lasting(&keys, &mut list, result);
+        let text = format!("fn {name}{loans}({}){result} {{\n{body}\n}}\n", list.join(", "));
         self.put(Section::Type(i), &(family.to_string(), format!("~{method}")), text);
         for (o, _) in &owners {
             self.check_loans(&(o.clone(), method.to_string()));

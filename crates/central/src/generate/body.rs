@@ -651,6 +651,17 @@ impl Gen<'_> {
         if self.is_copy(v.ty) || given && v.mode == Mode::Own {
             return (v.code, Mode::Own);
         }
+        if given
+            && v.mode == Mode::Ref
+            && let ExprKind::Local(n) = &place.kind
+        {
+            // What a look-up found, under the local's own name.
+            if self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
+                let dynamic = self.f.dynamic(v.ty);
+                return (self.to_own(v, None, true, dynamic).0, Mode::Own);
+            }
+            return (format!("{}{}", self.local_mark(n, v.ty), v.code), Mode::Ref);
+        }
         let lend = Repair::Lend(name.0.clone(), name.1.clone());
         if self.d.moved_names.contains(&name) && !self.d.has(&lend) {
             return (format!("{}{}", self.mark(lend), v.code), Mode::Own);
@@ -878,9 +889,17 @@ impl Gen<'_> {
         }
         if lent {
             let mark = self.local_mark(core, ty);
-            let code = if write { self.adapt_mut(v, null) } else { self.strict_ref(&v, null) };
+            // As it is, unless something else is to be in its place, too.
+            let vec = !write && null && !self.assigned(core) && self.lends_vec(&v);
+            let code = if write {
+                self.adapt_mut(v, null)
+            } else if vec {
+                v.code
+            } else {
+                self.strict_ref(&v, null)
+            };
             let mode = if write { Mode::Mut } else { Mode::Ref };
-            let name = self.declare(core, Local { null, declared: true, ..Local::new("", mode, ty) });
+            let name = self.declare(core, Local { null, declared: true, vec, ..Local::new("", mode, ty) });
             let word = self.mut_word(core);
             let kind = if literal_none { format!(": {}", self.param_ty(ty, write)) } else { String::new() };
             return (format!("let {word}{name}{kind} = {mark}{code};"), 0);
@@ -1150,7 +1169,10 @@ impl Gen<'_> {
                 let v = self.val(e, write);
                 self.top = false;
                 let literal = matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty);
-                let local = matches!(&e.kind, ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.mode == Mode::Own && !self.is_copy(l.ty)));
+                let local = matches!(&e.kind, ExprKind::Local(n)
+                    if self.narrow.get(n).or_else(|| self.locals.get(n)).is_some_and(|l| {
+                        l.mode == Mode::Own && !self.is_copy(l.ty)
+                    }));
                 let bare = self.is_counted(ty) && self.is_bare_loan(e);
                 if v.mode == Mode::Own && !literal || local || bare {
                     self.d.repair(Repair::Return(self.group.clone()));
@@ -1683,7 +1705,7 @@ impl Gen<'_> {
         };
         let range = if by == 1 {
             range
-        } else if range.ends_with(')') {
+        } else if !super::chains::span(&range) {
             format!("{range}.step_by({by})")
         } else {
             format!("({range}).step_by({by})")

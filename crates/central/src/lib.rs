@@ -57,8 +57,9 @@ mod unions;
 mod walks;
 
 use left::Place;
-use oracle::Ask;
+use oracle::{Answer, Ask};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -216,6 +217,9 @@ fn dependencies(text: &str) -> String {
 /// The size of a program's text from which on there is only one way to write it.
 const LARGE: usize = 500_000;
 
+/// How many methods a program has that is written with as few drafts as possible.
+const MANY: usize = 2000;
+
 /// When the translation started, where each step is to say when it was done.
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
@@ -329,6 +333,9 @@ fn accepted(
 ) -> Result<Output, Refusal> {
     let mut tries = other::Tries::default();
     let mut closed = first.clone();
+    // In a large program, each draft takes long: what is known of one holds for the next.
+    let large = closed.methods.len() > MANY;
+    let mut known = HashSet::new();
     loop {
         let mut facts = infer::infer(&closed);
         facts.positions = positions::find(&closed, &facts);
@@ -336,8 +343,15 @@ fn accepted(
         facts.fixed = layout::fixed(&closed, &facts);
         passed_step("facts");
         let mut next = None;
-        let done = oracle::settle(program, &closed, &facts, options, &mut |ask| {
+        let done = oracle::settle(program, &closed, &facts, options, &mut known, &mut |ask| {
             next = match ask {
+                Ask::Pool(_, methods) if large => {
+                    let from = next.as_ref().unwrap_or(&closed);
+                    let Some(with) = tries.followed(from, &facts, methods) else { return Answer::No };
+                    next = Some(with);
+                    return Answer::Later;
+                }
+                Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
             };
@@ -346,8 +360,11 @@ fn accepted(
             {
                 first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
             }
-            next.is_some()
+            if next.is_some() { Answer::Yes } else { Answer::No }
         });
+        if !large {
+            known.clear();
+        }
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),
             (_, Some(next)) => closed = next,

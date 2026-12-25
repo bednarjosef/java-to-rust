@@ -62,6 +62,18 @@ pub enum Ask<'a> {
     Pool(Option<&'a str>, &'a [&'a MethodKey]),
     /// Fields, by class and name, that nothing reads.
     Unread(&'a [(String, String)]),
+    /// All the complaints about a draft have been gone through.
+    Whole,
+}
+
+/// What comes of it.
+#[derive(PartialEq)]
+pub enum Answer {
+    No,
+    /// There is another way: nothing comes of this one.
+    Yes,
+    /// There is, once the other complaints have been gone through.
+    Later,
 }
 
 /// Writes the program and has rustc check it, until there is nothing left to say.
@@ -72,7 +84,8 @@ pub fn settle(
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-    instead: &mut dyn FnMut(Ask) -> bool,
+    known: &mut HashSet<Repair>,
+    instead: &mut dyn FnMut(Ask) -> Answer,
 ) -> Result<Option<Output>, Refusal> {
     let output = |main: String, support: Option<String>, open: Vec<Open>| Output {
         name: crate_name(&program.entry.0),
@@ -101,7 +114,7 @@ pub fn settle(
             open,
         )));
     }
-    let mut repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)?;
+    let mut repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead)?;
     if let Repaired::Refused(draft, _) = &repaired
         && draft.shares
     {
@@ -111,7 +124,10 @@ pub fn settle(
     }
     let (draft, checked) = match repaired {
         Repaired::Fine(draft, checked) => (draft, checked),
-        Repaired::Instead => return Ok(None),
+        Repaired::Instead(repairs) => {
+            *known = repairs;
+            return Ok(None);
+        }
         Repaired::Refused(draft, errors) => {
             let kept =
                 std::env::temp_dir().join(format!("central-refused-{}.rs", crate_name(&program.entry.0)));
@@ -165,8 +181,8 @@ enum Repaired {
     Fine(Draft, Checked),
     /// The last draft, and what is wrong with it.
     Refused(Draft, Vec<Complaint>),
-    /// There is another way to write the program.
-    Instead,
+    /// There is another way to write the program; and the decisions that were moved so far.
+    Instead(HashSet<Repair>),
 }
 
 impl Oracle<'_> {
@@ -200,7 +216,7 @@ impl Oracle<'_> {
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-        instead: &mut dyn FnMut(Ask) -> bool,
+        instead: &mut dyn FnMut(Ask) -> Answer,
     ) -> Result<Repaired, Refusal> {
         // The methods that rustc complained about: other forms of what they do can ask for a pool.
         let mut blamed: Vec<MethodKey> = Vec::new();
@@ -209,8 +225,8 @@ impl Oracle<'_> {
             let draft = self.draft(repairs)?;
             for r in draft.repairs.difference(&before) {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
-                if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed))) {
-                    return Ok(Repaired::Instead);
+                if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
+                    return Ok(Repaired::Instead(HashSet::new()));
                 }
             }
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -222,9 +238,9 @@ impl Oracle<'_> {
             if checked.errors.is_empty() {
                 let unread = checked.unread.iter().filter_map(|f| draft.written.fields.get(f));
                 let unread: Vec<(String, String)> = unread.flatten().cloned().collect();
-                if !unread.is_empty() && instead(Ask::Unread(&unread)) {
+                if !unread.is_empty() && instead(Ask::Unread(&unread)) == Answer::Yes {
                     self.say(|| format!("nothing reads {unread:?}"));
-                    return Ok(Repaired::Instead);
+                    return Ok(Repaired::Instead(draft.repairs));
                 }
                 return Ok(Repaired::Fine(draft, checked));
             }
@@ -254,9 +270,14 @@ impl Oracle<'_> {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
                 let family = r.as_ref().and_then(shares).or(moved_away.then_some(None));
-                if family.is_some_and(|family| instead(Ask::Pool(family, &methods_at(e)))) {
+                let answer = family.map_or(Answer::No, |family| instead(Ask::Pool(family, &methods_at(e))));
+                if answer != Answer::No {
                     self.say(|| format!("  {first} -> another way"));
-                    return Ok(Repaired::Instead);
+                }
+                match answer {
+                    Answer::Yes => return Ok(Repaired::Instead(HashSet::new())),
+                    Answer::Later => continue,
+                    Answer::No => {}
                 }
                 match r {
                     Some(r) => {
@@ -265,6 +286,9 @@ impl Oracle<'_> {
                     }
                     None => self.say(|| format!("  {first}\n    no remedy")),
                 }
+            }
+            if instead(Ask::Whole) == Answer::Yes {
+                return Ok(Repaired::Instead(repairs));
             }
             if !moved || round + 1 == rounds {
                 return Ok(Repaired::Refused(draft, checked.errors));
@@ -337,7 +361,7 @@ impl Oracle<'_> {
             let mut fewer = best.repairs.clone();
             fewer.remove(&r);
             let banned = HashSet::from([r.clone()]);
-            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_| false)
+            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_| Answer::No)
                 && draft.cost() < best.cost()
             {
                 self.say(|| format!("does better without {r:?}"));
@@ -469,7 +493,7 @@ impl Oracle<'_> {
         let mut repairs = draft.repairs.clone();
         repairs.insert(Repair::Pool(class.clone()));
         self.say(|| format!("with {class} for what is shared"));
-        match self.repaired(repairs, &HashSet::new(), 8, &mut |_| false).ok()? {
+        match self.repaired(repairs, &HashSet::new(), 8, &mut |_| Answer::No).ok()? {
             Repaired::Fine(draft, checked) => {
                 let short = self.closed.classes[&class].short.clone();
                 Some((draft, checked, short))
