@@ -3,6 +3,7 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -102,7 +103,9 @@ pub fn settle(
     };
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
     let open = open(&draft);
+    let pools = draft.written.pools.clone();
     let (main, support) = oracle.trimmed(draft, checked)?;
+    let (main, support) = oracle.indexed(main, support, &pools)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
@@ -292,6 +295,51 @@ impl Oracle<'_> {
         Ok((best, accepted))
     }
 
+    /// The accepted program with its objects found by their ids, `world.units[id]`, if rustc agrees.
+    fn indexed(
+        &self,
+        main: String,
+        support: Option<String>,
+        pools: &[Pool],
+    ) -> Result<(String, Option<String>), Refusal> {
+        let Some(mut by_id) = ids::indexed(&main, pools) else { return Ok((main, support)) };
+        for _ in 0..3 {
+            let written = Written { main: by_id.clone(), ..Written::default() };
+            let draft = Draft { repairs: HashSet::new(), written, support: support.clone() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok((by_id, support));
+            }
+            let fix = |start, end, text: &str| Fix { main: true, start, end, text: text.to_string() };
+            let through = checked.errors.iter().map(|e| {
+                let (start, end) = *e.spans.first()?;
+                if e.message.contains(LENT_INDEX) {
+                    return Some(vec![fix(start, start, "*")]);
+                }
+                if !by_id[..start].ends_with('.') {
+                    return None;
+                }
+                // `id.0`, where an id is a number now.
+                let gone = fix(start - 1, end, "");
+                if e.message.starts_with(NO_PARTS) {
+                    return Some(vec![gone]);
+                }
+                // `let id = lent.0;`
+                let line = by_id[..start].rfind("let ")?;
+                let value = line + by_id[line..].find(" = ")? + 3;
+                let whole = trim::end_of(&by_id[line..], 0) == end + 1 - line;
+                (whole && e.message.starts_with(LENT_PART)).then(|| vec![fix(value, value, "*"), gone])
+            });
+            let through: Option<Vec<Vec<Fix>>> = through.collect();
+            let Some(through) = through else {
+                self.say(|| format!("the ids find nothing: {}", checked.errors[0].rendered));
+                break;
+            };
+            by_id = apply(&by_id, through.concat());
+        }
+        Ok((main, support))
+    }
+
     /// The accepted program, with the changes that rustc proposes, and without what nothing uses.
     fn trimmed(&self, mut draft: Draft, mut checked: Checked) -> Result<(String, Option<String>), Refusal> {
         if let Some(whole) = draft.support.take() {
@@ -348,6 +396,12 @@ impl Oracle<'_> {
         Ok((draft.written.main, support))
     }
 }
+
+/// How the message starts for an index that is a loan of an id: `items.iter().filter(|it| world.items[it].x)`.
+const LENT_INDEX: &str = "cannot be indexed by `&";
+
+const NO_PARTS: &str = "`usize` is a primitive type";
+const LENT_PART: &str = "no field `0` on type `&";
 
 /// What a complaint of rustc is about, by the methods that the text it names comes from.
 fn place(written: &Written, e: &Complaint) -> Place {

@@ -8,6 +8,7 @@ mod chains;
 mod exceptions;
 mod expr;
 mod given;
+pub mod ids;
 mod items;
 mod lent;
 mod library;
@@ -966,6 +967,11 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        let pools = self.pools.iter().filter_map(|(ty, name)| {
+            let id = self.ids.get(ty)?.clone();
+            Some(ids::Pool { name: name.clone(), id, of: ty.clone() })
+        });
+        let pools = pools.collect();
         let methods = self.written.into_iter().map(|((.., k), text)| (k, text));
         let mut texts: Vec<(MethodKey, String)> =
             methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
@@ -980,6 +986,7 @@ impl<'a> Gen<'a> {
             marks: self.marks,
             texts,
             fields,
+            pools,
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -997,6 +1004,8 @@ pub struct Written {
     pub texts: Vec<(MethodKey, String)>,
     /// The fields of the program, by the name of the type or variant and the field's own.
     pub fields: HashMap<(String, String), Vec<(String, String)>>,
+    /// The lists of the objects that others know by an id.
+    pub pools: Vec<ids::Pool>,
 }
 
 impl Written {

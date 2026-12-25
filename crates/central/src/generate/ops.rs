@@ -847,10 +847,11 @@ impl Gen<'_> {
         let (x, y) = (self.free_name(&x), self.free_name(&y));
         let copy = self.is_copy(elem);
         let null = self.f.null(elem);
-        // It is given loans; what can be copied is read through them.
+        // It is given loans; what can be copied is read through them, the id of an object right away.
+        let id = copy && !null && matches!(self.f.shape(elem), Shape::Class(c) if self.pooled(c));
         let v = |n: &str| Val {
-            code: if copy { format!("*{n}") } else { n.to_string() },
-            prec: if copy { UNARY } else { ATOM },
+            code: if copy && !id { format!("*{n}") } else { n.to_string() },
+            prec: if copy && !id { UNARY } else { ATOM },
             mode: if copy { Mode::Own } else { Mode::Ref },
             ty: elem,
             null,
@@ -861,7 +862,7 @@ impl Gen<'_> {
         let code = self.order(by, v(&x), v(&y));
         self.names_used.remove(&x);
         self.names_used.remove(&y);
-        format!("|{x}, {y}| {}", code.0)
+        if id { format!("|&{x}, &{y}| {}", code.0) } else { format!("|{x}, {y}| {}", code.0) }
     }
 
     // ---- function values
