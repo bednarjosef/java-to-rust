@@ -122,6 +122,7 @@ features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
 features/EnumCallOnTestedObject
 features/EnumConstantBodies
+features/EnumConstantBodyHelpers
 features/EnumConstantFields
 features/EnumConstructorChainsAndNulls
 features/EnumConstructorCode
@@ -201,6 +202,7 @@ features/InnerClassTrees
 features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
 features/InnerIterators
+features/InnerSubclassesOfGenericClasses
 features/InstanceOf
 features/InstanceOfComparable
 features/IntArithmetic
@@ -281,6 +283,7 @@ features/NullableStringAppends
 features/NullableSwitchValues
 features/NullableTextAsArgument
 features/NullableToStringVisited
+features/NumberPatterns
 features/ObjectAliasing
 features/ObjectArrays
 features/ObjectHeldPrimitives
@@ -313,6 +316,7 @@ features/RealGenericFailures
 features/RecordNullComponentEquals
 features/Records
 features/RepeatedElementReads
+features/RequireNonNullCharset
 features/RuntimeExceptionsCaught
 features/RuntimeShiftCounts
 features/RustKeywordNames
@@ -327,6 +331,7 @@ features/StackCaptures
 features/StackFactories
 features/StackObjectFieldsFromTheSlot
 features/StackObjects
+features/StackObjectsInLists
 features/StackObjectsMovedPastArgumentCopies
 features/StackObjectsMovedToTheHeap
 features/StackObjectsOfSameNamedVariables
@@ -417,6 +422,7 @@ features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
 whole-program/AddedLists
+whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
@@ -598,11 +604,13 @@ whole-program/SameBoxes
 whole-program/SameFromTheStart
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
+whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
+whole-program/SingletonIteration
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies

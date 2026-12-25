@@ -164,7 +164,10 @@ begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
 ([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
 `bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
-functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)). Each
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
+statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
+until something else needs the list
+([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). Each
 step is kept only where rustc takes it: it is asked about several at once, and about each only if it has
 something against them together. rustfmt and clippy's own suggestions come last, if they are installed.
 
