@@ -913,7 +913,8 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 if let Some(e) = init {
                     let from = self.expr(e);
-                    let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
+                    let sure = self.there.turns.contains(&e.id)
+                        || self.there.locals.contains(&(self.method.clone(), name.clone()));
                     self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                     self.holds(name, e);
                 }
@@ -1141,7 +1142,8 @@ impl Infer<'_> {
             ExprKind::Assign { target, value } => {
                 let from = self.expr(value);
                 let to = self.place(target);
-                self.flow(from, to);
+                let sure = self.there.turns.contains(&value.id);
+                self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                 if let ExprKind::Local(n) = &target.kind {
                     self.holds(n, value);
                 }
@@ -1200,8 +1202,10 @@ impl Infer<'_> {
                 let b = self.expr(other);
                 self.known = before;
                 let out = self.fresh(&e.ty);
-                self.flow(a, out);
-                self.flow(b, out);
+                for (side, from) in [(t, a), (other, b)] {
+                    let sure = self.there.turns.contains(&side.id);
+                    self.flow(if sure { Ty { null: 0, ..from } } else { from }, out);
+                }
                 out
             }
             ExprKind::Cast(inner) => {

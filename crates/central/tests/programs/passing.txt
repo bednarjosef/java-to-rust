@@ -554,6 +554,7 @@ whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects
 whole-program/RangesAndCollectors
+whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
