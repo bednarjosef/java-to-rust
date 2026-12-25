@@ -31,6 +31,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     final Set<ClassSymbol> constructed = new HashSet<>();
     /** Whether something is done with a {@code java.util.Stack}. */
     boolean stacks;
+    /** What the lists hold that are made as a {@code CopyOnWriteArrayList}, or a set like it. */
+    private final Set<Symbol> kept = new HashSet<>();
     private final Deque<JCTree> work = new ArrayDeque<>();
     /** Everything counts as reached: a survey of code that has no main method. */
     private boolean everything;
@@ -77,6 +79,17 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         return everything || methods.contains(m);
     }
 
+    /** Whether the program can come to a member of a class, or to a class itself. */
+    boolean comesTo(JCTree member) {
+        return switch (member) {
+            case JCMethodDecl m -> m.sym == null || methods.contains(m.sym);
+            case JCVariableDecl v -> v.sym == null || uses(v.sym);
+            case JCClassDecl c -> c.sym == null || initialized.contains(c.sym) || constructed.contains(c.sym);
+            // An import or an annotation: whether a method is one that a class here has not, for one.
+            default -> false;
+        };
+    }
+
     /** Whether some call can mean the method: it names it, or one that it overrides or that overrides it. */
     boolean named(MethodSymbol m) {
         return everything || called.stream().anyMatch(o -> o == m || o.name == m.name
@@ -88,6 +101,16 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     boolean uses(VarSymbol v) {
         return everything || fields.contains(v) || v.owner instanceof ClassSymbol c && !v.isStatic()
                 && (c.isRecord() || constructed.contains(c) && variables.get(v) != null && variables.get(v).init != null);
+    }
+
+    /** Whether a container of the type, with such elements, can be one that copies itself when it is changed. */
+    boolean snapshots(Type container, Type element) {
+        String name = container.tsym.getQualifiedName().toString();
+        return keeps(name) || container.tsym.isInterface() && kept.contains(JavaFrontend.types.erasure(element).tsym);
+    }
+
+    private static boolean keeps(String name) {
+        return name.startsWith("java.util.concurrent.CopyOnWrite");
     }
 
     private void run() {
@@ -273,6 +296,9 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         super.visitNewClass(tree);
         if (tree.constructor instanceof MethodSymbol m) {
             call((MethodSymbol) m.baseSymbol(), true);
+        }
+        if (keeps(tree.type.tsym.getQualifiedName().toString()) && !tree.type.getTypeArguments().isEmpty()) {
+            kept.add(JavaFrontend.types.erasure(tree.type.getTypeArguments().head).tsym);
         }
         create(tree.def != null ? tree.def.sym : (ClassSymbol) tree.type.tsym);
     }

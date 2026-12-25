@@ -138,6 +138,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlagsSwapped
 features/FloatIncrementValue
 features/FloatingPrinting
 features/FloatingPrintingSweep
@@ -476,6 +477,7 @@ whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
 whole-program/LibraryCounters
 whole-program/LinesAndWords
+whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsKeptOpen
@@ -535,6 +537,7 @@ whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
+whole-program/Preferences
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects
@@ -568,6 +571,7 @@ whole-program/StacksThatAreEmpty
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
+whole-program/StreamsGiven
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun

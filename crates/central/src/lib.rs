@@ -27,6 +27,7 @@ mod constants;
 mod construct;
 mod counts;
 mod dissolve;
+mod drained;
 mod early;
 mod elements;
 mod endings;
@@ -64,6 +65,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod settings;
 mod settled;
 mod shifted;
 mod simplify;
@@ -455,6 +457,7 @@ fn accepted(
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     constants::improve(&mut closed);
+    drained::improve(&mut closed);
     ahead::improve(&mut closed);
     passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);
