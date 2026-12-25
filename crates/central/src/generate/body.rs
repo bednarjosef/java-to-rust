@@ -90,6 +90,60 @@ impl Uses {
     }
 }
 
+/// What a loop that counts through a list gives in each round.
+struct Element {
+    /// How the program reads it.
+    place: Expr,
+    /// The name of its position, where that is used otherwise.
+    position: Option<String>,
+    /// Where the loop starts.
+    first: usize,
+}
+
+/// How a loop that counts with `name` through `over` uses the two.
+struct Elements<'a> {
+    over: &'a Expr,
+    name: &'a str,
+    /// The element at the loop's position.
+    at: Option<Expr>,
+    reads: usize,
+    positions: usize,
+    /// It reads or writes the list in some other way.
+    others: bool,
+}
+
+impl Elements<'_> {
+    fn see(&mut self, e: &Expr) {
+        let (list, index) = match &e.kind {
+            ExprKind::Local(n) => {
+                self.positions += usize::from(n == self.name);
+                return;
+            }
+            ExprKind::Index { array, index } => (&**array, &**index),
+            ExprKind::Op(op, args) if op == "list.get" => (&args[0], &args[1]),
+            ExprKind::Op(op, args) => {
+                let whole = op != "len" && op != "array.len";
+                self.others |= whole && args.iter().any(|a| moves::same_spot(a, self.over));
+                return;
+            }
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                self.others |= matches!(&target.kind, ExprKind::Index { array, .. } if moves::same_spot(array, self.over));
+                return;
+            }
+            _ => return,
+        };
+        if !moves::same_spot(list, self.over) {
+            return;
+        }
+        if matches!(&index.kind, ExprKind::Local(n) if n == self.name) {
+            self.reads += 1;
+            self.at.get_or_insert_with(|| e.clone());
+        } else {
+            self.others = true;
+        }
+    }
+}
+
 /// Whether the code after `body` is never reached.
 pub fn diverges(body: &[Stmt]) -> bool {
     body.last().is_some_and(|s| match &s.kind {
@@ -228,8 +282,8 @@ impl Gen<'_> {
         }
         let mut out = String::new();
         for (pre, code, around) in parts.into_iter().rev() {
-            let mut text = pre + unwrapped(&code, &around, &out).unwrap_or(&code);
-            if !code.is_empty() && !text.ends_with('\n') {
+            let mut text = pre + &unwrapped(&code, &around, &out).unwrap_or(code);
+            if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
             out.insert_str(0, &text);
@@ -252,12 +306,12 @@ impl Gen<'_> {
                 if let Tail::Yield(to) = tail {
                     self.top = true;
                     self.own(e, *to)
-                } else if let Some((label, used, to)) = self.yields.last_mut() {
+                } else if let Some((label, used, to, depth)) = self.yields.last_mut() {
                     *used = true;
-                    let (label, to) = (label.clone(), *to);
+                    let (label, to, depth) = (label.clone(), *to, *depth);
                     self.top = true;
                     let v = self.own(e, to);
-                    format!("break '{label} {v};")
+                    self.yielded(&label, v, depth)
                 } else {
                     self.error("a value for no match")
                 }
@@ -306,11 +360,55 @@ impl Gen<'_> {
     }
 
     pub fn alias(&self, e: &Expr) -> Option<Local> {
-        self.aliases.iter().rev().find(|(p, _)| same_place(p, e)).map(|(_, l)| l.clone())
+        self.aliases.iter().rev().find(|(p, _)| moves::same_spot(p, e)).map(|(_, l)| l.clone())
+    }
+
+    /// What stands for the place, if something does.
+    pub fn alias_val(&mut self, e: &Expr, write: bool) -> Option<Val> {
+        let l = self.alias(e)?;
+        if write && l.mode == Mode::Ref {
+            let key = (self.method.clone(), format!("{}?", path_key(e)));
+            self.d.changed |= self.d.exclusive_locals.insert(key);
+        }
+        Some(self.local_val(&l))
     }
 
     pub fn cond(&mut self, c: &Expr, then: &Expr) -> (String, Known) {
         self.condition(c, Then::Expr(then))
+    }
+
+    /// Notes the places that are there if the test gives `holds`, for the tests after it.
+    pub fn shows_there(&mut self, test: &Expr, holds: bool) {
+        fn calm(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Index { array, index } => calm(array) && calm(index),
+                ExprKind::Binary { op, l, r } => !matches!(op, BinOp::Div | BinOp::Rem) && calm(l) && calm(r),
+                ExprKind::Logic { l, r, .. } => calm(l) && calm(r),
+                ExprKind::Unary { e, .. } => calm(e),
+                ExprKind::Op(name, args) if name == "equals" => args.iter().all(calm),
+                _ => crate::infer::pure(e),
+            }
+        }
+        if !calm(test) {
+            // It can change them.
+            self.there.clear();
+            return;
+        }
+        match &test.kind {
+            ExprKind::Logic { and, l, r } if *and == holds => {
+                self.shows_there(l, holds);
+                self.shows_there(r, holds);
+            }
+            ExprKind::Unary { op: UnOp::Not, e } => self.shows_there(e, !holds),
+            ExprKind::Binary { op, l, r } if *op == if holds { BinOp::Ne } else { BinOp::Eq } => {
+                match (&l.kind, &r.kind) {
+                    (_, ExprKind::Null) => self.there.push((**l).clone()),
+                    (ExprKind::Null, _) => self.there.push((**r).clone()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A condition, with what it shows to be there under a name in `then`.
@@ -327,7 +425,11 @@ impl Gen<'_> {
         let mut tests = Vec::new();
         flatten(c, &mut tests);
         let mut out = Vec::new();
+        let shown = self.there.len();
         for (i, t) in tests.iter().enumerate() {
+            if i > 0 {
+                self.shows_there(tests[i - 1], true);
+            }
             let there = match &t.kind {
                 ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => Some(l),
                 ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(l.kind, ExprKind::Null) => Some(r),
@@ -348,6 +450,7 @@ impl Gen<'_> {
                 out.push(if tests.len() > 1 { tight(&v.0, v.1, 46) } else { v.0 });
             }
         }
+        self.there.truncate(shown);
         if out.is_empty() {
             out.push("true".into());
         }
@@ -552,7 +655,7 @@ impl Gen<'_> {
     }
 
     /// Whether running `then` can assign the place, or something on the way to it.
-    fn changes(&self, then: &Then, place: &Expr) -> bool {
+    pub fn changes(&self, then: &Then, place: &Expr) -> bool {
         let mut fields = HashSet::new();
         let mut locals = HashSet::new();
         walk_expr(
@@ -664,6 +767,9 @@ impl Gen<'_> {
             && *self.f.shape(ty) == Shape::Iter
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
+        }
+        if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
+            return (code, 0);
         }
         if let Some(code) = self.replaced(core, ty, null, e, rest) {
             return (code, 1);
@@ -940,6 +1046,19 @@ impl Gen<'_> {
 
     /// `e` for what it does; its value is not wanted.
     pub fn effect(&mut self, e: &Expr) -> String {
+        self.doing.push(e.id);
+        let code = self.effect_of(e);
+        self.doing.pop();
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind {
+            // What was chosen for writing to the place was chosen for the place.
+            let mut chosen = self.chosen.borrow_mut();
+            let mine: Vec<String> = chosen.iter().filter(|c| c.0 == e.id).map(|c| c.1.clone()).collect();
+            chosen.extend(mine.into_iter().map(|c| (target.id, c)));
+        }
+        code
+    }
+
+    fn effect_of(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
             ExprKind::Update { target, op, value, at, .. } => self.update(target, *op, value, at),
@@ -1127,6 +1246,32 @@ impl Gen<'_> {
             i += 1;
         }
         name
+    }
+
+    /// Leaves a match with its value, after what has to run first. `depth`: what is around the match.
+    fn yielded(&mut self, label: &str, v: String, depth: usize) -> String {
+        let inside = &self.around[depth.min(self.around.len())..];
+        if inside.iter().any(|a| matches!(a, Around::Closure { .. })) {
+            return self
+                .error("a yield out of a try that catches a failure of the machine, such as an index");
+        }
+        let last: Vec<Vec<Stmt>> = inside
+            .iter()
+            .rev()
+            .filter_map(|a| if let Around::Finally(f) = a { Some(f.clone()) } else { None })
+            .collect();
+        if last.is_empty() {
+            return format!("break '{label} {v};");
+        }
+        let saved = self.around.clone();
+        let mut before = String::new();
+        for f in &last {
+            while !matches!(self.around.pop(), Some(Around::Finally(_)) | None) {}
+            before.push_str(&self.block(f, &Tail::None));
+        }
+        self.around = saved;
+        let name = self.free_name("result");
+        format!("let {name} = {v};\n{before}break '{label} {name};")
     }
 
     fn jump(&mut self, label: Option<&str>, again: bool) -> String {
@@ -1436,7 +1581,9 @@ impl Gen<'_> {
         let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let size = self.is_position(name);
-        let kind = Repair::Typed(self.method.clone(), name.to_string());
+        // Where the bound has a name, its type is said with that.
+        let named = if let ExprKind::Local(bound) = &r.kind { bound } else { name };
+        let kind = Repair::Typed(self.method.clone(), named.to_string());
         let typed = self.d.has(&kind);
         let range = if size {
             self.size_range(&c, typed)
@@ -1478,6 +1625,17 @@ impl Gen<'_> {
             self.locals = locals;
             return Some(code);
         }
+        if test == BinOp::Lt
+            && up
+            && by == 1
+            && let ExprKind::Int(first) = start.kind
+            && let ExprKind::Op(length, args) = &r.kind
+            && matches!(length.as_str(), "len" | "array.len")
+            && let Some(code) = self.each_element(label, name, first as usize, &args[0], body)
+        {
+            self.locals = locals;
+            return Some(code);
+        }
         let limits = self.limits.len();
         self.limits.extend(self.limit(&c));
         let natural = up && self.natural(start);
@@ -1489,6 +1647,84 @@ impl Gen<'_> {
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         let vague = if typed { String::new() } else { self.mark(kind) };
         Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
+    }
+
+    /// `for (int i = 0; i < v.length; i++)` that reads of `v` only `v[i]`: the elements themselves,
+    /// with their positions if those are used, too. Nothing can change `v` while the loop lends
+    /// its elements; rustc says so where something would.
+    fn each_element(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        first: usize,
+        over: &Expr,
+        body: &[Stmt],
+    ) -> Option<String> {
+        if !matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array)
+            || first > 9
+            || !crate::infer::pure(over)
+            || self.d.has(&Repair::ByIndex(over.id))
+            || self.edited(body, over)
+        {
+            return None;
+        }
+        let mut seen = Elements { over, name, at: None, reads: 0, positions: 0, others: false };
+        walk(body, &mut |e| seen.see(e), &mut |_| {});
+        let Elements { at: Some(at), reads, positions, others: false, .. } = seen else { return None };
+        // `T x = v[i];` names it.
+        let named = match body.first().map(|s| &s.kind) {
+            Some(StmtKind::Let { name: n, init: Some(init), .. })
+                if moves::same_spot(init, &at) && !self.assigned(n) && self.reads.contains(n) =>
+            {
+                Some(n.clone())
+            }
+            _ => None,
+        };
+        let used = positions > reads;
+        let ty = self.f.of(&at);
+        let core = match &named {
+            Some(n) => n.clone(),
+            None => format!("{}#{}?", self.element_name(over, ty), path_key(&at)),
+        };
+        let body = if named.is_some() { &body[1..] } else { body };
+        if named.is_some() && !used && first == 0 && reads == 1 {
+            return Some(self.each(label, &core, over, body));
+        }
+        let position = used.then(|| {
+            let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+            let l = Local { size: true, natural: true, declared: true, ..Local::new("", Mode::Own, ty) };
+            self.declare(name, l)
+        });
+        Some(self.each_of(label, &core, ty, over, body, Some(Element { place: at, position, first })))
+    }
+
+    /// What to call an element of the list.
+    fn element_name(&mut self, over: &Expr, ty: Ty) -> String {
+        let list = match &over.kind {
+            ExprKind::Local(n) => self.local_name(n),
+            ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => snake(name),
+            _ => String::new(),
+        };
+        let one = match list.strip_suffix("ies") {
+            Some(stem) if stem.len() > 1 => format!("{stem}y"),
+            _ => match list.strip_suffix('s') {
+                Some(stem) if stem.len() > 2 && !stem.ends_with(['a', 'i', 's', 'u']) => stem.to_string(),
+                _ => String::new(),
+            },
+        };
+        if !one.is_empty() && !one.contains('_') {
+            return one;
+        }
+        match self.f.shape(ty) {
+            Shape::Class(c) => return snake(&self.p.classes[c].short),
+            Shape::List | Shape::Array => "row",
+            Shape::Prim(Type::Char) => "c",
+            Shape::Prim(Type::Bool) => "flag",
+            Shape::Prim(_) => "x",
+            Shape::Str => "text",
+            _ => "item",
+        }
+        .to_string()
     }
 
     /// `for (int i = 0; i < v.length; i++)` where `i` only serves to read `v[i]`: the elements
@@ -1505,6 +1741,9 @@ impl Gen<'_> {
         up: bool,
     ) -> Option<String> {
         let ExprKind::Op(length, args) = &bound.kind else { return None };
+        if self.holds_parts(args.first()?) {
+            return None;
+        }
         if !matches!(start.kind, ExprKind::Int(0)) || by != 1 || !up || length != "str.len" {
             return None;
         }
@@ -1704,6 +1943,19 @@ impl Gen<'_> {
 
     pub fn each(&mut self, label: Option<&str>, name: &str, over: &Expr, body: &[Stmt]) -> String {
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        self.each_of(label, name, ty, over, body, None)
+    }
+
+    /// The same for a loop that counts, if it is given what an element is there.
+    fn each_of(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        ty: Ty,
+        over: &Expr,
+        body: &[Stmt],
+        element: Option<Element>,
+    ) -> String {
         let locals = self.locals.clone();
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         // The position of what the loop has come to, if its body uses that.
@@ -1712,7 +1964,7 @@ impl Gen<'_> {
             self.names_used.insert(i.clone());
             self.counters.insert(name.to_string(), i.clone());
         }
-        let code = self.each_in(label, name, over, body, ty, counter.as_deref());
+        let code = self.each_in(label, name, ty, over, body, element, counter.as_deref());
         if let Some(i) = &counter {
             self.names_used.remove(i);
         }
@@ -1721,13 +1973,15 @@ impl Gen<'_> {
         code
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn each_in(
         &mut self,
         label: Option<&str>,
         name: &str,
+        ty: Ty,
         over: &Expr,
         body: &[Stmt],
-        ty: Ty,
+        element: Option<Element>,
         counter: Option<&str>,
     ) -> String {
         if let ExprKind::Op(op, args) = &over.kind
@@ -1736,7 +1990,9 @@ impl Gen<'_> {
         {
             return code;
         }
-        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        // An object in a pool is changed there: its place in the list is only read.
+        let pooled = matches!(self.f.shape(ty), Shape::Class(c) if self.pooled(c));
+        let write = !pooled && self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
             && matches!(
                 over.kind,
@@ -1745,7 +2001,7 @@ impl Gen<'_> {
                     | ExprKind::Static { .. }
                     | ExprKind::Index { .. }
             );
-        if self.d.has(&Repair::ByIndex(over.id)) && list {
+        if self.d.has(&Repair::ByIndex(over.id)) && list && element.is_none() {
             let v = self.container(over, false);
             let base = tight(&v.code, v.prec, ATOM);
             let at = counter.map_or_else(|| self.free_name("i"), str::to_string);
@@ -1778,11 +2034,12 @@ impl Gen<'_> {
             };
             return format!("{tag}for {at} in 0..{base}.len() {{\nlet {word}{rust} = {get};\n{code}}}");
         }
-        if list && self.d.has(&Repair::Lift(over.id)) {
+        if list && self.d.has(&Repair::Lift(over.id)) && element.is_none() {
             return self.each_lifted(label, name, over, body, counter);
         }
         let take = Repair::Take(self.method.clone(), name.to_string());
         if self.d.has(&take)
+            && element.is_none()
             && let ExprKind::Local(l) = &over.kind
             && !self.is_copy(ty)
         {
@@ -1801,7 +2058,7 @@ impl Gen<'_> {
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            let (shown, walked) = numbered(counter, format!("{word}{rust}"), v.code, Mode::Own);
+            let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
             return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
         }
         let items = self.items(over, write);
@@ -1848,15 +2105,18 @@ impl Gen<'_> {
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
+        if let Some(e) = &element {
+            self.aliases.push((e.place.clone(), self.locals[name].clone()));
+        }
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let inner_mark = if mode == Mode::Own {
             String::new()
-        } else if self.liftable(over, body) {
+        } else if element.is_none() && self.liftable(over, body) {
             self.mark(Repair::Lift(over.id))
         } else {
             self.local_mark(name, items.elem)
         };
-        let used = uses(body, name);
+        let used = element.is_some() || uses(body, name);
         let shown = if !used {
             "_".to_string()
         } else if again.is_empty() && !word.is_empty() && !pattern.is_empty() {
@@ -1870,7 +2130,9 @@ impl Gen<'_> {
             Some(literal) if super::expr::is_literal(over) => literal,
             _ => &items.code,
         };
-        let (shown, walked) = numbered(counter, shown, walked.to_string(), items.mode);
+        let (position, first) = element.map_or((None, 0), |e| (e.position, e.first));
+        let position = position.as_deref().or(counter);
+        let (shown, walked) = numbered(position, first, shown, walked.to_string(), items.mode);
         format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
@@ -1902,6 +2164,15 @@ impl Gen<'_> {
             && !self.plan.touches.touched(self.p, body, &place)
             && !leaves(body)
             && self.unseen_failures(body)
+    }
+
+    /// Whether the program catches a failure of the machine anywhere: an index, a division.
+    pub fn catches_machine(&self) -> bool {
+        self.failures.observed.values().any(|around| {
+            ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
+                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))
+            })
+        })
     }
 
     /// Whether no failure that something catches leaves the statements.
@@ -1944,7 +2215,7 @@ impl Gen<'_> {
         let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
-        let (shown, walked) = numbered(counter, rust, format!("{lend}{lifted}"), mode);
+        let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
         format!(
             "let {word}{lifted} = std::mem::take(&mut {});\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{} = {lifted};",
             v.code, v.code
@@ -2164,6 +2435,9 @@ impl Gen<'_> {
 
     /// `last` runs after `inner`, whatever happens in there.
     fn finally(&mut self, inner: &[Stmt], last: &[Stmt], tail: &Tail) -> String {
+        // A resource is closed: a failure of that goes into the one that was there before it.
+        let closing = matches!(last, [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(n, _), .. }), .. }] if n == "close");
+        let last = &self.closing(last);
         let catches = if crate::failures::shows(last) {
             BTreeSet::from([crate::failures::ANY.to_string()])
         } else {
@@ -2179,7 +2453,7 @@ impl Gen<'_> {
             && !diverges(last)
         {
             let label = self.fresh_label("value");
-            self.yields.push((label.clone(), false, ty));
+            self.yields.push((label.clone(), false, ty, self.around.len()));
             let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
             let code = self.block(&inner, &Tail::Yield(ty));
             let used = self.yields.pop().is_some_and(|y| y.1);
@@ -2201,7 +2475,7 @@ impl Gen<'_> {
             return format!("{code}{after}");
         }
         self.helpers.insert("Error");
-        let left: BTreeSet<String> = raised.union(&panics).cloned().collect();
+        let mut left: BTreeSet<String> = raised.union(&panics).cloned().collect();
         for k in &left {
             self.kinds.insert(k.clone());
         }
@@ -2224,6 +2498,40 @@ impl Gen<'_> {
         };
         let name = self.free_name("outcome");
         self.names_used.insert(name.clone());
+        let any = BTreeSet::from([crate::failures::ANY.to_string()]);
+        let (closed, panics) = if closing { self.leaving(last, &any) } else { Default::default() };
+        if !(closed.is_empty() && panics.is_empty()) {
+            let end = if panics.is_empty() {
+                let label = self.fresh_label("attempt");
+                let around = Around::Block { label: label.clone(), catches: any };
+                let (code, given) = self.attempted(last, around, &Tail::None);
+                let whole = format!("attempt!('{label}, ");
+                match code.strip_prefix(&whole).and_then(|c| c.strip_suffix(");\nOk(())\n")) {
+                    Some(call) if !call.contains(&label) => format!("let closed = {call};\n"),
+                    _ => format!("let closed: {} = '{label}: {{\n{code}}};\n", given.ty),
+                }
+            } else {
+                format!("let closed = {};\n", self.guarded(last, any, &panics, &Tail::None).0)
+            };
+            self.names_used.remove(&name);
+            left.extend(closed);
+            left.extend(panics);
+            for k in &left {
+                self.kinds.insert(k.clone());
+            }
+            let fate = self.fate_of(&left);
+            let error = self.raise("failure".to_string(), None, fate, false);
+            let both = if self.asks("exc.suppressed") {
+                self.helpers.insert("with_closed");
+                format!("with_closed({name}, closed)")
+            } else {
+                format!("{name}.and_then(|done| closed.map(|()| done))")
+            };
+            let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
+            return format!(
+                "let {name}{typed} = {subject};\n{end}match {both} {{\n{done}Err(failure) => {{ {error} }}\n}}"
+            );
+        }
         let after = self.block(last, &Tail::None);
         self.names_used.remove(&name);
         let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
@@ -2240,6 +2548,25 @@ impl Gen<'_> {
             return format!("{start}let Err(failure) = {name} else {{ unreachable!() }};\n{error}\n");
         }
         format!("{start}match {name} {{\n{done}Err(failure) => {{ {error} }}\n}}")
+    }
+
+    /// The steps that `last` is: a resource that is missing is not closed.
+    fn closing(&self, last: &[Stmt]) -> Vec<Stmt> {
+        let [Stmt { line, kind: StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }) }] = last else {
+            return last.to_vec();
+        };
+        if name != "close" {
+            return last.to_vec();
+        }
+        let close = Stmt { line: *line, kind: StmtKind::Expr(args[0].clone()) };
+        match args.get(1) {
+            Some(Expr { kind: ExprKind::Binary { l, .. }, .. }) if !self.f.null(self.f.of(l)) => vec![close],
+            Some(there) => {
+                let kind = StmtKind::If { c: there.clone(), t: vec![close], e: Vec::new() };
+                vec![Stmt { line: *line, kind }]
+            }
+            None => vec![close],
+        }
     }
 
     /// Statements inside of `around`, and `around` as they leave it.
@@ -2441,7 +2768,14 @@ impl Gen<'_> {
                 last: Vec::new(),
             })]
         };
-        let close = s(StmtKind::Expr(first.close.clone()));
+        let close = match &first.close.kind {
+            ExprKind::Op(name, _) if name == "close" => first.close.clone(),
+            _ => {
+                let op = ExprKind::Op("close".into(), vec![first.close.clone()]);
+                Expr { id: 0, ty: Type::Void, line, kind: op }
+            }
+        };
+        let close = s(StmtKind::Expr(close));
         let whole = vec![
             s(StmtKind::Let {
                 name: first.name.clone(),
@@ -2461,7 +2795,7 @@ impl Gen<'_> {
 
     pub fn match_value(&mut self, _e: &Expr, subject: &Expr, arms: &[Arm], ty: Ty) -> String {
         let label = self.fresh_label("value");
-        self.yields.push((label, false, ty));
+        self.yields.push((label, false, ty, self.around.len()));
         let code = self.match_(subject, arms, &Tail::Yield(ty), true);
         self.yields.pop();
         code
@@ -2518,6 +2852,7 @@ impl Gen<'_> {
                     self.adapt_ref(&v, true)
                 } else if v.mode == Mode::Place && !self.is_copy(v.ty)
                     || v.mode == Mode::Own && !self.is_copy(v.ty)
+                    || subject_local.as_ref().is_some_and(|l| l.item && self.f.dynamic(l.ty))
                 {
                     format!("{base}.as_str()")
                 } else {
@@ -2625,7 +2960,13 @@ impl Gen<'_> {
                     Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
                     Tail::Yield(_) => true,
                 };
-            code.push_str(if exhaustive { "_ => unreachable!(),\n" } else { "_ => {}\n" });
+            if exhaustive {
+                code.push_str("_ => unreachable!(),\n");
+            } else {
+                // The program goes on after the match, which can be the end of the function.
+                let end = self.block(&[], tail);
+                code.push_str(&format!("_ => {{{}}}\n", end.trim_end()));
+            }
         }
         if pre.is_empty() {
             format!("match {text} {{\n{code}}}")
@@ -3181,14 +3522,23 @@ fn asks_position(body: &[Stmt], name: &str) -> bool {
     found
 }
 
-/// The pattern and the elements of a loop, with the position of each if it has a name.
-fn numbered(counter: Option<&str>, shown: String, walked: String, mode: Mode) -> (String, String) {
-    let Some(i) = counter else { return (shown, walked) };
+/// The pattern and the elements of a loop that starts at the element `first`, with the position of
+/// each if it has a name.
+fn numbered(
+    position: Option<&str>,
+    first: usize,
+    shown: String,
+    walked: String,
+    mode: Mode,
+) -> (String, String) {
+    if position.is_none() && first == 0 {
+        return (shown, walked);
+    }
     let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
-    let items = if let Some(list) = walked.strip_prefix("&mut ") {
-        format!("{}.iter_mut()", tight(list, UNARY, ATOM))
+    let mut items = if let Some(list) = walked.strip_prefix("&mut ") {
+        format!("{list}.iter_mut()")
     } else if let Some(list) = walked.strip_prefix('&') {
-        format!("{}.iter()", tight(list, UNARY, ATOM))
+        format!("{list}.iter()")
     } else if ended.iter().any(|e| walked.ends_with(e)) {
         walked
     } else {
@@ -3197,20 +3547,28 @@ fn numbered(counter: Option<&str>, shown: String, walked: String, mode: Mode) ->
             Mode::Mut => "iter_mut",
             _ => "iter",
         };
-        format!("{walked}.{how}()")
+        let name = walked.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
+        format!("{}.{how}()", tight(&walked, if name { ATOM } else { 0 }, ATOM))
     };
-    (format!("({i}, {shown})"), format!("{items}.enumerate()"))
+    if position.is_some() {
+        items += ".enumerate()";
+    }
+    if first > 0 {
+        items += &format!(".skip({first})");
+    }
+    (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
 /// What is in a block that is a statement of its own, where the block does nothing: no name in it
 /// hides one from `around` it or what `after` it calls, and none holds a loan while it is there.
-fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Option<&'c str> {
+fn unwrapped(code: &str, around: &BTreeSet<String>, after: &str) -> Option<String> {
     let code = code.trim_end();
     let mut inside = code.strip_prefix('{')?.strip_suffix('}')?;
     if crate::trim::end_of(code, 0) != code.len() {
         return None;
     }
-    let whole = inside.trim_start();
+    // Each statement on a line of its own: what puts code into a `match` tells one from several by that.
+    let mut lines = String::new();
     while !inside.trim().is_empty() {
         inside = inside.trim_start();
         let end = crate::trim::end_of(inside, 0);
@@ -3227,7 +3585,9 @@ fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Optio
                 return None;
             }
         }
+        lines += inside[..end].trim_end();
+        lines.push('\n');
         inside = &inside[end..];
     }
-    Some(whole)
+    Some(lines)
 }

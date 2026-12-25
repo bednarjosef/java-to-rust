@@ -120,11 +120,21 @@ impl Gen<'_> {
     // ---- values
 
     pub fn val(&mut self, e: &Expr, write: bool) -> Val {
+        self.doing.push(e.id);
         let v = self.val_as_is(e, write);
-        self.needed(v, e, write)
+        let v = self.needed(v, e, write);
+        self.doing.pop();
+        v
     }
 
     fn val_as_is(&mut self, e: &Expr, write: bool) -> Val {
+        self.doing.push(e.id);
+        let v = self.val_of(e, write);
+        self.doing.pop();
+        v
+    }
+
+    fn val_of(&mut self, e: &Expr, write: bool) -> Val {
         self.line = e.line;
         let top = std::mem::take(&mut self.top);
         let ty = self.f.of(e);
@@ -181,6 +191,9 @@ impl Gen<'_> {
                 self.own_val(code, ATOM, ty)
             }
             ExprKind::Index { array, index } => {
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
+                }
                 let (fate, _) = self.index_fate("ArrayIndex", true);
                 self.element(array, index, fate, "at", write)
             }
@@ -199,11 +212,7 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
-                let text = if *post
-                    && matches!(op, BinOp::Add | BinOp::Sub)
-                    && matches!(value.kind, ExprKind::Int(1))
-                {
-                    // The value before is one step back from the value after, whatever it wraps to.
+                let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
                     format!("{{ let {name} = {}; {code}; {name} }}", v.code)
@@ -230,7 +239,10 @@ impl Gen<'_> {
             ExprKind::Logic { and, l, r } => {
                 let (level, sign) = if *and { (45, "&&") } else { (40, "||") };
                 let a = self.prim(l);
+                let shown = self.there.len();
+                self.shows_there(l, *and);
                 let b = self.prim(r);
+                self.there.truncate(shown);
                 let decides = if *and { "false" } else { "true" };
                 let (this, other) = (["true", "false"].contains(&a.0.as_str()), b.0 == *decides);
                 if this {
@@ -284,13 +296,37 @@ impl Gen<'_> {
                 self.made_as(code, BLOCK, ty, self.f.null(ty))
             }
             ExprKind::NewArray(dims) => {
-                let code = self.new_array(dims, ty);
-                self.made(code, ty)
+                // Java has all sizes, the outer one first, before it makes anything.
+                let ordered = dims.iter().filter(|d| !crate::infer::pure(d)).count() > 1;
+                if !ordered {
+                    let code = self.new_array(dims, ty);
+                    return self.made(code, ty);
+                }
+                let mut before = String::new();
+                let mut names = Vec::new();
+                let mut sizes = dims.clone();
+                for (i, d) in sizes.iter_mut().enumerate() {
+                    let rust = self.free_name("size");
+                    before.push_str(&format!("let {rust} = {};\n", self.prim(d).0));
+                    self.names_used.insert(rust.clone());
+                    let core = format!("(size {i})");
+                    let t = self.f.of(d);
+                    self.locals
+                        .insert(core.clone(), Local { declared: true, ..Local::new(&rust, Mode::Own, t) });
+                    d.kind = ExprKind::Local(core);
+                    names.push(rust);
+                }
+                let code = self.new_array(&sizes, ty);
+                names.iter().for_each(|n| {
+                    self.names_used.remove(n);
+                });
+                self.made(format!("{{\n{before}{code}\n}}"), ty)
             }
             ExprKind::Items(items) => {
                 let elem = self.f.arg(ty, 0);
                 let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
-                self.made(format!("vec![{}]", items.join(", ")), ty)
+                let vec = if self.f.length(ty).is_some() { "" } else { "vec!" };
+                self.made(format!("{vec}[{}]", items.join(", ")), ty)
             }
         }
     }
@@ -300,7 +336,15 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
-        self.element_at(a, at, fate, get, write)
+        let v = self.element_at(a, at, fate, get, write);
+        if !self.holds_parts(items) {
+            return v;
+        }
+        // The element is a loan itself.
+        match v.mode {
+            Mode::Ref => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
+            _ => Val { mode: Mode::Ref, ..v },
+        }
     }
 
     fn element_at(&mut self, a: Val, at: String, fate: Fate, get: &'static str, write: bool) -> Val {
@@ -314,19 +358,34 @@ impl Gen<'_> {
             "at" => "at_mut",
             _ => "item_mut",
         };
-        self.helpers.insert(if write { changing } else { get });
         let (before, at) = if write && conflicts(&a.code, &at) {
             let name = self.free_name("index");
             (format!("let {name} = {at}; "), name)
         } else {
             (String::new(), at)
         };
-        let (code, mode) = if write {
-            (format!("{changing}({}, {at})", self.adapt_mut(a, false)), Mode::Mut)
+        let through = self.pooled_node(a.ty);
+        let class = self.failure_class(if get == "at" { "ArrayIndex" } else { "Index" });
+        // The helper says which index it was.
+        let told = self.is_told(&class);
+        if told {
+            self.helpers.insert(if write { changing } else { get });
+        }
+        let (code, mode) = if !told {
+            let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
+            (format!("{}.{own}({at})", tight(&a.code, a.prec, ATOM)), mode)
+        } else if write {
+            let list = if through { format!("&mut {}", a.code) } else { self.adapt_mut(a, false) };
+            (format!("{changing}({list}, {at})"), Mode::Mut)
         } else {
-            (format!("{get}({}, {at})", self.adapt_ref(&a, false)), Mode::Ref)
+            let list = if through { format!("&{}", a.code) } else { self.adapt_ref(&a, false) };
+            (format!("{get}({list}, {at})"), Mode::Ref)
         };
-        let code = self.settle(code, fate).0;
+        let code = if told {
+            self.settle(code, fate).0
+        } else {
+            self.or_failure(code, fate, &class, Some("\"an index out of bounds\"".into()))
+        };
         let code = if before.is_empty() { code } else { format!("{{ {before}{code} }}") };
         if null || self.is_copy(elem) {
             // The place itself, behind the loan.
@@ -584,12 +643,8 @@ impl Gen<'_> {
             }
             return self.local_val(&l);
         }
-        if let Some(l) = self.alias(e) {
-            if write && l.mode == Mode::Ref {
-                self.d.changed |=
-                    self.d.exclusive_locals.insert((self.method.clone(), format!("{}?", path_key(e))));
-            }
-            return self.local_val(&l);
+        if let Some(v) = self.alias_val(e, write) {
+            return v;
         }
         if let ExprKind::Local(n) = &obj.kind
             && let Some(l) = self
@@ -1356,7 +1411,6 @@ impl Gen<'_> {
         l: &Expr,
         ty: Ty,
     ) -> Val {
-        let mut b = b;
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1366,9 +1420,15 @@ impl Gen<'_> {
                 Fate::Bare => {}
                 Fate::End => self.panics = true,
                 fate => {
-                    self.helpers.insert("nonzero");
-                    self.kind_variant(&class);
-                    b = self.settle(format!("nonzero({})", b.0), fate);
+                    let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
+                    let kind = match l.kind {
+                        ExprKind::Int(_) => format!("_{}", super::prim(at)),
+                        _ => String::new(),
+                    };
+                    let a = tight(&format!("{}{kind}", a.0), a.1, ATOM);
+                    let quotient = format!("{a}.{whole}({})", b.0);
+                    let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
+                    return self.own_val(code, ATOM, ty);
                 }
             }
         }
@@ -1474,6 +1534,9 @@ impl Gen<'_> {
     }
 
     fn cast(&mut self, e: &Expr, inner: &Expr, ty: Ty, write: bool) -> Val {
+        // The tests for it are statements before it, and it is refused below without them.
+        let class = self.failure_class("Cast");
+        self.chosen.borrow_mut().insert((e.id, class));
         let unboxed = |t: &Type| match t {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -1485,6 +1548,10 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         if from.is_prim() && to.is_prim() {
+            // The number of an object was held as a value of any kind.
+            if from != to && matches!(inner.ty, Type::Boxed(_)) {
+                self.error("a cast that always fails, to another type than the object is of");
+            }
             if from == to {
                 let v = self.val(inner, false);
                 return if matches!(e.ty, Type::Boxed(_)) { v } else { self.solid(v, false) };
@@ -1607,6 +1674,12 @@ impl Gen<'_> {
     fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
         let test = self.cond(c, t);
         let null = self.f.null(ty);
+        // One that what is known of the objects decides.
+        if test.0 == "true" || test.0 == "false" {
+            self.leave(test.1);
+            let v = self.val(if test.0 == "true" { t } else { other }, false);
+            return if v.null == null { v } else { Val { code: self.adapt_ref(&v, null), null, ..v } };
+        }
         if self.is_copy(ty) {
             let a = self.own_as(t, null, false);
             self.leave(test.1);
@@ -1866,7 +1939,13 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            if self.p.created.iter().any(|c| self.p.extends(c, class)) {
+            let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, class)).collect();
+            if !made.is_empty() {
+                // An enum has the method from its library class.
+                let enums = made.iter().all(|c| self.p.classes[*c].kind == ClassKind::Enum);
+                if let Some(recv) = recv.filter(|_| enums && method == "name/0") {
+                    return self.op(e, "enum.name", std::slice::from_ref(recv), false);
+                }
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
@@ -1946,6 +2025,8 @@ impl Gen<'_> {
                 }
                 format!("{place}.{name}")
             }
+            // A local of the same name hides the function.
+            None if self.locals.values().any(|l| l.rust == name) => format!("self::{name}"),
             None => name,
         };
         let mut list: Vec<String> = codes.into_iter().map(|(_, c)| c).collect();
@@ -2249,10 +2330,15 @@ impl Gen<'_> {
             match self.fate(&class, true) {
                 Fate::End => self.panics = true,
                 fate => {
-                    self.helpers.insert("size");
-                    self.kind_variant(&class);
                     let code = self.prim(&dims[0]).0;
-                    n = self.settle(format!("size({code})"), fate).0;
+                    let told = self.is_told(&class) && crate::infer::pure(&dims[0]);
+                    let message = match (told, &dims[0].kind) {
+                        (true, ExprKind::Int(n)) => format!("\"{n}\""),
+                        (true, _) => format!("({code}).to_string()"),
+                        _ => "\"a negative size\"".to_string(),
+                    };
+                    let size = format!("usize::try_from({code}).ok()");
+                    n = self.or_failure(size, fate, &class, Some(message));
                 }
             }
         }
@@ -2272,7 +2358,10 @@ impl Gen<'_> {
             self.helpers.insert("nones");
             return format!("nones({n})");
         }
-        format!("vec![{first}; {n}]")
+        match self.f.length(ty) {
+            Some(n) => format!("[{first}; {n}]"),
+            None => format!("vec![{first}; {n}]"),
+        }
     }
 
     /// What a place of the type holds before it is given a value.
@@ -2323,6 +2412,20 @@ impl Gen<'_> {
     pub fn assign(&mut self, target: &Expr, value: &Expr) -> String {
         self.can_fail(target);
         let to = self.f.of(target);
+        // `x = x - a` is `x -= a`, where `a` does not change `x` itself.
+        if let ExprKind::Binary { op, l, r } = &value.kind
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+            && value.ty == target.ty
+            && r.ty == target.ty
+            && target.ty.is_number()
+            && crate::infer::pure(target)
+            && super::unwrapped(l).ty == target.ty
+            && super::same_value(super::unwrapped(l), target)
+            && !self.f.null(to)
+            && (crate::infer::pure(r) || !self.changes(&super::body::Then::Expr(r), target))
+        {
+            return self.update(target, *op, r, &target.ty);
+        }
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
         }
@@ -2481,6 +2584,16 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
+        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
+        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+            && target.ty == *at
+            && value.ty == *at
+            && !crate::infer::pure(value)
+            && self.changes(&super::body::Then::Expr(value), target)
+        {
+            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
+            return self.assign(target, &Expr { kind: sum, ..value.clone() });
+        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2494,6 +2607,36 @@ impl Gen<'_> {
         {
             let name = l.rust.clone();
             return format!("{name} {}= {}", sign(op), self.index(value));
+        }
+        // Java looks for the place before it works the value out, and Rust after.
+        if !crate::infer::pure(value) && ty.is_prim() && crate::failures::reaches(self.p, self.f, target) {
+            let v = self.val_as_is(target, true);
+            if !v.null && (v.code.contains("attempt!(") || v.code.contains('?')) {
+                let place = self.free_name("place");
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None);
+                return format!("{{ let {place} = &mut {}; {rest}; }}", v.code);
+            }
+        }
+        // Java has the old value before it works the other one out, and Rust after.
+        if self.plan.touches.overtakes(self.p, value, target) {
+            let (first, v) = match &target.kind {
+                ExprKind::Index { array, index } if !matches!(index.kind, ExprKind::Int(_)) => {
+                    let (name, i) = (self.free_name("at"), self.index(index));
+                    let a = self.container(array, false);
+                    let elem = self.f.arg(a.ty, 0);
+                    let code = format!("{}[{name}]", tight(&a.code, a.prec, ATOM));
+                    let v = self.own_val(code, ATOM, elem);
+                    (format!("let {name} = {i}; "), Val { null: self.f.null(elem), ..v })
+                }
+                _ => (String::new(), self.val_as_is(target, true)),
+            };
+            if v.null || !ty.is_prim() {
+                return self.error("an object changed by a value that changes it while it is worked out");
+            }
+            let before = self.free_name("before");
+            let r = self.prim(value);
+            let code = self.combined(&before, op, r, value, at, &ty);
+            return format!("{{ {first}let {before} = {0}; {0} = {code}; }}", v.code);
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
@@ -2523,6 +2666,10 @@ impl Gen<'_> {
                     self.old_value(v, target)
                 });
                 let rest = self.update_place(&place, op, value, at, &ty, old);
+                let once = rest.matches(&format!("[{name}]")).count() == 1;
+                if once && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
+                    return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
+                }
                 return format!("{{ let {name} = {i}; {rest}; }}");
             }
         }
@@ -2549,7 +2696,7 @@ impl Gen<'_> {
         let r = self.prim(value);
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
-            && !matches!(value.kind, ExprKind::Int(n) if n != 0 && n != -1);
+            && !matches!(uncast(value).kind, ExprKind::Int(n) if n != 0 && n != -1);
         if let Some(before) = old {
             let old = Expr { id: 0, ty: ty.clone(), line: self.line, kind: ExprKind::Null };
             let t = self.f.of(value);
@@ -2567,7 +2714,21 @@ impl Gen<'_> {
                 return format!("{place} {}= {}", sign(op), r.0);
             }
         }
-        // Worked out in a wider type and cut back: `b += 1` on a byte, `n *= 0.5` on an int.
+        let code = self.combined(place, op, r, value, at, ty);
+        format!("{place} = {code}")
+    }
+
+    /// What a place gets that holds `before`: worked out in a wider type and cut back, as `b += 1`
+    /// on a byte and `n *= 0.5` on an int are.
+    fn combined(
+        &mut self,
+        before: &str,
+        op: BinOp,
+        r: (String, u8),
+        value: &Expr,
+        at: &Type,
+        ty: &Type,
+    ) -> String {
         let wide = |code: &str, prec: u8| {
             if at == ty {
                 (code.to_string(), prec)
@@ -2577,17 +2738,16 @@ impl Gen<'_> {
         };
         let old = Expr { id: 0, ty: at.clone(), line: self.line, kind: ExprKind::Null };
         let t = self.f.of(value);
-        let left = wide(place, if place.starts_with('*') { UNARY } else { ATOM });
+        let left = wide(before, if before.starts_with('*') { UNARY } else { ATOM });
         let v = self.arithmetic(op, left, r, at, value, &old, t);
-        let code = if at == ty {
+        if at == ty {
             v.code
         } else if *ty == Type::Char {
             self.helpers.insert("to_char");
             format!("to_char({})", v.code)
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
-        };
-        format!("{place} = {code}")
+        }
     }
 }
 
@@ -2615,6 +2775,7 @@ fn takes_element(op: &str) -> bool {
             | "list.first"
             | "list.last"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.remove_first"
             | "list.remove_last"
             | "deque.first"
@@ -2697,6 +2858,14 @@ pub fn same_place(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// The number without the casts between kinds of whole numbers around it.
+pub fn uncast(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Cast(inner) if e.ty.is_int() && inner.ty.is_int() => uncast(inner),
+        _ => e,
+    }
+}
+
 /// A name for the path of an expression, or its place if it is none.
 pub fn path_key(e: &Expr) -> String {
     match &e.kind {
@@ -2704,6 +2873,10 @@ pub fn path_key(e: &Expr) -> String {
         ExprKind::This => "this".into(),
         ExprKind::Field { obj, name, .. } => format!("{}.{name}", path_key(obj)),
         ExprKind::Static { class, name } => format!("{class}.{name}"),
+        ExprKind::Index { array, index } => format!("{}[{}]", path_key(array), path_key(index)),
+        ExprKind::Op(op, args) if op == "list.get" => {
+            format!("{}[{}]", path_key(&args[0]), path_key(&args[1]))
+        }
         _ => format!("#{}", e.id),
     }
 }

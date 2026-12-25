@@ -167,6 +167,7 @@ impl Gen<'_> {
     fn start(&mut self, key: &MethodKey) {
         self.method = key.clone();
         self.group = self.group_of(key);
+        self.begun.insert(key.clone());
         self.locals.clear();
         self.narrow.clear();
         self.aliases.clear();
@@ -356,7 +357,12 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let body = self.body_text(m.body.as_deref().unwrap_or_default());
+        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
+        if self.world_of(key) == 1 {
+            let places: Vec<(String, String)> =
+                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+            body = super::bindings::named(body, self.this == This::Index, &places);
+        }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
@@ -750,6 +756,13 @@ impl Gen<'_> {
                 code = format!("{{\n{code}}}");
             }
             arms.push((pattern, code));
+        }
+        if !all && matches!(method, "equals/1" | "hashCode/0") {
+            // Every object has the method.
+            self.error(format!(
+                "{} of a class that leaves it to Object, among others that have their own",
+                method.split('/').next().unwrap_or(method)
+            ));
         }
         if !all {
             // Every object has these, also one whose class leaves them as they are.
@@ -1488,6 +1501,10 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        if self.buffered {
+            self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
+            start.push_str("let _flush = Flush;\n");
+        }
         // A panic ends a Rust program with 101, which says as much as the 1 of others.
         let hooked = self.guards;
         let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
@@ -1567,8 +1584,11 @@ impl Gen<'_> {
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
-        let names: Vec<&str> =
-            crate::support::names(&self.helpers).into_iter().filter(|n| used(code, n)).collect();
+        let names: Vec<&str> = crate::support::names(&self.helpers)
+            .into_iter()
+            .filter(|n| used(code, n))
+            .map(|n| n.trim_end_matches('!'))
+            .collect();
         if !names.is_empty() {
             out = format!("mod support;\n\n{out}use support::{};\n", list(&names));
         }

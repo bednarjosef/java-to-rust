@@ -4,25 +4,32 @@
 //! 1. [`specialize`] closes the program over what can run and makes its generics concrete.
 //! 2. [`infer`] finds what each value can be.
 //!    [`unions`] gives the places that hold values of unlike kinds a family of their own.
+//!    [`passed`] drops the parameters that say nothing new.
+//!    [`layout`] finds better homes for some of what the program keeps.
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
 //!    Where objects would have to go to a pool, [`elements`] first tries to name them by their
-//!    position in a list, and steps 2 to 5 begin again.
+//!    position in a list, and steps 3 to 5 begin again.
 
 mod construct;
 mod elements;
 mod failures;
 mod fill;
 mod generate;
+mod grown;
 mod infer;
 pub mod ir;
+mod layout;
 mod oracle;
+mod passed;
 mod plan;
 mod positions;
+mod printing;
 mod simplify;
 mod specialize;
 mod support;
+mod there;
 mod tidy;
 mod touches;
 mod trim;
@@ -80,16 +87,17 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         c.place = i as u32;
     }
     specialize::open(&mut program);
-    let first = specialize::close(&program)?;
+    let first = improved(specialize::close(&program)?)?;
     let mut tries = elements::Tries::default();
     let mut closed = first.clone();
     loop {
+        let mut facts = infer::infer(&closed);
+        facts.positions = positions::find(&closed);
+        facts.fixed = layout::fixed(&closed, &facts);
         let mut next = None;
-        let done = facts(&mut closed).and_then(|facts| {
-            oracle::settle(&program, &closed, &facts, options, &mut |family, methods| {
-                next = tries.instead(&first, &closed, &facts, family, methods);
-                next.is_some()
-            })
+        let done = oracle::settle(&program, &closed, &facts, options, &mut |family, methods| {
+            next = tries.instead(&first, &closed, &facts, family, methods);
+            next.is_some()
         });
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),
@@ -102,16 +110,25 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
     }
 }
 
-/// What the values of the program can be; those of unlike kinds in one place get a family.
-fn facts(closed: &mut specialize::Closed) -> Result<infer::Facts, String> {
-    let mut facts = infer::infer(closed);
-    match unions::make(closed, &facts) {
+/// The program with a type for each place that holds values of unlike kinds, and with better homes
+/// for some of what it keeps.
+fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, String> {
+    let mut facts = infer::infer(&closed);
+    match unions::make(&closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
             facts = infer::infer(&with);
-            *closed = with;
+            closed = with;
         }
         Err(errors) => facts.errors = errors,
+    }
+    for improve in [passed::improve, layout::improve] {
+        if facts.errors.is_empty()
+            && let Some(with) = improve(&closed, &facts)
+        {
+            facts = infer::infer(&with);
+            closed = with;
+        }
     }
     if !facts.errors.is_empty() {
         let mut errors = facts.errors.clone();
@@ -119,6 +136,5 @@ fn facts(closed: &mut specialize::Closed) -> Result<infer::Facts, String> {
         errors.dedup();
         return Err(errors.join("\n"));
     }
-    facts.positions = positions::find(closed);
-    Ok(facts)
+    Ok(closed)
 }

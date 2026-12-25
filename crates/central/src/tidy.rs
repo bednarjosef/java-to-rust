@@ -52,7 +52,7 @@ fn names_in(e: &Expr, names: &mut BTreeSet<String>) {
 }
 
 /// The failures of the machine that something in the program catches.
-fn caught(p: &Closed) -> BTreeSet<&'static str> {
+pub fn caught(p: &Closed) -> BTreeSet<&'static str> {
     let mut around: BTreeSet<String> = BTreeSet::new();
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
@@ -117,6 +117,15 @@ fn expr(e: &mut Expr) {
             };
             e.kind = kind;
         }
+        // `x += f(x = 1)`: Java reads `x` first and Rust, for `+=`, last.
+        ExprKind::Update { target, op, value, at, post: false }
+            if target.ty == *at
+                && matches!(&target.kind, ExprKind::Local(n) if crate::specialize::assigns(&[bare(value)], n)) =>
+        {
+            let sum = ExprKind::Binary { op: *op, l: target.clone(), r: value.clone() };
+            let sum = Expr { id: 0, ty: at.clone(), line: value.line, kind: sum };
+            e.kind = ExprKind::Assign { target: target.clone(), value: Box::new(sum) };
+        }
         // `c ? true : d` is `c || d`.
         ExprKind::Cond { c, t, e: other } => {
             let kind = match (&t.kind, &other.kind) {
@@ -143,17 +152,17 @@ fn expr(e: &mut Expr) {
     }
 }
 
-/// Whether `e` reads a field of what is in the place.
+fn bare(e: &Expr) -> Stmt {
+    Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }
+}
+
+/// Whether `e` uses what is in the place, other than to test whether it is there.
 fn reads_through(e: &Expr, place: &Expr) -> bool {
-    let mut found = false;
-    walk_expr(
-        e,
-        &mut |x| {
-            found |= matches!(&x.kind, ExprKind::Field { obj, .. } if crate::generate::same_place(obj, place))
-        },
-        &mut |_| {},
-    );
-    found
+    use crate::generate::same_place;
+    let mut parts = Vec::new();
+    children(e, &mut |x| parts.push(x), &mut |_| {});
+    let tests = matches!(&e.kind, ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, .. });
+    parts.into_iter().any(|x| same_place(x, place) && !tests || reads_through(x, place))
 }
 
 /// The character that two comparisons test, and the name of the characters that they let through.
@@ -556,6 +565,9 @@ impl Steps<'_> {
     /// `if (c) return true; return false;` is `return c;`.
     fn together(body: &mut Vec<Stmt>) {
         body.retain(|s| !matches!(&s.kind, StmtKind::Block(b) if b.is_empty()));
+        while let Some((at, swap)) = (0..body.len()).find_map(|i| Some((i, swapped(&body[i..])?))) {
+            body.splice(at..at + 3, [swap]);
+        }
         let n = body.len();
         let says = |s: &Stmt| match &s.kind {
             StmtKind::Return(Some(Expr { kind: ExprKind::Bool(b), .. })) => Some(*b),
@@ -592,6 +604,37 @@ fn same_place(a: &ExprKind, b: &ExprKind) -> bool {
         (ExprKind::Static { class: a, name: x }, ExprKind::Static { class: b, name: y }) => a == b && x == y,
         _ => false,
     }
+}
+
+/// `T t = a[i]; a[i] = a[j]; a[j] = t;` changes the places of two elements.
+fn swapped(body: &[Stmt]) -> Option<Stmt> {
+    use crate::fill::same;
+    let [Stmt { kind: StmtKind::Let { name, init: Some(first), .. }, line }, one, two, rest @ ..] = body
+    else {
+        return None;
+    };
+    let put = |s: &'_ Stmt| match &s.kind {
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
+            Some(((**target).clone(), (**value).clone()))
+        }
+        _ => None,
+    };
+    let ((a, second), (b, third)) = (put(one)?, put(two)?);
+    let ExprKind::Index { array, index: i } = &a.kind else { return None };
+    let ExprKind::Index { array: other, index: j } = &b.kind else { return None };
+    let mut used = false;
+    walk(rest, &mut |e| used |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    let fits = same(first, &a)
+        && same(&second, &b)
+        && matches!(&third.kind, ExprKind::Local(n) if n == name)
+        && same(array, other)
+        && [array, i, j].iter().all(|e| crate::infer::pure(e))
+        && !used;
+    fits.then(|| {
+        let args = vec![(**array).clone(), (**i).clone(), (**j).clone()];
+        let kind = ExprKind::Op("list.swap".into(), args);
+        Stmt { line: *line, kind: StmtKind::Expr(Expr { id: 0, ty: Type::Void, line: *line, kind }) }
+    })
 }
 
 /// `x = c ? a[i++] : b[j++]` as an `if` with an assignment, and so a place for the step, in each branch.

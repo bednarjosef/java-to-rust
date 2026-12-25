@@ -1,6 +1,7 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+mod bindings;
 mod body;
 mod exceptions;
 mod expr;
@@ -10,10 +11,12 @@ mod numbers;
 mod ops;
 mod scopes;
 mod streams;
+mod tables;
 mod text;
 
 pub use body::frozen;
 pub use expr::mentions;
+pub use ops::{adds, same_value, unwrapped};
 
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
@@ -76,6 +79,8 @@ pub struct Local {
     pub declared: bool,
     /// It is an element that a loop could take out of its list.
     pub item: bool,
+    /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
+    pub strs: bool,
 }
 
 impl Local {
@@ -94,6 +99,7 @@ impl Local {
             natural: false,
             declared: false,
             item: false,
+            strs: false,
         }
     }
 }
@@ -206,6 +212,15 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// The expressions being written, and which failures of each have a form that was chosen for
+    /// what sees them.
+    doing: Vec<u32>,
+    chosen: std::cell::RefCell<std::collections::HashSet<(u32, String)>>,
+    begun: std::collections::HashSet<MethodKey>,
+    /// Places that the condition at hand has shown to be there.
+    there: Vec<Expr>,
+    /// Whether the operation at hand has been tested for a part that is not there.
+    pub ranged: bool,
     /// Exceptions whose message the program can see: the classes that it asks for theirs.
     pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
@@ -225,8 +240,9 @@ pub struct Gen<'a> {
     this_class: String,
     ret: body::Ret,
     around: Vec<Around>,
-    /// The matches around that give a value: the label, whether it is used, and the type.
-    yields: Vec<(String, bool, Ty)>,
+    /// The matches around that give a value: the label, whether it is used, the type, and how much
+    /// is around the match.
+    yields: Vec<(String, bool, Ty, usize)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
     /// What the counters of the loops around keep to.
@@ -238,6 +254,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The program can print many lines: they are written many at a time.
+    buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
@@ -399,6 +417,11 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            doing: Vec::new(),
+            chosen: Default::default(),
+            begun: Default::default(),
+            there: Vec::new(),
+            ranged: false,
             told: exceptions::told(p),
             panics: false,
             guards: false,
@@ -419,6 +442,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             top: false,
             pre: String::new(),
@@ -651,7 +675,10 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
-            Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
+            Shape::Array | Shape::List => match self.f.length(t) {
+                Some(n) => format!("[{}; {n}]", args[0]),
+                None => format!("Vec<{}>", args[0]),
+            },
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
                 format!("Heap<{}>", args[0])
@@ -667,13 +694,8 @@ impl<'a> Gen<'a> {
                         self.helpers.insert("Fast");
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
-                    kind => {
-                        let name = match (kind, map) {
-                            ("Linked", true) => "LinkedMap",
-                            ("Linked", false) => "LinkedSet",
-                            (_, true) => "ChainedMap",
-                            (_, false) => "ChainedSet",
-                        };
+                    _ => {
+                        let name = if map { "LinkedMap" } else { "LinkedSet" };
                         self.helpers.insert(name);
                         format!("{name}<{args}>")
                     }
@@ -683,7 +705,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Which map a map is: the fastest whose order nobody can tell from the program's own.
+    /// Which map a map is. A hash map promises no order, and has Rust's here, also where the
+    /// program shows it. One in insertion order needs that only where something sees it.
     pub fn map_kind(&mut self, t: Ty) -> &'static str {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
@@ -695,25 +718,7 @@ impl<'a> Gen<'a> {
             }
             return "Tree";
         }
-        if !n.ordered {
-            return "Fast";
-        }
-        if n.made.contains(&Made::Linked) {
-            if n.made.contains(&Made::Hash) && !n.frozen {
-                self.error(
-                    "one variable that holds both a hash map and one in insertion order, and shows its order",
-                );
-            }
-            return "Linked";
-        }
-        if n.made.contains(&Made::Concurrent) {
-            self.error("the order of a ConcurrentHashMap, which the program shows");
-        }
-        // Objects without a hash code of their own come in no order that a program can count on.
-        if n.args.first().is_some_and(|k| self.shape_of(*k).is_some_and(|c| self.pooled(&c))) {
-            return "Fast";
-        }
-        "Chained"
+        if n.ordered && n.made.contains(&Made::Linked) { "Linked" } else { "Fast" }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {
@@ -839,6 +844,7 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
+        self.gate();
         if !self.errors.is_empty() {
             return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
         }

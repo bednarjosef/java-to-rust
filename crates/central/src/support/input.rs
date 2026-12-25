@@ -17,6 +17,7 @@ impl Input {
             self.text.clear();
             self.at = 0;
         }
+        flush(); // buffered
         std::io::stdin().read_line(&mut self.text).is_ok_and(|n| n > 0)
     }
 

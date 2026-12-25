@@ -773,10 +773,7 @@ impl<'a> Namer<'a> {
             return None;
         }
         p.exprs = w.next;
-        for (id, from) in w.needed {
-            let text = from.and_then(|from| self.p.needed.get(&from).cloned()).unwrap_or(Some(String::new()));
-            p.needed.insert(id, text);
-        }
+        p.needed.extend(w.needed);
         Some(p)
     }
 }
@@ -850,8 +847,8 @@ struct Writer<'n, 'a> {
     next: ExprId,
     /// In the body of a function value.
     inner: bool,
-    /// Positions that have to be there, with the object that had to be.
-    needed: Vec<(ExprId, Option<ExprId>)>,
+    /// Positions that have to be there, as the objects had to.
+    needed: Vec<ExprId>,
     taken: HashSet<String>,
     changed: bool,
 }
@@ -1108,10 +1105,10 @@ impl Writer<'_, '_> {
         let index = if spot.null {
             // The object has to be there wherever the position is not asked about.
             let known = self.n.f.narrowed.contains(&old.id);
-            if !known && !self.n.p.needed.contains_key(&old.id) {
+            if !known && !self.n.p.needed.contains(&old.id) {
                 return None;
             }
-            self.needed.push((index.id, Some(old.id)));
+            self.needed.push(index.id);
             self.new(ExprKind::Cast(Box::new(index)), Type::Index, old.line)
         } else {
             index
