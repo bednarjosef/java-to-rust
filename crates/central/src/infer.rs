@@ -2448,7 +2448,10 @@ pub fn pure(e: &Expr) -> bool {
         | ExprKind::Static { .. }
         | ExprKind::Enum { .. } => true,
         ExprKind::Field { obj, .. } => pure(obj),
-        ExprKind::Binary { op, l, r } => !matches!(op, BinOp::Div | BinOp::Rem) && pure(l) && pure(r),
+        ExprKind::Binary { op, l, r } => {
+            let fails = matches!(op, BinOp::Div | BinOp::Rem) && !matches!(e.ty, Type::F32 | Type::F64);
+            !fails && pure(l) && pure(r)
+        }
         ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
         // A cast to a class that is still there can fail.
         ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
