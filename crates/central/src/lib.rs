@@ -77,6 +77,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod sentinels;
 mod settings;
 mod settled;
 mod shifted;
@@ -608,6 +609,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        sentinels::improve,
         turned::improve,
         twice::improve,
         given::improve,

@@ -716,6 +716,9 @@ impl Gen<'_> {
         };
         // Nor does anything copy a list that is told from another one.
         if holds(x.ty) && holds(y.ty) && !self.pooled_node(x.ty) && !self.pooled_node(y.ty) {
+            if [a, b].into_iter().any(|e| crate::sentinels::is_one(self.p, e)) {
+                self.error("an empty list that is told from other empty ones by where it is");
+            }
             return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;

@@ -3592,6 +3592,11 @@ impl Gen<'_> {
 
     /// `id`: of the whole array.
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
+        if let [Expr { kind: ExprKind::Int(0), .. }] = dims
+            && self.f.length(ty).is_none()
+        {
+            return "Vec::new()".to_string();
+        }
         let elem = self.f.arg(ty, 0);
         let n = self.array_size(&dims[0]);
         let first = if dims.len() > 1 {

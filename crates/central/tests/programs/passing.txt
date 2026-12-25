@@ -471,6 +471,7 @@ whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
+whole-program/EmptyForAll
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
@@ -533,6 +534,7 @@ whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
+whole-program/ListsLent
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables

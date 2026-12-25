@@ -1201,7 +1201,7 @@ fn stmts(body: &mut Vec<Stmt>) {
 }
 
 /// Whether nothing after the statements runs.
-fn leaves(body: &[Stmt]) -> bool {
+pub fn leaves(body: &[Stmt]) -> bool {
     body.last().is_some_and(|s| match &s.kind {
         StmtKind::If { t, e, .. } => leaves(t) && leaves(e),
         StmtKind::Block(body) => leaves(body),
