@@ -946,7 +946,8 @@ fn strict(p: &Closed) -> BTreeSet<String> {
     out
 }
 
-fn there(k: &ExprKind) -> bool {
+/// Whether the value is one that cannot be missing.
+pub fn there(k: &ExprKind) -> bool {
     matches!(
         k,
         ExprKind::Bool(_)

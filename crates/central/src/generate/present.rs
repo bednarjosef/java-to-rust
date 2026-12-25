@@ -26,9 +26,11 @@ pub fn found(test: &str) -> Option<(&str, String)> {
     (place.chars().all(plain) && !place.starts_with('&')).then(|| (name, place.to_string()))
 }
 
-fn reads(e: &Expr, place: &Expr) -> bool {
+pub fn reads(e: &Expr, place: &Expr) -> bool {
     let mut found = false;
-    walk_expr(e, &mut |x| found |= same_place(x, place), &mut |_| {});
+    let part = super::body::is_part(place);
+    let same = |x: &Expr| if part { moves::same_spot(x, place) } else { same_place(x, place) };
+    walk_expr(e, &mut |x| found |= same(x), &mut |_| {});
     found
 }
 
@@ -124,6 +126,21 @@ impl Gen<'_> {
     pub fn named_at_once(&mut self, s: &Stmt, rest: &[Stmt], tail: &Tail) -> Option<(String, usize)> {
         let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return None };
         let (next, after) = rest.split_first()?;
+        // `T y; if (x != null) { y = x.a; } else { y = b; }`
+        if let (StmtKind::Let { name: given, init: None, .. }, Some(value)) = (&next.kind, after.first())
+            && self.begins(given, value)
+            && !crate::still::mentions(&after[1..], name)
+        {
+            let kept = (self.locals.clone(), self.pre.clone(), self.errors.clone());
+            let whole = self.begun(given, |g, tail| {
+                let (code, _) = g.named_at_once(s, &after[..1], tail)?;
+                Some(code)
+            });
+            if whole.is_none() {
+                (self.locals, self.pre, self.errors) = kept;
+            }
+            return whole.map(|code| (code, 2));
+        }
         let ty = self.f.locals[&(self.method.clone(), name.clone())];
         if self.assigned(name) || !self.f.null(ty) || matches!(init.kind, ExprKind::Null) {
             return None;

@@ -899,7 +899,8 @@ impl Gen<'_> {
         let it = crate::failures::Program { p: self.p, f: self.f, group: &group };
         let mut around = self.catches().1;
         around.extend(catches.iter().cloned());
-        crate::failures::leaving(&it, &self.failures, &self.method, body, &around)
+        let method = if self.function.is_some() { self.failing() } else { self.method.clone() };
+        crate::failures::leaving(&it, &self.failures, &method, body, &around)
     }
 
     /// `try (R r = ..) { .. }`: the resource is closed after the body, however that ends.

@@ -44,6 +44,19 @@ pub fn told(p: &Closed) -> BTreeSet<String> {
 impl Gen<'_> {
     // ---- where failures go
 
+    /// What the code here fails as a part of: the method, or the functions of one kind.
+    pub fn failing(&self) -> MethodKey {
+        match self.function.filter(|node| self.f.called.contains(node)) {
+            Some(node) => crate::failures::functions_of(node),
+            None => self.group.clone(),
+        }
+    }
+
+    /// Whether functions of the kind give a `Result`.
+    pub fn function_fails(&self, node: u32) -> bool {
+        self.f.called.contains(&node) && self.failures.fails.contains(&crate::failures::functions_of(node))
+    }
+
     pub fn failure_class(&self, kind: &str) -> String {
         self.p.failures.get(kind).cloned().unwrap_or_else(|| kind.to_string())
     }
@@ -70,7 +83,7 @@ impl Gen<'_> {
                 _ => {}
             }
         }
-        all.extend(self.failures.observed.get(&self.group).into_iter().flatten().cloned());
+        all.extend(self.failures.observed.get(&self.failing()).into_iter().flatten().cloned());
         if function {
             let any = self.failures.observed.get(&crate::failures::functions());
             all.extend(any.into_iter().flatten().cloned());
@@ -82,8 +95,8 @@ impl Gen<'_> {
     pub fn caught_here(&self, kind: &str) -> bool {
         let all = self.catches().1;
         self.p.failures.get(kind).is_none_or(|class| {
-            self.failures.tested.contains(&self.group) && crate::failures::observes(self.p, class, &all)
-                || self.failures.sees(self.p, &self.group, class, &all)
+            self.failures.tested.contains(&self.failing()) && crate::failures::observes(self.p, class, &all)
+                || self.failures.sees(self.p, &self.failing(), class, &all)
         })
     }
 
@@ -95,8 +108,8 @@ impl Gen<'_> {
         let (near, all, function, handler) = self.catches();
         if !crate::failures::observes(self.p, class, &all) {
             Fate::End
-        } else if machine && !self.failures.tested.contains(&self.group) {
-            if self.failures.sees(self.p, &self.group, class, &all) { Fate::Bare } else { Fate::End }
+        } else if machine && !self.failures.tested.contains(&self.failing()) {
+            if self.failures.sees(self.p, &self.failing(), class, &all) { Fate::Bare } else { Fate::End }
         } else if function {
             if crate::failures::observes(self.p, class, &near) { Fate::Value } else { Fate::Carried }
         } else if handler || self.fails_here() {

@@ -103,6 +103,10 @@ pub struct Facts {
     pub messages: HashMap<String, Ty>,
     /// Reads of locals that can be missing, at places where a test has shown that they are not.
     pub narrowed: HashSet<ExprId>,
+    /// Where something is taken out of a container that is not empty.
+    pub filled: HashSet<ExprId>,
+    /// The kinds of queues that something is put in front of, by their nodes.
+    pub stacks: HashSet<u32>,
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
     pub errors: Vec<Place>,
@@ -116,6 +120,8 @@ pub struct Facts {
     pub fixed: HashMap<u32, usize>,
     /// The functions that capture nothing where they are kept, by their nodes.
     pub pointers: HashSet<u32>,
+    /// The functions that only the program itself calls, by their nodes.
+    pub called: HashSet<u32>,
     /// The methods that give an `Ordering`, where Java gives a number.
     pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
@@ -161,6 +167,8 @@ pub fn infer(p: &Closed) -> Facts {
         returns: HashMap::new(),
         messages: HashMap::new(),
         narrowed: HashSet::new(),
+        filled: HashSet::new(),
+        stacks: HashSet::new(),
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
@@ -168,6 +176,7 @@ pub fn infer(p: &Closed) -> Facts {
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
         pointers: HashSet::new(),
+        called: HashSet::new(),
         orders: BTreeSet::new(),
         growing: Vec::new(),
         paired: false,
@@ -275,6 +284,7 @@ pub fn infer(p: &Closed) -> Facts {
     i.solve();
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    i.f.filled = std::mem::take(&mut i.there.filled);
     i.f
 }
 

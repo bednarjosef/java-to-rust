@@ -32,6 +32,7 @@ mod drained;
 mod early;
 mod elements;
 mod endings;
+mod ends;
 mod entries;
 mod enums;
 mod even;
@@ -457,8 +458,12 @@ fn accepted(
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
+        facts.called = failures::called(&closed, &facts);
         facts.orders = generate::orderly(&closed);
         passed_step("facts");
+        facts.stacks = ends::stacks(&closed, &facts);
+        let asked = ends::asked(&closed, &facts);
+        let written = asked.as_ref().unwrap_or(&closed);
         let mut next = None;
         let known_names = OnceCell::new();
         tries.go_on();
@@ -484,7 +489,7 @@ fn accepted(
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
         let done = left::guarded(|| {
-            oracle::settle(program, &closed, &facts, options, &mut known, &mut wanted, &mut write)
+            oracle::settle(program, written, &facts, options, &mut known, &mut wanted, &mut write)
         });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)

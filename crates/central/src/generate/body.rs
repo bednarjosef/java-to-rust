@@ -86,15 +86,13 @@ struct Uses {
 }
 
 impl Uses {
-    fn see(&mut self, e: &Expr, place: &Expr) {
-        self.reads += usize::from(same_place(e, place));
+    fn see(&mut self, e: &Expr, same: &dyn Fn(&Expr) -> bool) {
+        self.reads += usize::from(same(e));
         match &e.kind {
-            ExprKind::Field { obj, name, .. } if same_place(obj, place) => {
+            ExprKind::Field { obj, name, .. } if same(obj) => {
                 self.fields.push((name.clone(), e.id));
             }
-            ExprKind::Lambda { body, .. } => {
-                walk(body, &mut |x| self.kept |= same_place(x, place), &mut |_| {})
-            }
+            ExprKind::Lambda { body, .. } => walk(body, &mut |x| self.kept |= same(x), &mut |_| {}),
             _ => {}
         }
     }
@@ -270,21 +268,27 @@ impl Gen<'_> {
                 self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
             // A name for what a place holds ends where the place changes.
             let (kept, ended): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut self.aliases).into_iter().partition(|(p, _)| !self.moves_on(p, &body[i]));
-            let last_use = ended.iter().filter(|(p, _)| self.takes_leave(p, &body[i])).cloned();
+                std::mem::take(&mut self.aliases).into_iter().partition(|(p, l)| {
+                    !self.moves_on(p, &body[i]) && !(l.part && self.reached(p, &body[i..=i], &[]))
+                });
+            let last_use = ended.iter().filter(|(p, l)| !l.part && self.takes_leave(p, &body[i])).cloned();
             self.aliases = kept.iter().cloned().chain(last_use).collect();
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
             let whole = self.chain(&body[i], rest, tail);
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
+                .or_else(|| self.taken_at_once(&body[i], rest, tail))
                 .or_else(|| self.sign(&body[i], rest, tail));
             // One that is a copy stays what it was in each branch, up to where the branch changes the place.
             if whole.is_none()
                 && let StmtKind::If { c, .. } = &body[i].kind
             {
-                let copies =
-                    ended.iter().filter(|(p, l)| self.is_copy(l.ty) && !self.changes(&Then::Expr(c), p));
+                let copies = ended.iter().filter(|(p, l)| {
+                    self.is_copy(l.ty)
+                        && !self.changes(&Then::Expr(c), p)
+                        && !(l.part && self.reached(p, &[], &[c]))
+                });
                 let copies: Vec<_> = copies.cloned().collect();
                 self.aliases.extend(copies);
             }
@@ -590,10 +594,12 @@ impl Gen<'_> {
 
     /// `let Some(x) = x`, if anything after it uses `x`.
     pub fn name_there(&mut self, place: &Expr, later: &[&Expr], then: &Then) -> Option<String> {
+        let part = is_part(place);
         let mut found = 0;
         let mut see = |e: &Expr, narrowed: &HashSet<ExprId>| {
             found += usize::from(match &place.kind {
                 ExprKind::Local(_) => same_place(e, place) && narrowed.contains(&e.id),
+                _ if part => moves::same_spot(e, place),
                 _ => same_place(e, place),
             });
         };
@@ -626,6 +632,19 @@ impl Gen<'_> {
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
                 Some(format!("let Some({word}{name}) = {subject}"))
             }
+            _ if part => {
+                if later.iter().any(|t| self.changes(&Then::Expr(t), place))
+                    || self.reached(place, &[], later)
+                {
+                    return None;
+                }
+                match then {
+                    Then::Body(b) | Then::Loop(b, []) => self.name_field(place, b, later),
+                    Then::Loop(..) => None,
+                    Then::Expr(e) if self.changes(then, place) || self.reached(place, &[], &[e]) => None,
+                    Then::Expr(e) => self.name_field(place, &[], &[later, &[e]].concat()),
+                }
+            }
             ExprKind::Field { .. } => {
                 if later.iter().any(|t| self.changes(&Then::Expr(t), place)) {
                     return None;
@@ -644,22 +663,53 @@ impl Gen<'_> {
 
     /// `let Some(name) = place`, where `body` runs next and reads the place before it changes it.
     fn name_field(&mut self, place: &Expr, body: &[Stmt], later: &[&Expr]) -> Option<String> {
-        let ExprKind::Field { name, .. } = &place.kind else { return None };
+        let part = is_part(place);
+        let name = match &place.kind {
+            ExprKind::Field { name, .. } => snake(name),
+            _ if part => self.end_name(place),
+            _ => return None,
+        };
+        // The program itself has a name for it.
+        let given = body.iter().find_map(|s| match &s.kind {
+            StmtKind::Let { name, init: Some(e), .. } if part => {
+                let e = match &e.kind {
+                    ExprKind::Cast(from) if matches!(&from.ty, Type::Boxed(t) if **t == e.ty) => from,
+                    _ => e,
+                };
+                moves::same_spot(e, place).then_some(name)
+            }
+            _ => None,
+        });
+        let value = |n: &&String| {
+            let ty = self.f.locals.get(&(self.method.clone(), n.to_string()));
+            !self.assigned(n) && ty.is_some_and(|t| !self.f.null(*t))
+        };
+        let given = given.filter(value).map(|n| snake(n.split('#').next().unwrap_or(n)));
+        let name = given.unwrap_or(name);
         let key = format!("{}?", path_key(place));
         let unnamed = Repair::Unnamed(self.method.clone(), key.clone());
-        if !crate::infer::pure(place) || self.alias(place).is_some() || self.d.has(&unnamed) {
+        let found = |p: &Expr| match (&p.kind, crate::ends::end_of(p)) {
+            (ExprKind::Index { array, index }, _) => crate::infer::pure(array) && crate::infer::pure(index),
+            (_, Some((of, _))) => crate::infer::pure(of),
+            _ => crate::infer::pure(p),
+        };
+        if !found(place) || self.alias(place).is_some() || self.d.has(&unnamed) {
             return None;
         }
-        let v = self.val_there(place, false);
+        let v = self.part_there(place, false);
         if !v.null {
             return None;
         }
-        let end = body.iter().position(|s| self.moves_on(place, s)).unwrap_or(body.len());
-        let taken =
-            later.is_empty() && body.get(end).is_some_and(|s| self.leaves_for_good(place, &body[..end], s));
-        let through = body.get(end).is_some_and(|s| {
-            self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
-        });
+        let moves =
+            |s: &Stmt| self.moves_on(place, s) || part && self.reached(place, std::slice::from_ref(s), &[]);
+        let end = body.iter().position(moves).unwrap_or(body.len());
+        let taken = !part
+            && later.is_empty()
+            && body.get(end).is_some_and(|s| self.leaves_for_good(place, &body[..end], s));
+        let through = !part
+            && body.get(end).is_some_and(|s| {
+                self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
+            });
         let region = &body[..end + usize::from(through)];
         let (mut tests, mut stmts): (Vec<&Expr>, Vec<&Stmt>) = (later.to_vec(), region.iter().collect());
         if self.is_copy(v.ty) && !through {
@@ -670,13 +720,14 @@ impl Gen<'_> {
             stmts.iter().for_each(|s| walk_stmt(s, &mut |e| f(e), &mut |_| {}));
         };
         let mut uses = Uses::default();
-        each(&mut |e| uses.see(e, place));
+        let same = |e: &Expr| if part { moves::same_spot(e, place) } else { same_place(e, place) };
+        each(&mut |e| uses.see(e, &same));
         if uses.reads == 0 || uses.kept {
             return None;
         }
         // These reads are of the name.
         each(&mut |e| {
-            if same_place(e, place) {
+            if same(e) {
                 self.surely(e);
             }
         });
@@ -684,7 +735,7 @@ impl Gen<'_> {
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
         let whole = region.len() == body.len();
-        let rust = if is_name && whole { v.code.clone() } else { self.name_in(place, &snake(name)) };
+        let rust = if is_name && whole { v.code.clone() } else { self.name_in(place, &name) };
         if taken {
             let word = self.mut_word(&key);
             let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };
@@ -694,8 +745,86 @@ impl Gen<'_> {
         }
         let (subject, mode) = self.lent_option(place, &key);
         let mark = if mode == Mode::Own { String::new() } else { self.mark(unnamed) };
-        self.aliases.push((place.clone(), Local { null: false, ..Local::new(&rust, mode, ty) }));
+        self.aliases.push((place.clone(), Local { null: false, part, ..Local::new(&rust, mode, ty) }));
+        if let Some(lent) = subject.strip_suffix(".copied()") {
+            return Some(format!("let Some(&{rust}) = {mark}{lent}"));
+        }
+        if let (Some(lent), Some((of, _))) =
+            (subject.strip_suffix(".map(|it| it.0)"), crate::ends::end_of(place))
+        {
+            let of = self.f.of(of);
+            return Some(format!("let Some({}) = {mark}{lent}", self.queued_name(of, &format!("&{rust}"))));
+        }
         Some(format!("let Some({rust}) = {mark}{subject}"))
+    }
+
+    /// What an element that a test finds is called: `top` of a stack, `value` of `values`.
+    fn end_name(&mut self, place: &Expr) -> String {
+        let (of, end) = match (&place.kind, crate::ends::end_of(place)) {
+            (ExprKind::Index { array, .. }, _) => (&**array, None),
+            (_, Some((of, front))) => (of, Some(front)),
+            _ => return "found".into(),
+        };
+        let (t, elem) = (self.f.of(of), self.f.of(place));
+        let heap = self.f.node(t).made.contains(&Made::Heap);
+        match (self.f.shape(t), end) {
+            _ if matches!(self.f.shape(elem), Shape::Class(_)) => self.element_name(of, elem),
+            (_, None) => self.element_name(of, elem),
+            (Shape::Deque, _) if heap => "next".into(),
+            (_, Some(true)) if self.f.stacks.contains(&self.f.root(t.node)) => "top".into(),
+            (Shape::Deque, Some(true)) => "front".into(),
+            (Shape::Deque, _) => "back".into(),
+            (Shape::List, Some(false)) => "top".into(),
+            (_, Some(true)) => "first".into(),
+            _ => "last".into(),
+        }
+    }
+
+    /// The place as an `Option`; that of an end is one although the program says that it is there.
+    fn part_there(&mut self, place: &Expr, write: bool) -> Val {
+        match crate::ends::end_of(place) {
+            Some((of, front)) => self.end_there(of, front, write),
+            None => self.val_there(place, write),
+        }
+    }
+
+    /// Whether running the code can change what is in the container that the place is a part of.
+    fn reached(&self, place: &Expr, body: &[Stmt], tests: &[&Expr]) -> bool {
+        let of = match (&place.kind, crate::ends::end_of(place)) {
+            (ExprKind::Index { array, .. }, _) => array,
+            (_, Some((of, _))) => of,
+            _ => return false,
+        };
+        let kind = self.f.root(self.f.of(of).node);
+        let mut found = false;
+        let mut see = |e: &Expr| {
+            let changed = match &e.kind {
+                ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
+                    ExprKind::Index { array, .. } => Some(&**array),
+                    _ => None,
+                },
+                ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
+                ExprKind::Op(name, args) => {
+                    found |= crate::plan::opaque(self.p, self.f, name, args);
+                    None
+                }
+                ExprKind::Call { .. } | ExprKind::New { .. } => {
+                    let s = Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) };
+                    found |= if matches!(of.kind, ExprKind::Local(_)) {
+                        self.plan.touches.changes_elements(self.p, &[s])
+                    } else {
+                        self.plan.touches.changes(self.p, &[s], place)
+                    };
+                    None
+                }
+                _ => None,
+            };
+            found |= changed
+                .is_some_and(|c| self.f.exprs[c.id as usize].is_none_or(|t| self.f.root(t.node) == kind));
+        };
+        tests.iter().for_each(|t| walk_expr(t, &mut see, &mut |_| {}));
+        walk(body, &mut see, &mut |_| {});
+        found
     }
 
     /// What the statements work out before they change the place, in each of the ways through them.
@@ -706,12 +835,14 @@ impl Gen<'_> {
         tests: &mut Vec<&'b Expr>,
         stmts: &mut Vec<&'b Stmt>,
     ) {
+        let part = is_part(place);
         for s in body {
-            let moves = self.moves_on(place, s);
-            if !moves || self.takes_leave(place, s) {
+            let moves = self.moves_on(place, s) || part && self.reached(place, std::slice::from_ref(s), &[]);
+            if !moves || !part && self.takes_leave(place, s) {
                 stmts.push(s);
             } else if let StmtKind::If { c, t, e } = &s.kind
                 && !self.changes(&Then::Expr(c), place)
+                && !(part && self.reached(place, &[], &[c]))
             {
                 tests.push(c);
                 self.up_to_change(place, t, tests, stmts);
@@ -756,7 +887,7 @@ impl Gen<'_> {
         let write = self.d.exclusive_locals.contains(&name);
         let offered = self.offered.take_if(|(n, _)| matches!(&place.kind, ExprKind::Local(m) if m == n));
         let given = offered.is_some();
-        let v = offered.map_or_else(|| self.val_there(place, write), |(_, v)| v);
+        let v = offered.map_or_else(|| self.part_there(place, write), |(_, v)| v);
         if self.is_copy(v.ty) || given && v.mode == Mode::Own {
             return (v.code, Mode::Own);
         }
@@ -886,6 +1017,34 @@ impl Gen<'_> {
         if self.d.mutable_locals.contains(&(self.method.clone(), core.to_string())) { "mut " } else { "" }
     }
 
+    /// Whether the statement gives the local its first value in each of its branches.
+    pub fn begins(&self, core: &str, s: &Stmt) -> bool {
+        assigns_whole(s, core)
+            && !matches!(&s.kind, StmtKind::Try { body, .. } if !self.starts(body).0.is_empty())
+            && !self.reassigned(core, s)
+    }
+
+    /// `let x = if c { a } else { b };`, where the statement that gives `x` its first value is written
+    /// as that value.
+    pub fn begun(
+        &mut self,
+        core: &str,
+        value: impl FnOnce(&mut Self, &Tail) -> Option<String>,
+    ) -> Option<String> {
+        let ty = self.f.locals[&(self.method.clone(), core.to_string())];
+        let null = self.f.null(ty);
+        // Until the value is there, a local within can have the name.
+        let l = self.declare_local(core, ty, null, true);
+        self.locals.get_mut(core).expect("just declared").rust = "\0".into();
+        let code = value(self, &Tail::Assign(core.to_string()))?.replace('\0', &l);
+        self.locals.get_mut(core).expect("just declared").rust = l.clone();
+        let word = self.mut_word(core);
+        // Each function that it may be has a type of its own.
+        let function = *self.f.shape(ty) == Shape::Fn;
+        let kind = if function { format!(": {}", self.ty_with(ty, null)) } else { String::new() };
+        Some(format!("let {word}{l}{kind} = {code};"))
+    }
+
     fn let_(&mut self, core: &str, init: Option<&Expr>, rest: &[Stmt]) -> (String, usize) {
         let ty = self.f.locals[&(self.method.clone(), core.to_string())];
         let mut null = self.f.null(ty);
@@ -901,24 +1060,13 @@ impl Gen<'_> {
             self.locals.insert(core.to_string(), l);
             return (String::new(), 0);
         }
-        if init.is_none() || matches!(init.map(|e| &e.kind), Some(ExprKind::Null)) && self.assigned(core) {
-            // `let x = if c { a } else { b };`
-            if let Some(next) = rest.first()
-                && assigns_whole(next, core)
-                && !matches!(&next.kind, StmtKind::Try { body, .. } if !self.starts(body).0.is_empty())
-                && !self.reassigned(core, next)
-            {
-                // Until the value is there, a local within can have the name.
-                let l = self.declare_local(core, ty, null, true);
-                self.locals.get_mut(core).expect("just declared").rust = "\0".into();
-                let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0.replace('\0', &l);
-                self.locals.get_mut(core).expect("just declared").rust = l.clone();
-                let word = self.mut_word(core);
-                // Each function that it may be has a type of its own.
-                let function = *self.f.shape(ty) == Shape::Fn;
-                let kind = if function { format!(": {}", self.ty_with(ty, null)) } else { String::new() };
-                return (format!("let {word}{l}{kind} = {code};"), 1);
-            }
+        let later = matches!(init.map(|e| &e.kind), Some(ExprKind::Null)) && self.assigned(core);
+        if (init.is_none() || later)
+            && let Some(next) = rest.first()
+            && self.begins(core, next)
+        {
+            let whole = self.begun(core, |g, tail| Some(g.stmt(next, &[], tail).0));
+            return (whole.expect("there is a value"), 1);
         }
         let Some(e) = init else {
             let name = self.declare_local(core, ty, null, false);
@@ -986,8 +1134,9 @@ impl Gen<'_> {
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
         let owned = self.d.has(&Repair::Own(self.method.clone(), core.to_string()));
         self.top = true;
+        self.alone = matches!(e.kind, ExprKind::Lambda { .. });
         let mut v = self.val(e, write);
-        self.top = false;
+        (self.top, self.alone) = (false, false);
         if v.null && null && !copy && !self.assigned(core) && self.there(core, rest) {
             v = self.solid(v, write);
             null = false;
@@ -1036,7 +1185,14 @@ impl Gen<'_> {
             let mode = if write { Mode::Mut } else { Mode::Ref };
             let name = self.declare(core, Local { null, declared: true, vec, ..Local::new("", mode, ty) });
             let word = self.mut_word(core);
-            let kind = if literal_none { format!(": {}", self.param_ty(ty, write)) } else { String::new() };
+            let kind = match self.shape_of(ty) {
+                _ if !literal_none => String::new(),
+                // As what holds it lends it: another holder can have the object, too.
+                Some(c) if !write && !self.is_exception(&c) && self.is_shared(&c) => {
+                    format!(": Option<&{}>", self.ty_there(ty))
+                }
+                _ => format!(": {}", self.param_ty(ty, write)),
+            };
             return (format!("let {word}{name}{kind} = {mark}{code};"), 0);
         }
         let dynamic = self.f.dynamic(ty);
@@ -1250,6 +1406,21 @@ impl Gen<'_> {
         if let ExprKind::Match { subject, arms } = &e.kind {
             return self.match_(subject, arms, tail, false);
         }
+        // Nobody looks at what `stack.pop();` takes out, and there is something to take.
+        if let ExprKind::Op(name, args) = &e.kind
+            && crate::there::takes(name)
+            && self.f.filled.contains(&e.id)
+            && matches!(tail, Tail::None | Tail::Next)
+        {
+            self.surely(e);
+            let of = self.container(&args[0], true);
+            let code = self.take_code(name, &of);
+            let code = code.strip_suffix(".map(|it| it.0)").unwrap_or(&code);
+            return match code.split_once(".then(|| ") {
+                Some((_, code)) => format!("{};", code.trim_end_matches(')').to_string() + ")"),
+                None => format!("{code};"),
+            };
+        }
         if let (Tail::Assign(n), ExprKind::Assign { target, value }) = (tail, &e.kind)
             && matches!(&target.kind, ExprKind::Local(m) if m == n)
         {
@@ -1454,7 +1625,7 @@ impl Gen<'_> {
     /// Whether what is being written gives a `Result`.
     pub fn fails_here(&self) -> bool {
         !self.around.iter().any(|a| matches!(a, Around::Function))
-            && self.failures.fails.contains(&self.group)
+            && self.failures.fails.contains(&self.failing())
             && matches!(self.ret, Ret::Nothing | Ret::Value(_) | Ret::Lent(_) | Ret::Made)
     }
 
@@ -1643,10 +1814,8 @@ impl Gen<'_> {
         }
         if e.is_empty()
             && diverges(t)
-            && let ExprKind::Binary { op: BinOp::Eq, l, r } = &c.kind
-            && let (place @ Expr { kind: ExprKind::Field { .. }, .. }, Expr { kind: ExprKind::Null, .. })
-            | (Expr { kind: ExprKind::Null, .. }, place @ Expr { kind: ExprKind::Field { .. }, .. }) =
-                (&**l, &**r)
+            && let Some(place) = super::present::tested(c, false)
+            && (matches!(place.kind, ExprKind::Field { .. }) || is_part(place))
         {
             let before = self.aliases.clone();
             if !rest.is_empty()
@@ -1655,7 +1824,9 @@ impl Gen<'_> {
                 let after = std::mem::replace(&mut self.aliases, before);
                 let other = self.block(t, &Tail::None);
                 self.aliases = after;
-                return (format!("{code} else {{\n{other}}};"), 0);
+                let pattern = code.strip_prefix("let Some(").and_then(|c| c.split_once(") = "));
+                let (name, value) = pattern.expect("a pattern");
+                return (let_some(name, value, &other), 0);
             }
         }
         // With both branches, the one where the value is there goes first.
@@ -1671,6 +1842,9 @@ impl Gen<'_> {
                 self.leave(test.1);
                 let a = self.block(t, tail);
                 let (test, b) = super::renewed::renewed(&test.0, &b).unwrap_or((test.0, b));
+                if let Some(code) = found_or(&test, &b, &a) {
+                    return (code, 0);
+                }
                 return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test)), 0);
             }
             self.leave(test.1);
@@ -1693,6 +1867,9 @@ impl Gen<'_> {
             return (format!("if {} {{\n{a}}}", headed(&test)), 0);
         }
         let b = self.block(e, tail);
+        if let Some(code) = found_or(&test, &a, &b) {
+            return (code, 0);
+        }
         // What it looks up first is a part of its test.
         let tests = e.split_last().is_some_and(|(last, before)| {
             matches!(last.kind, StmtKind::If { .. })
@@ -1801,14 +1978,50 @@ impl Gen<'_> {
         code
     }
 
-    /// `while (!q.isEmpty()) { T x = q.poll(); .. }` is `while let Some(x) = q.pop_front() { .. }`.
-    fn drain(&mut self, label: Option<&str>, cond: &Expr, update: &[Stmt], body: &[Stmt]) -> Option<String> {
-        let ExprKind::Unary { op: UnOp::Not, e } = &cond.kind else { return None };
-        let ExprKind::Op(name, args) = &e.kind else { return None };
-        if name != "is_empty" || !update.is_empty() {
+    /// `if (q.isEmpty()) { return; } T x = q.poll();` is `let Some(x) = q.pop_front() else { return };`,
+    /// and `if (!q.isEmpty()) { T x = q.poll(); .. }` is `if let Some(x) = q.pop_front() { .. }`.
+    fn taken_at_once(&mut self, s: &Stmt, rest: &[Stmt], tail: &Tail) -> Option<(String, usize)> {
+        let StmtKind::If { c, t, e } = &s.kind else { return None };
+        let (queue, holds) = crate::ends::tested(c)?;
+        if holds || !e.is_empty() {
+            let (there, other) = if holds { (t, e) } else { (e, t) };
+            let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
+            let (name, code, body) = self.taken(queue, there)?;
+            let here = self.stmts(&body, tail);
+            self.leave(Known { narrow, aliases });
+            self.locals = locals;
+            let test = format!("let Some({name}) = {code}");
+            if other.is_empty() {
+                return Some((format!("if {test} {{\n{here}}}"), 0));
+            }
+            let other = self.block(other, tail);
+            let whole = found_or(&test, &here, &other);
+            return Some((whole.unwrap_or_else(|| format!("if {test} {{\n{here}}} else {{\n{other}}}")), 0));
+        }
+        if !diverges(t) {
             return None;
         }
-        let queue = &args[0];
+        let other = self.block(t, &Tail::None);
+        let (name, code, body) = self.taken(queue, rest)?;
+        if let ([Stmt { kind: StmtKind::Return(Some(e)), .. }], Tail::Return) = (&body[..], tail)
+            && is_taken(e)
+            && let Some(found) = or_leave(&code, &other)
+            && let Ret::Value(to) = self.ret
+            && self.f.null(to) != found.contains(".ok_or")
+            && let (to, of) = (self.ty(to), self.ty(self.f.arg(self.f.of(queue), 0)))
+            && (to == of || to == format!("Option<{of}>"))
+        {
+            return Some((found.trim_end_matches('?').to_string(), rest.len()));
+        }
+        let first = let_some(&name, &code, &other);
+        // What it takes out may be the value of the first statement alone.
+        let more = self.stmts(&body, tail);
+        Some((format!("{first}\n{more}"), rest.len()))
+    }
+
+    /// What the statements take out of the container before anything else: the name for it, the code
+    /// that takes it, and the statements with that name. The container has elements that are there.
+    fn taken(&mut self, queue: &Expr, body: &[Stmt]) -> Option<(String, String, Vec<Stmt>)> {
         let first = body.first()?;
         let init = taken_first(first, queue)?;
         let elem = self.f.arg(self.f.of(queue), 0);
@@ -1829,35 +2042,46 @@ impl Gen<'_> {
         };
         self.surely(init);
         let q = self.container(queue, true);
-        let code = self.take_code(take, &q);
-        let locals = self.locals.clone();
-        let mut using = Vec::new();
-        let (name, word, rest) = if let Some((x, ty)) = named {
+        let mut code = self.take_code(take, &q);
+        let (mut found, body) = if let Some((x, ty)) = named {
             let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
-            (name, self.mut_word(x), &body[1..])
+            (format!("{}{name}", self.mut_word(x)), body[1..].to_vec())
         } else {
-            let (id, core) = (init.id, "(taken)".to_string());
+            let id = init.id;
             let name = self.element_name(queue, elem);
             let name = self.free_name(&name);
-            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&name, Mode::Own, elem) });
-            using.extend_from_slice(body);
+            let l = Local { declared: true, ..Local::new(&name, Mode::Own, elem) };
+            self.locals.insert(TAKEN.into(), l);
+            let mut using = body.to_vec();
             crate::ir::rewrite_stmt(&mut using[0], &mut |x| {
                 if x.id == id {
-                    x.kind = ExprKind::Local(core.clone());
+                    x.kind = ExprKind::Local(TAKEN.into());
                 }
             });
-            (name, "", &using[..])
+            (name, using)
         };
-        let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
-        self.locals = locals;
-        let mut found = format!("{word}{name}");
-        let mut code = code;
         if self.is_queue(q.ty)
             && let Some(taken) = code.strip_suffix(".map(|it| it.0)")
         {
             code = taken.to_string();
             found = self.queued_name(q.ty, &found);
         }
+        Some((found, code, body))
+    }
+
+    /// `while (!q.isEmpty()) { T x = q.poll(); .. }` is `while let Some(x) = q.pop_front() { .. }`.
+    fn drain(&mut self, label: Option<&str>, cond: &Expr, update: &[Stmt], body: &[Stmt]) -> Option<String> {
+        let ExprKind::Unary { op: UnOp::Not, e } = &cond.kind else { return None };
+        let ExprKind::Op(name, args) = &e.kind else { return None };
+        if name != "is_empty" || !update.is_empty() {
+            return None;
+        }
+        let queue = &args[0];
+        let init = taken_first(body.first()?, queue)?;
+        let locals = self.locals.clone();
+        let (found, code, rest) = self.taken(queue, body)?;
+        let mark = self.looped(label, &[cond, init], &rest, &[]);
+        self.locals = locals;
         Some(format!("{}while let Some({found}) = {code} {{\n{}}}", mark.0, mark.1))
     }
 
@@ -3868,11 +4092,55 @@ fn unwrapped(code: &str, around: &BTreeSet<String>, after: &str) -> Option<Strin
     Some(lines)
 }
 
+/// `if let Some(x) = place { x } else { 7 }` is `place.unwrap_or(7)`, one with `Some(x)` and `None`
+/// is the place.
+fn found_or(test: &str, there: &str, other: &str) -> Option<String> {
+    let (name, place) = super::present::found(test)?;
+    let (there, other) = (there.trim(), other.trim());
+    let bare = name.trim_start_matches('&');
+    let place = if name == bare { place } else { format!("{place}.copied()") };
+    if there == format!("Some({bare})") && other == "None" {
+        return Some(place);
+    }
+    if there == format!("Ok({bare})")
+        && let Some(found) = or_leave(&place, &format!("return {other};"))
+    {
+        return Some(found.trim_end_matches('?').to_string());
+    }
+    let simple = other.parse::<f64>().is_ok() || matches!(other, "true" | "false") || other.starts_with('\'');
+    (simple && there == bare).then(|| format!("{place}.unwrap_or({other})"))
+}
+
+/// `value?` where a function gives `None` if there is no value, `value.ok_or(..)?` where it fails.
+fn or_leave(value: &str, other: &str) -> Option<String> {
+    let (marks, value) = super::chains::marked(value);
+    let value = match value.strip_prefix('&') {
+        Some(place) if place.starts_with("mut ") => format!("{}.as_mut()", &place[4..]),
+        Some(place) => format!("{place}.as_ref()"),
+        None => value.to_string(),
+    };
+    let simple = !value.starts_with(['*', '!', '-', '|']) && !value.contains([' ', '{']);
+    let leaves = other.trim().strip_prefix("return ")?.strip_suffix(';')?;
+    if !simple || leaves.contains('\n') {
+        return None;
+    }
+    if leaves == "None" {
+        return Some(format!("{marks}{value}?"));
+    }
+    let error = leaves.strip_prefix("Err(")?.strip_suffix(')')?;
+    let cheap = !error.contains('(');
+    let found = if cheap { format!("ok_or({error})") } else { format!("ok_or_else(|| {error})") };
+    (value.len() + found.len() < 70).then(|| format!("{marks}{value}.{found}?"))
+}
+
 /// `let Some(name) = value else { .. }`. A value that ends with a block is worked out before it.
 fn let_some(name: &str, value: &str, other: &str) -> String {
     if value.ends_with('}') {
         let plain = name.trim_start_matches("mut ");
         return format!("let {plain} = {value};\nlet Some({name}) = {plain} else {{\n{other}}};");
+    }
+    if let Some(found) = or_leave(value, other) {
+        return format!("let {name} = {found};");
     }
     format!("let Some({name}) = {value} else {{\n{other}}};")
 }
@@ -3907,6 +4175,23 @@ fn headed(code: &str) -> String {
         edits.put(part.clone(), format!("({})", &code[part]));
     }
     edits.rendered(&(0..code.len()))
+}
+
+/// What a container gives that has no name of its own in the program.
+const TAKEN: &str = "(taken)";
+
+/// Whether it is what a container gave, as it is or out of its box.
+fn is_taken(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Cast(of) => matches!(of.ty, Type::Boxed(_)) && is_taken(of),
+        ExprKind::Local(n) => n == TAKEN,
+        _ => false,
+    }
+}
+
+/// Whether the place is an element of a container.
+pub fn is_part(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Index { .. }) || crate::ends::end_of(e).is_some()
 }
 
 /// The element that the statement takes out of the queue before it does anything else.

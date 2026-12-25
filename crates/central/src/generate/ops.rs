@@ -1401,14 +1401,9 @@ impl Gen<'_> {
             list.push("world".into());
         }
         let ret = *types.last().expect("a function has a result");
-        Val {
-            code: format!("{callee}({})", list.join(", ")),
-            prec: ATOM,
-            mode: Mode::Own,
-            ty: ret,
-            null: self.f.null(ret),
-            boxed: false,
-        }
+        let code = format!("{callee}({})", list.join(", "));
+        let (code, prec) = if self.function_fails(node) { self.unfold(code) } else { (code, ATOM) };
+        Val { code, prec, mode: Mode::Own, ty: ret, null: self.f.null(ret), boxed: false }
     }
 
     /// `map.contains_key(k)`, where the program looks whether a map has a value for a key.
@@ -1466,6 +1461,7 @@ impl Gen<'_> {
     fn closure(&mut self, e: &Expr, keeps: bool) -> String {
         let ExprKind::Lambda { params, body, .. } = &e.kind else { unreachable!("asked with a function") };
         let ty = self.f.of(e);
+        let alone = std::mem::take(&mut self.alone) && !self.f.is_pointer(ty);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
@@ -1543,9 +1539,20 @@ impl Gen<'_> {
         let nothing = *self.f.shape(ret) == Shape::Void;
         let ret_kind = if nothing { super::body::Ret::Nothing } else { super::body::Ret::Value(ret) };
         let ret_ = std::mem::replace(&mut self.ret, ret_kind);
-        self.around.push(Around::Function);
+        // Only what the program itself calls can give a failure to its caller.
+        let around = std::mem::take(&mut self.around);
+        if !self.f.called.contains(&node) {
+            self.around.clone_from(&around);
+            self.around.push(Around::Function);
+        }
         let (pre, top) = (std::mem::take(&mut self.pre), std::mem::take(&mut self.top));
         let code = match &body[..] {
+            _ if self.function_fails(node) => {
+                let code = self.body_code(body);
+                let code = code.trim_end();
+                let one = !code.contains(['\n', ';']);
+                if one { code.to_string() } else { format!("{{\n{code}\n}}") }
+            }
             [Stmt { kind: StmtKind::Return(Some(e)), .. }] if !nothing => {
                 let code = self.own(e, ret);
                 if self.pre.is_empty() {
@@ -1565,7 +1572,7 @@ impl Gen<'_> {
             }
         };
         (self.pre, self.top) = (pre, top);
-        self.around.pop();
+        self.around = around;
         self.ret = ret_;
         self.function = outer;
         (self.locals, self.narrow, self.aliases, self.this) = saved;
@@ -1574,7 +1581,15 @@ impl Gen<'_> {
             names.push(format!("world: &{}World", if *level == 2 { "mut " } else { "" }));
         }
         let word = if keeps && moved { "move " } else { "" };
-        let closure = format!("{word}|{}| {code}", names.join(", "));
+        // `?` turns what it is given into any error: with nothing else to say which, the type does.
+        let open = alone && self.function_fails(node) && code.contains("Ok(") && !code.contains("Err(");
+        let closure = if open {
+            let ret = if nothing { "()".to_string() } else { self.ty(ret) };
+            let body = if code.starts_with('{') { code } else { format!("{{ {code} }}") };
+            format!("{word}|{}| -> Result<{ret}, {}> {body}", names.join(", "), self.error_type())
+        } else {
+            format!("{word}|{}| {code}", names.join(", "))
+        };
         if lets.is_empty() { closure } else { format!("{{\n{lets}{closure}\n}}") }
     }
 
@@ -2085,6 +2100,32 @@ impl Gen<'_> {
         let i = self.family_index(&c);
         self.enum_tables.insert(i);
         format!("{}::ALL", self.type_name(&c))
+    }
+
+    /// What is at the end of the container, as an `Option`.
+    pub fn end_there(&mut self, of: &Expr, front: bool, write: bool) -> Val {
+        let v = self.container(of, write);
+        let b = tight(&v.code, v.prec, ATOM);
+        let elem = self.f.arg(v.ty, 0);
+        let node = self.f.node(v.ty);
+        let whole = b.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
+        let part = match (&node.shape, front) {
+            (Shape::Set, true) if whole => "first",
+            (Shape::Set, false) if whole => "last",
+            (Shape::Deque, _) if node.made.contains(&Made::Heap) => "peek",
+            (Shape::Deque, true) => "front",
+            (Shape::Deque, false) => "back",
+            (Shape::Set, true) => "iter().next",
+            (Shape::Set, false) => "iter().next_back",
+            (_, true) => "first",
+            _ => "last",
+        };
+        let suffix = if write && !self.is_copy(elem) { "_mut" } else { "" };
+        let mut code = format!("{b}.{part}{suffix}()");
+        if self.is_queue(v.ty) && !self.queue_of(v.ty).is_empty() {
+            code = format!("{b}.peek().map(|it| &it.0)");
+        }
+        self.lent(code, elem, write)
     }
 
     /// Takes the first or last element out, as an `Option`.
@@ -3627,29 +3668,11 @@ impl Gen<'_> {
             }
             "list.first" | "list.last" | "deque.first" | "deque.last" | "set.first" | "set.last"
             | "deque.peek_front" | "deque.peek_back" => {
-                let v = self.container(&args[0], write);
-                let b = tight(&v.code, v.prec, ATOM);
-                let elem = self.f.arg(v.ty, 0);
-                let node = self.f.node(v.ty);
-                let front = name.ends_with("first") || name.ends_with("front");
-                let whole = b.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
-                let part = match (&node.shape, front) {
-                    (Shape::Set, true) if whole => "first",
-                    (Shape::Set, false) if whole => "last",
-                    (Shape::Deque, _) if node.made.contains(&Made::Heap) => "peek",
-                    (Shape::Deque, true) => "front",
-                    (Shape::Deque, false) => "back",
-                    (Shape::Set, true) => "iter().next",
-                    (Shape::Set, false) => "iter().next_back",
-                    (_, true) => "first",
-                    _ => "last",
-                };
-                let suffix = if write && !self.is_copy(elem) { "_mut" } else { "" };
-                let mut code = format!("{b}.{part}{suffix}()");
-                if self.is_queue(v.ty) && !self.queue_of(v.ty).is_empty() {
-                    code = format!("{b}.peek().map(|it| &it.0)");
+                if let Some(v) = self.alias_val(e, write) {
+                    return v;
                 }
-                let found = self.lent(code, elem, write);
+                let front = name.ends_with("first") || name.ends_with("front");
+                let found = self.end_there(&args[0], front, write);
                 if name.contains("peek") {
                     return found;
                 }
@@ -3672,6 +3695,10 @@ impl Gen<'_> {
                 let mut list = vec![("at".to_string(), i)];
                 let lets = self.ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let (fate, class) = self.index_fate("Index", false);
+                if fate == Fate::End && lets.is_empty() && crate::ends::is_last(&args[1], &args[0]) {
+                    let code = format!("{b}.{}().unwrap()", if deque { "pop_back" } else { "pop" });
+                    return Val { null: self.f.null(elem), ..self.own_val(code, ATOM, elem) };
+                }
                 let at = if fate == Fate::End {
                     list[0].1.clone()
                 } else {

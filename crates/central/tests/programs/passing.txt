@@ -47,6 +47,7 @@ features/AssignedInTryOrThrown
 features/AssignedReceiverMessages
 features/AssignmentInTernaryOr
 features/BegunRightAway
+features/BitsOfConditions
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
@@ -90,6 +91,7 @@ features/ConcatenationChangesThis
 features/ConditionalOfMixedTypes
 features/ConditionalPromotion
 features/ConditionalTextArguments
+features/ConditionsAsText
 features/ConstantConditionAssignments
 features/Constants
 features/ConstructorAssignmentOrder
@@ -456,6 +458,7 @@ whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
+whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
 whole-program/EnumConstructorsBuildCollections
@@ -485,6 +488,7 @@ whole-program/FoundOrNoUse
 whole-program/FunctionsInPlace
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
+whole-program/FunctionsThatFail
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
@@ -530,6 +534,7 @@ whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
+whole-program/MissingValuesFilled
 whole-program/MovedEntries
 whole-program/NamesInSets
 whole-program/Narrowed
@@ -617,6 +622,7 @@ whole-program/StringArrayWritesThatCannotRun
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
+whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
