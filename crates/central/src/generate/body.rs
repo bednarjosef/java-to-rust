@@ -729,7 +729,11 @@ impl Gen<'_> {
         let Some(e) = e else { return self.leave_with(if made { "this" } else { "" }, tail) };
         let value = self.ret_value(e);
         if self.last_steps().is_empty() {
-            return self.leave_with(&value, tail);
+            return match self.handed_on(e, &value) {
+                Some(call) if tail => call.to_string(),
+                Some(call) => format!("return {call};"),
+                None => self.leave_with(&value, tail),
+            };
         }
         let name = self.free_name("result");
         self.names_used.insert(name.clone());
@@ -1481,7 +1485,12 @@ impl Gen<'_> {
         } else {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
-        format!("{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", items.code)
+        // The items of a literal need no vector to be walked.
+        let walked = match items.code.strip_prefix("vec!") {
+            Some(literal) if super::expr::is_literal(over) => literal,
+            _ => &items.code,
+        };
+        format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
     /// Whether the loop can take the list that it walks out of the field that holds it: running its

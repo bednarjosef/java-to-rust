@@ -137,6 +137,12 @@ impl Gen<'_> {
                     "NaN" => self.own_val(format!("{kind}::NAN"), ATOM, ty),
                     "Infinity" | "inf" => self.own_val(format!("{kind}::INFINITY"), ATOM, ty),
                     "-Infinity" | "-inf" => self.own_val(format!("{kind}::NEG_INFINITY"), ATOM, ty),
+                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::PI) => {
+                        self.own_val("std::f64::consts::PI", ATOM, ty)
+                    }
+                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::E) => {
+                        self.own_val("std::f64::consts::E", ATOM, ty)
+                    }
                     _ => {
                         let mut s = s.replace('E', "e");
                         if !s.contains(['.', 'e']) {
@@ -1066,7 +1072,15 @@ impl Gen<'_> {
             return format!("{mark}{}", self.adapt_mut(v, null));
         }
         let v = self.val(e, false);
-        self.adapt_ref(&v, null)
+        let code = self.adapt_ref(&v, null);
+        // The items are lent as a slice, which needs no vector.
+        if is_literal(e)
+            && matches!(self.f.shape(to), Shape::List | Shape::Array)
+            && let Some(items) = code.strip_prefix("&vec!")
+        {
+            return format!("&{items}");
+        }
+        code
     }
 
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
@@ -1742,6 +1756,40 @@ impl Gen<'_> {
             && !self.d.has(&Repair::Return(self.group_of(k)))
     }
 
+    /// The call that `value` takes the result of, where that is what the method gives, too:
+    /// `return self.next()` for `return Ok(self.next()?)`.
+    pub fn handed_on<'v>(&mut self, e: &Expr, value: &'v str) -> Option<&'v str> {
+        let ExprKind::Call { class, method, direct, .. } = &e.kind else { return None };
+        let call = value.strip_suffix('?')?;
+        let within =
+            |a: &Around| matches!(a, Around::Function | Around::Closure { .. } | Around::Block { .. });
+        if !self.fails_here() || self.around.iter().any(within) {
+            return None;
+        }
+        let owner = if *direct {
+            class.clone()
+        } else {
+            self.p.targets(class, method).into_iter().map(|t| t.1).min()?
+        };
+        let key = (owner, method.clone());
+        let given = self.f.returns[&key];
+        let same = match self.ret {
+            super::body::Ret::Value(ty) => !self.lends(&key) && self.ty(given) == self.ty(ty),
+            super::body::Ret::Lent(ty) => {
+                let (a, b) = (self.group_of(&key), self.group.clone());
+                let (a, b) = (self.d.mutable_returns.contains(&a), self.d.mutable_returns.contains(&b));
+                self.lends(&key) && a == b && self.param_ty(given, a) == self.param_ty(ty, b)
+            }
+            _ => false,
+        };
+        // Past the marks before it.
+        let mut code = call;
+        while let Some(rest) = code.strip_prefix("/*") {
+            code = rest.split_once("*/")?.1;
+        }
+        (same && !code.starts_with(['&', '*'])).then_some(call)
+    }
+
     /// Takes the value out of a `Result`, or takes the failure to where it goes.
     pub fn unfold(&mut self, code: String) -> (String, u8) {
         let mut function = false;
@@ -2306,6 +2354,11 @@ impl Gen<'_> {
         };
         format!("{place} = {code}")
     }
+}
+
+/// Whether the expression lists the items of an array or a list.
+pub fn is_literal(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
 }
 
 /// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.
