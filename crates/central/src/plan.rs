@@ -431,7 +431,8 @@ impl Plan {
             }
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
                 d.has(&Repair::PoolNode(f.root(t.node)))
-                    || !n.written && (depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1)))
+                    || !f.changes(t)
+                        && (depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1)))
             }
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))

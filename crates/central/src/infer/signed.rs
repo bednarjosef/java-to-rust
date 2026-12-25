@@ -17,7 +17,7 @@ impl Infer<'_> {
                 if name == "set.with" { self.made(r, Made::Hash) } else { r }
             }
             "list.heap_push" | "list.heap_pop" | "list.heap_make" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 match t.get(1) {
                     Some(x) => self.flow(*x, a),
@@ -31,7 +31,7 @@ impl Infer<'_> {
                 self.view(a)
             }
             "list.put" | "list.insert_near" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 self.flow(t[2], a);
                 plain(self)
@@ -55,18 +55,18 @@ impl Infer<'_> {
                 r
             }
             "list.take_last" | "list.take_at" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 self.view(a)
             }
             "list.take_out" | "list.swap_at" | "set.take_out" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 plain(self)
             }
             "list.place_of" | "str.place_of" => plain(self),
             "map.at" | "map.take" => {
                 if name == "map.take" {
-                    self.write(t[0]);
+                    self.write(&args[0], t[0]);
                 }
                 let v = self.arg(t[0], 1);
                 self.view(v)

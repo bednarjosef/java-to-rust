@@ -37,6 +37,7 @@ mod plan;
 mod polish;
 mod positions;
 mod printing;
+mod settled;
 mod simplify;
 mod specialize;
 mod spread;

@@ -107,6 +107,8 @@ pub struct Facts {
     pub errors: Vec<Place>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// The containers that are only written before anything else has them, by their nodes.
+    pub settled: HashSet<u32>,
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
@@ -134,6 +136,8 @@ struct Infer<'a> {
     views: Vec<(Ty, Ty)>,
     /// Whether what goes into a queue can be missing, and whether its elements can, with the queue.
     puts: Vec<(u32, u32, Ty)>,
+    /// The changes of containers: what is changed, and its node.
+    writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
 }
 
@@ -153,6 +157,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        settled: HashSet::new(),
         fixed: HashMap::new(),
         growing: Vec::new(),
         paired: false,
@@ -172,6 +177,7 @@ pub fn infer(p: &Closed) -> Facts {
         letters: HashSet::new(),
         views: Vec::new(),
         puts: Vec::new(),
+        writes: Vec::new(),
         there: crate::there::find(p),
     };
     for (name, c) in &p.classes {
@@ -251,6 +257,7 @@ pub fn infer(p: &Closed) -> Facts {
         }
     }
     i.solve();
+    i.f.settled = crate::settled::find(p, &i.f, &i.writes);
     i.f
 }
 
@@ -269,6 +276,11 @@ impl Facts {
     /// The type of what the node is, for one that nothing is asked of but its node.
     pub fn whole(&self, node: u32) -> Ty {
         Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
+    }
+
+    /// Whether something changes the container once more than one place can hold it.
+    pub fn changes(&self, t: Ty) -> bool {
+        self.node(t).written && !self.settled.contains(&self.root(t.node))
     }
 
     /// The length of an array whose length is part of its type.
@@ -953,7 +965,7 @@ impl Infer<'_> {
                 }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
-                    self.node(a).written = true;
+                    self.write(array, a);
                 }
                 self.view(from)
             }
@@ -965,7 +977,7 @@ impl Infer<'_> {
                 }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
-                    self.node(a).written = true;
+                    self.write(array, a);
                 }
                 self.present(t)
             }
@@ -1351,8 +1363,9 @@ impl Infer<'_> {
         t
     }
 
-    fn write(&mut self, t: Ty) {
+    fn write(&mut self, on: &Expr, t: Ty) {
         self.node(t).written = true;
+        self.writes.push((on.id, t.node));
     }
 
     fn operation(&mut self, e: &Expr, name: &str, args: &[Expr], t: &[Ty]) -> Ty {
@@ -1366,12 +1379,12 @@ impl Infer<'_> {
             // ---- what any container has
             "len" | "is_empty" | "is_null" | "non_null_test" | "done" | "each.index" => out(self),
             "clear" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 out(self)
             }
             "has" | "has_all" => out(self),
             "add_all" | "map.put_all" | "remove_all" | "retain_all" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 if name.ends_with("_all") && !matches!(name, "remove_all" | "retain_all") {
                     for i in 0..self.node(t[0]).args.len() {
                         let (from, to) = (self.arg(t[1], i), self.arg(t[0], i));
@@ -1383,7 +1396,7 @@ impl Infer<'_> {
                 out(self)
             }
             "remove_if" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 self.call(t[1], &[a]);
                 out(self)
@@ -1500,7 +1513,7 @@ impl Infer<'_> {
                 if name == "array.push" {
                     self.f.growing.push(t[0].node);
                 }
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let to = self.arg(t[0], 0);
                 if name.starts_with("deque") {
                     self.put(t[1], to, t[0]);
@@ -1510,25 +1523,25 @@ impl Infer<'_> {
                 out(self)
             }
             "list.push_all" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (from, to) = (self.arg(t[1], 0), self.arg(t[0], 0));
                 self.flow(from, to);
                 out(self)
             }
             "list.insert" | "list.set" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let to = self.arg(t[0], 0);
                 self.flow(t[2], to);
                 if name == "list.set" { self.view(to) } else { out(self) }
             }
             "array.fill" | "list.fill" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let to = self.arg(t[0], 0);
                 self.flow(t[1], to);
                 out(self)
             }
             "array.fill_range" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let to = self.arg(t[0], 0);
                 self.flow(t[3], to);
                 out(self)
@@ -1552,12 +1565,12 @@ impl Infer<'_> {
             }
             "list.remove_at" | "list.swap_remove" | "list.remove_first" | "list.remove_last"
             | "deque.pop_front" | "deque.pop_back" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 self.view(a)
             }
             "deque.poll_front" | "deque.poll_back" | "set.poll_first" | "set.poll_last" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 self.missing(a)
             }
@@ -1567,7 +1580,7 @@ impl Infer<'_> {
                 self.missing(a)
             }
             "list.remove" | "deque.remove" | "set.remove" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 out(self)
             }
             "list.index_of" | "list.last_index_of" | "list.frequency" => out(self),
@@ -1580,7 +1593,7 @@ impl Infer<'_> {
                 out(self)
             }
             "list.sort" | "array.sort_by" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 if !matches!(args[1].kind, ExprKind::Null) {
                     self.call(t[1], &[a, a]);
@@ -1589,11 +1602,11 @@ impl Infer<'_> {
             }
             "list.sort_natural" | "list.reverse" | "list.swap" | "array.sort" | "array.sort_range"
             | "list.shuffle" | "list.reserve" | "list.trim" | "list.rotate" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 out(self)
             }
             "list.replace_all" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let a = self.arg(t[0], 0);
                 let r = self.call(t[1], &[a]);
                 self.flow(r, a);
@@ -1615,7 +1628,7 @@ impl Infer<'_> {
                 r
             }
             "array.copy" => {
-                self.write(t[2]);
+                self.write(&args[2], t[2]);
                 let (from, to) = (self.arg(t[0], 0), self.arg(t[2], 0));
                 self.flow(from, to);
                 out(self)
@@ -1672,7 +1685,7 @@ impl Infer<'_> {
             "map.has" | "map.has_value" => out(self),
             "map.get" | "map.remove" => {
                 if name == "map.remove" {
-                    self.write(t[0]);
+                    self.write(&args[0], t[0]);
                 }
                 let v = self.arg(t[0], 1);
                 self.missing(v)
@@ -1684,14 +1697,14 @@ impl Infer<'_> {
                 r
             }
             "map.put" | "map.put_if_absent" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.flow(t[1], k);
                 self.flow(t[2], v);
                 self.missing(v)
             }
             "map.compute_if_absent" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.flow(t[1], k);
                 let made = self.call(t[2], &[k]);
@@ -1699,7 +1712,7 @@ impl Infer<'_> {
                 self.view(v)
             }
             "map.compute_if_present" | "map.compute" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.flow(t[1], k);
                 let old = if name == "map.compute" { self.missing(v) } else { self.present(v) };
@@ -1710,7 +1723,7 @@ impl Infer<'_> {
                 self.missing(v)
             }
             "map.merge" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.flow(t[1], k);
                 self.flow(t[2], v);
@@ -1720,7 +1733,7 @@ impl Infer<'_> {
                 self.view(v)
             }
             "map.replace_all" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 let made = self.call(t[1], &[k, v]);
                 self.flow(made, v);
@@ -1745,7 +1758,7 @@ impl Infer<'_> {
                 r
             }
             "map.remove_if" => {
-                self.write(t[0]);
+                self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.call(t[1], &[k, v]);
                 out(self)
