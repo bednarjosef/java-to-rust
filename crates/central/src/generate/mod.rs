@@ -16,6 +16,7 @@ mod matches;
 mod moves;
 mod numbers;
 mod ops;
+mod orders;
 pub mod parts;
 mod present;
 mod queues;

@@ -202,6 +202,13 @@ impl Gen<'_> {
     }
 
     pub fn stmts(&mut self, body: &[Stmt], tail: &Tail) -> String {
+        if matches!((&self.ret, tail), (Ret::Ordering, Tail::Return))
+            && let Some(e) = super::orders::compared(body)
+        {
+            let outer = std::mem::take(&mut self.pre);
+            let code = self.ordering(&e).0;
+            return std::mem::replace(&mut self.pre, outer) + &code + "\n";
+        }
         // It is for the loop itself, not for one in it.
         self.goal = None;
         let mut parts: Vec<(String, String, BTreeSet<String>)> = Vec::new();

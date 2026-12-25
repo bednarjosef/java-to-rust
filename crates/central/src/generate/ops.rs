@@ -638,6 +638,22 @@ impl Gen<'_> {
                 let (a, b) = (self.val(&args[1], false), self.val(&args[2], false));
                 self.order(&args[0], a, b)
             }
+            ExprKind::Op(name, args) if name == super::orders::THEN => {
+                let first = self.ordering(&args[0]);
+                let mut code = tight(&first.0, first.1, ATOM);
+                let mut more = &args[1];
+                while let ExprKind::Op(name, args) = &more.kind
+                    && name == super::orders::THEN
+                {
+                    code = format!("{code}.then_with(|| {})", self.ordering(&args[0]).0);
+                    more = &args[1];
+                }
+                (format!("{code}.then_with(|| {})", self.ordering(more).0), ATOM)
+            }
+            ExprKind::Call { method, recv: Some(a), args, .. } if method == "compareTo/1" => {
+                let (a, b) = (self.val(a, false), self.val(&args[0], false));
+                self.compare_vals(a, b)
+            }
             ExprKind::Unary { op: UnOp::Neg, e } => {
                 let v = self.ordering(e);
                 (format!("{}.reverse()", tight(&v.0, v.1, ATOM)), ATOM)
@@ -745,10 +761,10 @@ impl Gen<'_> {
                 }
             },
             ExprKind::Lambda { params, body, .. } => {
-                if let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = &body[..] {
+                if let Some(e) = super::orders::compared(body) {
                     let locals = self.locals.clone();
                     self.bind(params, &[a, b]);
-                    let out = self.ordering(e);
+                    let out = self.ordering(&e);
                     self.locals = locals;
                     return out;
                 }
