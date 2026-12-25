@@ -29,36 +29,11 @@ final class JavaOps {
             Map.entry("Mismatch", "java.util.InputMismatchException"),
             Map.entry("Unsupported", "java.lang.UnsupportedOperationException")));
 
-    /**
-     * What the JVM says when an argument of an operation is missing that the library's code needs
-     * at once, by the operation and the place of the argument: null where it says nothing.
-     */
-    static final Map<String, String> MISSING_ARGUMENTS = missingArguments();
-
-    private static Map<String, String> missingArguments() {
-        Map<String, String> out = new HashMap<>();
-        String text = "Cannot invoke \"String.length()\" because \"%s\" is null";
-        String units = "Cannot invoke \"java.lang.CharSequence.toString()\" because \"%s\" is null";
-        String array = "Cannot read the array length because \"%s\" is null";
-        out.put("str.concat 1", "Cannot invoke \"String.isEmpty()\" because \"str\" is null");
-        out.put("str.contains 1", units.formatted("s"));
-        out.put("str.replace 1", units.formatted("target"));
-        out.put("str.replace 2", units.formatted("replacement"));
-        out.put("str.starts_with 1", text.formatted("prefix"));
-        out.put("str.ends_with 1", text.formatted("suffix"));
-        out.put("str.split 1", text.formatted("regex"));
-        out.put("str.index_of 1", "Cannot invoke \"String.coder()\" because \"str\" is null");
-        out.put("str.last_index_of 1", "Cannot read field \"value\" because \"tgtStr\" is null");
-        out.put("array.copy_of 0", array.formatted("original"));
-        out.put("array.copy_range 0", array.formatted("original"));
-        for (String name : List.of("array.fill", "array.fill_range", "array.sort", "array.sort_by", "array.sort_range")) {
-            out.put(name + " 0", array.formatted("a"));
-        }
-        out.put("exc.add_suppressed 1", "Cannot suppress a null exception.");
-        out.put("array.copy 0", null);
-        out.put("array.copy 2", null);
-        return out;
-    }
+    /** The arguments that the library's code needs at once, by the operation and their place: it fails if one is missing. */
+    static final Set<String> NEEDED_ARGUMENTS = Set.of("str.concat 1", "str.contains 1", "str.replace 1", "str.replace 2",
+            "str.starts_with 1", "str.ends_with 1", "str.split 1", "str.index_of 1", "str.last_index_of 1", "array.copy_of 0",
+            "array.copy_range 0", "array.fill 0", "array.fill_range 0", "array.sort 0", "array.sort_by 0", "array.sort_range 0",
+            "array.copy 0", "array.copy 2", "exc.add_suppressed 1");
 
     /** What Java calls the classes of plain values. */
     static final Map<String, String> NAMES = new TreeMap<>(Map.of(

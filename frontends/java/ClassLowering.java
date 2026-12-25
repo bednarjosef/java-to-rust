@@ -172,13 +172,8 @@ final class ClassLowering {
         return expr(type, at, Json.tuple("Op", Json.string(name), Json.list(args)));
     }
 
-    /** {@code core}, the value of {@code e}, where Java fails if there is none, with what the JVM then says. */
+    /** {@code core}, the value of {@code e}, where Java fails if there is none. */
     String needed(String core, JCExpression e) {
-        return needed(core, e, false);
-    }
-
-    /** {@code silent}: javac tests for the value itself, and its exception has no message. */
-    String needed(String core, JCExpression e, boolean silent) {
         JCExpression bare = TreeInfo.skipParens(e);
         while (bare instanceof JCTypeCast c && !c.type.isPrimitive()) {
             bare = TreeInfo.skipParens(c.expr);
@@ -195,20 +190,12 @@ final class ClassLowering {
         if (there || e.type == null || e.type.isPrimitive() || e.type.constValue() != null) {
             return core;
         }
-        JCCompilationUnit unit = all.unitOf.get(self);
-        String says = unit == null ? null : NullMessages.of(all.nullMessages, unit, bare);
-        return needed(core, e, silent ? null : says == null ? "" : says);
+        return needed(core, e.type, e);
     }
 
-    private String needed(String core, JCExpression e, String says) {
-        String text = says == null ? expr("\"Null\"", e, "\"Null\"") : expr("\"Str\"", e, Json.tuple("Str", Json.string(says)));
-        return expr(type(e.type), e, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
-    }
-
-    /** The value of a parameter that is not written down, where Java fails without a message if there is none. */
-    private String expected(String core, Type type, JCTree at) {
-        String text = expr("\"Null\"", at, "\"Null\"");
-        return expr(type(type), at, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
+    /** The value of a parameter that is not written down, where Java fails if there is none. */
+    private String needed(String core, Type type, JCTree at) {
+        return op(type, at, "needed", List.of(core));
     }
 
     /** The arguments of a library operation, of which its code needs some at once. */
@@ -220,14 +207,9 @@ final class ClassLowering {
         for (int i = 0; i < args.size(); i++) {
             JCExpression e = given.get(i);
             String place = operation + " " + (i + first);
-            if (!JavaOps.MISSING_ARGUMENTS.containsKey(place) || e.type == null || e.type.isPrimitive() || e.type.constValue() != null) {
-                continue;
+            if (JavaOps.NEEDED_ARGUMENTS.contains(place)) {
+                out.set(i, needed(args.get(i), e));
             }
-            String says = JavaOps.MISSING_ARGUMENTS.get(place);
-            if (operation.startsWith("array.copy_") && e.type instanceof Type.ArrayType a && !a.elemtype.isPrimitive()) {
-                says = "Cannot invoke \"Object.getClass()\" because \"original\" is null";
-            }
-            out.set(i, needed(args.get(i), e, says));
         }
         return out;
     }
@@ -244,8 +226,7 @@ final class ClassLowering {
         Type fromPrimitive = from.isPrimitive() ? from : JavaFrontend.types.unboxedType(from);
         if (to.isPrimitive()) {
             if (!from.isPrimitive() && !fromPrimitive.hasTag(TypeTag.NONE)) {
-                // The class that the JVM makes for a method reference has no messages.
-                String there = at instanceof JCMemberReference ? expected(e, from, at)
+                String there = at instanceof JCMemberReference ? needed(e, from, at)
                         : at instanceof JCExpression x && x.type == from ? needed(e, x) : e;
                 e = cast(there, type(fromPrimitive), at);
             }
@@ -787,7 +768,7 @@ final class ClassLowering {
         List<String> out = new ArrayList<>();
         if (all.classes.containsKey(c)) {
             if (all.usesOuter(c)) {
-                out.add(encl != null ? needed(value(encl), encl, true) : receiver((ClassSymbol) Lowering.enclosingClass(c), at));
+                out.add(encl != null ? needed(value(encl), encl) : receiver((ClassSymbol) Lowering.enclosingClass(c), at));
             }
             for (VarSymbol v : all.captures(c)) {
                 out.add(local(v, at));
@@ -821,7 +802,7 @@ final class ClassLowering {
             n.args.forEach(a -> args.add(value(a)));
             if (n.type.tsym.getQualifiedName().contentEquals("java.io.UncheckedIOException")) {
                 JCExpression cause = n.args.last();
-                args.set(args.size() - 1, needed(args.getLast(), cause, true));
+                args.set(args.size() - 1, needed(args.getLast(), cause));
             }
             return expr(type(n.type), n, Json.node("New", "ctor", "\"library\"", "args", Json.list(args)));
         }
@@ -1013,13 +994,13 @@ final class ClassLowering {
                 if (r.kind == JCMemberReference.ReferenceKind.UNBOUND) {
                     receiver = args.remove(0);
                     receiver = given.get(0).isPrimitive() ? convert(receiver, given.get(0), site, r)
-                            : expected(receiver, given.get(0), r);
+                            : needed(receiver, given.get(0), r);
                     rest = given.subList(1, given.size());
                     if (!site.isParameterized() && !site.tsym.type.getTypeArguments().isEmpty()) {
                         site = given.get(0);
                     }
                 } else {
-                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : needed(value(r.expr), r.expr, true);
+                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : needed(value(r.expr), r.expr);
                 }
                 formals = JavaFrontend.types.memberType(site, sym).getParameterTypes();
             }
@@ -1158,6 +1139,10 @@ final class ClassLowering {
                 return stmt(c, Json.tuple("Continue", jump(c.target)));
             case JCYield y:
                 return stmt(y, Json.tuple("Yield", value(y.value, yields.getLast())));
+            case JCThrow t when t.expr.type.hasTag(TypeTag.BOT): {
+                Type missing = JavaFrontend.elements.getTypeElement("java.lang.NullPointerException").type;
+                return stmt(t, Json.tuple("Throw", expr(type(missing), t, Json.node("New", "ctor", "\"library\"", "args", "[]"))));
+            }
             case JCThrow t:
                 return stmt(t, Json.tuple("Throw", needed(value(t.expr), t.expr)));
             case JCBlock b:
@@ -1421,15 +1406,14 @@ final class ClassLowering {
 
     String match(JCTree at, JCExpression selector, List<JCCase> cases, Type type) {
         String subject = value(TreeInfo.skipParens(selector));
-        boolean[] pattern = {false, false};
+        boolean missing = false;
         for (JCCase c : cases) {
             for (JCCaseLabel l : c.labels) {
-                pattern[0] |= l instanceof JCPatternCaseLabel;
-                pattern[1] |= l instanceof JCConstantCaseLabel k && k.expr.type.hasTag(TypeTag.BOT);
+                missing |= l instanceof JCConstantCaseLabel k && k.expr.type.hasTag(TypeTag.BOT);
             }
         }
-        if (!pattern[1]) {
-            subject = needed(subject, selector, pattern[0]);
+        if (!missing) {
+            subject = needed(subject, selector);
         }
         Type on = TreeInfo.skipParens(selector).type;
         if (type != null) {

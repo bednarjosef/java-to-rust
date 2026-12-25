@@ -167,6 +167,7 @@ impl Gen<'_> {
     fn start(&mut self, key: &MethodKey) {
         self.method = key.clone();
         self.group = self.group_of(key);
+        self.begun.insert(key.clone());
         self.locals.clear();
         self.narrow.clear();
         self.aliases.clear();
@@ -747,6 +748,13 @@ impl Gen<'_> {
                 code = format!("{{\n{code}}}");
             }
             arms.push((pattern, code));
+        }
+        if !all && matches!(method, "equals/1" | "hashCode/0") {
+            // Every object has the method.
+            self.error(format!(
+                "{} of a class that leaves it to Object, among others that have their own",
+                method.split('/').next().unwrap_or(method)
+            ));
         }
         if !all {
             self.panics = true;

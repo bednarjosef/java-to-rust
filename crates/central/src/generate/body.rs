@@ -801,6 +801,19 @@ impl Gen<'_> {
 
     /// `e` for what it does; its value is not wanted.
     pub fn effect(&mut self, e: &Expr) -> String {
+        self.doing.push(e.id);
+        let code = self.effect_of(e);
+        self.doing.pop();
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind {
+            // What was chosen for writing to the place was chosen for the place.
+            let mut chosen = self.chosen.borrow_mut();
+            let mine: Vec<String> = chosen.iter().filter(|c| c.0 == e.id).map(|c| c.1.clone()).collect();
+            chosen.extend(mine.into_iter().map(|c| (target.id, c)));
+        }
+        code
+    }
+
+    fn effect_of(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
             ExprKind::Update { target, op, value, at, .. } => self.update(target, *op, value, at),

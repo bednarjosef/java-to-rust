@@ -79,6 +79,9 @@ impl Gen<'_> {
 
     /// What a failure of this class becomes here. `machine`: one that Rust has as a panic.
     pub fn fate(&self, class: &str, machine: bool) -> Fate {
+        if let Some(e) = self.doing.last() {
+            self.chosen.borrow_mut().insert((*e, class.to_string()));
+        }
         let (near, all, function, handler) = self.catches();
         if !crate::failures::observes(self.p, class, &all) {
             Fate::End
@@ -91,6 +94,27 @@ impl Gen<'_> {
         } else {
             Fate::Carried
         }
+    }
+
+    /// Refuses what fails with a panic of Rust's, or not at all, where the program catches the
+    /// failure: every such operation has to have been written in a form that hands it on.
+    pub fn gate(&mut self) {
+        let chosen = self.chosen.borrow();
+        let left: BTreeSet<String> = self
+            .failures
+            .seen
+            .iter()
+            .filter(|s| self.begun.contains(&s.method) && !chosen.contains(&(s.expr, s.class.clone())))
+            .map(|s| {
+                let class = s.class.rsplit('.').next().unwrap_or(&s.class);
+                format!(
+                    "{}: a failure that is caught ({class}), of an operation that has no form for it",
+                    self.p.place(&s.method.0, s.line)
+                )
+            })
+            .collect();
+        drop(chosen);
+        self.errors.extend(left);
     }
 
     /// What becomes of a failure that is one of these.
@@ -140,25 +164,20 @@ impl Gen<'_> {
     /// The value that the program needs here, taken out of its `Option`. Only where something sees
     /// the failure does it say more than `unwrap`.
     pub fn needed(&mut self, v: Val, e: &Expr, write: bool) -> Val {
+        if !self.p.needed.contains(&e.id) {
+            return v;
+        }
+        let class = self.failure_class("Null");
+        self.chosen.borrow_mut().insert((e.id, class.clone()));
         if !v.null || v.code == "None" || self.f.narrowed.contains(&e.id) {
             return v;
         }
-        let Some(text) = self.p.needed.get(&e.id).cloned() else { return v };
-        let class = self.failure_class("Null");
         let fate = self.fate(&class, true);
-        if fate == Fate::End || fate == Fate::Bare && !self.is_told(&class) {
+        if matches!(fate, Fate::End | Fate::Bare) {
             return v;
         }
-        let message = if !self.is_told(&class) { Some("a missing value".to_string()) } else { text };
-        if message.as_ref().is_some_and(String::is_empty) {
-            self.error("the message of a NullPointerException, which the program reads");
-        }
-        let message = message.map(|m| super::text::literal(&m));
         let (option, mode) = self.lent_there(&v, write);
-        let code = match &message {
-            Some(message) if fate == Fate::Bare => format!("{option}.expect({message})"),
-            _ => self.or_failure(option, fate, &class, message),
-        };
+        let code = self.or_failure(option, fate, &class, Some("\"a missing value\"".into()));
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
     }
 
@@ -253,7 +272,7 @@ impl Gen<'_> {
         let mut message = None;
         let mut cause = None;
         for a in args {
-            if self.p.needed.contains_key(&a.id)
+            if self.p.needed.contains(&a.id)
                 && (matches!(a.kind, ExprKind::Null) || crate::failures::absent(self.p, self.f, a))
             {
                 self.error("an exception that is made without the cause that it needs");

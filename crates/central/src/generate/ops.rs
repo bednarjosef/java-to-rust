@@ -1255,8 +1255,12 @@ impl Gen<'_> {
         let number = |g: &mut Self, i: usize| g.prim(&with[i]).0;
         let test = match name {
             "array.copy_of" => {
-                self.helpers.insert("size");
-                format!("size({})", number(self, 1))
+                let n = number(self, 1);
+                let message = Some(format!("({n}).to_string()"));
+                let class = self.failure_class("Size");
+                let size = self.or_failure(format!("usize::try_from({n}).ok()"), fate, &class, message);
+                before.push_str(&format!("{size};\n"));
+                String::new()
             }
             "array.copy" => {
                 self.helpers.insert("copy_bounds");
@@ -1293,7 +1297,9 @@ impl Gen<'_> {
                 format!("{helper}({from}, {to}, {length})")
             }
         };
-        before.push_str(&format!("{};\n", self.settle(test, fate).0));
+        if !test.is_empty() {
+            before.push_str(&format!("{};\n", self.settle(test, fate).0));
+        }
         (self.ranged, self.top) = (true, top);
         let v = self.op(e, name, &with, write);
         names.iter().for_each(|n| {
@@ -3163,9 +3169,17 @@ impl Gen<'_> {
                 let wide = self.f.wide(self.f.of(&args[0]));
                 let fate = self.index_fate("TextIndex", !wide).0;
                 if !matches!(fate, Fate::Bare | Fate::End) {
-                    self.helpers.insert("unit");
                     let s = self.text_of(&args[0]);
                     let i = self.index(&args[1]);
+                    let class = self.failure_class("TextIndex");
+                    if !wide && !self.is_told(&class) {
+                        let s = tight(s.trim_start_matches('&'), ATOM, ATOM);
+                        let unit = format!("{s}.as_bytes().get({i}).map(|c| *c as char)");
+                        let message = Some("\"an index out of bounds\"".into());
+                        let code = self.or_failure(unit, fate, &class, message);
+                        return self.own_val(code, ATOM, ty);
+                    }
+                    self.helpers.insert("unit");
                     let (code, prec) = self.settle(format!("unit({s}, {i})"), fate);
                     return self.own_val(code, prec, ty);
                 }
@@ -3182,6 +3196,18 @@ impl Gen<'_> {
             }
             "str.sub" | "str.sub_from" => {
                 let fate = self.index_fate("TextIndex", false).0;
+                let class = self.failure_class("TextIndex");
+                let wide = self.f.wide(self.f.of(&args[0]));
+                if fate != Fate::End && !wide && !self.is_told(&class) {
+                    let s = self.text_of(&args[0]);
+                    let from = self.index(&args[1]);
+                    let from = if from == "0" { from } else { tight(&from, AS, 36) };
+                    let to = args.get(2).map_or(String::new(), |a| tight(&self.index(a), AS, 36));
+                    let part = format!("{}.get({from}..{to})", tight(s.trim_start_matches('&'), ATOM, ATOM));
+                    let message = Some("\"a range out of bounds\"".into());
+                    let code = self.or_failure(part, fate, &class, message);
+                    return Val { mode: Mode::Ref, ..out!("{code}") };
+                }
                 if fate != Fate::End {
                     self.helpers.insert("part");
                     let s = self.text_of(&args[0]);
@@ -3728,14 +3754,25 @@ impl Gen<'_> {
                 out!("sign({})", self.prim(&args[0]).0)
             }
             "math.floor_div" | "math.floor_mod" => {
+                let zero = self.failure_class("Arithmetic");
                 let positive = matches!(args[1].kind, ExprKind::Int(n) if n > 0);
+                let seen = !positive && self.fate(&zero, true) != Fate::End;
                 let method = if name == "math.floor_div" { "div_euclid" } else { "rem_euclid" };
-                if positive || self.natural(&args[1]) {
+                if positive || !seen && self.natural(&args[1]) {
                     return out!("{}.{method}({})", number!(0), self.prim(&args[1]).0);
                 }
                 let helper = if name == "math.floor_div" { "floor_div" } else { "floor_mod" };
                 self.helpers.insert(helper);
-                out!("{helper}({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
+                let (a, mut b) = (self.prim(&args[0]).0, self.prim(&args[1]).0);
+                let class = self.failure_class("Arithmetic");
+                let fate = self.fate(&class, true);
+                if fate == Fate::End {
+                    self.panics = true;
+                } else if crate::failures::apart_from_null(e).contains(&"Arithmetic") {
+                    let there = format!("Some({b}).filter(|by| *by != 0)");
+                    b = self.or_failure(there, fate, &class, Some("\"/ by zero\"".into()));
+                }
+                out!("{helper}({a}, {b})")
             }
             "math.clamp" => {
                 let (lo, hi) = (self.prim(&args[1]).0, self.prim(&args[2]).0);

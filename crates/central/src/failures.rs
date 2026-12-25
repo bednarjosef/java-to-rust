@@ -8,7 +8,7 @@
 //! sees many, or one that a function value or a trait's method cannot hand on, they stay as they
 //! are, and the handler catches the panic (`support/guard.rs`).
 
-use crate::infer::Facts;
+use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -35,6 +35,17 @@ pub struct Failures {
     pub panics: HashMap<MethodKey, Set>,
     /// The failures of the machine that something sees and that stay as they are.
     pub bare: Set,
+    /// The expressions that fail in a way that something sees: each has to be written in a form
+    /// that hands the failure on.
+    pub seen: Vec<Seen>,
+}
+
+/// An operation whose failure a handler can see.
+pub struct Seen {
+    pub method: MethodKey,
+    pub expr: u32,
+    pub line: u32,
+    pub class: String,
 }
 
 /// Core's name of the failure that an operation raises when it cannot do its work.
@@ -47,6 +58,10 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
         "math.add_exact" | "math.mul_exact" | "math.sub_exact" => "Arithmetic",
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
+        "input.next_line" | "input.next_word" => "Missing",
+        "iter.remove" | "iter.set" => "State",
+        "rand.below" | "rand.between" | "str.repeat" | "list.copies" | "stream.limit" | "stream.skip"
+        | "math.clamp" => "Argument",
         _ => return None,
     })
 }
@@ -80,6 +95,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             "list.get" | "list.set" | "list.remove_at" | "list.insert" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "math.floor_mod" | "math.floor_div" if e.ty.is_int() && zero(&args[1]) => out.push("Arithmetic"),
             _ => out.extend(ranges(name)),
         },
         _ => {}
@@ -105,13 +121,20 @@ pub fn ranges(op: &str) -> &'static [&'static str] {
         "array.copy" => &["ArrayIndex"],
         "array.copy_of" => &["Size"],
         "sb.insert" | "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => &["TextIndex"],
+        "sb.set_len" | "sb.push_range" | "str.from_range" => &["TextIndex"],
+        "list.swap" => &["Index"],
         _ => &[],
     }
 }
 
+/// Whether the place is reached through something that can be missing.
+pub fn reaches(p: &Closed, f: &Facts, place: &Expr) -> bool {
+    matches!(&place.kind, ExprKind::Field { obj, .. } if absent(p, f, obj) || reaches(p, f, obj))
+}
+
 /// Whether the program needs a value where it can be missing.
 pub fn absent(p: &Closed, f: &Facts, e: &Expr) -> bool {
-    p.needed.contains_key(&e.id)
+    p.needed.contains(&e.id)
         && !f.narrowed.contains(&e.id)
         && f.exprs[e.id as usize].is_some_and(|t| f.null(t))
 }
@@ -129,6 +152,8 @@ pub fn functions() -> MethodKey {
 /// A place that raises.
 struct Site {
     method: MethodKey,
+    /// The expression, and its line.
+    at: (u32, u32),
     class: String,
     machine: bool,
     /// What is caught around it.
@@ -189,6 +214,14 @@ pub fn find(it: &Program) -> Failures {
         around.extend(out.observed.get(&from).into_iter().flatten().cloned());
         if !out.tested.contains(&from) && observes(p, &s.class, &around) {
             out.bare.insert(s.class.clone());
+        }
+    }
+    for s in sites.iter().filter(|s| s.at.0 != 0) {
+        let mut around = s.around.clone();
+        around.extend(out.observed.get(&(it.group)(&s.method)).into_iter().flatten().cloned());
+        if observes(p, &s.class, &around) {
+            let (expr, line) = s.at;
+            out.seen.push(Seen { method: s.method.clone(), expr, line, class: s.class.clone() });
         }
     }
     loop {
@@ -342,6 +375,7 @@ fn acts(e: &Expr) -> bool {
 struct Visit<'a> {
     it: &'a Program<'a>,
     method: MethodKey,
+    at: (u32, u32),
     around: Vec<String>,
     /// How much of `around` is outside of the function value that is being read.
     outside: usize,
@@ -359,6 +393,7 @@ impl<'a> Visit<'a> {
         Visit {
             it,
             method,
+            at: (0, 0),
             around: Vec::new(),
             outside: 0,
             function: None,
@@ -373,6 +408,7 @@ impl<'a> Visit<'a> {
         let set = |a: &[String]| -> Set { a.iter().cloned().collect() };
         let site = |method: MethodKey, around: Set| Site {
             method,
+            at: self.at,
             class: class.to_string(),
             machine,
             around,
@@ -481,6 +517,7 @@ impl<'a> Visit<'a> {
             }
             StmtKind::Throw(e) => {
                 self.expr(e);
+                self.at = (0, 0);
                 if let Type::Class(c, _) = &e.ty {
                     self.raise(&c.clone(), false);
                     // One that was caught before can be of any class below.
@@ -532,6 +569,7 @@ impl<'a> Visit<'a> {
             }
         }
         stmts.into_iter().for_each(|s| self.stmt(s));
+        self.at = (e.id, e.line);
         for kind in panics(self.it.p, self.it.f, e) {
             self.fail(kind, true);
         }
@@ -598,8 +636,24 @@ impl<'a> Visit<'a> {
             }
             t.parts().iter().for_each(|t| classes(t, out));
         }
+        // A value of any kind says by what is known of it what it can be.
+        fn held(f: &Facts, t: Ty, depth: u32, out: &mut Vec<String>) {
+            if let Shape::Class(c) = f.shape(t) {
+                out.push(c.clone());
+            } else if depth < 4 {
+                f.node(t).args.iter().for_each(|a| held(f, *a, depth + 1, out));
+            }
+        }
         let mut found = Vec::new();
+        // The values of a format are items of a list that has no type for them.
+        let args: Vec<&Expr> = args
+            .iter()
+            .flat_map(|a| if let ExprKind::Items(items) = &a.kind { items.iter().collect() } else { vec![a] })
+            .collect();
         args.iter().for_each(|a| classes(&a.ty, &mut found));
+        for t in args.iter().filter_map(|a| self.it.f.exprs[a.id as usize]) {
+            held(self.it.f, t, 0, &mut found);
+        }
         found.sort();
         found.dedup();
         for c in found {

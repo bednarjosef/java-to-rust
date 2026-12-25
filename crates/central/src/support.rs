@@ -51,8 +51,6 @@ const PARTS: &[Part] = &[
     part("list_range", &["list_range"], &[], file!("list_range")),
     part("copy_bounds", &["copy_bounds"], &[], file!("copy_bounds")),
     part("part_bounds", &["part_bounds"], &["copy_bounds"], file!("part_bounds")),
-    part("nonzero", &["nonzero"], &[], file!("nonzero")),
-    part("size", &["size"], &[], file!("size")),
     part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),

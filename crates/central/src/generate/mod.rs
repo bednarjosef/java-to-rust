@@ -203,6 +203,11 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// The expressions being written, and which failures of each have a form that was chosen for
+    /// what sees them.
+    doing: Vec<u32>,
+    chosen: std::cell::RefCell<std::collections::HashSet<(u32, String)>>,
+    begun: std::collections::HashSet<MethodKey>,
     /// Places that the condition at hand has shown to be there.
     there: Vec<Expr>,
     /// Whether the operation at hand has been tested for a part that is not there.
@@ -392,6 +397,9 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            doing: Vec::new(),
+            chosen: Default::default(),
+            begun: Default::default(),
             there: Vec::new(),
             ranged: false,
             told: exceptions::told(p),
@@ -809,6 +817,7 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
+        self.gate();
         if !self.errors.is_empty() {
             return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
         }

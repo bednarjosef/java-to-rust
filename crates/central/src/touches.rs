@@ -28,6 +28,8 @@ struct Deeds {
     looks: bool,
     /// It does something that others can tell: it changes something, prints or fails.
     acts: bool,
+    /// It prints.
+    prints: bool,
     /// It runs a function value, which can be any.
     unknown: bool,
 }
@@ -40,6 +42,7 @@ impl Deeds {
         self.changes_any |= other.changes_any;
         self.looks |= other.looks;
         self.acts |= other.acts;
+        self.prints |= other.prints;
         self.unknown |= other.unknown;
     }
 
@@ -85,6 +88,11 @@ impl Touches {
                 return Touches(out);
             }
         }
+    }
+
+    /// Whether the method prints something.
+    pub fn prints(&self, method: &MethodKey) -> bool {
+        self.0.get(method).is_some_and(|d| d.prints)
     }
 
     /// Whether running `body` can touch the field.
@@ -217,6 +225,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
                 deeds.unknown |= name == "call" || args.iter().any(function);
                 deeds.looks = true;
+                deeds.prints |= name.starts_with("out.") || name.starts_with("err.");
                 if !reads(name) {
                     match args.first() {
                         Some(a) if !a.ty.is_prim() => change(a, &own, deeds),
