@@ -611,7 +611,7 @@ impl Gen<'_> {
                 }
                 if owners.contains(c) || family.form == Form::Flat {
                     let (t, null) = self.repr_of_field(c, &f.name);
-                    into.push((rust, self.empty_value(t, null)));
+                    into.push((rust, self.empty_place(t, null)));
                 }
             }
         }
@@ -1293,7 +1293,7 @@ impl Gen<'_> {
         let key = (class.to_string(), k.ctor.clone());
         let (t, null) = self.repr_of_field(owner, name);
         let Some(m) = self.p.methods.get(&key).cloned() else {
-            return self.empty_value(t, null);
+            return self.empty_place(t, null);
         };
         let body = m.body.unwrap_or_default();
         let plan = construct::plan(&body);
@@ -1326,7 +1326,7 @@ impl Gen<'_> {
             }
             return self.own_as(e, null_, self.f.dynamic(ty)).0;
         }
-        self.empty_value(t, null)
+        self.empty_place(t, null)
     }
 
     // ---- the program
@@ -1651,7 +1651,7 @@ impl Gen<'_> {
             }
             let null = self.f.null(ty);
             let shown = self.ty(ty);
-            let empty = self.empty_value(ty, null);
+            let empty = self.empty_place(ty, null);
             let Some(init) = &s.init else {
                 fields.push((name, shown, empty));
                 continue;

@@ -762,7 +762,7 @@ impl Gen<'_> {
             }
             // Assigned in several places: Rust wants to see that one of them ran.
             if self.d.has(&Repair::Start(self.method.clone(), core.to_string())) {
-                let empty = self.empty_value(ty, null);
+                let empty = self.empty_place(ty, null);
                 self.locals.get_mut(core).expect("just declared").declared = true;
                 return (format!("let mut {name}: {t} = {empty};"), 0);
             }

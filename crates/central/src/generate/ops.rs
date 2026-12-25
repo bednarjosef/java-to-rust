@@ -2896,7 +2896,7 @@ impl Gen<'_> {
                 if is_whole(&args[1]) {
                     return self.made(whole, ty);
                 }
-                let empty = self.empty_value(elem, self.f.null(elem));
+                let empty = self.empty_place(elem, self.f.null(elem));
                 let n = self.index(&args[1]);
                 let copy = self.free_name("copy");
                 self.made(format!("{{ let mut {copy} = {whole}; {copy}.resize({n}, {empty}); {copy} }}"), ty)
@@ -4242,7 +4242,10 @@ impl Gen<'_> {
                 };
                 let first = number(&args[0]);
                 let (first, second) = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_)) {
-                    (number(&args[1]), first)
+                    let second = number(&args[1]);
+                    // Beside a number of a known type, a literal needs none.
+                    let first = if undecided(&args[1]) { first } else { self.prim(&args[0]).0 };
+                    (second, first)
                 } else {
                     (first, self.prim(&args[1]).0)
                 };

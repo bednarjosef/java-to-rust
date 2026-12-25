@@ -711,11 +711,15 @@ fn remedy(
             }
         }
     }
+    // What a type says does not make a loan last.
+    if e.borrows {
+        found.retain(|r| !matches!(r, Repair::Typed(..)));
+    }
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
         let (from, to) = function_around(text, start);
         found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
-        found.retain(|r| !matches!(r, Repair::Wrap(_)));
+        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..)));
     }
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));

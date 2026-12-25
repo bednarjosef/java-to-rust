@@ -72,6 +72,45 @@ pub fn conflicts(place: &str, arg: &str) -> bool {
     whole(arg, root) || indexed && same || !place.contains('.')
 }
 
+/// The name that the library has for a number.
+fn known_number(text: &str, kind: &str) -> Option<(String, u8)> {
+    use std::f64::consts::*;
+    if kind == "f32" {
+        let x = text.parse::<f32>().ok()?;
+        let name =
+            [(f32::MAX, "MAX"), (f32::MIN_POSITIVE, "MIN_POSITIVE")].iter().find(|(n, _)| *n == x.abs())?.1;
+        return Some(if x == f32::MIN {
+            ("f32::MIN".into(), ATOM)
+        } else if x < 0.0 {
+            (format!("-f32::{name}"), UNARY)
+        } else {
+            (format!("f32::{name}"), ATOM)
+        });
+    }
+    let x = text.parse::<f64>().ok()?;
+    let known = [
+        (f64::MAX, "f64::MAX"),
+        (f64::MIN_POSITIVE, "f64::MIN_POSITIVE"),
+        (f64::EPSILON, "f64::EPSILON"),
+        (PI, "std::f64::consts::PI"),
+        (E, "std::f64::consts::E"),
+        (TAU, "std::f64::consts::TAU"),
+        (FRAC_PI_2, "std::f64::consts::FRAC_PI_2"),
+        (FRAC_PI_4, "std::f64::consts::FRAC_PI_4"),
+        (SQRT_2, "std::f64::consts::SQRT_2"),
+        (LN_2, "std::f64::consts::LN_2"),
+        (LN_10, "std::f64::consts::LN_10"),
+    ];
+    let name = known.iter().find(|(n, _)| *n == x.abs())?.1;
+    Some(if x == -f64::MAX {
+        ("f64::MIN".into(), ATOM)
+    } else if x < 0.0 {
+        (format!("-{name}"), UNARY)
+    } else {
+        (name.to_string(), ATOM)
+    })
+}
+
 /// Whether evaluating `value` can change what `index` gives.
 fn changes(value: &Expr, index: &Expr) -> bool {
     let mut names = Vec::new();
@@ -167,11 +206,9 @@ impl Gen<'_> {
                     "NaN" => self.own_val(format!("{kind}::NAN"), ATOM, ty),
                     "Infinity" | "inf" => self.own_val(format!("{kind}::INFINITY"), ATOM, ty),
                     "-Infinity" | "-inf" => self.own_val(format!("{kind}::NEG_INFINITY"), ATOM, ty),
-                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::PI) => {
-                        self.own_val("std::f64::consts::PI", ATOM, ty)
-                    }
-                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::E) => {
-                        self.own_val("std::f64::consts::E", ATOM, ty)
+                    _ if known_number(s, kind).is_some() => {
+                        let (code, prec) = known_number(s, kind).expect("just asked");
+                        self.own_val(code, prec, ty)
                     }
                     _ => {
                         let mut s = s.replace('E', "e");
@@ -2646,6 +2683,16 @@ impl Gen<'_> {
             Shape::Class(_) => !self.is_value(t),
             _ if depth > 4 || self.pooled_node(t) => false,
             _ => self.f.node(t).args.iter().any(|a| self.has_objects(*a, depth + 1)),
+        }
+    }
+
+    /// The same for a place that says its type.
+    pub fn empty_place(&mut self, t: Ty, null: bool) -> String {
+        match self.f.shape(t) {
+            Shape::Prim(p) if !null && !matches!(p, Type::Bool | Type::F32 | Type::F64 | Type::Char) => {
+                "0".into()
+            }
+            _ => self.empty_value(t, null),
         }
     }
 

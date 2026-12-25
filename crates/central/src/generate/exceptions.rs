@@ -528,7 +528,7 @@ impl Gen<'_> {
                 Some((_, code)) => code.clone(),
                 None => {
                     let (t, null) = self.repr_of_field(&class, &name);
-                    self.empty_value(t, null)
+                    self.empty_place(t, null)
                 }
             };
             list.push(if rust == code { rust } else { format!("{rust}: {code}") });
