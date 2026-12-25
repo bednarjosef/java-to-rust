@@ -201,6 +201,7 @@ impl Gen<'_> {
             {
                 self.pieces(&args[0], out)
             }
+            ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
             ExprKind::Op(name, args) if name == "str.format" => match self.format_pieces(args) {
                 Some(more) => out.extend(more),
                 None => {
@@ -214,15 +215,29 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.val(e, false);
-                if v.code.starts_with("world.") && self.is_copy(v.ty) {
-                    self.copied.insert(v.code.clone());
-                }
+                let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
                     let code = self.optional_text(&e.ty, v);
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }
-                out.push(self.piece(v));
+                let mut piece = self.piece(v);
+                // The parts are all borrowed at once, also while a later one changes the object.
+                if let Piece::Code(code, _) = &mut piece
+                    && place
+                {
+                    let copy = Repair::Clone(e.id);
+                    if self.d.has(&copy) {
+                        *code = if self.is_copy(self.f.of(e)) {
+                            format!("{{ {code} }}")
+                        } else {
+                            format!("{code}.clone()")
+                        };
+                    } else {
+                        code.insert_str(0, &self.mark(copy));
+                    }
+                }
+                out.push(piece);
             }
         }
     }
@@ -513,12 +528,6 @@ impl Gen<'_> {
             return format!("{}.to_string()", literal(&whole));
         }
 
-        // The parts are all borrowed at once, also while a later one changes the world.
-        let changes = self.d.world.get(&self.group).is_some_and(|l| *l == 2);
-        let last = args.iter().rposition(|a| a.contains("world)")).filter(|_| changes).unwrap_or(0);
-        for a in args.iter_mut().take(last).filter(|a| self.copied.contains(*a)) {
-            *a = format!("{{ {a} }}");
-        }
         args.extend(named);
         let mut name = name.to_string();
         if matches!(name.as_str(), "print!" | "eprint!")
