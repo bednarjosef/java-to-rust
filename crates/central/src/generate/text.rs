@@ -404,7 +404,9 @@ impl Gen<'_> {
             Shape::Lib(name) if name == "Path" => {
                 // The name of a file is not made a path to be shown.
                 match v.code.strip_prefix("Path::new(").and_then(|c| c.strip_suffix(")")) {
-                    Some(name) if name.ends_with(".file_name().unwrap()") => plain(format!("{name}.display()")),
+                    Some(name) if name.ends_with(".file_name().unwrap()") => {
+                        plain(format!("{name}.display()"))
+                    }
                     _ => plain(format!("{}.display()", tight(&v.code, v.prec, ATOM))),
                 }
             }

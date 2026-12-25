@@ -385,7 +385,7 @@ impl Plan {
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
             }
-            Shape::Random | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
+            Shape::Random | Shape::Input | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
             Shape::Builder | Shape::Iter | Shape::Stream => false,
             _ => true,
         }
@@ -407,7 +407,8 @@ impl Plan {
             | Shape::Set
             | Shape::Map
             | Shape::Random
-            | Shape::Input => d.has(&Repair::PoolNode(f.root(t.node))),
+            | Shape::Input
+            | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
             _ => false,
         }
     }
@@ -422,7 +423,12 @@ impl Plan {
                             let of = self.family(k);
                             of.form == Form::Constants || of.storage == Storage::Pooled
                         }
-                        Shape::Fn | Shape::Random | Shape::Input | Shape::Iter | Shape::Entry => false,
+                        Shape::Fn
+                        | Shape::Random
+                        | Shape::Input
+                        | Shape::Lines
+                        | Shape::Iter
+                        | Shape::Entry => false,
                         _ => true,
                     };
                     if !empty {

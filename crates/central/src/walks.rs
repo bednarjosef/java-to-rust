@@ -7,7 +7,9 @@ use crate::specialize::Closed;
 pub fn walks(p: &mut Closed) {
     for m in p.methods.values_mut() {
         if let Some(body) = &mut m.body {
-            stmts(body);
+            let readers = m.params.iter().filter(|p| is_lines(&p.ty));
+            let given: Vec<String> = readers.map(|p| p.name.clone()).collect();
+            stmts(body, &given);
             rewrite_stmts(body, &mut parts);
         }
     }
@@ -68,10 +70,23 @@ fn parts(e: &mut Expr) {
     *args = vec![map[0].clone(), function];
 }
 
-fn stmts(body: &mut Vec<Stmt>) {
+/// `given`: the names from outside that nothing uses after the statements.
+fn stmts(body: &mut Vec<Stmt>, given: &[String]) {
     let mut i = 0;
     while i < body.len() {
-        nested(&mut body[i]);
+        let mut readers: Vec<String> = body[..i]
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StmtKind::Let { name, ty, .. } if is_lines(ty) => Some(name.clone()),
+                _ => None,
+            })
+            .chain(given.iter().cloned())
+            .collect();
+        readers.retain(|r| uses(&body[i + 1..], r) == 0);
+        nested(&mut body[i], &readers);
+        if lines(body, i, given) {
+            continue;
+        }
         if i + 1 < body.len() {
             if let Some(s) = looped(&body[i], &body[i + 1], &body[i + 2..]) {
                 body.splice(i..i + 2, [s]);
@@ -106,29 +121,34 @@ fn stmts(body: &mut Vec<Stmt>) {
     }
 }
 
-fn nested(s: &mut Stmt) {
+fn is_lines(ty: &Type) -> bool {
+    matches!(ty, Type::Lib(name) if name == "Lines")
+}
+
+/// `given`: as for `stmts`.
+fn nested(s: &mut Stmt, given: &[String]) {
     match &mut s.kind {
         StmtKind::If { c, t, e } => {
             lambdas(c);
-            stmts(t);
-            stmts(e);
+            stmts(t, given);
+            stmts(e, given);
         }
         StmtKind::Loop { cond, update, body, .. } => {
             if let Some(c) = cond {
                 lambdas(c);
             }
-            stmts(update);
-            stmts(body);
+            stmts(update, &[]);
+            stmts(body, &[]);
         }
         StmtKind::Each { over, body, .. } => {
             lambdas(over);
-            stmts(body);
+            stmts(body, &[]);
         }
-        StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => stmts(b),
+        StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => stmts(b, given),
         StmtKind::Try { body, catches, last, .. } => {
-            stmts(body);
-            catches.iter_mut().for_each(|c| stmts(&mut c.body));
-            stmts(last);
+            stmts(body, given);
+            catches.iter_mut().for_each(|c| stmts(&mut c.body, &[]));
+            stmts(last, &[]);
         }
         StmtKind::Let { init: Some(e), .. }
         | StmtKind::Expr(e)
@@ -140,7 +160,7 @@ fn nested(s: &mut Stmt) {
 }
 
 fn lambdas(e: &mut Expr) {
-    children_mut(e, &mut lambdas, &mut stmts);
+    children_mut(e, &mut lambdas, &mut |body| stmts(body, &[]));
 }
 
 fn is_local(e: &Expr, name: &str) -> bool {
@@ -156,8 +176,13 @@ fn uses(body: &[Stmt], name: &str) -> usize {
 /// Whether the statement keeps a stream that only the next one uses, once and at once.
 fn waits(s: &Stmt, rest: &[Stmt]) -> bool {
     let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return false };
-    let streams = matches!(&init.ty, Type::Stream(_))
-        && matches!(&init.kind, ExprKind::Op(op, _) if op.contains("stream") || op == "fs.list");
+    let streams = match &init.kind {
+        ExprKind::Op(op, _) if op == "lines.of" => true,
+        ExprKind::Op(op, _) => {
+            matches!(&init.ty, Type::Stream(_)) && (op.contains("stream") || op == "fs.list")
+        }
+        _ => false,
+    };
     streams && uses(rest, name) == 1 && {
         let first = match &rest[0].kind {
             StmtKind::Let { init: Some(e), .. }
@@ -170,6 +195,82 @@ fn waits(s: &Stmt, rest: &[Stmt]) -> bool {
         };
         direct(first, name)
     }
+}
+
+/// `while (line = reader.next()) != null { .. }`, and the same as a `for`, go over the lines that
+/// are left. A reader of a text that nothing holds gets a local for the text.
+fn lines(body: &mut Vec<Stmt>, i: usize, given: &[String]) -> bool {
+    if let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Op(op, args), .. }), .. } =
+        &mut body[i].kind
+        && op == "lines.of"
+        && matches!(&args[0].kind, ExprKind::Op(made, _) if made != "resource" && made != "str.trim")
+    {
+        let text = Expr { kind: ExprKind::Local(format!("content#{name}")), ..args[0].clone() };
+        let init = Some(std::mem::replace(&mut args[0], text));
+        let kind = StmtKind::Let { name: format!("content#{name}"), ty: Type::Str, init };
+        let line = body[i].line;
+        body.insert(i, Stmt { line, kind });
+        return false;
+    }
+    let StmtKind::Loop { label, cond: Some(cond), update, body: inside, after: false } = &body[i].kind else {
+        return false;
+    };
+    let ExprKind::Binary { op: BinOp::Ne, l, r } = &cond.kind else { return false };
+    if !matches!(r.kind, ExprKind::Null) {
+        return false;
+    }
+    let read = |e: &Expr| match &e.kind {
+        ExprKind::Op(op, args) if op == "lines.next" => match &args[0].kind {
+            ExprKind::Local(reader) => Some((reader.clone(), args[0].clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let assigned = |e: &Expr| match &e.kind {
+        ExprKind::Assign { target, value } => match &target.kind {
+            ExprKind::Local(line) => read(value).map(|r| (line.clone(), r)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let declared = |name: &str| {
+        body[..i].iter().rposition(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name))
+    };
+    let (line, (reader, lines), at) = match (&l.kind, &update[..]) {
+        (ExprKind::Assign { .. }, []) => {
+            let Some((line, from)) = assigned(l) else { return false };
+            let Some(at) = declared(&line) else { return false };
+            if !matches!(&body[at].kind, StmtKind::Let { init: None, .. }) || uses(&body[at..i], &line) > 0 {
+                return false;
+            }
+            (line, from, at)
+        }
+        (ExprKind::Local(line), [Stmt { kind: StmtKind::Expr(next), .. }]) if i > 0 => {
+            let Some((to, from)) = assigned(next) else { return false };
+            let first = match &body[i - 1].kind {
+                StmtKind::Let { name, init: Some(e), .. } if name == line => read(e),
+                _ => None,
+            };
+            if to != *line || first.is_none_or(|f| f.0 != from.0) {
+                return false;
+            }
+            (to, from, i - 1)
+        }
+        _ => return false,
+    };
+    if uses(inside, &reader) > 0 || uses(&body[i + 1..], &line) > 0 {
+        return false;
+    }
+    let last = uses(&body[i + 1..], &reader) == 0 && (given.contains(&reader) || declared(&reader).is_some());
+    let over = Expr {
+        ty: Type::List(Box::new(Type::Str)),
+        kind: ExprKind::Op(if last { "lines.all" } else { "lines.rest" }.into(), vec![lines]),
+        ..cond.clone()
+    };
+    let each = StmtKind::Each { label: label.clone(), name: line, ty: Type::Str, over, body: inside.clone() };
+    body[i].kind = each;
+    body.remove(at);
+    true
 }
 
 /// Whether the local is read when the expression is, and not later, by a function in it.

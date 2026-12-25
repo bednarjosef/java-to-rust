@@ -51,6 +51,8 @@ pub enum Shape {
     Builder,
     Random,
     Input,
+    /// What is left of a text's lines.
+    Lines,
     Collector,
     Fn,
 }
@@ -409,6 +411,7 @@ impl Infer<'_> {
             }
             Type::Random => self.new(Shape::Random, vec![]),
             Type::Input => self.new(Shape::Input, vec![]),
+            Type::Lib(name) if name == "Lines" => self.new(Shape::Lines, vec![]),
             Type::Lib(name) => self.new(Shape::Lib(name.clone()), vec![]),
             Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
             Type::Boxed(t) => self.fresh(t),
@@ -1137,7 +1140,7 @@ impl Infer<'_> {
         let n = self.node(t).clone();
         match &n.shape {
             Shape::Prim(Type::Char) | Shape::Str => out.push(t.wide),
-            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input | Shape::Lib(_) => {}
+            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input | Shape::Lines | Shape::Lib(_) => {}
             Shape::Class(c) if objects => {
                 // Its text.
                 for (_, owner) in self.p.targets(c, "toString/0") {
@@ -1998,7 +2001,7 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
-            "sys.env" | "input.line" => {
+            "sys.env" | "input.line" | "lines.next" => {
                 let r = out(self);
                 self.mark(r.dynamic);
                 self.mark(r.wide);
@@ -2020,6 +2023,14 @@ impl Infer<'_> {
             "json.get" | "json.get_at" | "path.parent" => {
                 let r = out(self);
                 self.missing(r)
+            }
+            // A file of the program itself, or none of that name.
+            "resource" => {
+                let r = out(self);
+                match &args[0].kind {
+                    ExprKind::Str(name) if self.p.resources.contains_key(name) => r,
+                    _ => self.missing(r),
+                }
             }
             "json.str" => {
                 let r = out(self);

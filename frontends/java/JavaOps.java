@@ -105,7 +105,9 @@ final class JavaOps {
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random");
         types("Lib:Path", "java.nio.file.Path", "java.io.File");
-        types("Lib:Json", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
+        types("Lib:Json", "com.fasterxml.jackson.databind.node.TextNode", "com.fasterxml.jackson.databind.node.IntNode",
+                "com.fasterxml.jackson.databind.node.LongNode", "com.fasterxml.jackson.databind.node.DoubleNode",
+                "com.fasterxml.jackson.databind.node.BooleanNode", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
                 "com.fasterxml.jackson.databind.node.ObjectNode", "com.fasterxml.jackson.databind.node.ArrayNode");
         types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
         // Options that the operations do without, and what only leads to an operation.
@@ -113,6 +115,10 @@ final class JavaOps {
                 "java.nio.file.CopyOption", "java.nio.charset.Charset");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
+        // What a program reads that is not its input is a text.
+        types("Str", "java.io.InputStream", "java.io.Reader", "java.io.InputStreamReader", "java.io.FileReader",
+                "java.io.FileInputStream", "java.io.StringReader");
+        types("Lib:Big", "java.math.BigInteger");
         types("OptInt", "java.util.OptionalInt");
         types("OptDouble", "java.util.OptionalDouble");
         types("OptLong", "java.util.OptionalLong");
@@ -316,6 +322,14 @@ final class JavaOps {
             elements/0=iter<json.array iterator/0=iter<json.array""");
         ops("com.fasterxml.jackson.databind.ObjectMapper", """
             readTree/String=json.parse readTree/File=json.read writeValueAsString/Object=text""");
+        ops("com.fasterxml.jackson.databind.node.TextNode com.fasterxml.jackson.databind.node.IntNode"
+                + " com.fasterxml.jackson.databind.node.LongNode com.fasterxml.jackson.databind.node.DoubleNode"
+                + " com.fasterxml.jackson.databind.node.BooleanNode", "valueOf/1=json.of");
+        ops("java.math.BigInteger", """
+            valueOf/1=big.of add/1=big.add subtract/1=big.sub multiply/1=big.mul divide/1=big.div remainder/1=big.rem
+            mod/1=big.mod pow/1=big.pow negate/0=big.neg abs/0=big.abs signum/0=big.sign compareTo/1=compare
+            longValue/0=big.i64 intValue/0=big.i32 doubleValue/0=big.f64 bitLength/0=big.bits equals/1=equals
+            hashCode/0=hash toString/0=text min/1=big.min max/1=big.max""");
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
@@ -327,7 +341,7 @@ final class JavaOps {
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
             readAllLines/1=fs.read_lines list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
-            createDirectories/v=fs.create_dirs delete/1=fs.remove""");
+            createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
     }
 
     /** The operation that a library method is, or null. */
@@ -350,6 +364,13 @@ final class JavaOps {
         }
         boolean open = m.isVarArgs() || m.isStatic() && m.name.contentEquals("of");
         return open ? OPS.get(key + "v") : exact;
+    }
+
+    /** Lines come from the program's input, or else from texts that it has read. */
+    static void lines() {
+        types(JavaFrontend.reads ? "Input" : "Lib:Lines", "java.io.BufferedReader");
+        ops("java.io.BufferedReader", JavaFrontend.reads ? "readLine/0=input.line close/0=input.close"
+                : "readLine/0=lines.next lines/0=stream<lines.all");
     }
 
     /** The operation that a method of one of the tools is, by the class of what it reads, or null. */

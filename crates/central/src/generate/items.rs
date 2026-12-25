@@ -1505,6 +1505,9 @@ impl Gen<'_> {
         }
         code.push_str(&free);
         code.push('\n');
+        if self.asks {
+            code.push_str(&self.resource_function());
+        }
         let mut start = String::new();
         if self.buffered {
             self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
@@ -1591,6 +1594,23 @@ impl Gen<'_> {
         }
         if code.contains("fs::") {
             out.push_str("use std::fs;\n");
+        }
+        for (named, of) in [("ToPrimitive", ".to_f64()"), ("Signed", ".abs()")]
+            .into_iter()
+            .filter(|_| mentions(code, "BigInt"))
+        {
+            if code.contains(of) {
+                out = format!("use num_traits::{named};\n{out}");
+            }
+        }
+        if code.contains(".mod_floor(") {
+            out = format!("use num_integer::Integer;\n{out}");
+        }
+        if mentions(code, "BigInt") {
+            out = format!("use num_bigint::BigInt;\n{out}");
+        }
+        if code.contains("Lines<") {
+            out.push_str("use std::str::Lines;\n");
         }
         let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
         if self.f.uses_library("Path") && !paths.is_empty() {

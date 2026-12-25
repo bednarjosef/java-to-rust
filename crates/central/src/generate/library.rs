@@ -33,6 +33,21 @@ impl Gen<'_> {
     pub fn document_items(&mut self, e: &Expr) -> Option<Items> {
         let ExprKind::Op(name, args) = &e.kind else { return None };
         let ty = self.f.of(e);
+        if name == "lines.all" || name == "lines.rest" {
+            let code = match &args[0].kind {
+                ExprKind::Op(of, _) if of == "lines.of" => self.val(&args[0], false).code,
+                _ if name == "lines.all" => {
+                    let v = self.own_as(&args[0], false, false);
+                    tight(&v.0, v.1, ATOM)
+                }
+                _ => {
+                    let v = self.container(&args[0], true);
+                    format!("{}.by_ref()", base(&v))
+                }
+            };
+            let elem = self.f.arg(ty, 0);
+            return Some(Items { code, elem, mode: Mode::Ref, temp: false, pair: false, strs: true });
+        }
         let (node, how, elem) = match (name.as_str(), &args.first()?.kind) {
             ("json.array", _) => (&args[0], "as_array", self.f.arg(ty, 0)),
             ("map.entries" | "map.keys" | "map.values", ExprKind::Op(of, inner)) if of == "json.object" => {
@@ -183,6 +198,12 @@ impl Gen<'_> {
             "json.pretty" => {
                 let v = self.on(&args[0]);
                 own(self, format!("format!(\"{{:#}}\", {v})"))
+            }
+            "json.of" => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                let v = if self.is_text(v.ty) { self.adapt_ref(&v, false) } else { v.code };
+                own(self, format!("Value::from({v})"))
             }
             "json.copy" => {
                 let v = self.on(&args[0]);
@@ -351,6 +372,114 @@ impl Gen<'_> {
                 own(self, code)
             }
         }
+    }
+
+    /// A big number as `+` and the others take it: a value that is made here, or a loan; or the
+    /// plain number that one is made of here.
+    fn big_operand(&mut self, e: &Expr, plain: bool) -> String {
+        if let ExprKind::Op(of, from) = &e.kind
+            && of == "big.of"
+            && plain
+        {
+            let mut from = &from[0];
+            while let ExprKind::Cast(inner) = &from.kind
+                && inner.ty.is_number()
+                && from.ty == Type::I64
+            {
+                from = inner;
+            }
+            let v = self.prim(from);
+            return tight(&v.0, v.1, UNARY);
+        }
+        let v = self.val(e, false);
+        let v = self.solid(v, false);
+        if v.mode == Mode::Own { tight(&v.code, v.prec, UNARY) } else { self.adapt_ref(&v, false) }
+    }
+
+    pub fn big(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let sign = match name {
+            "big.add" => "+",
+            "big.sub" => "-",
+            "big.mul" => "*",
+            "big.div" => "/",
+            "big.rem" => "%",
+            _ => "",
+        };
+        if !sign.is_empty() {
+            let (a, b) = (self.big_operand(&args[0], false), self.big_operand(&args[1], true));
+            return self.own_val(format!("{a} {sign} {b}"), if "+-".contains(sign) { 75 } else { 80 }, ty);
+        }
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        match name {
+            "big.parse" => {
+                let text = self.on(&args[0]);
+                self.parsed(format!("{text}.parse::<BigInt>()"), &args[0], ty)
+            }
+            "big.of" => {
+                let v = self.prim(&args[0]).0;
+                own(self, format!("BigInt::from({v})"))
+            }
+            "big.mod" => {
+                let (a, b) = (self.on(&args[0]), self.val(&args[1], false));
+                let b = self.adapt_ref(&b, false);
+                own(self, format!("{a}.mod_floor({b})"))
+            }
+            "big.pow" => {
+                let a = self.on(&args[0]);
+                let n = self.prim(&args[1]);
+                own(self, format!("{a}.pow({} as u32)", tight(&n.0, n.1, super::AS)))
+            }
+            "big.neg" => {
+                let a = self.big_operand(&args[0], false);
+                self.own_val(format!("-{a}"), UNARY, ty)
+            }
+            "big.abs" => {
+                let a = self.on(&args[0]);
+                own(self, format!("{a}.abs()"))
+            }
+            "big.sign" => {
+                let a = self.on(&args[0]);
+                self.own_val(format!("{a}.cmp(&BigInt::ZERO) as i32"), super::AS, ty)
+            }
+            "big.i32" | "big.i64" => {
+                self.panics = true;
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                own(self, format!("{}::try_from({v}).unwrap()", &name[4..]))
+            }
+            "big.f64" => {
+                self.panics = true;
+                let a = self.on(&args[0]);
+                own(self, format!("{a}.to_f64().unwrap()"))
+            }
+            "big.bits" => {
+                let a = self.on(&args[0]);
+                self.own_val(format!("{a}.bits() as i32"), super::AS, ty)
+            }
+            "big.min" | "big.max" => {
+                let (a, b) = (self.own_as(&args[0], false, false), self.own_as(&args[1], false, false).0);
+                own(self, format!("{}.{}({b})", tight(&a.0, a.1, ATOM), &name[4..]))
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
+    }
+
+    /// The function that finds a file of the program by its name.
+    pub fn resource_function(&self) -> String {
+        let arms: String = self
+            .p
+            .resources
+            .keys()
+            .map(|name| format!("{name:?} => Some({}),\n", super::ops::included(name)))
+            .collect();
+        format!(
+            "/// The text of a file that is part of the program.\n\
+             fn resource(name: &str) -> Option<&'static str> {{\nmatch name {{\n{arms}_ => None,\n}}\n}}\n\n"
+        )
     }
 
     /// The type that a library's value is compared by, sorted by or kept by.

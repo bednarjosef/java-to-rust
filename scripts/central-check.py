@@ -123,7 +123,7 @@ def crates(work):
             (made / "Cargo.toml").write_text('[package]\nname = "crates"\nversion = "0.0.0"\nedition = "2024"\n\n'
                                              f"[dependencies]\n{wanted.group(1)}\n\n[workspace]\n")
         r = run(["cargo", "build", "--release", "--quiet", "--message-format=json"], cwd=made, check=True)
-    names = [l.split(" ")[0] for l in wanted.group(1).splitlines()]
+    names = [l.split(" ")[0].replace("-", "_") for l in wanted.group(1).splitlines()]
     out = ["-L", f"dependency={made / 'target/release/deps'}"]
     for message in map(json.loads, r.stdout.splitlines()):
         if message.get("target", {}).get("name") in names:
@@ -142,7 +142,7 @@ def java(file, work):
         classes = work / "classes"
         shutil.rmtree(classes, ignore_errors=True)
         classes.mkdir(parents=True)
-        path = ":".join(map(str, [classes, *jars(file)]))
+        path = ":".join(map(str, [classes, file / "resources", *jars(file)]))
         made = run(["javac", "-nowarn", "-cp", path, "-d", classes, *sources(file)])
         if made.returncode:
             return None

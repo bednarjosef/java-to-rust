@@ -21,6 +21,11 @@ pub struct Items {
     pub strs: bool,
 }
 
+/// The text of a file of the program, which is in it.
+pub fn included(file: &str) -> String {
+    format!("include_str!(\"../resources/{}\")", file.trim_start_matches('/'))
+}
+
 /// The last operation in a chain of texts pushed to one builder.
 fn chain<'a>(e: &'a Expr, parts: &mut Vec<&'a Expr>) -> &'a Expr {
     if let ExprKind::Op(name, args) = &e.kind
@@ -390,6 +395,18 @@ impl Gen<'_> {
             Shape::Class(c) if self.family(c).form == Form::Constants => {
                 self.need(t, "Ord", 0);
                 Some((self.val(a, false).code, self.val(b, false).code))
+            }
+            Shape::Lib(_) => {
+                let (x, y) = (self.val(a, false), self.val(b, false));
+                let (x, y) = (self.solid(x, false), self.solid(y, false));
+                let whole = |v: &Val| match v.mode {
+                    Mode::Own | Mode::Place => v.code.clone(),
+                    _ => match v.code.strip_prefix('&') {
+                        Some(of) => of.to_string(),
+                        None => format!("*{}", tight(&v.code, v.prec, ATOM)),
+                    },
+                };
+                Some((whole(&x), whole(&y)))
             }
             _ => None,
         }
@@ -1237,7 +1254,29 @@ impl Gen<'_> {
     }
 
     /// The value of an `Option`, or the failure that its lack is.
-    fn or_fail(&mut self, option: String, kind: &str, message: Option<String>) -> String {
+    /// What `parse` gives for the text `from`, or the failure that it is no number.
+    pub fn parsed(&mut self, parse: String, from: &Expr, ty: Ty) -> Val {
+        match self.seen("Number") {
+            Some(class) => {
+                let shown = self.text_of(from);
+                let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
+                let message = if is_name(&shown) {
+                    format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
+                } else {
+                    format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})")
+                };
+                let error = self.library_error(&class, Some(message));
+                let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
+                self.own_val(code.0, code.1, ty)
+            }
+            None => {
+                self.panics = true;
+                self.own_val(format!("{parse}.unwrap()"), ATOM, ty)
+            }
+        }
+    }
+
+    pub fn or_fail(&mut self, option: String, kind: &str, message: Option<String>) -> String {
         let class = self.failure_class(kind);
         let fate = self.fate(&class, false);
         self.or_failure(option, fate, &class, message)
@@ -2047,6 +2086,23 @@ impl Gen<'_> {
                     let same = self.f.null(source) == self.f.null(elem)
                         && (!self.is_text(elem) || self.f.dynamic(source) == self.f.dynamic(elem));
                     if simple && same {
+                        // The copy of what nothing uses any more is what it was.
+                        if let ExprKind::Local(n) = &args[0].kind
+                            && self.locals.get(n).is_some_and(|l| {
+                                l.mode == Mode::Own && !l.null && !l.boxed && (l.param.is_none() || l.owned)
+                            })
+                            && !self.narrow.contains_key(n)
+                            && !self.pooled_node(self.f.of(&args[0]))
+                            && !self.pooled_node(ty)
+                            && !self.d.has(&Repair::Clone(e.id))
+                        {
+                            let v = self.val(&args[0], false);
+                            let mark = self.mark(Repair::Clone(e.id));
+                            return Val {
+                                code: format!("{mark}{}", v.code),
+                                ..self.own_val(String::new(), v.prec, ty)
+                            };
+                        }
                         if !self.is_value(elem)
                             && let Some(r) = self.sharing(elem)
                         {
@@ -3860,24 +3916,7 @@ impl Gen<'_> {
                 } else {
                     format!("{s}.parse::<{kind}>()")
                 };
-                match self.seen("Number") {
-                    Some(class) => {
-                        let shown = self.text_of(&args[0]);
-                        let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
-                        let message = if is_name(&shown) {
-                            format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
-                        } else {
-                            format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})")
-                        };
-                        let error = self.library_error(&class, Some(message));
-                        let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
-                        self.own_val(code.0, code.1, ty)
-                    }
-                    None => {
-                        self.panics = true;
-                        out!("{parse}.unwrap()")
-                    }
-                }
+                self.parsed(parse, &args[0], ty)
             }
             "bool.parse" => out!("{}.eq_ignore_ascii_case(\"true\")", text!(0)),
             "bool.xor" | "bool.and" | "bool.or" => {
@@ -4339,6 +4378,30 @@ impl Gen<'_> {
             _ if name.starts_with("exc.") => self.exception_op(name, args, ty),
             _ if name.starts_with("json.") => self.json(e, name, args),
             _ if name.starts_with("path.") || name.starts_with("fs.") => self.path(e, name, args),
+            _ if name.starts_with("big.") => self.big(e, name, args),
+            "resource" => match &args[0].kind {
+                ExprKind::Str(file) if self.p.resources.contains_key(file) => {
+                    let code = included(file);
+                    Val { mode: Mode::Ref, ..self.own_val(code, ATOM, ty) }
+                }
+                _ => {
+                    self.asks = true;
+                    let file = self.text_of(&args[0]);
+                    let code = format!("resource({file})");
+                    Val { mode: Mode::Ref, null: true, ..self.own_val(code, ATOM, ty) }
+                }
+            },
+            "lines.of" => {
+                let text = self.val(&args[0], false);
+                let text = self.solid(text, false);
+                let code = format!("{}.lines()", tight(&text.code, text.prec, ATOM));
+                self.made(code, ty)
+            }
+            "lines.next" => {
+                let v = self.container(&args[0], true);
+                let code = format!("{}.next()", tight(&v.code, v.prec, ATOM));
+                Val { mode: Mode::Ref, null: true, ..self.own_val(code, ATOM, ty) }
+            }
             _ if name.starts_with("stream") || name.starts_with("array.stream") => {
                 self.stream_op(e, name, args, ty)
             }

@@ -21,6 +21,9 @@ pub struct Program {
     /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
     #[serde(default)]
     pub names: std::collections::BTreeMap<String, String>,
+    /// The texts of the files that the program finds by name, by the names it has for them.
+    #[serde(default)]
+    pub resources: std::collections::BTreeMap<String, String>,
     pub classes: Vec<Class>,
 }
 

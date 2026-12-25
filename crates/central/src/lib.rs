@@ -36,6 +36,7 @@ mod trim;
 mod unions;
 mod walks;
 
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Clone)]
@@ -90,7 +91,26 @@ pub struct Output {
     pub main: String,
     /// The helpers that the program uses, if any.
     pub support: Option<String>,
+    /// The files that are part of the program, by their paths in the project.
+    pub files: Vec<(String, String)>,
     pub overflow_checks: bool,
+}
+
+/// Those of the resources that the text of a program includes.
+fn included(resources: &std::collections::BTreeMap<String, String>, main: &str) -> Vec<(String, String)> {
+    let path = |name: &str| format!("resources/{}", name.trim_start_matches('/'));
+    let used = |path: &str| main.contains(&format!("include_str!(\"../{path}\")"));
+    resources.iter().map(|(name, text)| (path(name), text.clone())).filter(|(p, _)| used(p)).collect()
+}
+
+/// Writes the files into the directory.
+fn write_files(directory: &Path, files: &[(String, String)]) -> std::io::Result<()> {
+    for (path, text) in files {
+        let file = directory.join(path);
+        std::fs::create_dir_all(file.parent().expect("it is in the directory"))?;
+        std::fs::write(file, text)?;
+    }
+    Ok(())
 }
 
 /// Whether the directory is free for a project, or has one that was written here.
@@ -111,6 +131,7 @@ impl Output {
         }
         std::fs::create_dir_all(&src).map_err(fail)?;
         std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
+        write_files(directory, &self.files).map_err(fail)?;
         let support = src.join("support.rs");
         match &self.support {
             Some(text) => std::fs::write(support, text).map_err(fail)?,
@@ -152,8 +173,12 @@ fn dependencies(text: &str) -> String {
 
 /// Translates a program in Core's JSON form.
 pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
-    let mut program: ir::Program =
-        serde_json::from_str(json).map_err(|e| format!("not a program in Core: {e}"))?;
+    let mut reader = serde_json::Deserializer::from_str(json);
+    // Long expressions are deep ones.
+    reader.disable_recursion_limit();
+    let mut program = ir::Program::deserialize(&mut reader)
+        .and_then(|p| reader.end().map(|()| p))
+        .map_err(|e| format!("not a program in Core: {e}"))?;
     for (i, c) in program.classes.iter_mut().enumerate() {
         c.place = i as u32;
     }

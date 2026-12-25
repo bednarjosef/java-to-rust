@@ -50,6 +50,32 @@ public class JavaFrontend {
     static Library library = new Library(null);
     static boolean survey;
     static boolean everything;
+    /** Where the files are that a class can ask for by name. */
+    static final Set<Path> roots = new LinkedHashSet<>();
+    /** Those that the program names, by the name it has for them. */
+    static final Map<String, String> resources = new TreeMap<>();
+    /** Whether the program asks for any. */
+    static boolean asks;
+    /** Whether the program reads its standard input. */
+    static boolean reads;
+
+    /** Notes the file that a text of the program names, if there is one. */
+    static void resource(String name) {
+        if (name.isBlank() || name.length() > 200 || name.contains("\n") || resources.containsKey(name)) {
+            return;
+        }
+        for (Path root : roots) {
+            try {
+                Path file = root.resolve(name.startsWith("/") ? name.substring(1) : name);
+                if (Files.isRegularFile(file) && !name.endsWith(".java")) {
+                    resources.put(name, Files.readString(file));
+                    return;
+                }
+            } catch (IOException | InvalidPathException e) {
+                // It is no name, or no text.
+            }
+        }
+    }
 
     /** What stands in the way: how often, and the first place that has it. */
     static final class Problem {
@@ -80,7 +106,13 @@ public class JavaFrontend {
                 case "--survey" -> survey = true;
                 case "--everything" -> everything = true;
                 case "--batch" -> batch = args[++i];
+                case "--resources" -> roots.add(Path.of(args[++i]));
                 default -> {
+                    Path source = Path.of(args[i]);
+                    if (Files.isDirectory(source)) {
+                        roots.add(source.resolveSibling("resources"));
+                        roots.add(source);
+                    }
                     try (Stream<Path> walk = Files.walk(Path.of(args[i]))) {
                         walk.filter(p -> p.toString().endsWith(".java") && !p.endsWith("module-info.java")
                                 && !p.endsWith("package-info.java")).sorted().forEach(p -> files.add(p.toFile()));
@@ -336,6 +368,18 @@ final class Lowering {
             }.scan(unit);
         }
         reached = new Reachability(classes, broken.keySet());
+        JavaFrontend.reads = false;
+        JavaFrontend.asks = false;
+        JavaFrontend.resources.clear();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
+                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                super.visitSelect(s);
+            }
+        }.scan(com.sun.tools.javac.util.List.from(classes.values()));
+        JavaOps.lines();
     }
 
     /** The library's interfaces that the classes of the program implement which objects are made of. */
@@ -593,7 +637,16 @@ final class Lowering {
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\"", "positions", "\"Units\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
+                "resources", Json.object(resources()),
                 "classes", Json.list(output)) + "\n";
+    }
+
+    private static String[] resources() {
+        List<String> out = new ArrayList<>();
+        if (JavaFrontend.asks) {
+            JavaFrontend.resources.forEach((name, text) -> out.addAll(List.of(name, Json.string(text))));
+        }
+        return out.toArray(String[]::new);
     }
 
     /** A library interface (its abstract methods) or exception (its place among the others). */

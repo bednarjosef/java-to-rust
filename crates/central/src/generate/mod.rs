@@ -233,6 +233,8 @@ pub struct Gen<'a> {
     pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
     pub panics: bool,
+    /// Whether it asks for one of its files by a name that only a run tells.
+    pub asks: bool,
     /// Whether something catches what the machine raises.
     pub guards: bool,
 
@@ -431,6 +433,7 @@ impl<'a> Gen<'a> {
             ranged: false,
             told: exceptions::told(p),
             panics: false,
+            asks: false,
             guards: false,
             method: MethodKey::default(),
             group: MethodKey::default(),
@@ -470,11 +473,12 @@ impl<'a> Gen<'a> {
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| !self.plan.families[*i].members.is_empty());
         order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
-        let library: Vec<&str> = [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..])]
-            .into_iter()
-            .filter(|(kind, _)| self.f.uses_library(kind))
-            .flat_map(|(_, names)| names.iter().copied())
-            .collect();
+        let library: Vec<&str> =
+            [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..]), ("Big", &["BigInt"][..])]
+                .into_iter()
+                .filter(|(kind, _)| self.f.uses_library(kind))
+                .flat_map(|(_, names)| names.iter().copied())
+                .collect();
         for i in order {
             let family = &self.plan.families[i];
             let class = &self.p.classes[&family.name];
@@ -588,7 +592,7 @@ impl<'a> Gen<'a> {
 
     /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input))
+        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input | Shape::Lines))
             && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
@@ -683,8 +687,12 @@ impl<'a> Gen<'a> {
         let n = self.f.node(t).clone();
         let args: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
         match n.shape {
-            Shape::Random | Shape::Input => {
-                let name = if n.shape == Shape::Random { "Random" } else { "Input" };
+            Shape::Random | Shape::Input | Shape::Lines => {
+                let name = match n.shape {
+                    Shape::Random => "Random",
+                    Shape::Lines => return "Lines<'_>".to_string(),
+                    _ => "Input",
+                };
                 self.helpers.insert(name);
                 name.to_string()
             }
@@ -756,7 +764,8 @@ impl<'a> Gen<'a> {
             | Shape::Set
             | Shape::Map
             | Shape::Random
-            | Shape::Input => {
+            | Shape::Input
+            | Shape::Lines => {
                 let inner = self.container_ty(t);
                 if self.pooled_node(t) { self.id_name(&inner) } else { inner }
             }

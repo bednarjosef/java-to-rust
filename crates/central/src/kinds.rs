@@ -3,9 +3,10 @@
 //! value never changes where another name can see it, so that it can be lent, and copied where
 //! something else keeps it.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 pub struct Kind {
     /// Core's word for it.
@@ -20,8 +21,9 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 2] = [
+const KINDS: [Kind; 3] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
+    Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
     Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
 ];
 
@@ -36,22 +38,33 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
         // Objects keep the order of their names, as they do where most programs come from.
         out.push(("serde_json", "{ version = \"1\", features = [\"preserve_order\"] }"));
     }
+    if text.contains("num_bigint::") {
+        out.push(("num-bigint", "\"0.4\""));
+    }
+    if text.contains("num_integer::") {
+        out.push(("num-integer", "\"0.1\""));
+    }
+    if text.contains("num_traits::") {
+        out.push(("num-traits", "\"0.2\""));
+    }
     out
 }
 
 /// What rustc needs to know about the crates that the text names, which are built once and kept.
 pub fn externs(text: &str) -> Result<Vec<String>, String> {
-    static BUILT: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
+    static BUILT: Mutex<BTreeMap<String, Result<Vec<String>, String>>> = Mutex::new(BTreeMap::new());
     let used = crates(text);
     if used.is_empty() {
         return Ok(Vec::new());
     }
-    BUILT.get_or_init(|| built(&used)).clone()
+    let names: Vec<&str> = used.iter().map(|c| c.0).collect();
+    let mut all = BUILT.lock().map_err(|e| e.to_string())?;
+    all.entry(names.join("+")).or_insert_with_key(|name| built(&used, name)).clone()
 }
 
-fn built(crates: &[(&str, &str)]) -> Result<Vec<String>, String> {
+fn built(crates: &[(&str, &str)], name: &str) -> Result<Vec<String>, String> {
     let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    let directory = home.join(".cache/java-to-rust/crates");
+    let directory = home.join(".cache/java-to-rust/crates").join(name);
     let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
     std::fs::create_dir_all(directory.join("src")).map_err(fail)?;
     let lines: String = crates.iter().map(|(name, version)| format!("{name} = {version}\n")).collect();
@@ -75,7 +88,7 @@ fn built(crates: &[(&str, &str)]) -> Result<Vec<String>, String> {
     for line in String::from_utf8_lossy(&run.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let name = message["target"]["name"].as_str().unwrap_or_default();
-        if !crates.iter().any(|c| c.0 == name) {
+        if !crates.iter().any(|c| c.0.replace('-', "_") == name) {
             continue;
         }
         let files = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str());

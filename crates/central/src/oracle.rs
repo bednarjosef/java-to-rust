@@ -52,11 +52,12 @@ pub fn settle(
 ) -> Result<Output, Refusal> {
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
+        files: crate::included(&closed.resources, &main),
         main,
         support,
         overflow_checks: program.overflow == Overflow::Trap,
     };
-    let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new()? };
+    let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new(closed)? };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
@@ -338,8 +339,12 @@ struct Checker {
 }
 
 impl Checker {
-    fn new() -> Result<Checker, String> {
-        Ok(Checker { directory: std::env::temp_dir().join(format!("central-{}", std::process::id())) })
+    fn new(p: &Closed) -> Result<Checker, String> {
+        let directory = std::env::temp_dir().join(format!("central-{}", std::process::id()));
+        let named = |name: &String| format!("resources/{}", name.trim_start_matches('/'));
+        let files: Vec<_> = p.resources.iter().map(|(name, text)| (named(name), text.clone())).collect();
+        crate::write_files(&directory, &files).map_err(|e| format!("{}: {e}", directory.display()))?;
+        Ok(Checker { directory })
     }
 
     /// Checks the drafts, all at the same time. With `built`, rustc also looks at what only a build

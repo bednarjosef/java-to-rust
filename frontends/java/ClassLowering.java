@@ -161,6 +161,8 @@ final class ClassLowering {
                 case "map.keys" -> Json.tuple("Set", "\"Str\"");
                 case "map.entries" -> Json.tuple("Set", Json.tuple("Entry", "\"Str\"", DOCUMENT));
                 case "path.name" -> Json.tuple("Lib", "\"Path\"");
+                case "fs.read_text" -> "\"Str\"";
+                case "lines.all" -> Json.tuple("List", "\"Str\"");
                 default -> throw new IllegalStateException(names[i]);
             };
             args = List.of(op(type, at, names[i], args));
@@ -321,6 +323,18 @@ final class ClassLowering {
         }
     }
 
+    /** Whether the expression only follows getters from a variable: {@code world.getGrid()}. */
+    private boolean leads(JCExpression e) {
+        JCExpression bare = TreeInfo.skipParens(e);
+        if (bare instanceof JCIdent) {
+            return TreeInfo.symbol(bare) instanceof VarSymbol v && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0
+                    || TreeInfo.name(bare).contentEquals("this");
+        }
+        return bare instanceof JCMethodInvocation m && m.args.isEmpty() && m.meth instanceof JCFieldAccess f
+                && f.sym instanceof MethodSymbol g && !g.isStatic() && all.ours(g.owner)
+                && (g.name.toString().startsWith("get") || ((ClassSymbol) g.owner).isRecord()) && leads(f.selected);
+    }
+
     /** {@code value}, that of {@code e}, for a function that is made here: worked out now, and not at each call. */
     String once(String value, JCExpression e, Type type) {
         JCExpression bare = TreeInfo.skipParens(e);
@@ -329,7 +343,7 @@ final class ClassLowering {
                 || (bare instanceof JCIdent || bare instanceof JCFieldAccess f && (named.isStatic() || TreeInfo.name(f.selected) != null
                         && TreeInfo.name(f.selected).contentEquals("this")))
                 && named instanceof VarSymbol v && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0;
-        if (stays) {
+        if (stays || leads(bare)) {
             return value;
         }
         if (!first(here, bare)) {
@@ -503,7 +517,10 @@ final class ClassLowering {
             case FLOAT -> expr(t, at, Json.tuple("Float", Json.string(Float.toString(((Number) value).floatValue()))));
             case DOUBLE -> expr(t, at, Json.tuple("Float", Json.string(Double.toString(((Number) value).doubleValue()))));
             case BYTE, SHORT, INT, LONG -> expr(t, at, Json.tuple("Int", Long.toString(((Number) value).longValue())));
-            default -> expr(t, at, Json.tuple("Str", Json.string(value.toString())));
+            default -> {
+                JavaFrontend.resource(value.toString());
+                yield expr(t, at, Json.tuple("Str", Json.string(value.toString())));
+            }
         };
     }
 
@@ -594,6 +611,13 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.lang.Boolean") && (v.name.contentEquals("TRUE") || v.name.contentEquals("FALSE"))) {
                 Type truth = JavaFrontend.symbols.booleanType;
                 return convert(expr("\"Bool\"", at, Json.tuple("Bool", v.name.contentEquals("TRUE") ? "true" : "false")), truth, v.type, at);
+            }
+            if (owner.getQualifiedName().contentEquals("java.math.BigInteger")) {
+                int number = List.of("ZERO", "ONE", "TWO").indexOf(v.name.toString());
+                if (number >= 0 || v.name.contentEquals("TEN")) {
+                    String of = expr("\"I64\"", at, Json.tuple("Int", Integer.toString(number >= 0 ? number : 10)));
+                    return op(v.type, at, "big.of", List.of(of));
+                }
             }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
@@ -882,6 +906,16 @@ final class ClassLowering {
         }
         if (site != null && JavaOps.isTool(site.type)) {
             return tool(m, sym, site);
+        }
+        if (site != null && sym.name.contentEquals("getResourceAsStream") && !all.ours(sym.owner)) {
+            JavaFrontend.asks = true;
+            String asked = value(m.args.head);
+            if (m.args.head.type.constValue() instanceof String s && !s.startsWith("/") && sym.owner.name.contentEquals("Class")) {
+                // A name without a slash is one next to the class.
+                String place = "/" + self.packge().getQualifiedName().toString().replace('.', '/') + "/" + s;
+                asked = literal(place, JavaFrontend.symbols.stringType, m);
+            }
+            return op("\"Str\"", m, "resource", List.of(asked));
         }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
@@ -1193,6 +1227,10 @@ final class ClassLowering {
         }
         String operation = switch (name) {
             case "java.io.File" -> args.size() == 1 ? "path.of" : null;
+            case "java.math.BigInteger" -> args.size() == 1 && isString(first) ? "big.parse" : null;
+            case "java.io.InputStreamReader", "java.io.StringReader" -> "same_value";
+            case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
+            case "java.io.BufferedReader" -> JavaFrontend.reads ? null : "lines.of";
             case "java.util.ArrayList" -> first == null ? "list.new" : sized ? "list.sized" : "list.copy";
             case "java.util.LinkedList", "java.util.ArrayDeque", "java.util.Stack", "java.util.Vector" ->
                     first == null || sized ? "deque.new" : "deque.copy";
@@ -1221,6 +1259,9 @@ final class ClassLowering {
         if (operation == null) {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
+        }
+        if (operation.equals("same_value") || operation.equals("lines.of")) {
+            args = args.subList(0, 1);
         }
         if (sized && operation.endsWith(".new_hash")) {
             // The size of the table shows in the order of its keys.
@@ -1731,8 +1772,9 @@ final class ClassLowering {
             Type type = v == null ? made.type : v.type;
             String init = value(made, type);
             String name = v == null ? fresh("resource") : declare(v.sym);
-            if (JavaOps.type(type.tsym.getQualifiedName().toString()) instanceof String core && core.endsWith("Stream")) {
-                // A stream over what is there already has nothing to close.
+            if (JavaOps.type(type.tsym.getQualifiedName().toString()) instanceof String core
+                    && (core.endsWith("Stream") || core.equals("Str") || core.equals("Lib:Lines"))) {
+                // What only goes over what is there already has nothing to close.
                 walked.add(stmt(r, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", init)));
                 continue;
             }

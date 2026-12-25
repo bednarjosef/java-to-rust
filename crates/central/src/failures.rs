@@ -51,7 +51,7 @@ pub struct Seen {
 /// Core's name of the failure that an operation raises when it cannot do its work.
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
-        "int.parse" | "int.parse_radix" | "float.parse" => "Number",
+        "int.parse" | "int.parse_radix" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
         | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",

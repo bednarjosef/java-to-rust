@@ -22,6 +22,8 @@ pub struct Closed {
     /// Whether arithmetic past the end of its type's range stops the program.
     pub traps: bool,
     pub names: BTreeMap<String, String>,
+    /// The texts of the files that the program finds by name.
+    pub resources: BTreeMap<String, String>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
     pub exprs: u32,
@@ -129,6 +131,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
             failures: program.failures.clone(),
             messages: program.messages.clone(),
             names: program.names.clone(),
+            resources: program.resources.clone(),
             manner: program.manner,
             traps: program.overflow == Overflow::Trap,
             ..Closed::default()

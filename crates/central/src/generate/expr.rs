@@ -1285,7 +1285,7 @@ impl Gen<'_> {
                         .find_map(|a| if self.is_value(*a) { None } else { self.sharing(*a) })
                 }
             }
-            Shape::Random | Shape::Input => Some(Repair::PoolNode(self.f.root(t.node))),
+            Shape::Random | Shape::Input | Shape::Lines => Some(Repair::PoolNode(self.f.root(t.node))),
             Shape::Opt | Shape::Entry => self.f.node(t).args.iter().find_map(|a| self.sharing(*a)),
             _ => None,
         }
@@ -2510,6 +2510,7 @@ impl Gen<'_> {
             | Shape::Map
             | Shape::Random
             | Shape::Input
+            | Shape::Lines
                 if self.is_copy(t) =>
             {
                 let inner = self.container_ty(t);
