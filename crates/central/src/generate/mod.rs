@@ -7,6 +7,7 @@ mod chains;
 mod exceptions;
 mod expr;
 mod items;
+mod lent;
 mod library;
 mod moves;
 mod numbers;
@@ -86,6 +87,8 @@ pub struct Local {
     pub item: bool,
     /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
     pub strs: bool,
+    /// It lends an object of a pool: it is not the place of one.
+    pub object: bool,
 }
 
 impl Local {
@@ -105,6 +108,7 @@ impl Local {
             declared: false,
             item: false,
             strs: false,
+            object: false,
         }
     }
 }
@@ -883,7 +887,9 @@ impl<'a> Gen<'a> {
             }
             let text = self.assemble();
             if self.work.is_empty() {
-                main = text;
+                let before = self.written.clone();
+                self.name_objects();
+                main = if self.written == before { text } else { self.assemble() };
                 break;
             }
         }

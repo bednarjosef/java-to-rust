@@ -766,12 +766,13 @@ impl Fixed<'_> {
         }
     }
 
-    /// Whether the elements are such as Rust can repeat: numbers, or rows of them.
+    /// Whether the elements are such as Rust can repeat: numbers, what can be missing, or rows of
+    /// them.
     fn holds(&self, t: crate::infer::Ty) -> bool {
         let mut elem = self.f.arg(t, 0);
         while *self.f.shape(elem) == Shape::Array && !self.f.null(elem) {
             elem = self.f.arg(elem, 0);
         }
-        matches!(self.f.shape(elem), Shape::Prim(_))
+        self.f.null(elem) || matches!(self.f.shape(elem), Shape::Prim(_))
     }
 }

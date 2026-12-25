@@ -68,6 +68,11 @@ pub enum Repair {
     Return(MethodKey),
     Pool(String),
     PoolNode(u32),
+    /// Reach the objects of pools anew each time in the method, instead of finding them once.
+    Reload(MethodKey),
+    /// Give the method the place of an object in its pool instead of a loan of it: of the object it
+    /// runs on, or of a parameter's.
+    Place(MethodKey, Option<usize>),
     /// Lend the value of a local to the name that a test gives it, instead of moving it there.
     Lend(MethodKey, String),
     /// Read the place each time instead of giving what a test finds there a name.
@@ -96,6 +101,8 @@ pub struct Decisions {
     pub moved_names: HashSet<(MethodKey, String)>,
     /// Whether a method uses the program's world: 1 to read it, 2 to change it.
     pub world: HashMap<MethodKey, u8>,
+    /// The methods, and their parameters, that need to know where in its pool an object is.
+    pub by_place: HashSet<(MethodKey, Option<usize>)>,
     /// The same for the functions kept in values of one kind.
     pub fn_world: HashMap<u32, u8>,
     /// Recursive families whose objects are copied somewhere: they hold one another by counted

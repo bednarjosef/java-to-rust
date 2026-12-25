@@ -551,6 +551,9 @@ impl Gen<'_> {
             let ty = self.f.locals[&(self.method.clone(), n.to_string())];
             return self.own_val(code, ATOM, ty);
         };
+        if l.object {
+            self.need_place(self.group.clone(), l.param);
+        }
         if write && !self.is_copy(l.ty) {
             self.touch_local(n);
         }
@@ -568,6 +571,10 @@ impl Gen<'_> {
 
     pub fn this_val(&mut self, ty: Ty, write: bool) -> Val {
         let (code, mode) = match self.this {
+            This::Borrowed if self.pooled(&self.this_class.clone()) => {
+                self.need_place(self.group.clone(), None);
+                ("self", Mode::Own)
+            }
             This::Borrowed => {
                 if write {
                     self.d.changed |= self.d.mutable_self.insert(self.group.clone());
@@ -602,6 +609,9 @@ impl Gen<'_> {
     /// The object `e`, as what its fields can be read from: `x`, `self`, `world.units[x]`.
     pub fn object(&mut self, e: &Expr, class: &str, write: bool) -> String {
         if self.pooled(class) {
+            if let Some(object) = self.lent_object(e, write) {
+                return object;
+            }
             let v = self.val(e, false);
             let v = self.solid(v, false);
             self.world(if write { 2 } else { 1 });
@@ -829,19 +839,22 @@ impl Gen<'_> {
         if literal(init) && !self.f.null(ty) && self.is_copy(ty) {
             return Some(false);
         }
-        if let ExprKind::Items(items) = &init.kind
-            && !self.f.null(ty)
-            && !self.f.node(ty).written
-            && *self.f.shape(ty) == Shape::Array
-            && !self.pooled_node(ty)
-        {
-            let elem = self.f.arg(ty, 0);
-            let one_use = !self.f.null(elem) && self.is_copy(elem);
-            if one_use && items.iter().all(literal) {
-                return Some(true);
-            }
+        // An array, or rows of the same length, that nothing changes.
+        fn all_literal(e: &Expr) -> bool {
+            if let ExprKind::Items(items) = &e.kind { items.iter().all(all_literal) } else { literal(e) }
         }
-        None
+        let mut elem = ty;
+        for _ in 0..super::tables::levels(init)? {
+            let still = *self.f.shape(elem) == Shape::Array
+                && !self.f.null(elem)
+                && !self.f.node(elem).written
+                && !self.pooled_node(elem);
+            if !still {
+                return None;
+            }
+            elem = self.f.arg(elem, 0);
+        }
+        (!self.f.null(elem) && self.is_copy(elem) && all_literal(init)).then_some(true)
     }
 
     // ---- forms
@@ -2093,10 +2106,21 @@ impl Gen<'_> {
         };
         let m = &self.p.methods[&key];
         let mut codes: Vec<(String, String)> = Vec::new();
+        let mut lends = recv.is_some() && self.by_loan(class, &group, None);
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let code = if self.f.positions.size(&key, &p.name) {
+            let code = if self.lent_param(&key, &group, i) {
+                lends = true;
+                let Shape::Class(c) = self.f.shape(to).clone() else { unreachable!("asked by lent_param") };
+                match self.lent_object(a, false) {
+                    Some(object) => object,
+                    None => {
+                        let mark = self.mark(Repair::Place(group.clone(), Some(i)));
+                        format!("{mark}&{}", self.object(a, &c, false))
+                    }
+                }
+            } else if self.f.positions.size(&key, &p.name) {
                 self.index(a)
             } else if self.d.owned_params.contains(&at) || self.is_copy(to) {
                 self.own(a, to)
@@ -2110,8 +2134,32 @@ impl Gen<'_> {
         if level > 0 {
             self.world(level);
         }
+        // The world cannot change between the loan of an object and the call.
+        if lends && args.iter().any(|a| self.changes_world(a)) {
+            for i in 0..args.len() {
+                if self.lent_param(&key, &group, i) {
+                    self.need_place(group.clone(), Some(i));
+                }
+            }
+            if recv.is_some() && self.by_loan(class, &group, None) {
+                self.need_place(group.clone(), None);
+            }
+        }
         let mut prefix = String::new();
         let mut code = match recv {
+            Some(r) if self.by_loan(class, &group, None) => {
+                let write = self.d.mutable_self.contains(&group);
+                let mut place = self.object(r, class, write);
+                if write && place.starts_with("world") {
+                    let parts: Vec<&Expr> = args.iter().collect();
+                    if parts.iter().any(|a| self.plan.touches.ordered(self.p, r, a)) {
+                        self.need_place(group.clone(), None);
+                    }
+                    prefix = self.ahead(top, &mut place, &mut codes, r, &parts).unwrap_or_default();
+                }
+                let mark = self.mark(Repair::Place(group.clone(), None));
+                format!("{mark}{place}.{name}")
+            }
             Some(r) => {
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
                 let v = self.val(r, write);

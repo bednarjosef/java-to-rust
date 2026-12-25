@@ -42,6 +42,27 @@ impl Gen<'_> {
         self.written.insert((section, class, line, key.clone()), text);
     }
 
+    /// Names the objects of pools that the functions reach often.
+    pub fn name_objects(&mut self) {
+        let types: HashMap<String, String> =
+            self.pools.iter().map(|(ty, pool)| (pool.clone(), ty.clone())).collect();
+        if types.is_empty() {
+            return;
+        }
+        let mut changing = super::bindings::Changing::default();
+        self.written.values().for_each(|t| changing.add(t));
+        for (key, text) in std::mem::take(&mut self.written) {
+            let reload = Repair::Reload(key.3.clone());
+            let text = if self.d.has(&reload) || text.matches("world.").count() < 3 {
+                text
+            } else {
+                let mark = self.mark(reload);
+                super::bindings::named(&text, &changing, &types, mark)
+            };
+            self.written.insert(key, text);
+        }
+    }
+
     pub fn section(&self, section: Section) -> String {
         let texts: Vec<&str> =
             self.written.iter().filter(|(k, _)| k.0 == section).map(|(_, t)| t.as_str()).collect();
@@ -230,7 +251,8 @@ impl Gen<'_> {
         for (i, p) in params.iter().enumerate() {
             let ty = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let copy = self.is_copy(ty);
+            let object = self.lent_param(key, &group, i);
+            let copy = self.is_copy(ty) && !object;
             let owned = !copy && self.d.owned_params.contains(&at);
             let exclusive = self.d.mutable_params.contains(&at);
             let mode = if copy || owned {
@@ -243,6 +265,8 @@ impl Gen<'_> {
             let size = self.f.positions.size(key, &p.name);
             let shown = if size {
                 "usize".to_string()
+            } else if let (true, Shape::Class(c)) = (object, self.f.shape(ty).clone()) {
+                format!("&{}", self.type_name(&c))
             } else if copy || owned {
                 self.ty(ty)
             } else {
@@ -250,6 +274,7 @@ impl Gen<'_> {
             };
             let l = Local {
                 size,
+                object,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -278,7 +303,10 @@ impl Gen<'_> {
             return "&self";
         }
         let family = self.family(class);
-        if family.storage == Storage::Pooled && family.form != Form::Constants {
+        if self.by_loan(class, &self.group, None) {
+            self.this = This::Borrowed;
+            if self.d.mutable_self.contains(&self.group) { "&mut self" } else { "&self" }
+        } else if family.storage == Storage::Pooled && family.form != Form::Constants {
             self.this = This::Index;
             "self"
         } else if family.copy {
@@ -357,12 +385,7 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
-        if self.world_of(key) == 1 {
-            let places: Vec<(String, String)> =
-                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
-            body = super::bindings::named(body, self.this == This::Index, &places);
-        }
+        let body = self.body_text(m.body.as_deref().unwrap_or_default());
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
@@ -375,6 +398,7 @@ impl Gen<'_> {
             Section::Type(self.family_index(&key.0))
         };
         self.put(section, key, text);
+        self.check_loans(key);
     }
 
     fn write_main(&mut self, key: &MethodKey) {
@@ -644,6 +668,9 @@ impl Gen<'_> {
         self.world_param(&mut list);
         let text = format!("fn {name}({}){result} {{\n{body}\n}}\n", list.join(", "));
         self.put(Section::Type(i), &(family.to_string(), format!("~{method}")), text);
+        for (o, _) in &owners {
+            self.check_loans(&(o.clone(), method.to_string()));
+        }
     }
 
     /// The `match` that runs each class's own implementation.
@@ -1388,15 +1415,8 @@ impl Gen<'_> {
                 }
                 let name = shout(&name);
                 if array {
-                    let ExprKind::Items(items) = &init.kind else { unreachable!("checked") };
-                    let elem = self.f.arg(ty, 0);
-                    let codes: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
-                    let elem = self.ty(elem).replace("&'static str", "&str");
-                    constants.push_str(&format!(
-                        "const {name}: [{elem}; {}] = [{}];\n",
-                        items.len(),
-                        codes.join(", ")
-                    ));
+                    let (code, ty) = self.constant_table(init, ty);
+                    constants.push_str(&format!("const {name}: {ty} = {code};\n"));
                 } else {
                     let code = self.own(init, ty);
                     let ty = self.ty(ty).replace("&'static str", "&str");

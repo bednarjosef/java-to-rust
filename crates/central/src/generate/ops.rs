@@ -772,6 +772,9 @@ impl Gen<'_> {
         for n in reads {
             let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
             moved = true;
+            if l.object {
+                self.need_place(self.group.clone(), l.param);
+            }
             if self.is_copy(l.ty) {
                 continue;
             }
@@ -811,6 +814,9 @@ impl Gen<'_> {
                 moved = true;
                 match self.this {
                     This::Index | This::Copied | This::BuiltIndex => {}
+                    This::Borrowed if self.pooled(&self.this_class.clone()) => {
+                        self.need_place(self.group.clone(), None);
+                    }
                     _ => {
                         let t = self.this_class.clone();
                         let family = self.family(&t).clone();
