@@ -53,7 +53,10 @@ final class JavaOps {
         }
     }
 
-    /** {@code methods}: {@code name/arity=operation} separated by blanks, for each of the classes. */
+    /**
+     * {@code methods}: {@code name/arity=operation} separated by blanks, for each of the classes. The arity
+     * {@code 1i} is for a number and {@code 1s} for a text; {@code +1} gives the operation a one as well.
+     */
     private static void ops(String owners, String methods) {
         for (String owner : owners.split(" ")) {
             for (String m : methods.trim().split("\\s+")) {
@@ -101,7 +104,10 @@ final class JavaOps {
             replace/2=str.replace split/1=str.split toCharArray/0=str.chars join/v=str.join join/2=str.join
             format/v=str.format formatted/v=str.format valueOf/1=text equalsIgnoreCase/1=str.equals_ignore_case
             compareTo/1=compare chars/0=str.units concat/1=str.concat intern/0=str.same replaceAll/2=str.replace_all
-            lines/0=str.lines copyValueOf/1=text startsWith/2=str.starts_with_from split/2=str.split_limit matches/1=str.matches""");
+            lines/0=str.lines copyValueOf/1=text startsWith/2=str.starts_with_from split/2=str.split_limit matches/1=str.matches
+            getBytes/0=str.bytes getBytes/1=str.bytes stripLeading/0=str.trim_start stripTrailing/0=str.trim_end
+            replaceFirst/2=str.replace_first compareToIgnoreCase/1=str.compare_ignore_case contentEquals/1=equals
+            codePoints/0=str.units codePointAt/1=str.char_at""");
         ops("java.lang.Object java.lang.Enum java.lang.Record", """
             toString/0=text equals/1=equals hashCode/0=hash""");
         ops("java.lang.Enum", "ordinal/0=enum.ordinal name/0=enum.name compareTo/1=compare");
@@ -113,7 +119,8 @@ final class JavaOps {
             isDigit/1=char.is_digit isLetter/1=char.is_letter isLetterOrDigit/1=char.is_letter_or_digit
             isWhitespace/1=char.is_space isUpperCase/1=char.is_upper isLowerCase/1=char.is_lower
             toUpperCase/1=char.upper toLowerCase/1=char.lower getNumericValue/1=char.number toString/1=text
-            valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash""");
+            valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash
+            toChars/1=char.alone isSpaceChar/1=char.is_space digit/2=char.digit forDigit/2=char.from_digit""");
         ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte java.lang.Double java.lang.Float java.lang.Boolean", """
             compare/2=compare compareTo/1=compare toString/1=text valueOf/1=same_value hashCode/1=hash
             intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32
@@ -123,20 +130,30 @@ final class JavaOps {
             isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite rotateLeft/2=int.rotate_left
             rotateRight/2=int.rotate_right highestOneBit/1=int.highest_one doubleToLongBits/1=float.bits
             doubleToRawLongBits/1=float.bits floatToIntBits/1=float.bits floatToRawIntBits/1=float.bits
-            longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor""");
+            longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor
+            isFinite/1=float.is_finite toOctalString/1=int.octal toString/2=int.text_radix reverse/1=int.reverse_bits
+            reverseBytes/1=int.swap_bytes lowestOneBit/1=int.lowest_one compareUnsigned/2=int.compare_unsigned
+            divideUnsigned/2=int.div_unsigned remainderUnsigned/2=int.rem_unsigned toUnsignedString/1=int.text_unsigned
+            toUnsignedLong/1=int.widen_unsigned toUnsignedInt/1=int.widen_unsigned""");
         ops("java.lang.Number", """
-            intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32""");
-        ops("java.lang.Integer", "parseInt/1=int.parse parseInt/2=int.parse_radix");
-        ops("java.lang.Long", "parseLong/1=int.parse");
-        ops("java.lang.Double", "parseDouble/1=float.parse");
-        ops("java.lang.Boolean", "parseBoolean/1=bool.parse");
+            intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32
+            byteValue/0=num.to_i8 shortValue/0=num.to_i16""");
+        ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte", """
+            parseInt/1=int.parse parseLong/1=int.parse parseShort/1=int.parse parseByte/1=int.parse valueOf/1s=int.parse
+            parseInt/2=int.parse_radix parseLong/2=int.parse_radix parseShort/2=int.parse_radix parseByte/2=int.parse_radix
+            valueOf/2=int.parse_radix""");
+        ops("java.lang.Double java.lang.Float", "parseDouble/1=float.parse parseFloat/1=float.parse valueOf/1s=float.parse");
+        ops("java.lang.Boolean", "parseBoolean/1=bool.parse valueOf/1s=bool.parse");
         ops("java.lang.Math java.lang.StrictMath", """
             abs/1=math.abs min/2=math.min max/2=math.max sqrt/1=math.sqrt pow/2=math.pow floor/1=math.floor
             ceil/1=math.ceil round/1=math.round rint/1=math.rint sin/1=math.sin cos/1=math.cos tan/1=math.tan
             atan/1=math.atan atan2/2=math.atan2 asin/1=math.asin acos/1=math.acos exp/1=math.exp log/1=math.log
             log10/1=math.log10 hypot/2=math.hypot cbrt/1=math.cbrt floorDiv/2=math.floor_div floorMod/2=math.floor_mod
             signum/1=math.signum toRadians/1=math.to_radians toDegrees/1=math.to_degrees clamp/3=math.clamp
-            addExact/2=math.add_exact multiplyExact/2=math.mul_exact subtractExact/2=math.sub_exact""");
+            addExact/2=math.add_exact multiplyExact/2=math.mul_exact subtractExact/2=math.sub_exact
+            negateExact/1=math.neg_exact incrementExact/1=math.add_exact+1 decrementExact/1=math.sub_exact+1
+            toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
+            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign""");
         String collection = """
             size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
@@ -219,7 +236,7 @@ final class JavaOps {
             thenComparing/2=cmp.then_with reversed/0=cmp.reversed naturalOrder/0=cmp.natural reverseOrder/0=cmp.reverse
             nullsFirst/1=cmp.nulls_first nullsLast/1=cmp.nulls_last compare/2=call""");
         ops("java.lang.StringBuilder java.lang.StringBuffer java.lang.AbstractStringBuilder", """
-            append/1=sb.push append/3=sb.push_range length/0=str.len toString/0=sb.text insert/2=sb.insert
+            append/1=sb.push appendCodePoint/1=sb.push append/3=sb.push_range length/0=str.len toString/0=sb.text insert/2=sb.insert
             reverse/0=sb.reverse setLength/1=sb.set_len charAt/1=str.char_at setCharAt/2=sb.set_char
             deleteCharAt/1=sb.delete_at delete/2=sb.delete indexOf/1=str.index_of isEmpty/0=str.is_empty
             replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from""");
@@ -258,6 +275,10 @@ final class JavaOps {
         if (n == 1 && m.name.contentEquals("remove") && m.type.getParameterTypes().head.isPrimitive()
                 && OPS.containsKey(key + "1i")) {
             return OPS.get(key + "1i");
+        }
+        if (n == 1 && m.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.lang.String")
+                && OPS.containsKey(key + "1s")) {
+            return OPS.get(key + "1s");
         }
         // `EnumSet.of(a, b)`; everywhere else `of` takes any number.
         String exact = OPS.get(key + n);

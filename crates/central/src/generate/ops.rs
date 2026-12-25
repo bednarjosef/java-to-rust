@@ -1184,6 +1184,15 @@ impl Gen<'_> {
         (self.fate(class, false) != Fate::End).then(|| class.clone())
     }
 
+    /// A base, or a digit, as Rust takes it.
+    fn radix(&mut self, e: &Expr) -> String {
+        let (code, prec) = self.prim(e);
+        match e.kind {
+            ExprKind::Int(_) => code,
+            _ => format!("{} as u32", tight(&code, prec, AS)),
+        }
+    }
+
     /// The value of an `Option`, or the failure that its lack is.
     fn or_fail(&mut self, option: String, kind: &str, message: Option<String>) -> String {
         let class = self.failure_class(kind);
@@ -3249,6 +3258,41 @@ impl Gen<'_> {
                 self.helpers.insert("strings");
                 out!("strings({parts})")
             }
+            "str.replace_first" => {
+                let y = self.text_of(&args[2]);
+                let found = match &args[1].kind {
+                    ExprKind::Str(pattern) => super::text::separator(pattern),
+                    _ => None,
+                };
+                match found {
+                    Some(super::text::Separator::Text(t)) => {
+                        out!("{}.replacen({}, {y}, 1)", text!(0), super::text::literal(&t))
+                    }
+                    Some(super::text::Separator::Class { test, many: false }) => {
+                        out!("{}.replacen({test}, {y}, 1)", text!(0))
+                    }
+                    _ => {
+                        let code = self.error("the first match of a pattern");
+                        self.own_val(code, ATOM, ty)
+                    }
+                }
+            }
+            "str.trim_start" | "str.trim_end" => {
+                Val { mode: Mode::Ref, ..out!("{}.{}()", text!(0), &name[4..]) }
+            }
+            "str.compare_ignore_case" => {
+                let code = format!("{}.to_lowercase().cmp(&{}.to_lowercase()) as i32", text!(0), text!(1));
+                self.own_val(code, AS, ty)
+            }
+            "str.bytes" => out!("{}.bytes().map(|b| b as i8).collect::<Vec<i8>>()", text!(0)),
+            "str.from_bytes" => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                let bytes = tight(&v.code, v.prec, ATOM);
+                out!(
+                    "String::from_utf8_lossy(&{bytes}.iter().map(|&b| b as u8).collect::<Vec<_>>()).into_owned()"
+                )
+            }
             "str.chars" => out!("{}.chars().collect::<Vec<char>>()", text!(0)),
             "str.join" => self.join(args, ty),
             "str.equals_ignore_case" => {
@@ -3452,6 +3496,14 @@ impl Gen<'_> {
                 out!("{}.to_ascii_{way}case()", number!(0))
             }
             "char.number" => out!("{}.to_digit(36).map_or(-1, |d| d as i32)", number!(0)),
+            "char.digit" => {
+                let radix = self.radix(&args[1]);
+                out!("{}.to_digit({radix}).map_or(-1, |d| d as i32)", number!(0))
+            }
+            "char.from_digit" => {
+                let (digit, radix) = (self.radix(&args[0]), self.radix(&args[1]));
+                out!("char::from_digit({digit}, {radix}).unwrap_or('\\0')")
+            }
             // ---- numbers
             "num.to_i8" | "num.to_i16" | "num.to_i32" | "num.to_i64" | "num.to_f32" | "num.to_f64" => {
                 let v = self.prim(&args[0]);
@@ -3476,12 +3528,8 @@ impl Gen<'_> {
                 });
                 let s = text!(0);
                 let parse = if name == "int.parse_radix" {
-                    let r = self.prim(&args[1]);
-                    format!(
-                        "{kind}::from_str_radix({}, {} as u32)",
-                        self.text_of(&args[0]),
-                        tight(&r.0, r.1, AS)
-                    )
+                    let radix = self.radix(&args[1]);
+                    format!("{kind}::from_str_radix({}, {radix})", self.text_of(&args[0]))
                 } else if name == "float.parse" {
                     format!("{s}.trim().parse::<{kind}>()")
                 } else {
@@ -3546,7 +3594,8 @@ impl Gen<'_> {
                 out!("{helper}({})", args.join(", "))
             }
             "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.exp"
-            | "math.to_radians" | "math.to_degrees" => {
+            | "math.to_radians" | "math.to_degrees" | "math.sinh" | "math.cosh" | "math.tanh"
+            | "math.ln_1p" | "math.exp_m1" | "math.next_up" | "math.next_down" => {
                 let x = number!(0);
                 out!("{x}.{}()", &name[5..])
             }
@@ -3612,6 +3661,22 @@ impl Gen<'_> {
                 let code = self.or_fail(code, "Arithmetic", Some(format!("{message}.to_string()")));
                 out!("{code}")
             }
+            "math.neg_exact" | "math.narrow_exact" => {
+                let (code, message) = if name == "math.neg_exact" {
+                    let long = e.ty == Type::I64;
+                    let message = if long { "\"long overflow\"" } else { "\"integer overflow\"" };
+                    (format!("{}.checked_neg()", number!(0)), message)
+                } else {
+                    (format!("i32::try_from({}).ok()", self.prim(&args[0]).0), "\"integer overflow\"")
+                };
+                let code = self.or_fail(code, "Arithmetic", Some(format!("{message}.to_string()")));
+                out!("{code}")
+            }
+            "math.mul_add" => {
+                let (b, c) = (self.prim(&args[1]).0, self.prim(&args[2]).0);
+                out!("{}.mul_add({b}, {c})", number!(0))
+            }
+            "math.copysign" => out!("{}.copysign({})", number!(0), self.prim(&args[1]).0),
             "int.signum" => out!("{}.signum()", number!(0)),
             "int.bit_count" => {
                 let code = format!("{}.count_ones() as i32", number!(0));
@@ -3625,13 +3690,57 @@ impl Gen<'_> {
                 let n = self.prim(&args[1]);
                 out!("{}.{}({} as u32)", number!(0), &name[4..], tight(&n.0, n.1, AS))
             }
-            "int.highest_one" => {
-                let helper = if e.ty == Type::I64 { "highest_one_i64" } else { "highest_one" };
-                self.helpers.insert(helper);
-                out!("{helper}({})", self.prim(&args[0]).0)
+            "int.highest_one" | "int.lowest_one" => out!("{}.isolate_{}()", number!(0), &name[4..]),
+            "int.reverse_bits" | "int.swap_bytes" => out!("{}.{}()", number!(0), &name[4..]),
+            "int.compare_unsigned"
+            | "int.div_unsigned"
+            | "int.rem_unsigned"
+            | "int.text_unsigned"
+            | "int.widen_unsigned" => {
+                let size = super::prim(&args[0].ty).trim_start_matches('i').to_string();
+                let bare: Vec<String> = args
+                    .iter()
+                    .map(|a| match a.kind {
+                        ExprKind::Int(n) if n >= 0 => n.to_string(),
+                        _ => {
+                            let x = self.prim(a);
+                            format!("{} as u{size}", tight(&x.0, x.1, AS))
+                        }
+                    })
+                    .collect();
+                let to = super::prim(&e.ty);
+                match name {
+                    "int.compare_unsigned" => {
+                        let other = if matches!(args[1].kind, ExprKind::Int(n) if n >= 0) {
+                            bare[1].clone()
+                        } else {
+                            format!("({})", bare[1])
+                        };
+                        let code = format!("({}).cmp(&{other}) as i32", bare[0]);
+                        self.own_val(code, AS, ty)
+                    }
+                    "int.text_unsigned" => out!("({}).to_string()", bare[0]),
+                    "int.widen_unsigned" => self.own_val(format!("{} as {to}", bare[0]), AS, ty),
+                    _ => {
+                        let op = if name == "int.div_unsigned" { "/" } else { "%" };
+                        self.own_val(format!("({} {op} {}) as {to}", bare[0], bare[1]), AS, ty)
+                    }
+                }
             }
-            "int.hex" | "int.binary" => {
-                let spec = if name == "int.hex" { "x" } else { "b" };
+            "int.text_radix" => {
+                self.helpers.insert("to_radix");
+                let x = self.prim(&args[0]);
+                let x =
+                    if args[0].ty == Type::I64 { x.0 } else { format!("{} as i64", tight(&x.0, x.1, AS)) };
+                let radix = self.radix(&args[1]);
+                out!("to_radix({x}, {radix})")
+            }
+            "int.hex" | "int.binary" | "int.octal" => {
+                let spec = match name {
+                    "int.hex" => "x",
+                    "int.octal" => "o",
+                    _ => "b",
+                };
                 let x = self.prim(&args[0]).0;
                 if is_name(&x) {
                     out!("format!(\"{{{x}:{spec}}}\")")
@@ -3640,6 +3749,7 @@ impl Gen<'_> {
                 }
             }
             "float.is_nan" => out!("{}.is_nan()", number!(0)),
+            "float.is_finite" => out!("{}.is_finite()", number!(0)),
             "float.is_infinite" => out!("{}.is_infinite()", number!(0)),
             "float.bits" => {
                 let code = format!("{}.to_bits() as {}", number!(0), super::prim(&e.ty));

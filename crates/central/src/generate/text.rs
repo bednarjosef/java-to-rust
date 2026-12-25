@@ -225,6 +225,10 @@ impl Gen<'_> {
                 self.pieces(&args[0], out)
             }
             ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
+            ExprKind::Op(name, args) if matches!(name.as_str(), "int.hex" | "int.binary" | "int.octal") => {
+                let spec = if name == "int.hex" { "x" } else { &name[4..5] };
+                out.push(Piece::Code(self.prim(&args[0]).0, spec.into()));
+            }
             ExprKind::Op(name, args) if name == "str.format" => match self.format_pieces(args) {
                 Some(more) => out.extend(more),
                 None => {

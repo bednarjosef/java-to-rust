@@ -125,9 +125,8 @@ const PARTS: &[Part] = &[
     part("atan2", &["atan2"], &["atan"], file!("atan2")),
     part("asin", &["asin", "acos"], &[], file!("asin")),
     part("log10", &["log10"], &[], file!("log10")),
+    part("to_radix", &["to_radix"], &[], file!("to_radix")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
-    part("highest_one", &["highest_one"], &[], file!("highest_one")),
-    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
 /// The parts that `helpers` name, and those that they need.
