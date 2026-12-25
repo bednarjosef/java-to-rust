@@ -1,6 +1,7 @@
 import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Symbol.MethodSymbol;
 import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.TypeTag;
 import java.util.*;
 
 /**
@@ -28,6 +29,12 @@ final class JavaOps {
             Map.entry("Mismatch", "java.util.InputMismatchException"),
             Map.entry("Unsupported", "java.lang.UnsupportedOperationException")));
 
+    /** The arguments that the library's code needs at once, by the operation and their place: it fails if one is missing. */
+    static final Set<String> NEEDED_ARGUMENTS = Set.of("str.concat 1", "str.contains 1", "str.replace 1", "str.replace 2",
+            "str.starts_with 1", "str.ends_with 1", "str.split 1", "str.index_of 1", "str.last_index_of 1", "array.copy_of 0",
+            "array.copy_range 0", "array.fill 0", "array.fill_range 0", "array.sort 0", "array.sort_by 0", "array.sort_range 0",
+            "array.copy 0", "array.copy 2", "exc.add_suppressed 1");
+
     /** What Java calls the classes of plain values. */
     static final Map<String, String> NAMES = new TreeMap<>(Map.of(
             "Bool", "java.lang.Boolean", "Char", "java.lang.Character", "I8", "java.lang.Byte", "I16", "java.lang.Short",
@@ -35,6 +42,8 @@ final class JavaOps {
             "Str", "java.lang.String"));
 
     static {
+        Map.of("Bool", "Z", "Char", "C", "I8", "B", "I16", "S", "I32", "I", "I64", "J", "F32", "F", "F64", "D", "Str", "Ljava.lang.String;")
+                .forEach((of, name) -> NAMES.put("Array(" + of + ")", "[" + name));
         NAMES.putAll(Map.of("Opt", "java.util.Optional", "Opt(I32)", "java.util.OptionalInt", "Opt(I64)", "java.util.OptionalLong",
                 "Opt(F64)", "java.util.OptionalDouble"));
     }

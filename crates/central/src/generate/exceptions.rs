@@ -79,6 +79,9 @@ impl Gen<'_> {
 
     /// What a failure of this class becomes here. `machine`: one that Rust has as a panic.
     pub fn fate(&self, class: &str, machine: bool) -> Fate {
+        if let Some(e) = self.doing.last() {
+            self.chosen.borrow_mut().insert((*e, class.to_string()));
+        }
         let (near, all, function, handler) = self.catches();
         if !crate::failures::observes(self.p, class, &all) {
             Fate::End
@@ -91,6 +94,27 @@ impl Gen<'_> {
         } else {
             Fate::Carried
         }
+    }
+
+    /// Refuses what fails with a panic of Rust's, or not at all, where the program catches the
+    /// failure: every such operation has to have been written in a form that hands it on.
+    pub fn gate(&mut self) {
+        let chosen = self.chosen.borrow();
+        let left: BTreeSet<String> = self
+            .failures
+            .seen
+            .iter()
+            .filter(|s| self.begun.contains(&s.method) && !chosen.contains(&(s.expr, s.class.clone())))
+            .map(|s| {
+                let class = s.class.rsplit('.').next().unwrap_or(&s.class);
+                format!(
+                    "{}: a failure that is caught ({class}), of an operation that has no form for it",
+                    self.p.place(&s.method.0, s.line)
+                )
+            })
+            .collect();
+        drop(chosen);
+        self.errors.extend(left);
     }
 
     /// What becomes of a failure that is one of these.
@@ -140,25 +164,20 @@ impl Gen<'_> {
     /// The value that the program needs here, taken out of its `Option`. Only where something sees
     /// the failure does it say more than `unwrap`.
     pub fn needed(&mut self, v: Val, e: &Expr, write: bool) -> Val {
+        if !self.p.needed.contains(&e.id) {
+            return v;
+        }
+        let class = self.failure_class("Null");
+        self.chosen.borrow_mut().insert((e.id, class.clone()));
         if !v.null || v.code == "None" || self.f.narrowed.contains(&e.id) {
             return v;
         }
-        let Some(text) = self.p.needed.get(&e.id).cloned() else { return v };
-        let class = self.failure_class("Null");
         let fate = self.fate(&class, true);
-        if fate == Fate::End || fate == Fate::Bare && !self.is_told(&class) {
+        if matches!(fate, Fate::End | Fate::Bare) {
             return v;
         }
-        let message = if !self.is_told(&class) { Some("a missing value".to_string()) } else { text };
-        if message.as_ref().is_some_and(String::is_empty) {
-            self.error("the message of a NullPointerException, which the program reads");
-        }
-        let message = message.map(|m| super::text::literal(&m));
         let (option, mode) = self.lent_there(&v, write);
-        let code = match &message {
-            Some(message) if fate == Fate::Bare => format!("{option}.expect({message})"),
-            _ => self.or_failure(option, fate, &class, message),
-        };
+        let code = self.or_failure(option, fate, &class, Some("\"a missing value\"".into()));
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
     }
 
@@ -253,6 +272,11 @@ impl Gen<'_> {
         let mut message = None;
         let mut cause = None;
         for a in args {
+            if self.p.needed.contains(&a.id)
+                && (matches!(a.kind, ExprKind::Null) || crate::failures::absent(self.p, self.f, a))
+            {
+                self.error("an exception that is made without the cause that it needs");
+            }
             let t = self.f.of(a);
             let exception = matches!(self.f.shape(t), Shape::Class(c) if self.is_exception(c));
             if matches!(a.kind, ExprKind::Null) {
@@ -447,11 +471,23 @@ impl Gen<'_> {
     }
 
     pub fn exception_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
-        let v = self.val(&args[0], false);
-        let v = self.solid(v, false);
+        let v = self.val(&args[0], name == "exc.add_suppressed");
+        let v = self.solid(v, name == "exc.add_suppressed");
         let base = tight(&v.code, v.prec, ATOM);
         self.helpers.insert("Error");
         match name {
+            "exc.add_suppressed"
+                if super::expr::same_place(&args[0], &args[1]) || matches!(args[1].kind, ExprKind::Null) =>
+            {
+                let code = self.error("an exception that suppresses itself, or null");
+                self.own_val(code, ATOM, ty)
+            }
+            // Nothing asks for them.
+            "exc.add_suppressed" if !self.asks("exc.suppressed") => self.own_val("()", ATOM, ty),
+            "exc.add_suppressed" => {
+                let more = self.own_as(&args[1], false, true).0;
+                self.own_val(format!("{base}.suppressed.push({more})"), ATOM, ty)
+            }
             "exc.message" => Val {
                 code: format!("{base}.message"),
                 prec: ATOM,
@@ -465,6 +501,14 @@ impl Gen<'_> {
                 null: true,
                 mode: Mode::Ref,
                 ..self.own_val(format!("{base}.cause.as_deref()"), ATOM, ty)
+            },
+            "exc.suppressed" => Val {
+                code: format!("{base}.suppressed"),
+                prec: ATOM,
+                mode: Mode::Place,
+                ty,
+                null: false,
+                boxed: false,
             },
             "exc.print" => self.own_val(format!("eprintln!(\"{{}}\", {base})"), ATOM, ty),
             _ => {
@@ -483,7 +527,12 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         };
         let family = self.family(&c).clone();
-        if family.members.len() == 1 || family.form == Form::Constants {
+        // An exception that is caught as one of a library class can be another of those.
+        let one = match self.is_exception(&c) {
+            true => family.members == [c.clone()],
+            false => family.members.len() == 1,
+        };
+        if one || family.form == Form::Constants {
             let class = &self.p.classes[family.members.first().unwrap_or(&c)];
             let name = if full {
                 crate::simplify::binary(&class.name)
@@ -517,6 +566,10 @@ impl Gen<'_> {
         out.push_str(if bare { "message: Option<String>,\n" } else { "message: String,\n" });
         if causes {
             out.push_str("cause: Option<Box<Error>>,\n");
+        }
+        let suppressed = self.asks("exc.suppressed");
+        if suppressed {
+            out.push_str("/// Failures of closing what this one left.\nsuppressed: Vec<Error>,\n");
         }
         out.push_str("}\n\n#[derive(Clone, Debug)]\nenum ErrorKind {\n");
         let mut kinds: Vec<String> = self.kinds.iter().cloned().collect();
@@ -553,15 +606,16 @@ impl Gen<'_> {
         }
         out.push_str("}\n\nimpl Error {\n");
         let both = format!("{rest}{}", self.section(items::Section::Error));
-        let cause = if causes { ", cause: None" } else { "" };
+        let mut more = if causes { ", cause: None" } else { "" }.to_string();
+        more.push_str(if suppressed { ", suppressed: Vec::new()" } else { "" });
         let helped = crate::support::text(&self.helpers, &both);
         if both.contains("Error::new(") || helped.is_some_and(|t| t.contains("Error::new(")) {
             let message = if bare { "Some(message.into())" } else { "message.into()" };
-            out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{cause} }}\n}}\n\n"));
+            out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{more} }}\n}}\n\n"));
         }
         if both.contains("Error::bare(") {
             out.push_str(&format!(
-                "fn bare(kind: ErrorKind) -> Error {{\nError {{ kind, message: None{cause} }}\n}}\n\n"
+                "fn bare(kind: ErrorKind) -> Error {{\nError {{ kind, message: None{more} }}\n}}\n\n"
             ));
         }
         if both.contains(".caused_by(") {

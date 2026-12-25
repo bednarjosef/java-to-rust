@@ -100,6 +100,8 @@ pub struct Facts {
     pub errors: Vec<String>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// The lengths of the arrays that are Rust's own, by their nodes.
+    pub fixed: HashMap<u32, usize>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
 }
@@ -114,6 +116,7 @@ struct Infer<'a> {
     yields: Vec<Ty>,
     /// The steps of loops that go no further than a letter.
     letters: HashSet<ExprId>,
+    there: crate::there::There,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -131,6 +134,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        fixed: HashMap::new(),
         paired: false,
     };
     let method = (String::new(), String::new());
@@ -143,6 +147,7 @@ pub fn infer(p: &Closed) -> Facts {
         returns: Vec::new(),
         yields: Vec::new(),
         letters: HashSet::new(),
+        there: crate::there::find(p),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -226,6 +231,11 @@ impl Facts {
     /// The type of what the node is, for one that nothing is asked of but its node.
     pub fn whole(&self, node: u32) -> Ty {
         Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
+    }
+
+    /// The length of an array whose length is part of its type.
+    pub fn length(&self, t: Ty) -> Option<usize> {
+        self.fixed.get(&self.root(t.node)).copied()
     }
 
     pub fn shape(&self, t: Ty) -> &Shape {
@@ -605,9 +615,11 @@ impl Infer<'_> {
 
     fn arguments(&mut self, target: &MethodKey, args: &[Ty]) {
         let Some(m) = self.p.methods.get(target) else { return };
-        for (p, a) in m.params.iter().zip(args) {
+        for (i, (p, a)) in m.params.iter().zip(args).enumerate() {
             let to = self.f.locals[&(target.clone(), p.name.clone())];
-            self.flow(*a, to);
+            let demanded = self.there.demanded.contains(&(target.clone(), i));
+            let from = if demanded { self.present(*a) } else { *a };
+            self.flow(from, to);
         }
     }
 
@@ -781,7 +793,15 @@ impl Infer<'_> {
         }
         let t = self.typed(e);
         self.f.exprs[e.id as usize] = Some(t);
-        t
+        match &e.kind {
+            _ if !self.there.values.contains(&e.id) => t,
+            // What a map or a queue holds can be a missing value in its place.
+            ExprKind::Op(name, args) => {
+                let held = self.arg(self.f.of(&args[0]), usize::from(name == "map.get"));
+                self.view(held)
+            }
+            _ => self.present(t),
+        }
     }
 
     fn typed(&mut self, e: &Expr) -> Ty {
@@ -1018,13 +1038,16 @@ impl Infer<'_> {
                 }
                 let out = self.fresh(&e.ty);
                 // The elements of the innermost array made are missing until they are set.
-                let (mut at, mut ty) = (out, &e.ty);
-                for i in 0..dims.len() {
-                    at = if i == 0 { at } else { self.arg(at, 0) };
-                    ty = if let Type::Array(of) = ty { of } else { ty };
+                let mut at = out;
+                for _ in 1..dims.len() {
+                    at = self.arg(at, 0);
                 }
                 let element = self.arg(at, 0);
-                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(ty, Type::Boxed(_)) {
+                let mut of = &e.ty;
+                while let Type::Array(inner) = of {
+                    of = inner;
+                }
+                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)) {
                     self.mark(element.null);
                 }
                 out
@@ -1418,8 +1441,8 @@ impl Infer<'_> {
                 self.call(t[1], &[a, a]);
                 self.present(a)
             }
-            "list.remove_at" | "list.remove_first" | "list.remove_last" | "deque.pop_front"
-            | "deque.pop_back" => {
+            "list.remove_at" | "list.swap_remove" | "list.remove_first" | "list.remove_last"
+            | "deque.pop_front" | "deque.pop_back" => {
                 self.write(t[0]);
                 let a = self.arg(t[0], 0);
                 self.view(a)
@@ -2193,6 +2216,7 @@ pub fn pure(e: &Expr) -> bool {
                     | "entry.key"
                     | "entry.value"
                     | "str.is_empty"
+                    | "enum.ordinal"
                     | "math.abs"
                     | "math.min"
                     | "math.max"

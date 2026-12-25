@@ -242,16 +242,20 @@ fn steady(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Int(_) | ExprKind::Local(_))
 }
 
-fn same(a: &Expr, b: &Expr) -> bool {
+pub fn same(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Local(x), ExprKind::Local(y)) => x == y,
         (ExprKind::This, ExprKind::This) => true,
         (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Static { class: c, name: m }, ExprKind::Static { class: d, name: n }) => c == d && m == n,
         (ExprKind::Field { obj: x, name: m, class: c }, ExprKind::Field { obj: y, name: n, class: d }) => {
             m == n && c == d && same(x, y)
         }
         (ExprKind::Index { array: x, index: i }, ExprKind::Index { array: y, index: j }) => {
             same(x, y) && same(i, j)
+        }
+        (ExprKind::Binary { op: o, l: a, r: b }, ExprKind::Binary { op: p, l: c, r: d }) => {
+            o == p && same(a, c) && same(b, d)
         }
         _ => false,
     }
