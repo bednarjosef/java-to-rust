@@ -2710,9 +2710,10 @@ impl Gen<'_> {
     fn new_array(&mut self, dims: &[Expr], ty: Ty) -> String {
         let elem = self.f.arg(ty, 0);
         let mut n = self.index(&dims[0]);
+        let class = self.failure_class("Size");
+        let fate = self.fate(&class, true);
         if !self.natural(&dims[0]) {
-            let class = self.failure_class("Size");
-            match self.fate(&class, true) {
+            match fate {
                 Fate::End => self.panics = true,
                 fate => {
                     let code = self.prim(&dims[0]).0;
