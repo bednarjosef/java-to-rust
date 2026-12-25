@@ -404,6 +404,7 @@ whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
+whole-program/BesideItsWhole
 whole-program/BigNumberBits
 whole-program/BigNumbersGrow
 whole-program/BitSetsAndTokens

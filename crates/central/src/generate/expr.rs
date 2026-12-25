@@ -2868,6 +2868,7 @@ impl Gen<'_> {
                     && part.strip_prefix(lent).is_some_and(|rest| rest.starts_with('.'))
             });
             if whole {
+                self.note_copy(self.f.of(&args[i]));
                 codes[i].1 = format!("{mark}&{part}.clone()");
             }
         }
