@@ -103,6 +103,7 @@ features/ControlFlow
 features/ConversionNamesThatClash
 features/CountedByHand
 features/CountedDown
+features/CountedInConstructors
 features/CountingLoops
 features/CovariantArrayStoreValues
 features/CovariantReturns
@@ -147,6 +148,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
