@@ -523,6 +523,8 @@ fn accepted(
         facts.stacks = ends::stacks(&closed, &facts);
         let asked = ends::asked(&closed, &facts);
         let written = asked.as_ref().unwrap_or(&closed);
+        let told = left::told(written);
+        let written = told.as_ref().unwrap_or(written);
         let mut next = None;
         let known_names = OnceCell::new();
         tries.go_on();

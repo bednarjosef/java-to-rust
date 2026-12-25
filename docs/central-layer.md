@@ -148,7 +148,8 @@ would know twice, such as the action that an inner class is made in and that its
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)).
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
-if it would have to go to such a list, or if the program is large. The world, the registry and the
+if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
+only one of that. The world, the registry and the
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
 they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
@@ -164,7 +165,8 @@ reads, before rustc is asked at all, and a decision has only those functions wri
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
 what each core found out can be joined. The ones that rustc still refuses after a few rounds without
-progress become `todo!`s.
+progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
+is still known, so that the rest of the program is written as if it were there.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
