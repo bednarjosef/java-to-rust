@@ -167,6 +167,13 @@ functions that are called there included ([`steady.rs`](../crates/central/src/ge
 step is kept only where rustc takes it: it is asked about several at once, and about each only if it has
 something against them together. rustfmt and clippy's own suggestions come last, if they are installed.
 
+A program of more than about 1,200 lines that is written to a project is in several files, each about
+one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
+and not from the classes and packages of the program: a function goes to what uses it or to the type
+that it is about, and the methods of a type that is larger than a file go to the subjects that they
+belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
+its types or functions have in common. `--one-file` keeps all in `main.rs`, as does printing.
+
 A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
 that the program uses. Most programs have none.
 

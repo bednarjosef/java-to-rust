@@ -124,6 +124,7 @@ pub fn settle(
         files: crate::included(&closed.resources, &main),
         main,
         support,
+        modules: Vec::new(),
         overflow_checks: program.overflow == Overflow::Trap,
         open,
     };
@@ -1669,7 +1670,7 @@ pub fn without_marks(text: &str) -> String {
 fn format(text: &str) -> String {
     use std::io::Write;
     let run = Command::new("rustfmt")
-        .args(["--edition", "2024", "--config", "use_small_heuristics=Max,use_field_init_shorthand=true"])
+        .args(crate::STYLE)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
