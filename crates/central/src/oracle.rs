@@ -21,6 +21,7 @@ use hashbrown::{HashMap, HashSet};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -363,10 +364,11 @@ impl Oracle<'_> {
                 }
                 return Ok(Repaired::Fine(draft, checked));
             }
-            let places = draft.written.places();
+            let marks = marks(&draft.written.main);
+            let places = written_at(&draft.written, &marks);
             let methods_at = |e: &Complaint| -> Vec<&MethodKey> {
                 let at = e.spans.first().map_or(0, |s| s.0);
-                places.iter().filter(|(place, _)| place.contains(&at)).map(|(_, k)| *k).collect()
+                innermost(&places, at).into_iter().flat_map(|(_, methods)| *methods).collect()
             };
             let again = |k: &MethodKey| (k.clone(), wrong.get(k).copied().unwrap_or(0) + 1);
             wrong = checked.errors.iter().flat_map(methods_at).map(again).collect();
@@ -375,11 +377,10 @@ impl Oracle<'_> {
             // Two complaints about one place want one remedy: each is led to what this text can move.
             repairs = draft.repairs.clone();
             let mut moved = false;
-            let marks = marks(&draft.written.main);
             let mut found: Vec<(&Complaint, Option<Repair>)> = checked
                 .errors
                 .iter()
-                .map(|e| (e, remedy(&draft.written, &marks, e, &draft.repairs, banned)))
+                .map(|e| (e, remedy(&draft.written, &marks, &places, e, &draft.repairs, banned)))
                 .collect();
             // One cause can bring several complaints. Objects go to a pool only for those that are
             // left once what is cheaper has been tried.
@@ -908,21 +909,33 @@ const LENT_PART: &str = "no field `0` on type `&";
 
 /// What a complaint of rustc is about, by the methods that the text it names comes from.
 fn place(written: &Written, e: &Complaint) -> Place {
-    let mut methods = Vec::new();
-    let mut from: Option<Mark> = None;
-    for mark in marks(&written.main) {
-        let Some(Repair::Here(of)) = written.marks.get(mark.2) else { continue };
-        match from.take() {
-            Some(start) if start.2 == mark.2 => {
-                if e.spans.first().is_some_and(|(a, b)| start.1 <= *a && *b <= mark.0) {
-                    methods = of.clone();
-                }
-            }
-            _ => from = Some(mark),
-        }
-    }
+    let places = written_at(written, &marks(&written.main));
+    let at = e.spans.first().map_or(0, |s| s.0);
+    let methods = innermost(&places, at).map_or_else(Vec::new, |(_, methods)| methods.to_vec());
     let first = e.message.lines().next().unwrap_or_default();
     Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, line: 0 }
+}
+
+/// What became of some methods: from where to where it goes in the text, and the methods.
+type Part<'a> = (Range<usize>, &'a [MethodKey]);
+
+/// The functions, and the parts of those that do for several methods.
+fn written_at<'a>(written: &'a Written, marks: &[Mark]) -> Vec<Part<'a>> {
+    let mut out = Vec::new();
+    let mut open: Vec<Mark> = Vec::new();
+    for mark in marks {
+        let Some(Repair::Here(of)) = written.marks.get(mark.2) else { continue };
+        match open.pop() {
+            Some(start) if start.2 == mark.2 => out.push((start.1..mark.0, &**of)),
+            last => open.extend(last.into_iter().chain([*mark])),
+        }
+    }
+    out
+}
+
+/// The smallest of the parts that the place is in.
+fn innermost<'a, 'b>(places: &'b [Part<'a>], at: usize) -> Option<&'b Part<'a>> {
+    places.iter().filter(|(range, _)| range.contains(&at)).min_by_key(|(range, _)| range.len())
 }
 
 /// From here on another remedy is worth looking for.
@@ -1224,6 +1237,7 @@ fn marks(text: &str) -> Vec<Mark> {
 fn remedy(
     written: &Written,
     marks: &[Mark],
+    places: &[Part],
     e: &Complaint,
     done: &HashSet<Repair>,
     banned: &HashSet<Repair>,
@@ -1282,7 +1296,8 @@ fn remedy(
     }
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
-        let (from, to) = function_around(text, start);
+        let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
+        let (from, to) = part.unwrap_or_else(|| function_around(text, start));
         found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
         found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..)));
     }

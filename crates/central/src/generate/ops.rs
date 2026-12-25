@@ -2667,6 +2667,27 @@ impl Gen<'_> {
         }
     }
 
+    /// The key of a look-up, worked out before the map is lent where that changes the world both are
+    /// in: what comes before the look-up, and the key.
+    fn key_first(&mut self, map: &str, key: String, e: &Expr, top: bool) -> (String, String) {
+        if !mentions(map, "world") || !mentions(&key, "world") || !self.changes_world(e) {
+            return (String::new(), key);
+        }
+        let name = self.free_name("key");
+        self.names_used.insert(name.clone());
+        let (made, lent) = match (key.strip_suffix(".as_str()"), key.strip_prefix('&')) {
+            (Some(made), _) => (made, format!("{name}.as_str()")),
+            (None, Some(made)) => (made, format!("&{name}")),
+            _ => (&*key, name.clone()),
+        };
+        let lets = format!("let {name} = {made};\n");
+        if top {
+            self.pre.push_str(&lets);
+            return (String::new(), lent);
+        }
+        (lets, lent)
+    }
+
     /// The loan of a key that a map or set is asked about.
     pub fn look(&mut self, k: &Expr, key: Ty) -> String {
         if self.f.null(key) {
@@ -2856,7 +2877,9 @@ impl Gen<'_> {
                         self.need_key(v.ty);
                         let map = *self.f.shape(v.ty) == Shape::Map;
                         let k = self.look(&args[1], elem);
-                        out!("{b}.contains{}({k})", if map { "_key" } else { "" })
+                        let (lets, k) = self.key_first(&b, k, &args[1], top);
+                        let v = out!("{b}.contains{}({k})", if map { "_key" } else { "" });
+                        in_block(&lets, v)
                     }
                     _ if self.is_copy(elem) && !self.f.null(elem) => {
                         self.need_eq(elem);
@@ -2965,15 +2988,24 @@ impl Gen<'_> {
                 }
                 self.need_eq(elem);
                 let not = if name == "remove_all" { "!" } else { "" };
+                // Both are parts of the world: the other one is out of it meanwhile.
+                let (o, lets) = if mentions(&b, "world") && mentions(&o, "world") {
+                    let others = self.free_name("others");
+                    let lets = format!("let {others} = {o}.clone();\n");
+                    (others, lets)
+                } else {
+                    (o, String::new())
+                };
                 if self.is_queue(t) {
                     let code = self.error("removeAll on a queue");
                     return self.own_val(code, ATOM, ty);
                 }
                 if top {
+                    self.pre.push_str(&lets);
                     return out!("{b}.retain(|it| {not}{o}.contains(it))");
                 }
                 let changed = self.free_name("before");
-                self.own_val(format!("{{ let {changed} = {b}.len(); {b}.retain(|it| {not}{o}.contains(it)); {b}.len() != {changed} }}"), BLOCK, ty)
+                self.own_val(format!("{{ {lets}let {changed} = {b}.len(); {b}.retain(|it| {not}{o}.contains(it)); {b}.len() != {changed} }}"), BLOCK, ty)
             }
             "map.remove_if" => {
                 let (b, t) = base!(&args[0], true);
@@ -3779,19 +3811,20 @@ impl Gen<'_> {
                 let k = self.look(&args[1], self.f.arg(m.ty, 0));
                 let vt = self.f.arg(m.ty, 1);
                 let write = write && !self.is_copy(vt);
-                self.lent(
-                    format!("{}.get{}({k})", tight(&m.code, m.prec, ATOM), if write { "_mut" } else { "" }),
-                    vt,
-                    write,
-                )
+                let (lets, k) = self.key_first(&m.code, k, &args[1], top);
+                let base = tight(&m.code, m.prec, ATOM);
+                let v = self.lent(format!("{base}.get{}({k})", if write { "_mut" } else { "" }), vt, write);
+                in_block(&lets, v)
             }
             "map.get_or" => {
                 let m = self.container(&args[0], false);
                 self.need_key(m.ty);
                 let k = self.look(&args[1], self.f.arg(m.ty, 0));
                 let vt = self.f.arg(m.ty, 1);
+                let (lets, k) = self.key_first(&m.code, k, &args[1], top);
                 let found = self.lent(format!("{}.get({k})", tight(&m.code, m.prec, ATOM)), vt, false);
-                self.or_else(found, &args[2], ty, write, top)
+                let v = self.or_else(found, &args[2], ty, write, top);
+                in_block(&lets, v)
             }
             "map.put" => {
                 let code = self.keyed(args, "insert", false);
@@ -5967,4 +6000,12 @@ fn opposite(f: &Expr) -> Option<Expr> {
     turned(&mut body);
     let kind = ExprKind::Lambda { params: params.clone(), body, method: None };
     Some(Expr { kind, ..f.clone() })
+}
+
+/// The value after what has to come before it.
+fn in_block(lets: &str, v: Val) -> Val {
+    if lets.is_empty() {
+        return v;
+    }
+    Val { code: format!("{{\n{lets}{}\n}}", v.code), prec: BLOCK, ..v }
 }

@@ -68,7 +68,6 @@ use hashbrown::{HashMap, HashSet};
 pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::rc::Rc;
 
 /// How a piece of Rust gives its value.
@@ -227,6 +226,7 @@ pub struct Gen<'a> {
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
+    mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
     names: HashMap<usize, String>,
     taken: HashMap<String, HashMap<String, String>>,
@@ -311,6 +311,9 @@ pub struct Gen<'a> {
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
     names_used: HashSet<String>,
+    /// The parameters that lend what the method made itself, each with the local that keeps it, and
+    /// whether that one gets several values.
+    homes: Vec<(String, String, bool)>,
     /// The classes whose empty object is being written.
     without: Vec<String>,
     /// The two sides of the last comparison that was written, if they can be copied, and its code.
@@ -476,6 +479,7 @@ impl<'a> Gen<'a> {
             errors: BTreeSet::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
+            mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),
             taken: HashMap::new(),
@@ -525,6 +529,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            homes: Vec::new(),
             without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
@@ -624,10 +629,11 @@ impl<'a> Gen<'a> {
         if self.d.has(&r) {
             return String::new();
         }
-        let n = self.marks.iter().position(|m| *m == r).unwrap_or_else(|| {
+        let next = self.marks.len();
+        let n = *self.mark_of.entry(r.clone()).or_insert(next);
+        if n == next {
             self.marks.push(r);
-            self.marks.len() - 1
-        });
+        }
         format!("/*~{n}~*/")
     }
 
@@ -1131,28 +1137,6 @@ pub struct Written {
     pub fields: HashMap<(String, String), Vec<(String, String)>>,
     /// The lists of the objects that others know by an id.
     pub pools: Vec<ids::Pool>,
-}
-
-impl Written {
-    /// The functions of the methods, by where they stand in the text.
-    pub fn places(&self) -> Vec<(Range<usize>, &MethodKey)> {
-        let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut at = 0;
-        for line in self.main.split_inclusive('\n') {
-            lines.entry(line.trim_end()).or_default().push(at);
-            at += line.len();
-        }
-        let mut out = Vec::new();
-        for (k, text) in &self.texts {
-            let first = text.split_inclusive('\n').next().unwrap_or_default().trim_end();
-            for &at in lines.get(first).into_iter().flatten() {
-                if self.main[at..].starts_with(text.as_str()) {
-                    out.push((at..at + text.len(), k));
-                }
-            }
-        }
-        out
-    }
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {

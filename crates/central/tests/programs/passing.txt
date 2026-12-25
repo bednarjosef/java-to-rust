@@ -378,6 +378,7 @@ whole-program/BigNumberBits
 whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoundReceivers
+whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
@@ -427,6 +428,7 @@ whole-program/LibraryCounters
 whole-program/LinesAndWords
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
+whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
@@ -440,6 +442,7 @@ whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
 whole-program/NamesInSets
+whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NestedNamesThatJoin
 whole-program/NullableToStringInPatternSwitch

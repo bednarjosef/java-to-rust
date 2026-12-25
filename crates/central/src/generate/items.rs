@@ -51,6 +51,9 @@ fn taken_apart(params: &mut [Parameter], body: &mut String) {
 /// How many statements a method can have and still be written where its call is dispatched.
 const SHORT: usize = 14;
 
+/// How many lines a class's part of a dispatch can have without a mark of its own.
+const SHORT_ARM: usize = 4;
+
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
         let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
@@ -256,6 +259,7 @@ impl Gen<'_> {
         self.aliases.clear();
         self.built.clear();
         self.names_used.clear();
+        self.homes.clear();
         self.around.clear();
         self.yields.clear();
         self.chars.clear();
@@ -420,6 +424,19 @@ impl Gen<'_> {
     }
 
     fn body_text(&mut self, body: &[Stmt]) -> String {
+        let code = self.body_code(body);
+        let homes = std::mem::take(&mut self.homes);
+        let word = |several| if several { "mut " } else { "" };
+        // A loan that a parameter is given lasts longer than the method, and what it lends then
+        // does not: a local of its name can have either.
+        let lets = homes.iter().map(|(n, home, several)| {
+            let name = self.locals.get(n).map_or(n.as_str(), |l| &l.rust);
+            format!("let {}{home};\nlet mut {name} = {name};\n", word(*several))
+        });
+        lets.collect::<String>() + &code
+    }
+
+    fn body_code(&mut self, body: &[Stmt]) -> String {
         if matches!(self.ret, Ret::Nothing)
             && self.failures.fails.contains(&self.group)
             && !super::body::diverges(body)
@@ -470,6 +487,9 @@ impl Gen<'_> {
             body = format!("let {pattern} = {object} else {{\nunreachable!()\n}};\n{body}");
         }
         taken_apart(&mut params, &mut body);
+        for p in params.iter_mut().filter(|p| body.contains(&format!("let mut {0} = {0};\n", p.name))) {
+            p.word = "";
+        }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
@@ -662,6 +682,9 @@ impl Gen<'_> {
         parts.extend(
             first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
         );
+        if let Some(rest) = self.rest_of(&class, &plan, &mut parts) {
+            parts.push(format!("..{rest}"));
+        }
         let mut made = match family.form {
             Form::Flat => format!("{ty_name} {{ {} }}", parts.join(", ")),
             _ => self.braced(&class, &self.head(&class), &parts),
@@ -702,6 +725,48 @@ impl Gen<'_> {
         let text = format!("fn {name}({}){result} {{\n{code}\n}}\n", list.join(", "));
         let section = Section::Type(self.family_index(&class));
         self.put(section, key, text);
+    }
+
+    /// Where most fields of a new object are those of another one that the constructor is given, that
+    /// one stands for them all: `Card { cost, ..base }`. Takes those fields out of `parts`.
+    fn rest_of(&mut self, class: &str, plan: &construct::Plan, parts: &mut Vec<String>) -> Option<String> {
+        if self.family(class).form != Form::Struct || self.pooled(class) {
+            return None;
+        }
+        let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut copied = true;
+        for part in &plan.parts {
+            let Part::Field(name, e) = part else { continue };
+            let ExprKind::Field { obj, class: owner, name: from } = &unwrapped(e).kind else { continue };
+            let ExprKind::Local(base) = &obj.kind else { continue };
+            if from != name
+                || !matches!(&obj.ty, Type::Class(c, _) if c == class)
+                || self.repr_of_field(owner, name) != self.repr_of_field(class, name)
+            {
+                continue;
+            }
+            let (t, _) = self.repr_of_field(owner, name);
+            copied &= self.is_copy(t);
+            let rust = self.field_name(owner, name);
+            found.entry(base).or_default().push(rust);
+        }
+        let (base, fields) = found.into_iter().max_by_key(|(_, fields)| fields.len())?;
+        let local = self.locals.get(base)?.clone();
+        if fields.len() < 2 || local.param.is_none() || local.null {
+            return None;
+        }
+        let shared = self.is_shared(class);
+        let rest = match local.mode {
+            Mode::Own if shared => format!("Rc::unwrap_or_clone({})", local.rust),
+            Mode::Own => local.rust.clone(),
+            _ if copied => format!("*{}", local.rust),
+            _ => {
+                self.own_param(base);
+                format!("{}.clone()", local.rust)
+            }
+        };
+        parts.retain(|p| !fields.iter().any(|f| p.strip_prefix(&**f).is_some_and(|p| p.starts_with(": "))));
+        Some(rest)
     }
 
     /// The classes in the order in which a struct has their fields: a superclass's first.
@@ -765,6 +830,7 @@ impl Gen<'_> {
         let keys: Vec<MethodKey> = owners.iter().map(|o| (o.0.clone(), method.to_string())).collect();
         let (loans, result) = self.lasting(&keys, &mut list, result);
         let text = format!("fn {name}{loans}({}){result} {{\n{body}\n}}\n", list.join(", "));
+        let text = self.here(keys, text);
         self.put(Section::Type(i), &(family.to_string(), format!("~{method}")), text);
         for (o, _) in &owners {
             self.check_loans(&(o.clone(), method.to_string()));
@@ -992,6 +1058,8 @@ impl Gen<'_> {
                 && crate::trim::end_of(&code, 0) >= code.trim_end().len()
             {
                 code = format!("{},", code.trim_end());
+            } else if code.lines().count() > SHORT_ARM {
+                code = format!("{{\n{}}}", self.here(vec![key.clone()], format!("{}\n", code.trim_end())));
             } else {
                 code = format!("{{\n{code}}}");
             }

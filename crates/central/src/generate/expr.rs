@@ -2711,6 +2711,19 @@ impl Gen<'_> {
         if top {
             self.pre.push_str(&std::mem::take(&mut first));
         }
+        // A part that is lent beside its whole, which the call can change: a copy of it.
+        for i in 0..codes.len() {
+            let (mark, given) = super::chains::marked(&codes[i].1);
+            let Some(part) = given.strip_prefix('&').filter(|part| path(part)) else { continue };
+            let whole = (0..codes.len()).any(|j| {
+                let lent = super::chains::marked(&codes[j].1).1.trim_start_matches("&mut ");
+                self.d.mutable_params.contains(&(group.clone(), j.to_string()))
+                    && part.strip_prefix(lent).is_some_and(|rest| rest.starts_with('.'))
+            });
+            if whole {
+                codes[i].1 = format!("{mark}&{part}.clone()");
+            }
+        }
         let mut prefix = String::new();
         let mut code = match recv {
             Some(r) if self.by_loan(class, &group, None) => {
@@ -3035,6 +3048,15 @@ impl Gen<'_> {
                 } else {
                     "new".to_string()
                 };
+                // One that starts with what another object has is called after what it changes.
+                if base == "new" && k.1.contains(":base,") {
+                    let changed: Vec<String> = self.p.methods[k].params[1..]
+                        .iter()
+                        .map(|p| snake(&p.name).trim_end_matches('_').to_string())
+                        .collect();
+                    let name = format!("with_{}", changed.join("_"));
+                    return self.function_name(&scope, &key, &name, &class_short);
+                }
                 let more = if base == "new" { more } else { format!("{base}_{more}") };
                 if base == "new" && overloads > 1 && params > least {
                     return self.function_name(&scope, &key, &more, &class_short);
@@ -3411,13 +3433,57 @@ impl Gen<'_> {
         }
         let write = l.mode == Mode::Mut;
         let v = self.val(value, write);
+        if let Some(code) = self.at_home(n, &l, value, &v) {
+            return code;
+        }
         if v.mode == Mode::Own && !v.null | !matches!(value.kind, ExprKind::Null) && !self.is_copy(v.ty) {
             self.own_local(n, to);
             return format!("{} = {}", l.rust, v.code);
         }
-        let mark = self.local_mark(n, to);
+        let mark = if l.param.is_some() && self.is_container(v.ty) && self.movable(Some(value), &v) {
+            self.mark(Repair::Own(self.method.clone(), n.to_string()))
+        } else {
+            self.local_mark(n, to)
+        };
         let code = if write { self.adapt_mut(v, l.null) } else { self.adapt_ref(&v, l.null) };
         format!("{} = {mark}{code}", l.rust)
+    }
+
+    /// A parameter that lends a container gets one that was made here: that one is kept by a local
+    /// which lives as long as the method, and the parameter lends it.
+    fn at_home(&mut self, n: &str, l: &Local, value: &Expr, v: &Val) -> Option<String> {
+        let own = Repair::Own(self.method.clone(), n.to_string());
+        let late = self.around.iter().any(|a| matches!(a, Around::Function | Around::Closure { .. }));
+        if l.param.is_none() || l.mode != Mode::Ref || late || !self.is_container(v.ty) {
+            return None;
+        }
+        let made = match v.mode {
+            Mode::Own => !self.is_value(v.ty),
+            _ => self.d.has(&own) && self.movable(Some(value), v),
+        };
+        if !made || self.pooled_node(v.ty) {
+            return None;
+        }
+        let again = self.around.iter().any(|a| matches!(a, Around::Loop { .. }));
+        let home = match self.homes.iter_mut().find(|(of, ..)| of == n) {
+            Some((_, home, several)) => {
+                *several = true;
+                home.clone()
+            }
+            None => {
+                let home = self.free_name("owned");
+                self.names_used.insert(home.clone());
+                self.homes.push((n.to_string(), home.clone(), again));
+                home
+            }
+        };
+        let mark = match v.mode {
+            Mode::Own => String::new(),
+            _ => self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default(),
+        };
+        let kept = Val { code: home.clone(), prec: ATOM, mode: Mode::Place, ..v.clone() };
+        let lent = self.adapt_ref(&kept, l.null);
+        Some(format!("{home} = {mark}{};\n{} = {lent}", v.code, l.rust))
     }
 
     /// The local needs a value of its own.

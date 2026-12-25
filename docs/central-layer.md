@@ -95,7 +95,8 @@ that nothing reads, classes that hold one thing. Loops and tests take the shape 
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
-builds, written out ([`built.rs`](../crates/central/src/built.rs)).
+builds, written out, `Self { radius, ..base }` where the builder starts with another object
+([`built.rs`](../crates/central/src/built.rs)).
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
