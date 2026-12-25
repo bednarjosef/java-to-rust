@@ -6,6 +6,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod library;
 mod moves;
 mod numbers;
 mod ops;
@@ -20,6 +21,7 @@ pub use expr::mentions;
 pub use ops::{adds, same_value, unwrapped};
 use tries::{Exit, Exits};
 
+use crate::Refusal;
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
@@ -150,6 +152,14 @@ pub enum Around {
         used: bool,
         next: Option<(String, bool)>,
     },
+}
+
+/// How a map or a set is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    Tree,
+    Hash,
+    Linked,
 }
 
 pub struct Gen<'a> {
@@ -429,10 +439,16 @@ impl<'a> Gen<'a> {
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| !self.plan.families[*i].members.is_empty());
         order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
+        let library: Vec<&str> = [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..])]
+            .into_iter()
+            .filter(|(kind, _)| self.f.uses_library(kind))
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
         for i in order {
             let family = &self.plan.families[i];
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
+            let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
             let arguments = || -> String {
                 let inside = family.name.split_once('<').map_or("", |x| x.1);
                 inside
@@ -442,10 +458,10 @@ impl<'a> Gen<'a> {
                     .collect()
             };
             let mut name = base.clone();
-            if TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            if taken(&name) || used.contains_key(&name) {
                 name = format!("{base}{}", arguments());
             }
-            if TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.
                 let around = family
                     .name
@@ -459,7 +475,7 @@ impl<'a> Gen<'a> {
                 name = format!("{}{name}", camel(&around));
             }
             let mut n = 2;
-            while TAKEN.contains(&name.as_str()) || used.contains_key(&name) {
+            while taken(&name) || used.contains_key(&name) {
                 name = format!("{base}{n}");
                 n += 1;
             }
@@ -652,39 +668,37 @@ impl<'a> Gen<'a> {
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;
-                let base = self.map_kind(t);
-                let args = args.join(", ");
-                match base {
-                    "Tree" => format!("{}<{args}>", if map { "BTreeMap" } else { "BTreeSet" }),
-                    "Fast" => {
-                        self.helpers.insert("Fast");
-                        format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
-                    }
-                    _ => {
-                        let name = if map { "LinkedMap" } else { "LinkedSet" };
-                        self.helpers.insert(name);
-                        format!("{name}<{args}>")
-                    }
+                let name = match (self.map_kind(t), map) {
+                    (MapKind::Tree, true) => "BTreeMap",
+                    (MapKind::Tree, false) => "BTreeSet",
+                    (MapKind::Hash, true) => "HashMap",
+                    (MapKind::Hash, false) => "HashSet",
+                    (MapKind::Linked, true) => "LinkedMap",
+                    (MapKind::Linked, false) => "LinkedSet",
+                };
+                if name.starts_with("Linked") {
+                    self.helpers.insert(name);
                 }
+                format!("{name}<{}>", args.join(", "))
             }
             _ => unreachable!("a container"),
         }
     }
 
-    /// Which map a map is. A hash map promises no order, and has Rust's here, also where the
-    /// program shows it. One in insertion order needs that only where something sees it.
-    pub fn map_kind(&mut self, t: Ty) -> &'static str {
+    /// Which map a map is: one of Rust's hash maps, unless something can tell that its keys are
+    /// sorted, or in the order in which they came.
+    pub fn map_kind(&mut self, t: Ty) -> MapKind {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
             if n.by {
                 self.error("a sorted map or set with an order of its own");
             }
-            if n.made.len() > 1 && n.ordered && n.made.contains(&Made::Linked) {
+            if n.ordered && n.made.contains(&Made::Linked) {
                 self.error("one variable that holds both a sorted map and one in insertion order");
             }
-            return "Tree";
+            return MapKind::Tree;
         }
-        if n.ordered && n.made.contains(&Made::Linked) { "Linked" } else { "Fast" }
+        if n.ordered && n.made.contains(&Made::Linked) { MapKind::Linked } else { MapKind::Hash }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {
@@ -694,6 +708,10 @@ impl<'a> Gen<'a> {
             Shape::Void | Shape::Unknown => "()".to_string(),
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
             Shape::Builder => "String".to_string(),
+            Shape::Lib(name) => match crate::kinds::kind(name) {
+                Some(kind) => kind.owned.to_string(),
+                None => self.error(format!("the type {name}")),
+            },
             Shape::Class(c) => {
                 let name = self.type_name(c);
                 if self.is_exception(c) {
@@ -747,6 +765,10 @@ impl<'a> Gen<'a> {
         let exclusive_ = if exclusive { "mut " } else { "" };
         let inner = match self.f.shape(t) {
             Shape::Str => "&str".to_string(),
+            Shape::Lib(name) => {
+                let kind = crate::kinds::kind(name);
+                format!("&{exclusive_}{}", kind.map_or("()", |k| if exclusive { k.owned } else { k.lent }))
+            }
             Shape::Builder if !exclusive => "&str".to_string(),
             Shape::Fn => format!("&{}", self.function_ty(t)),
             Shape::Array | Shape::List if !exclusive => {
@@ -791,7 +813,7 @@ impl<'a> Gen<'a> {
         name
     }
 
-    pub fn finish(mut self) -> Result<Written, String> {
+    pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.taken
             .entry(String::new())
@@ -812,7 +834,7 @@ impl<'a> Gen<'a> {
         }
         self.gate();
         if !self.errors.is_empty() {
-            return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
+            return Err(Refusal::program(self.errors.into_iter().collect()));
         }
         Ok(Written { main, helpers: self.helpers, marks: self.marks })
     }

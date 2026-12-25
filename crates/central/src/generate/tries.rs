@@ -404,9 +404,9 @@ impl Gen<'_> {
             let place = matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. });
             let at = at.filter(|at| !(place && *at == 0));
             if let Some(at) = at
-                && parts[..at]
-                    .iter()
-                    .all(|a| crate::infer::pure(a) && !self.plan.touches.overtakes(self.p, parts[at], a))
+                && parts[..at].iter().all(|a| {
+                    constant(a) || crate::infer::pure(a) && !self.plan.touches.ordered(self.p, a, parts[at])
+                })
             {
                 let mut i = 0;
                 let mut part = None;
@@ -916,6 +916,19 @@ fn peel(code: &str) -> String {
     } else {
         format!("{{\n{code}\n}}")
     }
+}
+
+fn constant(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Null
+            | ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Enum { .. }
+    )
 }
 
 /// Whether nothing comes after the statement, however it ends.
