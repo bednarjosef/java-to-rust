@@ -233,6 +233,11 @@ impl Gen<'_> {
     /// The parts of `e` as text.
     fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
         match &e.kind {
+            ExprKind::Op(name, args) if name == "literal" => {
+                let v = self.val(&args[0], false);
+                out.extend(self.written(v, true));
+            }
+            ExprKind::Op(name, args) if name == "text.laid_out" => self.laid_out(args, out),
             ExprKind::Str(s) => out.push(Piece::Text(s.clone())),
             ExprKind::Char(c) => match char::from_u32(*c) {
                 Some(c) => out.push(Piece::Text(c.to_string())),
@@ -242,7 +247,7 @@ impl Gen<'_> {
             },
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
-            ExprKind::Null => out.push(Piece::Text("null".into())),
+            ExprKind::Null => out.push(Piece::Text(self.nothing().into())),
             ExprKind::Concat(parts) => self.pieces_in_order(&parts.iter().collect::<Vec<_>>(), out),
             // A name in the text itself is read after all the other parts.
             ExprKind::Local(n) if self.given_later.contains(n) => {
@@ -374,6 +379,13 @@ impl Gen<'_> {
 
     /// A value as part of a text.
     pub fn piece(&mut self, v: Val) -> Piece {
+        if self.literal() {
+            let mut parts = self.written(v, false);
+            return match parts.len() {
+                1 => parts.remove(0),
+                _ => Piece::Code(self.code_of("format!", "", &parts), String::new()),
+            };
+        }
         let plain = |code: String| Piece::Code(code, String::new());
         let shape = self.f.shape(v.ty).clone();
         if v.null {
@@ -431,44 +443,7 @@ impl Gen<'_> {
                     self.helpers.insert("Error");
                     return plain(v.code);
                 }
-                let base = tight(&v.code, v.prec, ATOM);
-                match self.own_text(&c) {
-                    Some(level) if level > 0 || self.pooled(&c) => {
-                        let call = self.text_call(&c, level);
-                        let owner = self.family(&c).members.clone().into_iter();
-                        let owner = owner.filter_map(|m| self.p.implementation(&m, "toString/0")).next();
-                        let key = (owner.expect("the owner of its text"), "toString/0".to_string());
-                        if self.by_loan(&c, &self.group_of(&key), None) {
-                            self.world(1);
-                            let (name, prec) = (self.type_name(&c), v.prec);
-                            let object = Self::slot(&self.pool(&name), &v.code, prec);
-                            if level == 0 {
-                                let i = self.family_index(&c);
-                                self.want(Wanted::Display(i));
-                                return plain(object);
-                            }
-                            return plain(format!("{object}.{call}"));
-                        }
-                        plain(format!("{base}.{call}"))
-                    }
-                    Some(_) => {
-                        let i = self.family_index(&c);
-                        self.want(Wanted::Display(i));
-                        let texts = self.p.targets(&c, "toString/0");
-                        let prints =
-                            |o: &String| self.plan.touches.prints(&(o.clone(), "toString/0".to_string()));
-                        // What it prints comes before the text that it is a part of.
-                        if texts.iter().any(|(_, o)| prints(o)) {
-                            return plain(format!("{base}.to_string()"));
-                        }
-                        plain(v.code)
-                    }
-                    None if self.family(&c).form == Form::Constants => {
-                        self.enum_named(v.ty);
-                        plain(format!("{base}.name()"))
-                    }
-                    None => plain(self.no_text(&c)),
-                }
+                self.class_piece(v, &c)
             }
             Shape::List
             | Shape::Array
@@ -498,6 +473,48 @@ impl Gen<'_> {
         }
     }
 
+    /// The text of an object that is there.
+    pub fn class_piece(&mut self, v: Val, c: &str) -> Piece {
+        let plain = |code: String| Piece::Code(code, String::new());
+        let base = tight(&v.code, v.prec, ATOM);
+        match self.own_text(c) {
+            Some(level) if level > 0 || self.pooled(c) => {
+                let call = self.text_call(c, "toString/0", level);
+                let owner = self.family(c).members.clone().into_iter();
+                let owner = owner.filter_map(|m| self.p.implementation(&m, "toString/0")).next();
+                let key = (owner.expect("the owner of its text"), "toString/0".to_string());
+                if self.by_loan(c, &self.group_of(&key), None) {
+                    self.world(1);
+                    let (name, prec) = (self.type_name(c), v.prec);
+                    let object = Self::slot(&self.pool(&name), &v.code, prec);
+                    if level == 0 {
+                        let i = self.family_index(c);
+                        self.want(Wanted::Display(i));
+                        return plain(object);
+                    }
+                    return plain(format!("{object}.{call}"));
+                }
+                plain(format!("{base}.{call}"))
+            }
+            Some(_) => {
+                let i = self.family_index(c);
+                self.want(Wanted::Display(i));
+                let texts = self.p.targets(c, "toString/0");
+                let prints = |o: &String| self.plan.touches.prints(&(o.clone(), "toString/0".to_string()));
+                // What it prints comes before the text that it is a part of.
+                if texts.iter().any(|(_, o)| prints(o)) {
+                    return plain(format!("{base}.to_string()"));
+                }
+                plain(v.code)
+            }
+            None if self.family(c).form == Form::Constants => {
+                self.enum_named(v.ty);
+                plain(format!("{base}.name()"))
+            }
+            None => plain(self.no_text(c)),
+        }
+    }
+
     /// Whether the classes of the family have a text of their own, and what of the world it needs.
     fn own_text(&mut self, class: &str) -> Option<u8> {
         let members = self.family(class).members.clone();
@@ -506,19 +523,18 @@ impl Gen<'_> {
     }
 
     /// The call that gives the text of an object of the family, as a `String`.
-    fn text_call(&mut self, class: &str, level: u8) -> String {
-        let mut owners: Vec<String> =
-            self.p.targets(class, "toString/0").into_iter().map(|(_, o)| o).collect();
+    pub fn text_call(&mut self, class: &str, method: &str, level: u8) -> String {
+        let mut owners: Vec<String> = self.p.targets(class, method).into_iter().map(|(_, o)| o).collect();
         owners.sort();
         owners.dedup();
         let name = if owners.len() == 1 {
-            let key = (owners[0].clone(), "toString/0".to_string());
+            let key = (owners[0].clone(), method.to_string());
             self.want(Wanted::Method(key.clone()));
             self.method_name(&key)
         } else {
             let family = self.family(class).name.clone();
-            self.want(Wanted::Dispatch(family, "toString/0".into()));
-            self.dispatch_name(class, "toString/0")
+            self.want(Wanted::Dispatch(family, method.into()));
+            self.dispatch_name(class, method)
         };
         if level > 0 {
             self.world(level);
@@ -548,6 +564,9 @@ impl Gen<'_> {
 
     /// The text of a value; that of a container is several parts.
     pub fn text_parts(&mut self, v: Val) -> Vec<Piece> {
+        if self.literal() {
+            return self.written(v, false);
+        }
         let parts = self.is_container(v.ty) || *self.f.shape(v.ty) == Shape::Entry;
         if !parts || v.null || self.pooled_node(v.ty) || self.debugs(v.ty) {
             return vec![self.piece(v)];
@@ -612,6 +631,7 @@ impl Gen<'_> {
                         temp: false,
                         pair: false,
                         strs: false,
+                        parts: Vec::new(),
                     };
                     self.joined(items, "\", \"")
                 };

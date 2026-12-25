@@ -20,36 +20,43 @@ pub trait Numbers {
     fn is_natural(&self, place: &Expr) -> bool;
     fn is_short(&self, place: &Expr) -> bool;
 
+    /// Whether `e` is known not to be negative where it stands, whatever its form says.
+    fn proven(&self, _e: &Expr) -> bool {
+        false
+    }
+
     /// Whether a sum with `e` in it proves anything.
     fn adds(&self, _e: &Expr) -> bool {
         true
     }
 
     fn natural(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Int(n) => *n >= 0,
-            ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Call { .. } => {
-                self.is_natural(e)
-            }
-            ExprKind::Cast(inner) => {
-                let wide = matches!(e.ty, Type::I32 | Type::I64);
-                wide && inner.ty == Type::Char
-                    || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
-            }
-            ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
-            ExprKind::Op(name, args) => match name.as_str() {
-                "len" | "array.len" | "str.len" => true,
-                "math.max" => args.iter().any(|a| self.natural(a)),
-                "math.min" => args.iter().all(|a| self.natural(a)),
+        self.proven(e)
+            || match &e.kind {
+                ExprKind::Int(n) => *n >= 0,
+                ExprKind::Local(_)
+                | ExprKind::Field { .. }
+                | ExprKind::Static { .. }
+                | ExprKind::Call { .. } => self.is_natural(e),
+                ExprKind::Cast(inner) => {
+                    let wide = matches!(e.ty, Type::I32 | Type::I64);
+                    wide && inner.ty == Type::Char
+                        || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
+                }
+                ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
+                ExprKind::Op(name, args) => match name.as_str() {
+                    "len" | "array.len" | "str.len" => true,
+                    "math.max" => args.iter().any(|a| self.natural(a)),
+                    "math.min" => args.iter().all(|a| self.natural(a)),
+                    _ => false,
+                },
+                ExprKind::Binary { op: BinOp::And, l, r } => self.natural(l) || self.natural(r),
+                // What is left of a division has the sign of what was divided.
+                ExprKind::Binary { op: BinOp::Rem | BinOp::Shr | BinOp::UShr, l, .. } => self.natural(l),
+                ExprKind::Binary { op: BinOp::Div, l, r } => self.natural(l) && self.natural(r),
+                ExprKind::Binary { op: BinOp::Add, l, r } => self.sum_is_short(l, r),
                 _ => false,
-            },
-            ExprKind::Binary { op: BinOp::And, l, r } => self.natural(l) || self.natural(r),
-            // What is left of a division has the sign of what was divided.
-            ExprKind::Binary { op: BinOp::Rem | BinOp::Shr | BinOp::UShr, l, .. } => self.natural(l),
-            ExprKind::Binary { op: BinOp::Div, l, r } => self.natural(l) && self.natural(r),
-            ExprKind::Binary { op: BinOp::Add, l, r } => self.sum_is_short(l, r),
-            _ => false,
-        }
+            }
     }
 
     fn short(&self, e: &Expr) -> bool {
@@ -191,9 +198,15 @@ pub struct Positions {
     natural: HashSet<Place>,
     short: HashSet<Place>,
     size: HashSet<Place>,
+    /// Expressions that are not negative where they stand.
+    proven: HashSet<ExprId>,
 }
 
 impl Positions {
+    pub fn proven(&self, e: &Expr) -> bool {
+        self.proven.contains(&e.id)
+    }
+
     /// Whether the local or parameter is a `usize`.
     pub fn size(&self, method: &MethodKey, local: &str) -> bool {
         self.size.contains(&Place::Local(method.clone(), local.to_string()))
@@ -257,6 +270,10 @@ impl Numbers for Scope<'_, '_> {
         self.all(e, &self.find.known.natural)
     }
 
+    fn proven(&self, e: &Expr) -> bool {
+        self.find.known.proven(e)
+    }
+
     fn is_short(&self, e: &Expr) -> bool {
         self.all(e, &self.find.known.short)
     }
@@ -305,6 +322,7 @@ pub fn find(p: &Closed) -> Positions {
             }
         }
     }
+    f.known.proven = crate::bounds::find(p);
     f.settle();
     f.choose();
     f.known

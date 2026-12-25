@@ -32,11 +32,20 @@ impl Places {
 
     pub fn contains(&self, place: &Place) -> bool {
         let n = NUMBERS.with(|all| all.borrow().get(place).copied());
-        n.is_some_and(|n| self.0.get(n / 64).is_some_and(|bits| bits >> (n % 64) & 1 == 1))
+        n.is_some_and(|n| self.has(n))
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|bits| *bits == 0)
+    }
+
+    /// Whether `f` holds for one of the places.
+    pub fn any(&self, f: impl Fn(&Place) -> bool) -> bool {
+        NUMBERS.with(|all| all.borrow().iter().any(|(place, n)| self.has(*n) && f(place)))
+    }
+
+    fn has(&self, n: usize) -> bool {
+        self.0.get(n / 64).is_some_and(|bits| bits >> (n % 64) & 1 == 1)
     }
 
     /// Whether the two have a place in common.

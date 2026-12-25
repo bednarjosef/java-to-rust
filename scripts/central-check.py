@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Translates Java programs through the central layer, builds and runs them, and compares with Java.
+"""Translates programs through the central layer, builds and runs them, and compares with Java, or
+with Python for the programs that are written in it.
 
     scripts/central-check.py                          # the programs of targets/
     scripts/central-check.py features programs        # those of corpus/features and corpus/programs
@@ -10,14 +11,16 @@
                                                       # in `src` and `lib`, in `optional` what only
                                                       # Java gets, and in `jars` the libraries that
                                                       # it needs, as Maven names them; it runs there
+    scripts/central-check.py python                   # the Python programs of corpus/python
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
-What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
+What Java and Python print is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
 directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
-program from one front end, what rustc says of a text, and that a Rust program did as Java does.
+program from one front end, what rustc says of a text, and that a Rust program did as it should.
 A program counts as ALIKE, and its first line that differs is shown, if its output means the same
-as Java's: numbers written another way or with another last digit, such as `10000000.0` for `1.0E7`,
-and another order of what comes out of a hash map or set, or of what is equal in a priority queue.
+as that of Java or Python: numbers written another way or with another last digit, such as
+`10000000.0` for `1.0E7`, another order of what comes out of a hash map or set, or of what is equal in a
+priority queue, and `["a", true]` for Python's `['a', True]`.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
@@ -31,7 +34,8 @@ EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
         "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
-        "benchmarks": ROOT / "corpus/benchmarks"}
+        "benchmarks": ROOT / "corpus/benchmarks", "python": ROOT / "corpus/python"}
+ENDINGS = {"projects": "*/main", "python": "*.py"}
 
 
 def run(command, **more):
@@ -49,16 +53,20 @@ def find(patterns):
         set_, _, name = p.rpartition("/")
         if p in SETS:
             set_, name = p, "*"
-        for f in sorted((SETS[set_ or "targets"]).glob("*/main" if set_ == "projects" else "*.java")):
+        for f in sorted((SETS[set_ or "targets"]).glob(ENDINGS.get(set_, "*.java"))):
             f = f.parent if f.name == "main" else f
             if fnmatch.fnmatch(f.stem, name):
                 found.append(f)
     return found
 
 
+def language(file):
+    return "Python" if file.suffix == ".py" else "Java"
+
+
 def label(file):
     """The name of the program among all of them."""
-    same = sum((d / file.name).exists() for d in SETS.values())
+    same = sum(any((d / (file.stem + e)).exists() for e in ("", ".java", ".py")) for d in SETS.values())
     return f"{file.parent.name}-{file.stem}" if same > 1 else file.stem
 
 
@@ -125,7 +133,7 @@ def compiled(file, classes, path):
 
 def with_rusts_queue(file, work):
     """What Java prints where its priority queue gives equal elements in the order of Rust's."""
-    if not any("PriorityQueue" in f.read_text(errors="replace") for f in sources(file)):
+    if language(file) != "Java" or not any("PriorityQueue" in f.read_text(errors="replace") for f in sources(file)):
         return None
     queues = work / "queues"
     source = ROOT / "scripts/queues"
@@ -163,21 +171,19 @@ def crates(work):
     return out
 
 
-def java(file, work):
-    """What Java prints for the program, and its exit code."""
+def printed(file, work):
+    """What Java or Python prints for the program, and its exit code."""
     expected = file.with_suffix(".expected")
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
     key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in inputs(file))).hexdigest()[:32]
     if not key.exists():
-        classes = work / "classes"
-        path = class_path(file, work)
-        main = compiled(file, classes, path)
-        if main is None:
+        command = [sys.executable, file] if language(file) == "Python" else java(file, work)
+        if command is None:
             return None
         try:
-            r = run(["java", "-cp", path, main, *arguments(file)], stdin=given(file), timeout=30, cwd=home(file))
+            r = run([*command, *arguments(file)], stdin=given(file), timeout=30, cwd=home(file))
         except subprocess.TimeoutExpired:
             return None
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -186,6 +192,13 @@ def java(file, work):
         part.rename(key)
     code, _, out = key.read_bytes().partition(b"\n")
     return out, int(code)
+
+
+def java(file, work):
+    """Compiles the program: the command that runs it."""
+    path = class_path(file, work)
+    main = compiled(file, work / "classes", path)
+    return main and ["java", "-cp", path, main]
 
 
 def home(file):
@@ -215,9 +228,13 @@ TOKEN = re.compile(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|Infinity|\binf\b|\w+|\S")
 HASHED = re.compile(r"Hash(Map|Set)|\b(Map|Set)\.(of|copyOf)|groupingBy|toSet|toMap|toUnmodifiable(Set|Map)|identityHashCode")
 
 
-def near(a, b):
+# What Python writes, and Rust for the same.
+WORDS = {"True": "true", "False": "false", "'": '"'}
+
+
+def near(a, b, words):
     """Whether two parts of an output mean the same."""
-    if a == b or {a, b} == {"Infinity", "inf"}:
+    if a == b or {a, b} == {"Infinity", "inf"} or words.get(a) == b:
         return True
     try:
         x, y = float(a), float(b)
@@ -233,20 +250,32 @@ def near(a, b):
     return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 1e-37
 
 
-def alike(expected, got, hashed):
-    """Whether two outputs mean the same; with `hashed`, in any order."""
-    a, b = ([TOKEN.findall(l) for l in t.decode(errors="replace").splitlines()] for t in (expected, got))
-    if len(a) == len(b) and all(len(x) == len(y) and all(map(near, x, y)) for x, y in zip(a, b)):
+def alike(expected, got, hashed, words):
+    """Whether two outputs mean the same; with `hashed`, in any order. `words`: what is written
+    another way."""
+    a, b = (t.decode(errors="replace") for t in (expected, got))
+    if words:
+        # A quote inside of quotes.
+        a, b = (re.sub(r"""\\(["'])""", r"\1", t) for t in (a, b))
+    a, b = ([TOKEN.findall(l) for l in t.splitlines()] for t in (a, b))
+    if len(a) == len(b) and all(len(x) == len(y) and all(near(*z, words) for z in zip(x, y)) for x, y in zip(a, b)):
         return True
 
     def plain(token):
         try:
             return f"{float(token):.9g}"
         except ValueError:
-            return token
+            return words.get(token, token)
 
     a, b = (sorted(sorted(map(plain, l)) for l in t) for t in (a, b))
     return hashed and a == b
+
+
+def unordered(file, core):
+    """Whether the program has a hash map or set, whose order its language leaves open."""
+    if language(file) == "Python":
+        return '"set.' in core.read_text() or '"into.set"' in core.read_text()
+    return any(HASHED.search(f.read_text(errors="replace")) for f in sources(file))
 
 
 def check(file, central, again):
@@ -261,25 +290,27 @@ def check(file, central, again):
         return "CENTRAL", "takes longer than two minutes"
     if r.returncode:
         return "CENTRAL", r.stderr.decode(errors="replace")
-    expected = java(file, work)
+    expected = printed(file, work)
+    # As the program's own Cargo.toml has it.
+    checks = re.search(r"overflow-checks = (\w+)", (work / "Cargo.toml").read_text())[1]
     written = sorted((work / "src").glob("*.rs"))
     lines = sum(len(f.read_text().splitlines()) for f in written)
     ours = sum(len(f.read_text().splitlines()) for f in sources(file))
     done = None
     if expected is not None:
         given_ = file.with_suffix(".input")
-        more = [expected[0], str(expected[1]), repr(arguments(file)), given_ if given_.exists() else b""]
+        more = [expected[0], str(expected[1]), repr(arguments(file)), checks, given_ if given_.exists() else b""]
         done = TEXTS / ("did-" + digest(*(x for f in written for x in (f.name, f)), *more))
         if (before := kept(done)) is not None and not again:
             kind, _, text = before.decode().partition(" ")
-            return kind, f"java {ours} rust {lines} {text}"
-    r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", *crates(work),
+            return kind, f"{language(file).lower()} {ours} rust {lines} {text}"
+    r = run(["rustc", "--edition", "2024", "-O", "-C", f"overflow-checks={checks}", "-o", work / "bin", *crates(work),
              work / "src/main.rs"])
     if r.returncode:
         return "RUSTC", r.stderr.decode(errors="replace")
     warnings = len(re.findall(rb"^warning: (?!\d+ warnings? emitted|`)", r.stderr, re.M))
     if expected is None:
-        return "JAVA", "Java itself does not finish"
+        return language(file).upper(), f"{language(file)} itself does not finish"
     try:
         r = run([work / "bin", *arguments(file)], stdin=given(file), timeout=30, cwd=home(file))
     except subprocess.TimeoutExpired:
@@ -293,21 +324,22 @@ def check(file, central, again):
     if r.stdout != expected[0] or code != expected[1]:
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
-        hashed = any(HASHED.search(f.read_text(errors="replace")) for f in sources(file))
-        same = code == expected[1] and alike(expected[0], r.stdout, hashed)
+        hashed = unordered(file, core)
+        words = WORDS if language(file) == "Python" else {}
+        same = code == expected[1] and alike(expected[0], r.stdout, hashed, words)
         if not same and code == expected[1] and (other := with_rusts_queue(file, work)) is not None:
-            same = alike(other, r.stdout, hashed)
+            same = alike(other, r.stdout, hashed, words)
         if not same:
-            return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
+            return "DIFF", f"exit {r.returncode}, {language(file)} {expected[1]}; {first}\n" + "\n".join(diff)
         shown = [next((l for l in diff if l.startswith(c)), "") for c in "<>"]
         kind, note = "ALIKE", f"{note}  {'  '.join(shown)}"
     keep(done, f"{kind} {note}".encode())
-    return kind, f"java {ours} rust {lines} {note}"
+    return kind, f"{language(file).lower()} {ours} rust {lines} {note}"
 
 
-def lower(files, core, front, version):
+def lower(files, core, front, versions):
     """The Core of each program, or why there is none, in the directory `core`."""
-    keys = {f: CORES / digest(version, label(f), *sources(f)) for f in files}
+    keys = {f: CORES / digest(versions[language(f)], label(f), *sources(f)) for f in files}
     left = []
     for f, key in keys.items():
         if (before := kept(key)) is None:
@@ -332,14 +364,15 @@ def lower_new(files, core, front):
         r = run([*command, "--main", project.joinpath("main").read_text().strip(), *path, *parts])
         name, text = (f"{label(project)}.err", r.stderr) if r.returncode else (f"{label(project)}.json", r.stdout)
         core.joinpath(name).write_bytes(text)
+    commands = {"Java": command, "Python": [sys.executable, "-B", ROOT / "frontends/python/python_frontend.py"]}
     # It names what it writes after the file alone, so each set gets a directory of its own.
     single = collections.defaultdict(list)
     for f in files:
         if not f.is_dir():
-            single[f.parent].append(f)
-    for part in single.values():
+            single[f.parent, language(f)].append(f)
+    for (_, name), part in single.items():
         with tempfile.TemporaryDirectory(dir=core) as made:
-            run([*command, "--batch", made, *part])
+            run([*commands[name], "--batch", made, *part])
             for f in part:
                 for ending in (".json", ".err"):
                     if (text := pathlib.Path(made) / (f.stem + ending)).exists():
@@ -371,13 +404,14 @@ def main():
             sys.exit(made.stderr.decode())
     front = OUT / "front-end"
     front.mkdir(parents=True, exist_ok=True)
-    version = digest(*sorted((ROOT / "frontends/java").rglob("*.java")))
+    versions = {"Java": digest(*sorted((ROOT / "frontends/java").rglob("*.java"))),
+                "Python": digest(sys.version, *sorted((ROOT / "frontends/python").glob("*.py")))}
     compiled = front / "version"
-    if not compiled.exists() or compiled.read_text() != version:
+    if not compiled.exists() or compiled.read_text() != versions["Java"]:
         made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
         if made.returncode:
             sys.exit(made.stderr.decode())
-        compiled.write_text(version)
+        compiled.write_text(versions["Java"])
     core = OUT / "core"
     core.mkdir(exist_ok=True)
     for f in files:
@@ -385,7 +419,7 @@ def main():
         core.joinpath(f"{label(f)}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        list(pool.map(lambda part: lower(part, core, front, version), [files[i::workers] for i in range(workers)]))
+        list(pool.map(lambda part: lower(part, core, front, versions), [files[i::workers] for i in range(workers)]))
         results = list(zip(files, pool.map(lambda f: check(f, central, o.again), files)))
     if o.report:
         o.report.write_text(json.dumps({f.stem: [kind, "" if kind == "PASS" else reason(text)]

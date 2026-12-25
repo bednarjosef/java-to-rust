@@ -998,9 +998,8 @@ fn prune(p: &mut Closed) {
             }
         }
     }
-    // What texts, comparisons and collections ask of an object.
     for c in &p.created {
-        for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1"] {
+        for m in ASKED {
             work.extend(p.implementation(c, m).map(|o| (o, m.to_string())));
         }
     }

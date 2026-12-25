@@ -1519,6 +1519,7 @@ impl Gen<'_> {
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
         if at.is_int()
+            && !self.p.traps
             && self.d.has(&Repair::Wrap(r.id))
             && let Some(name) = wrapping(op)
         {
@@ -1534,7 +1535,7 @@ impl Gen<'_> {
             }
             return self.own_val(method(name), ATOM, ty);
         }
-        if at.is_int() {
+        if at.is_int() && !self.p.traps {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
                 && (big(l) || big(r))
@@ -1627,8 +1628,7 @@ impl Gen<'_> {
                 );
             }
             ExprKind::Op(name, args) if name == "equals" => {
-                let (a, b) = self.equal_operands(&args[0], &args[1]);
-                return (format!("{a} != {b}"), 50);
+                return self.equality(&args[0], &args[1], true);
             }
             _ => {}
         }
@@ -2450,7 +2450,7 @@ impl Gen<'_> {
             }
             MethodKind::Static if self.is_free(k) => {
                 let mut base = snake(&short);
-                if crate::support::helper(&base) {
+                if crate::support::helper(&base, self.p.traps) {
                     // A name of the support library's: what it works on tells it apart.
                     let on = self.p.methods[k]
                         .params
@@ -2885,8 +2885,9 @@ impl Gen<'_> {
             return format!("{place} = Some({})", v.code);
         }
         if at == ty && op != BinOp::UShr && !divides && !first {
-            let big =
-                matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20) && op == BinOp::Mul;
+            let big = matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20)
+                && op == BinOp::Mul
+                && !self.p.traps;
             if big {
                 let old = tight(place, if place.starts_with('*') { UNARY } else { ATOM }, ATOM);
                 return format!("{place} = {old}.wrapping_mul({})", r.0);

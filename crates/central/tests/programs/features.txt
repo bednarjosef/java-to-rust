@@ -203,7 +203,6 @@ StaticsNamedAlikeButCase
 StdNamedClasses
 StringArrayElementEqualsLoopVar
 StringArrayFieldInitializer
-StringArrayForEachLength
 StringBuffers
 StringBuilderLiteralArguments
 StringSwitchManyLabels

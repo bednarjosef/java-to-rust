@@ -46,7 +46,15 @@ impl Gen<'_> {
                 }
             };
             let elem = self.f.arg(ty, 0);
-            return Some(Items { code, elem, mode: Mode::Ref, temp: false, pair: false, strs: true });
+            return Some(Items {
+                code,
+                elem,
+                mode: Mode::Ref,
+                temp: false,
+                pair: false,
+                strs: true,
+                parts: Vec::new(),
+            });
         }
         let (node, how, elem) = match (name.as_str(), &args.first()?.kind) {
             ("json.array", _) => (&args[0], "as_array", self.f.arg(ty, 0)),
@@ -63,7 +71,7 @@ impl Gen<'_> {
             _ => {}
         }
         let pair = name == "map.entries";
-        Some(Items { code, elem, mode: Mode::Ref, temp: false, pair, strs: false })
+        Some(Items { code, elem, mode: Mode::Ref, temp: false, pair, strs: false, parts: Vec::new() })
     }
 
     pub fn json(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
@@ -414,7 +422,7 @@ impl Gen<'_> {
         match name {
             "big.parse" => {
                 let text = self.on(&args[0]);
-                self.parsed(format!("{text}.parse::<BigInt>()"), &args[0], ty)
+                self.parsed(name, format!("{text}.parse::<BigInt>()"), &args[0], ty)
             }
             "big.of" => {
                 let v = self.prim(&args[0]).0;

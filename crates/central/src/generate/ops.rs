@@ -19,6 +19,15 @@ pub struct Items {
     pub pair: bool,
     /// The elements are texts lent as `&str`, not as what holds them.
     pub strs: bool,
+    /// How the parts of the elements come, for tuples that are made on the way.
+    pub parts: Vec<Part>,
+}
+
+impl Items {
+    /// Elements that are values of their own.
+    pub fn own(code: String, elem: Ty) -> Items {
+        Items { code, elem, mode: Mode::Own, temp: false, pair: false, strs: false, parts: Vec::new() }
+    }
 }
 
 /// The text of a file of the program, which is in it.
@@ -56,8 +65,7 @@ impl Gen<'_> {
             let v = self.val(e, false);
             let v = self.solid(v, false);
             if self.f.wide(t) {
-                self.helpers.insert("length");
-                return format!("length({})", self.text_ref(&v));
+                return format!("{}.chars().count()", tight(&v.code, v.prec, ATOM));
             }
             return format!("{}.len()", tight(&v.code, v.prec, ATOM));
         }
@@ -101,7 +109,7 @@ impl Gen<'_> {
     }
 
     /// What a text is searched for: a character or another text.
-    fn needle(&mut self, e: &Expr) -> String {
+    pub fn needle(&mut self, e: &Expr) -> String {
         match (&e.kind, &e.ty) {
             (ExprKind::Str(s), _) if s.chars().count() == 1 => {
                 format!("'{}'", super::text::escape_char(s.chars().next().expect("one")))
@@ -189,8 +197,34 @@ impl Gen<'_> {
 
     // ---- equality
 
+    /// Whether the two are equal, or with `not` whether they are not, as the program's `equals` has it.
+    pub fn equality(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
+        let (mut x, mut y) = self.equal_operands(a, b);
+        let equals = if not { "!=" } else { "==" };
+        // An object that is made for the comparison is in its pool before anything is read there.
+        let mut first = String::new();
+        for side in [&mut x, &mut y] {
+            if let Some((made, place)) = side.strip_prefix('*').and_then(super::expr::first_apart) {
+                first.push_str(&made);
+                *side = place;
+            }
+        }
+        match first.is_empty() {
+            true => (format!("{x} {equals} {y}"), 50),
+            false => (format!("{{ {first}{x} {equals} {y} }}"), BLOCK),
+        }
+    }
+
     /// Two operands that `==` compares as the program's `equals` does.
-    pub fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+    fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+        let (s, t) = (self.f.of(a), self.f.of(b));
+        if self.contents_apart(s) || self.contents_apart(t) {
+            if self.f.null(s) || self.f.null(t) {
+                self.error("a comparison of what several places share and what can be missing");
+            }
+            self.need_contents(s, "PartialEq", 0);
+            return (self.contents(a), self.contents(b));
+        }
         let x = self.insisted(a);
         let y = self.val(b, false);
         let missing = crate::failures::absent(self.p, self.f, a);
@@ -269,6 +303,44 @@ impl Gen<'_> {
         (x, Val { code, prec: ATOM, mode: Mode::Own, ..y })
     }
 
+    /// Whether values of the type are places in a pool, but equal if what is there is equal.
+    fn contents_apart(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Array => false,
+            Shape::Class(c) => {
+                let family = self.family(c);
+                family.storage == Storage::Pooled
+                    && family.members.iter().all(|m| {
+                        self.p.classes[m].kind == ClassKind::Record
+                            && self.p.implementation(m, "equals/1").is_none()
+                    })
+            }
+            _ => self.pooled_node(t),
+        }
+    }
+
+    /// What `e` stands for, to compare it with another such value.
+    fn contents(&mut self, e: &Expr) -> String {
+        let t = self.f.of(e);
+        let shape = self.f.shape(t).clone();
+        if self.contents_apart(t) {
+            let pool = match &shape {
+                Shape::Class(c) => self.type_name(c),
+                _ => self.container_ty(t),
+            };
+            let pool = self.pool(&pool);
+            self.world(1);
+            let v = self.val(e, false);
+            let code = self.in_pool(&pool, (v.code, v.prec), e, false);
+            return if code.starts_with('(') { format!("*{code}") } else { code };
+        }
+        let v = self.val(e, false);
+        let v = self.collected_as(v);
+        let there = matches!(v.mode, Mode::Place | Mode::Own);
+        let code = tight(&v.code, v.prec, if there { 51 } else { UNARY });
+        if there { code } else { format!("*{code}") }
+    }
+
     /// `==` on objects: whether they are the same one. The code, and how strongly it binds.
     pub fn same_object(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
         let (x, y) = (self.val(a, false), self.val(b, false));
@@ -319,13 +391,21 @@ impl Gen<'_> {
     }
 
     pub fn need(&mut self, t: Ty, what: &'static str, depth: u32) {
+        if self.contents_apart(t) {
+            self.error("a comparison of containers that hold what several places share, by what is in them");
+            return;
+        }
+        self.need_contents(t, what, depth);
+    }
+
+    fn need_contents(&mut self, t: Ty, what: &'static str, depth: u32) {
         if depth > 8 {
             return;
         }
         let n = self.f.node(t).clone();
         if let Shape::Class(c) = &n.shape {
             let family = self.family(c).clone();
-            if family.storage == Storage::Pooled {
+            if family.storage == Storage::Pooled && !self.contents_apart(t) {
                 // They are compared by their places in the pool.
                 let equal = family.members.iter().find_map(|m| self.p.implementation(m, "equals/1"));
                 if what != "Ord" && equal.is_some() {
@@ -510,6 +590,17 @@ impl Gen<'_> {
                 let name = self.method_name(&key);
                 let b = self.adapt_ref(&b, false);
                 (format!("{}.{name}({b}, world).cmp(&0)", tight(&a.code, a.prec, ATOM)), ATOM)
+            }
+            Shape::Entry | Shape::List if self.partly_ordered(a.ty).is_some() => {
+                let lent = match b.code.strip_prefix('*') {
+                    Some(code) => code.to_string(),
+                    None => self.adapt_ref(&b, false),
+                };
+                let a_code = tight(&a.code, a.prec, ATOM);
+                if self.partly_ordered(a.ty) == Some(true) {
+                    return (format!("{a_code}.cmp({lent})"), ATOM);
+                }
+                (format!("{a_code}.partial_cmp({lent}).unwrap()"), ATOM)
             }
             Shape::Lib(_) => {
                 self.need(a.ty, "Ord", 0);
@@ -954,6 +1045,16 @@ impl Gen<'_> {
                 .map_or_else(|| format!("{}#given", ["x", "y", "z"][i.min(2)]), |p| p.name.clone());
             let used = body.is_none_or(|b| super::body::uses(b, &core));
             if *self.f.shape(*t) == Shape::Entry
+                && !null
+                && let Some(b) = body
+                && let Some(want) = super::parts::wanted(b, &core)
+            {
+                let parts = if i == 0 { std::mem::take(&mut self.parts) } else { Vec::new() };
+                let part = Part { ty: *t, mode: elems[i].1, parts };
+                patterns.push(self.tuple_apart(&core, &part, &want, lent));
+                continue;
+            }
+            if *self.f.shape(*t) == Shape::Entry
                 && let Some(b) = body
                 && let Some(sides) = super::body::entry_uses(b, &core)
             {
@@ -983,7 +1084,7 @@ impl Gen<'_> {
                 match body_kind {
                     Inline::Value => {
                         // What an element lends can go on as a loan.
-                        let from_loan = elems.iter().all(|(_, m)| *m == Mode::Ref);
+                        let from_loan = elems.iter().all(|(_, m)| *m == Mode::Ref) && !self.passing(e);
                         if v.mode != Mode::Own && !self.is_copy(v.ty) && from_loan && !v.null {
                             let code = self.adapt_ref(&v, false);
                             let code = if v.mode == Mode::Place && self.is_text(v.ty) {
@@ -1040,6 +1141,14 @@ impl Gen<'_> {
         }
         (self.locals, self.narrow, self.aliases) = saved;
         (patterns.join(", "), out)
+    }
+
+    /// Whether `e` is a part of a text that is made for it alone, and gone after it.
+    fn passing(&mut self, e: &Expr) -> bool {
+        let ExprKind::Op(_, args) = &e.kind else { return false };
+        let Some(of) = args.first().filter(|a| self.is_text(self.f.of(a))) else { return false };
+        let v = self.val(of, false);
+        v.mode == Mode::Own && !self.is_copy(v.ty) || self.passing(of)
     }
 
     /// Declares the key and the value of an entry that is used for nothing else: `(k, v)`.
@@ -1139,6 +1248,7 @@ impl Gen<'_> {
                             temp: true,
                             pair: false,
                             strs: false,
+                            parts: Vec::new(),
                         };
                     }
                     let write = write && values && !copy;
@@ -1156,6 +1266,7 @@ impl Gen<'_> {
                         temp: false,
                         pair: false,
                         strs: false,
+                        parts: Vec::new(),
                     };
                 }
                 "str.chars" => {
@@ -1169,6 +1280,7 @@ impl Gen<'_> {
                         temp: false,
                         pair: false,
                         strs: false,
+                        parts: Vec::new(),
                     };
                 }
                 "str.split" => {
@@ -1180,17 +1292,27 @@ impl Gen<'_> {
                         temp: true,
                         pair: false,
                         strs: true,
+                        parts: Vec::new(),
                     };
                 }
                 "enum.values" => {
                     let elem = self.f.arg(ty, 0);
                     let name = self.enum_all(elem);
-                    return Items { code: name, elem, mode: Mode::Own, temp: true, pair: false, strs: false };
+                    return Items {
+                        code: name,
+                        elem,
+                        mode: Mode::Own,
+                        temp: true,
+                        pair: false,
+                        strs: false,
+                        parts: Vec::new(),
+                    };
                 }
                 "list.sub" | "list.reversed" | "map.head" | "map.tail" | "map.range" | "set.head"
                 | "set.tail" | "set.range" | "map.entries" => {
                     return self.source(e);
                 }
+                "stream.collect" => {}
                 _ if name.starts_with("stream") => {
                     return self.stream(e);
                 }
@@ -1207,6 +1329,7 @@ impl Gen<'_> {
                 temp: false,
                 pair: false,
                 strs: true,
+                parts: Vec::new(),
             };
         }
         if let ExprKind::Items(items) = &e.kind {
@@ -1219,6 +1342,7 @@ impl Gen<'_> {
                 temp: true,
                 pair: false,
                 strs: false,
+                parts: Vec::new(),
             };
         }
         let v = self.container(e, write);
@@ -1232,23 +1356,37 @@ impl Gen<'_> {
             };
             let elem = self.f.arg(v.ty, 0);
             let mode = if own { Mode::Own } else { Mode::Ref };
-            return Items { code, elem, mode, temp: own, pair: false, strs: false };
+            return Items { mode, temp: own, ..Items::own(code, elem) };
         }
         let elem = self.f.arg(v.ty, 0);
         let base = tight(&v.code, v.prec, ATOM);
         let write = write && !self.is_copy(elem);
         match v.mode {
-            Mode::Own => Items { code: v.code, elem, mode: Mode::Own, temp: true, pair: false, strs: false },
-            Mode::Ref if !write => {
-                Items { code: v.code, elem, mode: Mode::Ref, temp: false, pair: false, strs: false }
-            }
+            Mode::Own => Items {
+                code: v.code,
+                elem,
+                mode: Mode::Own,
+                temp: true,
+                pair: false,
+                strs: false,
+                parts: Vec::new(),
+            },
+            Mode::Ref if !write => Items {
+                code: v.code,
+                elem,
+                mode: Mode::Ref,
+                temp: false,
+                pair: false,
+                strs: false,
+                parts: Vec::new(),
+            },
             Mode::Mut | Mode::Ref => {
                 let (code, mode) = if write {
                     (format!("{base}.iter_mut()"), Mode::Mut)
                 } else {
                     (format!("{base}.iter()"), Mode::Ref)
                 };
-                Items { code, elem, mode, temp: false, pair: false, strs: false }
+                Items { code, elem, mode, temp: false, pair: false, strs: false, parts: Vec::new() }
             }
             Mode::Place => {
                 let (mark, mode) = if write { ("&mut ", Mode::Mut) } else { ("&", Mode::Ref) };
@@ -1259,6 +1397,7 @@ impl Gen<'_> {
                     temp: false,
                     pair: false,
                     strs: false,
+                    parts: Vec::new(),
                 }
             }
         }
@@ -1310,15 +1449,17 @@ impl Gen<'_> {
 
     /// The value of an `Option`, or the failure that its lack is.
     /// What `parse` gives for the text `from`, or the failure that it is no number.
-    pub fn parsed(&mut self, parse: String, from: &Expr, ty: Ty) -> Val {
-        match self.seen("Number") {
+    pub fn parsed(&mut self, name: &str, parse: String, from: &Expr, ty: Ty) -> Val {
+        match self.seen(&self.failure_of(name)) {
             Some(class) => {
                 let shown = self.text_of(from);
                 let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
-                let message = if is_name(&shown) {
-                    format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
-                } else {
-                    format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})")
+                let message = match self.message_of(name, Some(from)) {
+                    Some(message) => message,
+                    None if is_name(&shown) => {
+                        format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
+                    }
+                    None => format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})"),
                 };
                 let error = self.library_error(&class, Some(message));
                 let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
@@ -1858,7 +1999,7 @@ impl Gen<'_> {
     }
 
     /// `|it| it == x`, for elements that are lent to it.
-    fn equals_element(&mut self, x: &Expr, elem: Ty) -> String {
+    pub fn equals_element(&mut self, x: &Expr, elem: Ty) -> String {
         self.need_eq(elem);
         let v = self.val(x, false);
         let null = self.f.null(elem);
@@ -1878,7 +2019,7 @@ impl Gen<'_> {
     }
 
     /// The loan of a key that a map or set is asked about.
-    fn look(&mut self, k: &Expr, key: Ty) -> String {
+    pub fn look(&mut self, k: &Expr, key: Ty) -> String {
         if self.f.null(key) {
             return format!("&{}", self.own(k, key));
         }
@@ -1887,6 +2028,11 @@ impl Gen<'_> {
         if *self.f.shape(key) == Shape::Str {
             if !self.f.dynamic(key) && v.mode == Mode::Place && self.f.dynamic(v.ty) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
+            }
+            // A pattern lends the `String` itself.
+            let bound = matches!(k.kind, ExprKind::Field { .. }) && !v.code.contains('.');
+            if v.mode == Mode::Ref && bound && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
+                return format!("{}.as_str()", v.code);
             }
             if v.mode == Mode::Own && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
@@ -1984,6 +2130,9 @@ impl Gen<'_> {
             let code = self.op_effect(e, name, args);
             return self.own_val(format!("{{ {code}; }}"), BLOCK, ty);
         }
+        if let Some(v) = self.signed(e, name, args, write, top) {
+            return v;
+        }
         if let Some(v) = self.in_range(e, name, args, write, top) {
             return v;
         }
@@ -1991,7 +2140,7 @@ impl Gen<'_> {
             // ---- any container
             "len" | "array.len" | "str.len" => {
                 let code = self.length(name, &args[0]);
-                self.own_val(format!("{code} as i32"), AS, ty)
+                self.own_val(format!("{code} as {}", super::prim(&e.ty)), AS, ty)
             }
             "is_empty" | "str.is_empty" => self.empty(&args[0], false, ty),
             "clear" => {
@@ -2510,7 +2659,11 @@ impl Gen<'_> {
                 let elem = self.f.arg(v.ty, 0);
                 let test = self.equals_element(&args[1], elem);
                 let position = if name == "list.index_of" { "position" } else { "rposition" };
-                out!("{}.iter().{position}({test}).map_or(-1, |i| i as i32)", tight(&v.code, v.prec, ATOM))
+                out!(
+                    "{}.iter().{position}({test}).map_or(-1, |i| i as {})",
+                    tight(&v.code, v.prec, ATOM),
+                    super::prim(&e.ty)
+                )
             }
             "list.binary_search" | "list.binary_search_by" => {
                 let v = self.container(&args[0], false);
@@ -2540,7 +2693,11 @@ impl Gen<'_> {
                 let x = if self.is_text(x.ty) { self.text_ref(&x) } else { self.adapt_ref(&x, false) };
                 let star = if from.mode == Mode::Own && !self.is_text(from.elem) { "*" } else { "**" };
                 let x = x.strip_prefix('&').map_or(x.clone(), str::to_string);
-                self.own_val(format!("{}.filter(|it| {star}it == {x}).count() as i32", from.code), AS, ty)
+                self.own_val(
+                    format!("{}.filter(|it| {star}it == {x}).count() as {}", from.code, super::prim(&e.ty)),
+                    AS,
+                    ty,
+                )
             }
             "list.sort" | "array.sort_by" | "list.sort_natural" | "array.sort" | "array.sort_range" => {
                 let v = self.container(&args[0], true);
@@ -2733,8 +2890,8 @@ impl Gen<'_> {
                 out!("{b}[{}..{}].{how}_from_slice({from})", tight(&to.0, to.1, 36), end(&to))
             }
             "array.equals" => {
-                let (a, b) = self.equal_operands(&args[0], &args[1]);
-                self.own_val(format!("{a} == {b}"), 50, ty)
+                let (code, prec) = self.equality(&args[0], &args[1], false);
+                self.own_val(code, prec, ty)
             }
             "array.text" => {
                 let code = self.format_macro("format!", &[&args[0]], "");
@@ -3279,6 +3436,9 @@ impl Gen<'_> {
                 Shape::Prim(Type::F64) => return "sort_unstable_by(f64::total_cmp)".into(),
                 Shape::Prim(_) => return "sort_unstable()".into(),
                 Shape::Str | Shape::Lib(_) => return "sort()".into(),
+                Shape::Entry | Shape::List if self.partly_ordered(elem) == Some(true) => {
+                    return "sort()".into();
+                }
                 _ => {}
             }
         }
@@ -3351,8 +3511,8 @@ impl Gen<'_> {
             args.first().is_some_and(|a| a.ty.is_float() || matches!(&a.ty, Type::Boxed(t) if t.is_float()));
         match name {
             "equals" => {
-                let (a, b) = self.equal_operands(&args[0], &args[1]);
-                self.own_val(format!("{a} == {b}"), 50, ty)
+                let (code, prec) = self.equality(&args[0], &args[1], false);
+                self.own_val(code, prec, ty)
             }
             "compare" => {
                 if let Shape::Class(c) = self.f.shape(self.f.of(&args[0]))
@@ -3360,8 +3520,9 @@ impl Gen<'_> {
                 {
                     // The distance between the two, as Java has it.
                     let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
+                    let to = super::prim(&e.ty);
                     return self.own_val(
-                        format!("{} as i32 - {} as i32", tight(&a.0, a.1, AS), tight(&b.0, b.1, AS)),
+                        format!("{} as {to} - {} as {to}", tight(&a.0, a.1, AS), tight(&b.0, b.1, AS)),
                         75,
                         ty,
                     );
@@ -3400,7 +3561,7 @@ impl Gen<'_> {
                 }
                 let (a, b) = (self.val(&args[0], false), self.val(&args[1], false));
                 let v = self.compare_vals(a, b);
-                self.own_val(format!("{} as i32", tight(&v.0, v.1, AS)), AS, ty)
+                self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&e.ty)), AS, ty)
             }
             "is_null" | "non_null_test" => {
                 let v = self.val(&args[0], false);
@@ -3474,11 +3635,8 @@ impl Gen<'_> {
                 let s = text!(0);
                 let i = self.index(&args[1]);
                 if wide {
-                    self.helpers.insert("char_at");
-                    let v = self.val(&args[0], false);
-                    let v = self.solid(v, false);
-                    let s = self.text_ref(&v);
-                    return out!("char_at({s}, {i})");
+                    self.panics = true;
+                    return out!("{s}.chars().nth({i}).unwrap()");
                 }
                 self.own_val(format!("{s}.as_bytes()[{i}] as char"), AS, ty)
             }
@@ -3523,20 +3681,10 @@ impl Gen<'_> {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
                 let x = self.needle(&args[1]);
                 if self.f.wide(self.f.of(&args[0])) {
-                    self.helpers.insert("position");
-                    let s = self.text_of(&args[0]);
-                    return out!("position({s}, {s}.{find}({x}))").with(|v| {
-                        v.code = v.code.replacen(
-                            &format!("{s}.{find}"),
-                            &format!(
-                                "{}.{find}",
-                                tight(&s, if s.starts_with('&') { UNARY } else { ATOM }, ATOM)
-                            ),
-                            1,
-                        )
-                    });
+                    let (s, to) = (text!(0), super::prim(&e.ty));
+                    return out!("{s}.{find}({x}).map_or(-1, |i| {s}[..i].chars().count() as {to})");
                 }
-                out!("{}.{find}({x}).map_or(-1, |i| i as i32)", text!(0))
+                out!("{}.{find}({x}).map_or(-1, |i| i as {})", text!(0), super::prim(&e.ty))
             }
             "str.index_of_from" | "str.last_index_of_from" => {
                 let find = if name == "str.index_of_from" { "index_of_from" } else { "last_index_of_from" };
@@ -4000,7 +4148,7 @@ impl Gen<'_> {
                 } else {
                     format!("{s}.parse::<{kind}>()")
                 };
-                self.parsed(parse, &args[0], ty)
+                self.parsed(name, parse, &args[0], ty)
             }
             "bool.parse" => out!("{}.eq_ignore_ascii_case(\"true\")", text!(0)),
             "bool.xor" | "bool.and" | "bool.or" => {
@@ -4018,9 +4166,21 @@ impl Gen<'_> {
             }
             "math.min" | "math.max" => {
                 let which = &name[5..];
-                let first = number!(0);
+                if !matches!(self.f.shape(ty), Shape::Prim(_)) {
+                    let (a, b) = (self.own(&args[0], ty), self.own(&args[1], ty));
+                    return out!("{a}.{which}({b})");
+                }
+                if name == "math.max" && matches!(args[1].kind, ExprKind::Int(0)) && self.natural(&args[0]) {
+                    return self.val(&args[0], false);
+                }
+                // A loan has a `min` of its own, which wants another loan.
+                let mut number = |e: &Expr| match self.prim(e) {
+                    (code, UNARY) if code.starts_with('*') => format!("({code})"),
+                    _ => self.operand(e),
+                };
+                let first = number(&args[0]);
                 let (first, second) = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_)) {
-                    (number!(1), first)
+                    (number(&args[1]), first)
                 } else {
                     (first, self.prim(&args[1]).0)
                 };
@@ -4068,27 +4228,6 @@ impl Gen<'_> {
             "math.signum" => {
                 self.helpers.insert("sign");
                 out!("sign({})", self.prim(&args[0]).0)
-            }
-            "math.floor_div" | "math.floor_mod" => {
-                let zero = self.failure_class("Arithmetic");
-                let positive = matches!(args[1].kind, ExprKind::Int(n) if n > 0);
-                let seen = !positive && self.fate(&zero, true) != Fate::End;
-                let method = if name == "math.floor_div" { "div_euclid" } else { "rem_euclid" };
-                if positive || !seen && self.natural(&args[1]) {
-                    return out!("{}.{method}({})", number!(0), self.prim(&args[1]).0);
-                }
-                let helper = if name == "math.floor_div" { "floor_div" } else { "floor_mod" };
-                self.helpers.insert(helper);
-                let (a, mut b) = (self.prim(&args[0]).0, self.prim(&args[1]).0);
-                let class = self.failure_class("Arithmetic");
-                let fate = self.fate(&class, true);
-                if fate == Fate::End {
-                    self.panics = true;
-                } else if crate::failures::apart_from_null(e).contains(&"Arithmetic") {
-                    let there = format!("Some({b}).filter(|by| *by != 0)");
-                    b = self.or_failure(there, fate, &class, Some("\"/ by zero\"".into()));
-                }
-                out!("{helper}({a}, {b})")
             }
             "math.clamp" => {
                 let (lo, hi) = (self.prim(&args[1]).0, self.prim(&args[2]).0);
@@ -4704,7 +4843,7 @@ pub fn is_name(code: &str) -> bool {
         && code != "self"
 }
 
-fn root(code: &str) -> &str {
+pub fn root(code: &str) -> &str {
     let code = code.trim_start_matches(['&', '*', '(']);
     let end = code.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(code.len());
     &code[..end]

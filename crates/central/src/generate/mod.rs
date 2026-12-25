@@ -9,12 +9,15 @@ mod expr;
 mod items;
 mod lent;
 mod library;
+mod literal;
 mod moves;
 mod numbers;
 mod ops;
+pub mod parts;
 mod present;
 mod queues;
 mod scopes;
+mod signed;
 mod streams;
 mod tables;
 mod text;
@@ -32,6 +35,7 @@ use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
+use parts::Part;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How a piece of Rust gives its value.
@@ -73,6 +77,8 @@ pub struct Local {
     pub boxed: bool,
     /// The key and the value, for an entry of a map that a loop took apart.
     pub entry: Option<(Box<Local>, Box<Local>)>,
+    /// The parts of the tuple, for one that a pattern took apart.
+    pub parts: Vec<(usize, Local)>,
     /// The fields of the object, for one that a pattern took apart.
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
@@ -102,6 +108,7 @@ impl Local {
             null: false,
             boxed: false,
             entry: None,
+            parts: Vec::new(),
             fields: None,
             param: None,
             owned: false,
@@ -280,6 +287,8 @@ pub struct Gen<'a> {
     given_later: HashSet<String>,
     /// The types that wrap the elements of queues, by the element and the order.
     queued: BTreeMap<(String, String), String>,
+    /// The elements of which streams around here make streams of their own.
+    flattened: Vec<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -291,6 +300,8 @@ pub struct Gen<'a> {
     function: Option<u32>,
     /// Whether the elements of the stream at hand are pairs of loans.
     pair: bool,
+    /// How the parts of those elements come, if they are tuples that are made on the way.
+    parts: Vec<Part>,
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
@@ -473,12 +484,14 @@ impl<'a> Gen<'a> {
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             queued: BTreeMap::new(),
+            flattened: Vec::new(),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
             assignments: HashMap::new(),
             function: None,
             pair: false,
+            parts: Vec::new(),
             cursors: HashMap::new(),
             goal: None,
             worth: None,

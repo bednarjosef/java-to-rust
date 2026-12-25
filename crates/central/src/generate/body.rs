@@ -1447,7 +1447,7 @@ impl Gen<'_> {
 
     /// Writes a loop's body with its label where a jump needs it. What comes first is all that goes
     /// before the loop: the label is the last of it. The header is what the loop walks or tests.
-    fn looped(
+    pub fn looped(
         &mut self,
         label: Option<&str>,
         header: &[&Expr],
@@ -2001,6 +2001,11 @@ impl Gen<'_> {
             && op == "map.entries"
             && let Some(code) = self.each_entry(label, name, &args[0], over, body)
         {
+            self.locals = locals;
+            self.leave(known);
+            return code;
+        }
+        if let Some(code) = self.each_tuple(label, name, over, body) {
             self.locals = locals;
             self.leave(known);
             return code;
@@ -3323,6 +3328,24 @@ pub fn mentions_local(e: &Expr, n: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(m) if m == n), &mut |_| {});
     found
+}
+
+/// Whether `name` is there only to say which element of something is meant.
+pub fn only_positions(body: &[Stmt], name: &str) -> bool {
+    let (mut positions, mut all) = (0, 0);
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Op(op, args) if matches!(op.as_str(), "list.at" | "list.put" | "str.at") => {
+                positions += usize::from(is_it(&args[1]));
+            }
+            ExprKind::Local(n) if n == name => all += 1,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    positions == all && all > 0
 }
 
 fn assigns_it(e: &Expr, n: &str) -> bool {

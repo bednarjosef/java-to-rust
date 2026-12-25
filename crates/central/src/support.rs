@@ -43,7 +43,7 @@ const PARTS: &[Part] = &[
     part("item", &["item"], &["no_element"], file!("item")),
     part("item_mut", &["item_mut"], &["no_element"], file!("item_mut")),
     part("no_element", &[], &[], file!("no_element")),
-    part("unit", &["unit"], &["no_element", "to_char"], file!("unit")),
+    part("unit", &["unit"], &["no_element"], file!("unit")),
     part("part", &["part"], &["substring", "length", "text_range"], file!("part")),
     part("text_range", &["text_range"], &[], file!("text_range")),
     part("text_index", &["text_index"], &["no_element"], file!("text_index")),
@@ -61,13 +61,12 @@ const PARTS: &[Part] = &[
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
     part("offset", &[], &[], file!("offset")),
-    part("char_at", &["char_at"], &["to_char"], file!("char_at")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
     part("json_text", &["json_text"], &[], file!("json_text")),
     part("json_kind", &["json_kind"], &[], file!("json_kind")),
     part("json_len", &["json_len"], &[], file!("json_len")),
-    part("position", &["position"], &["length"], file!("position")),
+    part("position", &[], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
@@ -88,28 +87,56 @@ const PARTS: &[Part] = &[
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
 ];
 
+/// Those for the operations of languages whose positions count from either end and whose whole numbers
+/// round down. Only a program that has these
+/// operations gives up their names.
+const SIGNED: &[Part] = &[
+    part("debug_linked_map", &[], &["LinkedMap"], file!("debug_linked_map")),
+    part("place", &["place"], &[], file!("place")),
+    part("pick", &["pick"], &["place"], file!("pick")),
+    part("pick_mut", &["pick_mut"], &["place"], file!("pick_mut")),
+    part("span", &["span"], &[], file!("span")),
+    part("letter", &["letter"], &[], file!("letter")),
+    part("letters", &["letters"], &["span"], file!("letters")),
+    part("zero_filled", &["zero_filled"], &[], file!("zero_filled")),
+    part("title_case", &["title_case"], &[], file!("title_case")),
+    part("capitalized", &["capitalized"], &[], file!("capitalized")),
+    part("floor_mod_f64", &["floor_mod_f64"], &[], file!("floor_mod_f64")),
+    part("power_mod", &["power_mod"], &[], file!("power_mod")),
+    part("gcd", &["common_divisor"], &[], file!("gcd")),
+    part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
+    part("stepping", &["stepping"], &[], file!("stepping")),
+    part("in_base", &["in_base"], &[], file!("in_base")),
+];
+
+fn parts() -> impl Iterator<Item = &'static Part> {
+    PARTS.iter().chain(SIGNED)
+}
+
 /// The parts that `helpers` name, and those that they need.
 fn closed(helpers: &BTreeSet<&'static str>) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     let mut work: Vec<&str> = helpers.iter().copied().collect();
     while let Some(key) = work.pop() {
         if out.insert(key) {
-            let part = PARTS.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("no helper {key}"));
+            let part = parts().find(|p| p.key == key).unwrap_or_else(|| panic!("no helper {key}"));
             work.extend(part.needs);
         }
     }
     out
 }
 
-/// Whether a function of the program would hide a helper under this name.
-pub fn helper(name: &str) -> bool {
-    PARTS.iter().any(|p| p.names.contains(&name))
+/// Whether a function of the program would hide a helper under this name. `signed`: the program can
+/// have the operations of `SIGNED`.
+pub fn helper(name: &str, signed: bool) -> bool {
+    let more = if signed { SIGNED } else { &[] };
+    PARTS.iter().chain(more).any(|p| p.names.contains(&name))
 }
 
 /// What a program with these helpers can name.
 pub fn names(helpers: &BTreeSet<&'static str>) -> Vec<&'static str> {
     let keys = closed(helpers);
-    PARTS.iter().filter(|p| keys.contains(p.key)).flat_map(|p| p.names).copied().collect()
+    parts().filter(|p| keys.contains(p.key)).flat_map(|p| p.names).copied().collect()
 }
 
 /// The text of `support.rs` for a program whose `main.rs` is `main`.
@@ -123,6 +150,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     let used: BTreeSet<&'static str> = PARTS
         .iter()
         .filter(|p| helpers.contains(p.key) || p.names.len() > 1)
+        .chain(SIGNED.iter().filter(|p| helpers.contains(p.key)))
         .filter(|p| named(p))
         .map(|p| p.key)
         .collect();
@@ -130,8 +158,11 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
+    if keys.contains("LinkedMap") && helpers.contains("debug_linked_map") {
+        keys.insert("debug_linked_map");
+    }
     let parts: Vec<&str> =
-        PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
+        parts().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
     if parts.is_empty() {
         return None;
     }

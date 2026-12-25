@@ -463,9 +463,8 @@ impl<'a> Specializer<'a> {
 
     fn create(&mut self, class: &str) {
         if self.out.created.insert(class.to_string()) {
-            // What texts, comparisons and collections ask of an object. The generator writes only
-            // those that something does ask for.
-            for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1"] {
+            // The generator writes only those that something does ask for.
+            for m in ASKED {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
             }
             self.statics_of(class);
@@ -477,7 +476,7 @@ impl<'a> Specializer<'a> {
     fn complete(&self) -> Result<(), String> {
         let kin = self.out.kin.clone().unwrap_or_default();
         for (class, method, _) in &self.virtual_calls {
-            if matches!(method.as_str(), "toString/0" | "equals/1" | "hashCode/0" | "compareTo/1") {
+            if ASKED.contains(&method.as_str()) {
                 continue;
             }
             for c in kin.made.get(class).into_iter().flatten() {

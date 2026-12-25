@@ -300,7 +300,7 @@ fn is_plain(e: &Expr) -> bool {
 }
 
 /// Whether two expressions are written the same.
-fn alike(a: &Expr, b: &Expr) -> bool {
+pub fn alike(a: &Expr, b: &Expr) -> bool {
     let same = match (&a.kind, &b.kind) {
         (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
         (ExprKind::This, ExprKind::This) => true,

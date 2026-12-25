@@ -726,7 +726,7 @@ final class Lowering {
         List<String> kinds = new ArrayList<>();
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
-                Json.object("texts", "\"Bare\"", "positions", "\"Units\""), "entry", entry,
+                Json.object("texts", "\"Bare\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
                 "resources", Json.object(resources()),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";

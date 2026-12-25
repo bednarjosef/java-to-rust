@@ -7,10 +7,14 @@
 //! shared by it (a container's elements, its kind). One pass over the program collects both; the
 //! edges are then followed from their sources.
 
+mod orders;
+mod signed;
+
 use crate::ir::*;
 use crate::left::Place;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type Q = u32;
@@ -117,6 +121,11 @@ struct Infer<'a> {
     known: HashSet<String>,
     returns: Vec<Ty>,
     yields: Vec<Ty>,
+    /// Streams whose elements come out the same in whatever order they come.
+    any_order: HashSet<ExprId>,
+    /// Containers whose order gives that of others, and those others.
+    follows: Vec<(Ty, Ty)>,
+    touches: Option<Touches>,
     /// The steps of loops that go no further than a letter.
     letters: HashSet<ExprId>,
     /// The keys, values and entries of maps, each with its map.
@@ -152,6 +161,9 @@ pub fn infer(p: &Closed) -> Facts {
         line: 0,
         known: HashSet::new(),
         returns: Vec::new(),
+        any_order: HashSet::new(),
+        follows: Vec::new(),
+        touches: None,
         yields: Vec::new(),
         letters: HashSet::new(),
         views: Vec::new(),
@@ -330,6 +342,21 @@ impl Infer<'_> {
                 if !std::mem::replace(&mut self.f.on[to as usize], true) {
                     work.push(to);
                 }
+            }
+        }
+        loop {
+            let seen = |t: Ty, i: &Self| i.f.node(t).ordered;
+            let more: Vec<Ty> = self
+                .follows
+                .iter()
+                .filter(|(a, b)| seen(*b, self) && !seen(*a, self))
+                .map(|(a, _)| *a)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for t in more {
+                self.node(t).ordered = true;
             }
         }
     }
@@ -753,8 +780,18 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 let from = self.arg(list, 0);
                 self.flow(from, to);
-                self.node(list).ordered = true;
-                self.order_of_views(over);
+                match self.order_free(body) {
+                    Some(into) => {
+                        for n in into {
+                            let made = self.f.locals[&(self.method.clone(), n.to_string())];
+                            self.order_follows(over, made);
+                        }
+                    }
+                    None => {
+                        self.node(list).ordered = true;
+                        self.order_of_views(over);
+                    }
+                }
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
                 false
@@ -1101,6 +1138,7 @@ impl Infer<'_> {
                 out
             }
             ExprKind::Op(name, args) => {
+                let sources = self.leave_order(e, name, args);
                 // Values of any types side by side, each for itself.
                 let loose = matches!(name.as_str(), "str.format" | "out.printf" | "err.printf" | "hash_all");
                 let mut parts = Vec::new();
@@ -1118,6 +1156,12 @@ impl Infer<'_> {
                     }
                 }
                 let out = self.operation(e, name, args, &tys);
+                for s in sources {
+                    // A number or a truth has no order to give away.
+                    if matches!(e.ty, Type::Set(_)) {
+                        self.order_follows(s, out);
+                    }
+                }
                 if name.contains("new")
                     || name.contains(".copy")
                     || name.contains("to_array")
@@ -1284,18 +1328,7 @@ impl Infer<'_> {
     /// The order of `m.keys()` is the order of `m`.
     fn order_of_views(&mut self, e: &Expr) {
         if let ExprKind::Op(name, args) = &e.kind
-            && matches!(
-                name.as_str(),
-                "map.keys"
-                    | "map.values"
-                    | "map.entries"
-                    | "stream"
-                    | "list.view"
-                    | "map.head"
-                    | "map.tail"
-                    | "map.range"
-                    | "iter"
-            )
+            && orders::views(name)
         {
             let t = self.f.of(&args[0]);
             self.node(t).ordered = true;
@@ -1377,8 +1410,10 @@ impl Infer<'_> {
                 } else {
                     self.flow(from, to);
                 }
-                self.node(t[0]).ordered = true;
-                self.order_of_views(&args[0]);
+                if !self.any_order.contains(&e.id) {
+                    self.node(t[0]).ordered = true;
+                    self.order_of_views(&args[0]);
+                }
                 r
             }
             // ---- lists, arrays, queues
@@ -2077,6 +2112,9 @@ impl Infer<'_> {
                 out(self)
             }
             _ => {
+                if let Some(r) = self.signed(e, name, args, &t) {
+                    return r;
+                }
                 let r = out(self);
                 self.mark(r.dynamic);
                 for a in self.node(r).args.clone() {
@@ -2157,6 +2195,19 @@ impl Infer<'_> {
                 } else {
                     self.made(result, Made::Hash);
                 }
+            }
+            "into.linked_counts" => {
+                let to = self.arg(result, 0);
+                self.flow(a, to);
+                self.made(result, Made::Linked);
+            }
+            "into.linked_map" => {
+                for i in 0..2 {
+                    let made = self.call(t[i], &[a]);
+                    let to = self.arg(result, i);
+                    self.flow(made, to);
+                }
+                self.made(result, Made::Linked);
             }
             "into.mapping" => {
                 let made = self.call(t[0], &[a]);
@@ -2288,6 +2339,7 @@ pub fn pure(e: &Expr) -> bool {
                     | "str.len"
                     | "entry.key"
                     | "entry.value"
+                    | "tuple.get"
                     | "str.is_empty"
                     | "enum.ordinal"
                     | "math.abs"

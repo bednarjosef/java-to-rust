@@ -9,7 +9,8 @@ use crate::spread::{Place, Places, spread};
 use std::collections::{HashMap, HashSet};
 
 /// What the library calls on the program's objects without the program saying so.
-pub const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2"];
+pub const UNSAID: [&str; 6] =
+    ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2", "literal/0"];
 
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone)]
@@ -113,6 +114,18 @@ impl Touches {
             &mut |_| {},
         );
         found
+    }
+
+    /// Whether working out `e` does nothing that can be told, and reads no field that can hold one
+    /// of the containers `kinds`.
+    pub fn quiet(&self, p: &Closed, e: &Expr, kinds: &[&Type]) -> bool {
+        let deeds = self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
+        let holds = |(class, name): &Place| {
+            let field = p.classes.get(class).and_then(|c| c.fields.iter().find(|f| &f.name == name));
+            let fixed = || p.statics.iter().find(|s| &s.class == class && &s.name == name).map(|s| &s.ty);
+            field.map(|f| &f.ty).or_else(fixed).is_none_or(|t| !t.is_prim() && kinds.contains(&t))
+        };
+        !deeds.acts && !deeds.unknown && !deeds.places.any(holds)
     }
 
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
@@ -291,7 +304,7 @@ fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 fn reads(op: &str) -> bool {
-    const READERS: [&str; 34] = [
+    const READERS: [&str; 38] = [
         "array.copy",
         "array.len",
         "array.text",
@@ -299,6 +312,7 @@ fn reads(op: &str) -> bool {
         "char.",
         "class.",
         "cmp.",
+        "tuple.",
         "deque.new",
         "deque.peek",
         "entry.key",
@@ -317,6 +331,9 @@ fn reads(op: &str) -> bool {
         "list.index_of",
         "list.new",
         "list.of",
+        "list.with",
+        "list.at",
+        "list.slice",
         "map.contains",
         "map.get",
         "map.new",
@@ -329,7 +346,17 @@ fn reads(op: &str) -> bool {
     ];
     matches!(
         op,
-        "len" | "is_empty" | "same_value" | "non_null" | "is_null" | "sb.new" | "sb.text" | "sb.from"
+        "len"
+            | "is_empty"
+            | "has"
+            | "equals"
+            | "stream"
+            | "same_value"
+            | "non_null"
+            | "is_null"
+            | "sb.new"
+            | "sb.text"
+            | "sb.from"
     ) || READERS.iter().any(|r| op.starts_with(r))
 }
 

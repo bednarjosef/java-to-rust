@@ -30,6 +30,9 @@ pub struct Program {
     pub open: Vec<(String, String)>,
 }
 
+/// The methods that texts, comparisons and collections ask of an object.
+pub const ASKED: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "literal/0"];
+
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
     /// Two's complement, as Java's and C's unsigned.
@@ -42,28 +45,17 @@ pub enum Overflow {
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Manner {
     pub texts: Texts,
-    pub positions: Positions,
 }
 
-/// How a value is written as text.
+/// How a value that is missing, and what a container holds, is written as text.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Texts {
-    /// `true`, `null`, `1.0E10`, `[a, b]`, `{k=v}`: a text in a container is written as it is.
+    /// `null`, `[a, b]`, `{k=v}`: a text in a container is written as it is.
     #[default]
     Bare,
-    /// `True`, `None`, `1e+16`, `['a', 'b']`, `{'k': 1}`, `(1, 2)`: a container is written as the
-    /// program would write it.
+    /// `None`, `["a", "b"]`, `{"k": 1}`, `(1, 2)`: a container is written as the program would write
+    /// it.
     Literal,
-}
-
-/// What the positions and the length of a text count.
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Positions {
-    /// 16-bit units.
-    #[default]
-    Units,
-    /// Characters.
-    Characters,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +401,13 @@ pub enum ExprKind {
     /// | `opt.or` | the optional value, or the one that a function gives where it is empty |
     /// | `array.clone` | a new array of the same elements |
     /// | `list.reversed` | the elements from the last to the first, also of a sorted set |
+    /// | `list.at`, `list.put`, `list.take_at`, `str.at` | an element by its position, which counts from the end where it is negative |
+    /// | `list.slice`, `str.slice` | the part between two such positions, or as much of it as there is; `slice_by`: each so many |
+    /// | `list.take_out`, `list.place_of`, `set.take_out`, `map.take`, `map.at` | what is there, or a failure |
+    /// | `list.heap_push`, `list.heap_pop`, `list.heap_make` | a list whose first element is its least |
+    /// | `set.common`, `set.union`, `set.without`, `set.either` | a new set from two |
+    /// | `or_empty` | what the optional value holds, or the failure that the second operand words |
+    /// | `literal` | the text of a value as it is in a container |
     /// | `list.rotate` | moves the elements up by a number of places, those at the end to the front |
     /// | `list.fill` | puts one value in all places |
     /// | `list.disjoint` | whether two containers have no element in common |
@@ -421,6 +420,7 @@ pub enum ExprKind {
     /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
     /// | `into.then` | what a function makes of what was collected |
     /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
     /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
@@ -429,6 +429,10 @@ pub enum ExprKind {
     /// | `int.lowest_one`, `int.reverse_bits`, `int.swap_bytes` | the lowest bit that is set; the bits, or the bytes, turned around |
     /// | `math.neg_exact`, `math.abs_exact`, `math.narrow_exact` | the number, or the failure `Arithmetic` where it does not fit |
     /// | `math.ceil_div` | the quotient, rounded up |
+    /// | `math.floor_div`, `math.floor_mod` | the quotient, rounded down, and what is left of it, which has the divisor's sign |
+    /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
+    /// | `float.in_domain` | the function that the first operand names, or a failure where it has no value |
+    /// | `text.laid_out` | a value in a field: what fills it, the side it is on, flags, width, places and form |
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |
     /// | `sys.env` | a variable of the environment, or none |

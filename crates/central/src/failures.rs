@@ -58,8 +58,13 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
-        "math.add_exact" | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact"
-        | "math.narrow_exact" => "Arithmetic",
+        "list.at" | "list.put" | "list.take_at" | "list.take_last" | "list.heap_pop" | "str.at" => "Index",
+        "map.at" | "map.take" | "set.take_out" => "Key",
+        "list.place_of" | "str.place_of" | "list.take_out" | "or_empty" | "float.in_domain" => "Argument",
+        "math.floor_div" | "math.floor_mod" | "float.quotient" | "int.quotient" | "math.add_exact"
+        | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact" | "math.narrow_exact" => {
+            "Arithmetic"
+        }
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         "input.next_line" | "input.next_word" => "Missing",
         "iter.remove" | "iter.set" => "State",
@@ -147,7 +152,7 @@ pub fn absent(p: &Closed, f: &Facts, e: &Expr) -> bool {
 
 /// The methods that Rust calls by a trait of its own, which give no `Result`.
 fn rigid(k: &MethodKey) -> bool {
-    matches!(k.1.as_str(), "toString/0" | "compareTo/1" | "equals/1" | "hashCode/0")
+    ASKED.contains(&k.1.as_str())
 }
 
 /// Stands for the function values that the program keeps or hands on: any call of one can run any.
@@ -602,7 +607,8 @@ impl<'a> Visit<'a> {
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
                 if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {
-                    self.fail(f, false);
+                    // A program can say of one operation what it raises.
+                    self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, false);
                 }
                 if name == "non_null" && self.it.f.null(self.it.f.of(&args[0])) {
                     self.fail("Null", false);
