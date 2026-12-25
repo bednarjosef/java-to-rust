@@ -37,6 +37,7 @@ mod laid;
 mod layout;
 pub mod left;
 mod missing;
+mod only;
 mod opened;
 mod oracle;
 mod other;
@@ -351,9 +352,16 @@ fn accepted(
     options: &Options,
 ) -> Result<Output, Refusal> {
     let mut tries = other::Tries::default();
-    let mut closed = first.clone();
     // In a large program, each draft takes long: what is known of one holds for the next.
-    let large = closed.methods.len() > MANY;
+    let large = first.methods.len() > MANY;
+    if large && let Some(with) = only::flat(&first, |p, class| only::holders(p, class) > 1) {
+        first = with;
+        if options.explain {
+            eprintln!("only one: {}", first.lone.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+        }
+        passed_step("what there is one of");
+    }
+    let mut closed = first.clone();
     let mut known = HashSet::new();
     loop {
         let mut facts = infer::infer(&closed);

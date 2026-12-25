@@ -36,6 +36,12 @@ pub struct Closed {
     pub untested: HashSet<ExprId>,
     /// The methods that each class says it has, with code or without, by class and name.
     pub declared: BTreeSet<(String, String)>,
+    /// The statics that get a value before anything reads them.
+    pub given: HashSet<(String, String)>,
+    /// The classes whose only object is gone: what it had are statics.
+    pub lone: BTreeSet<String>,
+    /// That of them which what is shared is called after.
+    pub whole: Option<String>,
     kin: Option<Kin>,
 }
 

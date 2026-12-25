@@ -22,6 +22,7 @@ mod lent;
 mod library;
 mod literal;
 mod made;
+pub mod maker;
 mod matches;
 pub mod methods;
 mod moves;
@@ -310,6 +311,8 @@ pub struct Gen<'a> {
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
     names_used: HashSet<String>,
+    /// The classes whose empty object is being written.
+    without: Vec<String>,
     /// The two sides of the last comparison that was written, if they can be copied, and its code.
     compared: Option<(String, String, String)>,
     /// How many failures have been handed on as the `Result` that they were in.
@@ -520,6 +523,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
             handed: 0,

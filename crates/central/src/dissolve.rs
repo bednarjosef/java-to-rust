@@ -94,7 +94,7 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
 }
 
 /// Whether the operation makes a new container and does nothing else.
-fn made_empty(name: &str) -> bool {
+pub fn made_empty(name: &str) -> bool {
     matches!(
         name,
         "list.new"

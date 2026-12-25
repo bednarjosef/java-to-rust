@@ -729,7 +729,7 @@ impl Gen<'_> {
     }
 
     /// Whether working out `e` runs something that takes the world to change it.
-    fn changes_world(&self, e: &Expr) -> bool {
+    pub fn changes_world(&self, e: &Expr) -> bool {
         let mut found = false;
         walk_expr(
             e,
@@ -2507,8 +2507,11 @@ impl Gen<'_> {
         let twice = |a: &str| changing && a.contains(&format!("{place}."));
         let last = args.iter().rposition(|(_, a)| conflicts(place, a) || twice(a))?;
         let mut lets = String::new();
-        // `self` is what it is, whatever the arguments do.
+        // `self` is what it is, whatever the arguments do. A part of the world cannot be held while they
+        // are given the world, and has the same name after them.
+        let shared = mentions(place, "world") && args.iter().any(|(_, a)| mentions(a, "world"));
         if place != "self"
+            && !shared
             && !args.iter().any(|(_, a)| twice(a))
             && parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a))
         {
@@ -3190,6 +3193,7 @@ impl Gen<'_> {
                 let inner = self.container_ty(t);
                 format!("{}(usize::MAX)", self.id_name(&inner))
             }
+            Shape::Class(c) if let Some(object) = self.empty_object(&c.clone()) => object,
             _ => {
                 // The type says how, if its own name does.
                 let ty = self.ty(t);
@@ -3200,6 +3204,36 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+
+    /// An object of which there is only one kind, with nothing in it.
+    fn empty_object(&mut self, class: &str) -> Option<String> {
+        let family = self.family(class).clone();
+        let [one] = &family.members[..] else { return None };
+        let one = one.clone();
+        if family.form != Form::Struct || family.shared || self.d.shared.contains(&family.name) {
+            return None;
+        }
+        // An object of its own type has no end.
+        if self.without.contains(&one) {
+            return None;
+        }
+        self.without.push(one.clone());
+        let mut fields = Vec::new();
+        for c in self.from_above(&family.classes) {
+            for f in self.p.classes[&c].fields.clone() {
+                let (t, null) = self.repr_of_field(&c, &f.name);
+                let mut value = self.empty_place(t, null);
+                if self.field_boxed(&c, &f.name) && !null {
+                    value = format!("{}::new({value})", self.pointer_to(t));
+                }
+                fields.push(format!("{}: {value}", self.field_name(&c, &f.name)));
+            }
+        }
+        self.without.pop();
+        // What has no value of its own is a mistake that rustc finds.
+        let name = self.type_name(&one);
+        Some(if fields.is_empty() { name } else { format!("{name} {{ {} }}", fields.join(", ")) })
     }
 
     // ---- assignments

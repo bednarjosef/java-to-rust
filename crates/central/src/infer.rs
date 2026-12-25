@@ -198,7 +198,8 @@ pub fn infer(p: &Closed) -> Facts {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
         // A number or a truth value without a first value is zero or false.
-        let empty = i.there.empty.contains(&(s.class.clone(), s.name.clone()));
+        let key = (s.class.clone(), s.name.clone());
+        let empty = i.there.empty.contains(&key) || p.given.contains(&key);
         if s.init.is_none() && !s.ty.is_prim() && !empty {
             i.mark(ty.null);
         }

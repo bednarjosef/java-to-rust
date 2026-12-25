@@ -6,7 +6,9 @@
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, stacks, syntax, unfolded};
+use crate::generate::{
+    alike, arms, first, hashes, holders, maker, methods, named, root, stacks, syntax, unfolded,
+};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -176,9 +178,12 @@ pub fn settle(
     let main = oracle.narrowed(main, &support, &pools)?;
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
-    let main = named::named(&main, &pools, &statics, &closed.entry.0).unwrap_or(main);
+    let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
+    let whole = closed.whole.as_deref();
+    let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
+    let main = oracle.made(main, &support)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
@@ -441,6 +446,18 @@ impl Oracle<'_> {
             return Ok((main, support));
         }
         Ok((draft.written.main, draft.support))
+    }
+
+    /// The program with a function that makes what it shares, if rustc accepts one.
+    fn made(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        for fold in [true, false] {
+            let Some(other) = maker::made(&main, fold) else { break };
+            let (other, _) = self.accepted(Some((other, support.clone())), main.clone(), support.clone())?;
+            if other != main {
+                return Ok(other);
+            }
+        }
+        Ok(main)
     }
 
     /// The program if rustc accepts it, with parts of its statements worked out before them where a

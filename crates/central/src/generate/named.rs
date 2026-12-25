@@ -14,8 +14,15 @@ const EMPTY: [&str; 9] =
     ["Main", "App", "Application", "Program", "Demo", "Test", "Example", "Solution", "Runner"];
 
 /// The program with a name of its own for what it shares. `statics` are the program's variables, by
-/// their classes, and `entry` is the class of its main function.
-pub fn named(text: &str, pools: &[Pool], statics: &[(String, String)], entry: &str) -> Option<String> {
+/// their classes, `whole` is the class of what holds all, if there is one, and `entry` is the class of
+/// its main function.
+pub fn named(
+    text: &str,
+    pools: &[Pool],
+    statics: &[(String, String)],
+    whole: Option<&str>,
+    entry: &str,
+) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     let world = file.items.iter().find_map(|i| match i {
         syn::Item::Struct(s) if s.ident == "World" => Some(s),
@@ -32,6 +39,9 @@ pub fn named(text: &str, pools: &[Pool], statics: &[(String, String)], entry: &s
         && let Some(of) = nodes.of.strip_suffix("Node").filter(|of| !of.is_empty())
     {
         ways.push((of.to_string(), snake(of)));
+    }
+    if let Some(whole) = whole.map(short) {
+        ways.push((whole.to_string(), snake(whole)));
     }
     // The class with most of the variables.
     let mut classes: HashMap<&str, usize> = HashMap::new();
@@ -137,7 +147,7 @@ mod tests {
     #[test]
     fn after_the_class() {
         let statics = [("app.Tickets".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
         assert!(out.starts_with("struct Tickets {\ncount: i32,\n}\n\nimpl Tickets {"), "{out}");
         assert!(out.contains("let mut tickets = Tickets { count: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} world\", tickets.next());"), "{out}");
@@ -146,7 +156,7 @@ mod tests {
     #[test]
     fn after_nothing_in_particular() {
         let statics = [("app.Main".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
         assert!(out.contains("let mut state = State { count: 0 };"), "{out}");
     }
 }

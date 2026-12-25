@@ -443,6 +443,7 @@ whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OneOfAFew
+whole-program/OneOfEach
 whole-program/OneOfTwoLoans
 whole-program/OptionalTexts
 whole-program/OrderInTexts

@@ -232,6 +232,27 @@ impl Gen<'_> {
                 return format!("{place_}.push_str({code})");
             }
         }
+        // What changes the world cannot be worked out while a text of the world is lent.
+        let last = parts.iter().rposition(|p| self.changes_world(p)).filter(|_| mentions(&place_, "world"));
+        if let Some(last) = last
+            && parts[..last].iter().all(|p| matches!(p.kind, ExprKind::Str(_) | ExprKind::Char(_)))
+        {
+            let mut lets = String::new();
+            let mut pieces = self.pieces_of(&parts[..=last]);
+            for p in &mut pieces {
+                if let Piece::Code(code, _) = p {
+                    let name = self.free_name("text");
+                    self.names_used.insert(name.clone());
+                    lets.push_str(&format!("let {name} = {code}; "));
+                    *code = name;
+                }
+            }
+            pieces.extend(self.pieces_of(&parts[last + 1..]));
+            return format!(
+                "{{ {lets}{}.unwrap(); }}",
+                self.code_of("write!", &format!("{place_}, "), &pieces)
+            );
+        }
         let pieces = self.pieces_of(parts);
         if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
             let text: String =
@@ -241,7 +262,7 @@ impl Gen<'_> {
         // What is written cannot be lent from the text it is written to.
         if pieces.iter().any(|p| matches!(p, Piece::Code(c, _) if conflicts(&place_, c))) {
             let code = self.code_of("format!", "", &pieces);
-            if parts.iter().any(|p| self.writes_this(p)) {
+            if last.is_some() || parts.iter().any(|p| self.writes_this(p)) {
                 let name = self.free_name("more");
                 return format!("{{ let {name} = {code}; {place_}.push_str(&{name}); }}");
             }
