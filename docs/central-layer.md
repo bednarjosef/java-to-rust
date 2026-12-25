@@ -60,6 +60,9 @@ library has: `list.push`, `map.get`, `str.split`, `stream.sorted`, `math.max`, `
 front end maps its library onto them ([`calls.py`](../frontends/python/calls.py)), and the central
 layer writes each as Rust would: `str.words` is `split_whitespace()`, `stream.any` is `.any(..)`.
 Those whose names do not say enough are explained at `Op` in `ir.rs`.
+A class of the library that is more than a few operations can be written in the language itself: Java's
+`StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
+[`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
 
 | | from the start | from either end, or rounding down |
@@ -94,7 +97,10 @@ that only read a field or hand their arguments on, parameters that always get th
 that nothing reads, classes that hold one thing, and what is only done for objects that the program
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`. A visitor is a `match` on what it visits
+"none" is an `Option`. A variable that gets another value for good is another variable
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A constructor that copies the
+list it is given takes it instead, and only a caller that goes on with its list copies it
+([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
 ([`built.rs`](../crates/central/src/built.rs)).

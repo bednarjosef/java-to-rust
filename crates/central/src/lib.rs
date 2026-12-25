@@ -14,6 +14,7 @@
 //!    list. Then steps 3 to 5 begin again.
 
 mod afresh;
+mod again;
 mod ahead;
 mod among;
 mod asked;
@@ -28,6 +29,7 @@ mod facts;
 mod failures;
 mod fill;
 mod generate;
+mod given;
 mod grown;
 mod handed;
 mod infer;
@@ -455,7 +457,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [passed::improve, layout::improve, asked::improve, parts::improve] {
+    for improve in [given::improve, passed::improve, layout::improve, asked::improve, parts::improve] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
         {

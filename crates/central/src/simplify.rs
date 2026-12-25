@@ -16,6 +16,7 @@ pub fn simplify(p: &mut Closed) {
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
+        crate::again::again(&p.methods[&k].params, &mut body);
         subjects(&mut body);
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);

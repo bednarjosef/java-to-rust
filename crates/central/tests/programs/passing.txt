@@ -480,6 +480,7 @@ whole-program/RangesAndCollectors
 whole-program/ReadBeforeGivenAway
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
+whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/RowsGivenAlong

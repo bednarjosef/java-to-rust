@@ -1145,8 +1145,9 @@ impl Gen<'_> {
             }
             _ => {
                 let v = self.collected_as(v.clone());
-                // Rust does not look through a pointer that `?` gives.
-                let star = if v.code.ends_with('?') && self.is_counted(v.ty) { "*" } else { "" };
+                // Rust does not look through a pointer that `?` or a branch gives.
+                let within = v.code.ends_with('?') || v.prec == BLOCK;
+                let star = if within && self.is_counted(v.ty) { "*" } else { "" };
                 format!("&{star}{}", tight(&v.code, v.prec, UNARY))
             }
         };
