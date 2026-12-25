@@ -658,7 +658,9 @@ final class ClassLowering {
         return unsupported(s, "the name " + s);
     }
 
-    String field(VarSymbol v, String object, JCTree at) {
+    String field(VarSymbol named, String object, JCTree at) {
+        // A static import of an inherited field gives it the class that the import names.
+        VarSymbol v = (VarSymbol) named.baseSymbol();
         ClassSymbol owner = (ClassSymbol) v.owner;
         if (!all.classes.containsKey(owner)) {
             if (v.getConstValue() != null) {

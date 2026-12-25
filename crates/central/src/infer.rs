@@ -996,8 +996,8 @@ impl Infer<'_> {
                 }
             }
             ExprKind::Static { class, name } => {
-                let t = self.f.statics[&(class.clone(), name.clone())];
-                self.view(t)
+                let known = self.f.statics.get(&(class.clone(), name.clone())).copied();
+                self.view(known.unwrap_or_else(|| panic!("no static {name} in {class}")))
             }
             ExprKind::Index { array, index } => {
                 let a = self.expr(array);

@@ -224,7 +224,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
     }
 
-    private void field(VarSymbol v) {
+    private void field(VarSymbol named) {
+        VarSymbol v = (VarSymbol) named.baseSymbol();
         if (!classes.containsKey(v.owner)) {
             return;
         }

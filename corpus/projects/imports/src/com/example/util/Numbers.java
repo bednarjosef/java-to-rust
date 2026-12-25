@@ -1,6 +1,6 @@
 package com.example.util;
 
-public class Numbers {
+public class Numbers implements Limits {
     public static final int LIMIT = 100;
 
     public static int square(int x) {
