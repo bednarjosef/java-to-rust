@@ -639,11 +639,8 @@ impl Gen<'_> {
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 if args.len() < 3 {
-                    self.helpers.insert("unique");
-                    self.panics = true;
-                    return format!("unique({}.map(|{p}| ({k}, {v})), {kind}::<_, _>::len)", s.code);
+                    return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
                 }
-                let new = if kind.starts_with("BTree") { "new" } else { "default" };
                 let map = self.free_name("map");
                 let (q, made) =
                     self.inline(&args[2], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
@@ -665,8 +662,14 @@ impl Gen<'_> {
                 };
                 let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
                 let keep = if copy { value.clone() } else { format!("{value}.clone()") };
+                if kind == "LinkedMap" {
+                    return format!(
+                        "{{\nlet mut {map}: {whole} = LinkedMap::new();\nfor {p} in {} {{\n{map}.merge({k}, {v}, |{old}, {value}| {{ {lend}*{old} = {code}; }});\n}}\n{map}\n}}",
+                        s.code
+                    );
+                }
                 format!(
-                    "{{\nlet mut {map}: {whole} = {kind}::{new}();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
+                    "{{\nlet mut {map}: {whole} = {kind}::new();\nfor {p} in {} {{\nlet {value} = {v};\n{map}.entry({k}).and_modify(|{old}| {{ {lend}*{old} = {code}; }}).or_insert({keep});\n}}\n{map}\n}}",
                     s.code
                 )
             }
@@ -675,7 +678,6 @@ impl Gen<'_> {
                 self.need_key(to);
                 let kind = self.container_ty(to);
                 let head = kind.split('<').next().unwrap_or("").to_string();
-                let new = if head.starts_with("BTree") { "new" } else { "default" };
                 let groups = self.free_name("groups");
                 let inner = if args.len() > 1 { args.last() } else { None };
                 let (p, k) = self.over(&args[0], &s, true_lent(&s), Inline::Own);
@@ -693,10 +695,11 @@ impl Gen<'_> {
                 };
                 let halves = name == "into.halves";
                 if let Some(sink) = self.sink(&elem, &item, inner, vt) {
-                    let place = if sink.empty == "Default::default()" {
-                        format!("{groups}.entry({}).or_default()", k.code)
-                    } else {
-                        format!("{groups}.entry({}).or_insert({})", k.code, sink.empty)
+                    let linked = head == "LinkedMap";
+                    let place = match (sink.empty.as_str(), linked) {
+                        ("Default::default()", false) => format!("{groups}.entry({}).or_default()", k.code),
+                        (empty, false) => format!("{groups}.entry({}).or_insert({empty})", k.code),
+                        (empty, true) => format!("{groups}.or_insert_with({}, |_| {empty})", k.code),
                     };
                     let empty = if sink.empty == "Default::default()" {
                         "Vec::new()".to_string()
@@ -706,7 +709,7 @@ impl Gen<'_> {
                     let start = if halves {
                         format!("BTreeMap::from([(false, {empty}), (true, {empty})])")
                     } else {
-                        format!("{head}::{new}()")
+                        format!("{head}::new()")
                     };
                     let add = (sink.add)(&place, &item);
                     return format!(
@@ -735,12 +738,17 @@ impl Gen<'_> {
                 let start = if halves {
                     "BTreeMap::from([(false, Vec::new()), (true, Vec::new())])".to_string()
                 } else {
-                    format!("{head}::{new}()")
+                    format!("{head}::new()")
                 };
                 let key_ty = self.ty(kt);
+                let place = if head == "LinkedMap" {
+                    format!("or_insert_with({}, |_| Vec::new())", k.code)
+                } else {
+                    format!("entry({}).or_default()", k.code)
+                };
                 format!(
-                    "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.entry({}).or_default().push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
-                    s.code, k.code
+                    "{{\nlet mut {groups}: {head}<{key_ty}, Vec<{one}>> = {start};\nfor {p} in {} {{\n{groups}.{place}.push({item});\n}}\n{groups}.into_iter().map(|(key, group)| (key, {whole})).collect::<{head}<_, _>>()\n}}",
+                    s.code
                 )
             }
             _ => self.error(format!("the collector {name}")),

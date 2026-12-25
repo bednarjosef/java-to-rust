@@ -1781,6 +1781,7 @@ impl Gen<'_> {
         let source = match m.mode {
             Mode::Own => m.code.clone(),
             _ if by_copy => format!("&{base}.clone()"),
+            _ if write && self.map_kind(m.ty) == MapKind::Linked => format!("{base}.iter_mut()"),
             Mode::Place if write => format!("&mut {base}"),
             Mode::Place => format!("&{base}"),
             _ => m.code.clone(),

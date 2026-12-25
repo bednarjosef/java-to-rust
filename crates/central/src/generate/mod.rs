@@ -167,6 +167,14 @@ pub enum Exit {
     Jump(Option<String>, bool),
 }
 
+/// How a map or a set is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    Tree,
+    Hash,
+    Linked,
+}
+
 pub struct Gen<'a> {
     pub p: &'a Closed,
     pub f: &'a Facts,
@@ -612,57 +620,37 @@ impl<'a> Gen<'a> {
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;
-                let base = self.map_kind(t);
-                let args = args.join(", ");
-                match base {
-                    "Tree" => format!("{}<{args}>", if map { "BTreeMap" } else { "BTreeSet" }),
-                    "Fast" => {
-                        self.helpers.insert("Fast");
-                        format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
-                    }
-                    kind => {
-                        let name = match (kind, map) {
-                            ("Linked", true) => "LinkedMap",
-                            ("Linked", false) => "LinkedSet",
-                            (_, true) => "ChainedMap",
-                            (_, false) => "ChainedSet",
-                        };
-                        self.helpers.insert(name);
-                        format!("{name}<{args}>")
-                    }
+                let name = match (self.map_kind(t), map) {
+                    (MapKind::Tree, true) => "BTreeMap",
+                    (MapKind::Tree, false) => "BTreeSet",
+                    (MapKind::Hash, true) => "HashMap",
+                    (MapKind::Hash, false) => "HashSet",
+                    (MapKind::Linked, true) => "LinkedMap",
+                    (MapKind::Linked, false) => "LinkedSet",
+                };
+                if name.starts_with("Linked") {
+                    self.helpers.insert(name);
                 }
+                format!("{name}<{}>", args.join(", "))
             }
             _ => unreachable!("a container"),
         }
     }
 
-    /// Which map a map is: the fastest whose order nobody can tell from the program's own.
-    pub fn map_kind(&mut self, t: Ty) -> &'static str {
+    /// Which map a map is: one of Rust's hash maps, unless something can tell that its keys are
+    /// sorted, or in the order in which they came.
+    pub fn map_kind(&mut self, t: Ty) -> MapKind {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
             if n.by {
                 self.error("a sorted map or set with an order of its own");
             }
-            if n.made.len() > 1 && n.ordered && n.made.contains(&Made::Linked) {
+            if n.ordered && n.made.contains(&Made::Linked) {
                 self.error("one variable that holds both a sorted map and one in insertion order");
             }
-            return "Tree";
+            return MapKind::Tree;
         }
-        if !n.ordered {
-            return "Fast";
-        }
-        if n.made.contains(&Made::Linked) {
-            if n.made.contains(&Made::Hash) && !n.frozen {
-                self.error(
-                    "one variable that holds both a hash map and one in insertion order, and shows its order",
-                );
-            }
-            return "Linked";
-        }
-        if n.made.contains(&Made::Concurrent) {
-            self.error("the order of a ConcurrentHashMap, which the program shows");
-        }
-        "Chained"
+        if n.ordered && n.made.contains(&Made::Linked) { MapKind::Linked } else { MapKind::Hash }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {

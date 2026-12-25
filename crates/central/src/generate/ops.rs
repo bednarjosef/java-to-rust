@@ -1255,12 +1255,8 @@ impl Gen<'_> {
                         let first = self.own(&from[2], vt);
                         let by = self.prim(r).0;
                         if !conflicts(&m.code, &format!("{k} {first}")) && !mentions(&by, root(&m.code)) {
-                            return format!(
-                                "*{}.{}({k}).or_insert({first}) {}= {by}",
-                                tight(&m.code, m.prec, ATOM),
-                                self.place_of_put(m.ty),
-                                sign(*op)
-                            );
+                            let place = self.place_of(&m, &k, &first);
+                            return format!("*{place} {}= {by}", sign(*op));
                         }
                     }
                 }
@@ -1272,7 +1268,10 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let k = self.own(&args[1], kt);
                 let v = self.own(&args[2], vt);
-                format!("{}.{}({k}).or_insert({v})", tight(&m.code, m.prec, ATOM), self.place_of_put(m.ty))
+                if self.map_kind(m.ty) == MapKind::Linked && !crate::infer::pure(&args[2]) {
+                    return format!("let value = {v};\n{}", self.place_of(&m, &k, "value"));
+                }
+                self.place_of(&m, &k, &v)
             }
             "list.set" => {
                 let elem = {
@@ -1418,28 +1417,26 @@ impl Gen<'_> {
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
     }
 
-    /// The method that gives the place of a value which is put into the map. A hash map has another
-    /// for `entry`, which adds a key at the other end of its chain.
-    fn place_of_put(&mut self, t: Ty) -> &'static str {
-        if self.map_kind(t) == "Chained" { "place" } else { "entry" }
+    /// The place of the key's value, which gets the value `first` if it has none.
+    pub fn place_of(&mut self, map: &Val, key: &str, first: &str) -> String {
+        let base = tight(&map.code, map.prec, ATOM);
+        if self.map_kind(map.ty) == MapKind::Linked {
+            format!("{base}.or_insert_with({key}, |_| {first})")
+        } else if is_empty_new(first) {
+            format!("{base}.entry({key}).or_default()")
+        } else {
+            format!("{base}.entry({key}).or_insert({first})")
+        }
     }
 
     /// The keys of a map, or a set's elements, are looked up: what that takes.
     pub fn need_key(&mut self, t: Ty) {
         let k = self.f.arg(t, 0);
         match self.map_kind(t) {
-            "Tree" => self.need(k, "Ord", 0),
-            "Fast" => {
+            MapKind::Tree => self.need(k, "Ord", 0),
+            MapKind::Hash | MapKind::Linked => {
                 self.need(k, "PartialEq", 0);
                 self.need(k, "Hash", 0);
-            }
-            "Linked" => {
-                self.need(k, "PartialEq", 0);
-                self.need(k, "Hash", 0);
-            }
-            _ => {
-                self.need(k, "PartialEq", 0);
-                self.need_code(k);
             }
         }
     }
@@ -1705,8 +1702,7 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let from = tight(&m.code, m.prec, ATOM);
                 let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
-                let put = if self.map_kind(t) == "Chained" { "put_all" } else { "extend" };
-                out!("{b}.{put}({from}.iter().map(|(k, v)| ({k}, {v})))")
+                out!("{b}.extend({from}.iter().map(|(k, v)| ({k}, {v})))")
             }
             "remove_all" | "retain_all" => {
                 let (b, t) = base!(&args[0], true);
@@ -2250,12 +2246,7 @@ impl Gen<'_> {
                 self.need_key(ty);
                 let kind = self.container_ty(ty);
                 let kind = kind.split('<').next().unwrap_or("").to_string();
-                if let (true, Some(n)) = (kind.starts_with("Chained"), args.first()) {
-                    let n = self.index(n);
-                    return self.made(format!("{kind}::with_capacity({n})"), ty);
-                }
-                let new = if kind.starts_with("BTree") { "new" } else { "default" };
-                self.made(format!("{kind}::{new}()"), ty)
+                self.made(format!("{kind}::new()"), ty)
             }
             "map.new_tree_by" | "set.new_tree_by" => {
                 let code = self.error("a sorted map or set with an order of its own");
@@ -2268,12 +2259,7 @@ impl Gen<'_> {
             | "map.frozen_copy" => {
                 self.need_key(ty);
                 let m = self.container(&args[0], false);
-                // A copy of a hash map has a table of its own size, and with it an order of its own.
-                let chained = self.map_kind(ty) == "Chained";
-                if !chained
-                    && self.container_ty(m.ty) == self.container_ty(ty)
-                    && self.is_value(self.f.arg(ty, 1))
-                {
+                if self.container_ty(m.ty) == self.container_ty(ty) && self.is_value(self.f.arg(ty, 1)) {
                     let code = if m.mode == Mode::Own {
                         m.code
                     } else {
@@ -2284,25 +2270,14 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
                 let entries = format!("{}.iter().map(|(k, v)| ({k}, {v}))", tight(&m.code, m.prec, ATOM));
-                self.made(
-                    if chained {
-                        format!("ChainedMap::copy({entries})")
-                    } else {
-                        format!("{entries}.collect()")
-                    },
-                    ty,
-                )
+                self.made(format!("{entries}.collect()"), ty)
             }
             "set.copy_hash" | "set.copy_linked" | "set.copy_tree" | "set.frozen_copy" => {
                 self.need_key(ty);
                 let elem = self.f.arg(ty, 0);
                 let from = self.stream_of(&args[0]);
                 let code = self.owned_items(from, elem);
-                let chained = self.map_kind(ty) == "Chained";
-                self.made(
-                    if chained { format!("ChainedSet::copy({code})") } else { format!("{code}.collect()") },
-                    ty,
-                )
+                self.made(format!("{code}.collect()"), ty)
             }
             "map.of" => {
                 self.need_key(ty);
@@ -2380,27 +2355,18 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let k = self.own(&args[1], kt);
                 let (p, made) = self.inline(&args[2], &[(kt, Mode::Ref)], false, Inline::Own);
-                let how = if matches!(
-                    made.code.as_str(),
-                    "Vec::new()"
-                        | "FastMap::default()"
-                        | "FastSet::default()"
-                        | "VecDeque::new()"
-                        | "String::new()"
-                        | "BTreeMap::new()"
-                        | "BTreeSet::new()"
-                        | "LinkedMap::default()"
-                        | "LinkedSet::default()"
-                        | "ChainedMap::default()"
-                        | "ChainedSet::default()"
-                ) {
-                    "or_default()".to_string()
-                } else if p == "_" {
-                    format!("or_insert_with(|| {})", made.code)
+                let code = if is_empty_new(&made.code) {
+                    self.place_of(&m, &k, &made.code)
                 } else {
-                    format!("or_insert_with_key(|{p}| {})", made.code)
+                    let base = tight(&m.code, m.prec, ATOM);
+                    if self.map_kind(m.ty) == MapKind::Linked {
+                        format!("{base}.or_insert_with({k}, |{p}| {})", made.code)
+                    } else if p == "_" {
+                        format!("{base}.entry({k}).or_insert_with(|| {})", made.code)
+                    } else {
+                        format!("{base}.entry({k}).or_insert_with_key(|{p}| {})", made.code)
+                    }
                 };
-                let code = format!("{}.entry({k}).{how}", tight(&m.code, m.prec, ATOM));
                 if self.is_copy(vt) {
                     return Val { null: self.f.null(vt), ..self.own_val(format!("*{code}"), UNARY, vt) };
                 }
@@ -2456,9 +2422,8 @@ impl Gen<'_> {
                 self.locals = locals;
                 let made_null = made.null;
                 let code = self.to_own(made, None, made_null, self.f.dynamic(vt)).0;
-                let kind = self.map_kind(m.ty);
                 // Where the order is that of the entries, the key keeps its place.
-                let ordered = matches!(kind, "Linked" | "Chained");
+                let ordered = self.map_kind(m.ty) == MapKind::Linked;
                 let taken = if !ordered {
                     format!("{b}.remove(&{key})")
                 } else if self.is_copy(vt) {
@@ -2476,11 +2441,7 @@ impl Gen<'_> {
                 } else {
                     format!("let {old} = {taken}; ")
                 };
-                let put = if kind == "Chained" {
-                    format!("{b}.entry({key}).set(new);")
-                } else {
-                    format!("{b}.insert({key}, new);")
-                };
+                let put = format!("{b}.insert({key}, new);");
                 let store = if made_null {
                     let gone =
                         if ordered { format!(" else {{ {b}.remove(&{key}); }}") } else { String::new() };
@@ -2502,15 +2463,12 @@ impl Gen<'_> {
                 let k = self.own(&args[1], kt);
                 let v = self.own(&args[2], vt);
                 if adds(&args[3]) && matches!(self.f.shape(vt), Shape::Prim(Type::I32 | Type::I64)) {
-                    let code = format!("*{b}.entry({k}).or_insert(0) += {v}");
+                    let place = self.place_of(&m, &k, "0");
+                    let code = format!("*{place} += {v}");
                     if e.ty == Type::Void || top {
                         return self.own_val(code, 30, ty);
                     }
-                    return self.own_val(
-                        format!("{{ let sum = {b}.entry({k}).or_insert(0); *sum += {v}; *sum }}"),
-                        BLOCK,
-                        vt,
-                    );
+                    return self.own_val(format!("{{ let sum = {place}; *sum += {v}; *sum }}"), BLOCK, vt);
                 }
                 let (p, made) =
                     self.inline(&args[3], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
@@ -2520,16 +2478,16 @@ impl Gen<'_> {
                 let old_code =
                     if copy { replace_word(&made.code, &old, &format!("*{old}")) } else { made.code.clone() };
                 let new = if new == "_" { "new".to_string() } else { new };
-                let lend = if copy { new.clone() } else { format!("&{new}") };
-                let _ = lend;
-                let x = if copy { new.clone() } else { format!("{new}.clone()") };
-                let _ = x;
                 let bind = if copy { String::new() } else { format!("let {new} = &{new}; ") };
-                self.own_val(
-                    format!("{{ let {new} = {v}; {b}.entry({k}).and_modify(|{old}| {{ {bind}*{old} = {old_code}; }}).or_insert({}) }}", if copy { new.clone() } else { format!("{new}.clone()") }),
-                    BLOCK,
-                    ty,
-                )
+                let kept = if copy { new.clone() } else { format!("{new}.clone()") };
+                let code = if self.map_kind(m.ty) == MapKind::Linked {
+                    format!("{b}.merge({k}, {v}, |{old}, {new}| {{ {bind}*{old} = {old_code}; }})")
+                } else {
+                    format!(
+                        "{{ let {new} = {v}; {b}.entry({k}).and_modify(|{old}| {{ {bind}*{old} = {old_code}; }}).or_insert({kept}) }}"
+                    )
+                };
+                self.own_val(code, BLOCK, ty)
             }
             "map.replace_all" => {
                 let m = self.container(&args[0], true);
@@ -4117,4 +4075,20 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
         })
     }
     text(a).is_some_and(|a| Some(a) == text(b))
+}
+
+/// Whether the code makes a container with nothing in it, which is also its default.
+pub fn is_empty_new(code: &str) -> bool {
+    matches!(
+        code,
+        "Vec::new()"
+            | "HashMap::new()"
+            | "HashSet::new()"
+            | "VecDeque::new()"
+            | "String::new()"
+            | "BTreeMap::new()"
+            | "BTreeSet::new()"
+            | "LinkedMap::new()"
+            | "LinkedSet::new()"
+    )
 }

@@ -1479,7 +1479,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }

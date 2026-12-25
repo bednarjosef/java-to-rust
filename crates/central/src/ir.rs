@@ -37,7 +37,6 @@ pub enum Overflow {
 pub struct Manner {
     pub texts: Texts,
     pub positions: Positions,
-    pub hashed: Hashed,
 }
 
 /// How a value is written as text.
@@ -59,16 +58,6 @@ pub enum Positions {
     Units,
     /// Characters.
     Characters,
-}
-
-/// In which order a hashed map or set gives its elements.
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Hashed {
-    /// By the hash codes that the language defines.
-    Buckets,
-    /// The language leaves it open: a program cannot count on any.
-    #[default]
-    Open,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
