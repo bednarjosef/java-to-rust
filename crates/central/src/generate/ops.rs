@@ -4954,7 +4954,16 @@ impl Gen<'_> {
                 };
                 out!("{first}.{which}({second})")
             }
-            "math.abs" => out!("{}.abs()", number!(0)),
+            "math.abs" => {
+                if let ExprKind::Binary { op: BinOp::Sub, l, r } = &unwrapped(&args[0]).kind
+                    && !matches!(l.kind, ExprKind::Int(_))
+                    && let (Some(l), Some(r)) = (self.plain_size(l), self.plain_size(r))
+                {
+                    let code = format!("{}.abs_diff({}) as i32", tight(&l.0, l.1, ATOM), r.0);
+                    return self.own_val(code, AS, ty);
+                }
+                out!("{}.abs()", number!(0))
+            }
             "math.asin" | "math.acos" | "math.atan" | "math.cbrt" | "math.log10" => {
                 out!("{}.{}()", number!(0), &name[5..])
             }

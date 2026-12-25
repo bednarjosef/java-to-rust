@@ -290,4 +290,76 @@ impl Gen<'_> {
             l.rust
         ))
     }
+
+    /// `if (x == null || y == null) { return; }` is `let (Some(x), Some(y)) = (x, y) else { return };`
+    /// where the code after it uses both; other tests of the same `if` get one of their own.
+    pub fn all_there_or_leaves(&mut self, c: &Expr, t: &[Stmt], rest: &[Stmt]) -> Option<String> {
+        let mut tests = Vec::new();
+        flatten(c, false, &mut tests);
+        let (mut there, mut others): (Vec<(&str, &Expr)>, Vec<&Expr>) = (Vec::new(), Vec::new());
+        for test in &tests {
+            let place = tested(test, false).filter(|_| others.iter().all(|o| crate::infer::pure(o)));
+            match place.map(|p| (p, &p.kind)) {
+                Some((place, ExprKind::Local(n))) if self.has_to_be_there(n, &tests, rest) => {
+                    if !there.iter().any(|(m, _)| m == n) {
+                        there.push((n, place));
+                    }
+                }
+                _ => others.push(test),
+            }
+        }
+        if there.is_empty() || there.len() + others.len() < 2 || !others.is_empty() && t.len() > 1 {
+            return None;
+        }
+        let whole = others.into_iter().cloned().reduce(|l, r| {
+            let kind = ExprKind::Logic { and: false, l: Box::new(l), r: Box::new(r) };
+            Expr { id: c.id, ty: Type::Bool, line: c.line, kind }
+        });
+        let movable = |g: &mut Self, n: &str| {
+            let l = &g.locals[n];
+            l.mode != Mode::Own || g.is_copy(l.ty) || g.bind_by_move(n)
+        };
+        if !there.iter().all(|(n, _)| movable(self, n)) {
+            return None;
+        }
+        let other = self.block(t, &Tail::None);
+        let (mut names, mut places) = (Vec::new(), Vec::new());
+        for (n, place) in there {
+            let l = self.locals[n].clone();
+            let key = format!("{n}?");
+            let (subject, mode) = self.lent_option(place, &key);
+            let boxed = mode == Mode::Own && l.boxed;
+            let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
+            names.push(format!("Some({word}{})", l.rust));
+            places.push(subject);
+            self.narrow.insert(n.to_string(), Local { mode, null: false, boxed, ..l });
+        }
+        let (names, places) = if names.len() == 1 {
+            (names.remove(0), places.remove(0))
+        } else {
+            (format!("({})", names.join(", ")), format!("({})", places.join(", ")))
+        };
+        let first = format!("let {names} = {places} else {{\n{other}}};");
+        let Some(whole) = whole else { return Some(first) };
+        let test = self.prim(&whole).0;
+        let again = self.block(t, &Tail::None);
+        Some(format!("{first}\nif {test} {{\n{again}}}"))
+    }
+
+    /// Whether the local can be missing, and the code after the tests needs it.
+    fn has_to_be_there(&self, n: &str, tests: &[&Expr], rest: &[Stmt]) -> bool {
+        if self.narrow.contains_key(n)
+            || !self.locals.get(n).is_some_and(|l| l.null)
+            || crate::specialize::assigns(rest, n)
+        {
+            return false;
+        }
+        let mut used = false;
+        let mut look = |x: &Expr| {
+            used |= matches!(&x.kind, ExprKind::Local(m) if m == n) && self.f.narrowed.contains(&x.id);
+        };
+        tests.iter().for_each(|t| walk_expr(t, &mut look, &mut |_| {}));
+        walk(rest, &mut look, &mut |_| {});
+        used
+    }
 }

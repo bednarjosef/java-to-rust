@@ -1506,7 +1506,8 @@ impl Gen<'_> {
         }
         if e.is_empty()
             && diverges(t)
-            && let Some(code) = self.there_or_leaves(c, t, rest)
+            && let Some(code) =
+                self.there_or_leaves(c, t, rest).or_else(|| self.all_there_or_leaves(c, t, rest))
         {
             return (code, 0);
         }
