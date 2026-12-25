@@ -284,6 +284,16 @@ impl Plan {
         &self.families[self.family_of[class]]
     }
 
+    /// Whether two objects of the family never have the same address: those without any contents
+    /// may, wherever they are.
+    fn has_size(&self, p: &Closed, f: &Facts, family: &Family) -> bool {
+        family.form != Form::Struct
+            || family.classes.iter().any(|c| {
+                let shape = |x: &Field| f.shape(f.fields[&(c.clone(), x.name.clone())]).clone();
+                p.classes[c].fields.iter().any(|x| !matches!(shape(x), Shape::Class(_) | Shape::Unknown))
+            })
+    }
+
     fn storage(&mut self, p: &Closed, f: &Facts, d: &Decisions) {
         // Assume the best of every family and take back what does not hold until nothing changes.
         for i in 0..self.families.len() {
@@ -298,9 +308,10 @@ impl Plan {
                 Storage::Pooled
             } else if exception || !written && !identity {
                 Storage::Value
-            } else if identity {
+            } else if identity && !self.has_size(p, f, family) {
                 Storage::Pooled
             } else {
+                // Objects that are told apart by where they are must not be copied either.
                 Storage::Owned
             };
             self.families[i].storage = storage;

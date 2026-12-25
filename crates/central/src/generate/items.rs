@@ -1436,6 +1436,9 @@ impl Gen<'_> {
         if mentions(code, "panic_any") {
             out.push_str("use std::panic::panic_any;\n");
         }
+        if code.contains("ptr::") {
+            out.push_str("use std::ptr;\n");
+        }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }

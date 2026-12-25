@@ -1262,12 +1262,8 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             if !l.ty.is_prim() || !r.ty.is_prim() {
-                let code = self.same_object(l, r);
-                return self.own_val(
-                    format!("{} {} {}", code.0, if not { "!=" } else { "==" }, code.1),
-                    50,
-                    ty,
-                );
+                let (code, prec) = self.same_object(l, r, not);
+                return self.own_val(code, prec, ty);
             }
             if l.ty == Type::Bool
                 && let ExprKind::Bool(b) = r.kind
