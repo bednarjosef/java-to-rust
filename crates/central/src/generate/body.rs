@@ -4,7 +4,7 @@
 use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
-use crate::positions::{Counted, Numbers, counted};
+use crate::positions::{Counted, Numbers, counted, letters};
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -564,7 +564,9 @@ impl Gen<'_> {
             let name =
                 self.declare(core, Local { size: true, declared: true, ..Local::new("", Mode::Own, ty) });
             let word = self.mut_word(core);
-            return (format!("let {word}{name} = {code};"), 0);
+            let (mark, kind) = self.number_kind(core, ty, e);
+            let kind = if kind.is_empty() { "" } else { ": usize" };
+            return (format!("{mark}let {word}{name}{kind} = {code};"), 0);
         }
         let copy = self.is_copy(ty);
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
@@ -617,12 +619,37 @@ impl Gen<'_> {
         }
         let dynamic = self.f.dynamic(ty);
         let natural = !self.assigned(core) && self.natural(e);
-        let annotate = self.annotated(e, ty, null, &v);
+        let mut annotate = self.annotated(e, ty, null, &v);
+        let mut mark = String::new();
+        if annotate.is_empty() {
+            (mark, annotate) = self.number_kind(core, ty, e);
+        }
         let code = self.to_own(v, Some(e), null, dynamic).0;
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
-        (format!("let {word}{name}{annotate} = {code};"), 0)
+        (format!("{mark}let {word}{name}{annotate} = {code};"), 0)
+    }
+
+    /// The type of a number, or of a list of them, where rustc has asked for it; else the mark by
+    /// which it can.
+    fn number_kind(&mut self, core: &str, ty: Ty, e: &Expr) -> (String, String) {
+        let mut inner = ty;
+        while matches!(self.f.shape(inner), Shape::Array | Shape::List | Shape::Opt) {
+            inner = self.f.arg(inner, 0);
+        }
+        let number = matches!(self.f.shape(inner), Shape::Prim(t) if t.is_number());
+        if !number
+            || matches!(e.kind, ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::Static { .. })
+        {
+            return Default::default();
+        }
+        let typed = Repair::Typed(self.method.clone(), core.to_string());
+        if self.d.has(&typed) {
+            (String::new(), format!(": {}", self.ty_with(ty, self.f.null(ty))))
+        } else {
+            (self.mark(typed), String::new())
+        }
     }
 
     /// `T old = place; place = value;` is `let old = std::mem::replace(&mut place, value);`.
@@ -1175,8 +1202,24 @@ impl Gen<'_> {
 
     /// `for (int i = a; i < b; i++)` as a range, where nothing else moves `i` or `b`.
     fn counted(&mut self, body: &[Stmt]) -> Option<String> {
+        if let Some(l) = letters(body) {
+            let (from, to) = (self.prim(l.first).0, self.prim(l.last).0);
+            let ty = self.f.locals[&(self.method.clone(), l.name.to_string())];
+            let locals = self.locals.clone();
+            let rust = self.declare(l.name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+            let (mark, code) = self.looped(l.label, &[l.first, l.last], l.body, &[]);
+            self.locals = locals;
+            let rust = if uses(l.body, l.name) { rust } else { "_".to_string() };
+            let to = if l.whole { format!("={to}") } else { to };
+            return Some(format!("{mark}for {rust} in {from}..{to} {{\n{code}}}"));
+        }
         let c = counted(body)?;
         if !self.steady(c.bound, c.body) {
+            return None;
+        }
+        // A range that goes down names its bound first, but the start is worked out first.
+        let begin = Stmt { line: c.start.line, kind: StmtKind::Expr(c.start.clone()) };
+        if !c.up && !self.steady(c.bound, &[begin]) {
             return None;
         }
         // Past the bound, `i != b` holds for ever.
@@ -1186,17 +1229,19 @@ impl Gen<'_> {
         let Counted { name, start, bound: r, test, by, up, label, body, .. } = c;
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
         let size = self.is_position(name);
+        let kind = Repair::Typed(self.method.clone(), name.to_string());
+        let typed = self.d.has(&kind);
         let range = if size {
-            self.size_range(&c)
+            self.size_range(&c, typed)
         } else {
             let a = self.prim(start);
             let b = self.prim(r);
             let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
-            let a = if *self.f.shape(ty) != Shape::Prim(Type::I32)
+            let a = if (typed || *self.f.shape(ty) != Shape::Prim(Type::I32))
                 && a.chars().all(|c| c.is_ascii_digit())
                 && b.chars().all(|c| c.is_ascii_digit())
             {
-                format!("{a}{}", prim(&start.ty))
+                format!("{a}_{}", prim(&start.ty))
             } else {
                 a
             };
@@ -1235,7 +1280,8 @@ impl Gen<'_> {
         self.limits.truncate(limits);
         self.locals = locals;
         let rust = if uses(body, name) { rust } else { "_".to_string() };
-        Some(format!("{mark}for {rust} in {range} {{\n{code}}}"))
+        let vague = if typed { String::new() } else { self.mark(kind) };
+        Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
     }
 
     /// `for (int i = 0; i < v.length; i++)` where `i` only serves to read `v[i]`: the elements
@@ -1273,12 +1319,12 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        if reads == 0 || !crate::infer::pure(text) || !self.steady(text, body) {
+        if reads == 0 || !crate::infer::pure(text) || !self.steady(text, body) || self.edited(body, text) {
             return None;
         }
         let v = self.val(text, false);
         let v = self.solid(v, false);
-        if self.f.wide(self.f.of(text)) && others > reads {
+        if self.f.wide(self.f.of(text)) && (others > reads || self.f.paired) {
             return None;
         }
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
@@ -1343,7 +1389,11 @@ impl Gen<'_> {
 
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
-        if !crate::infer::pure(e) && !matches!(e.kind, ExprKind::Binary { .. }) {
+        // A quotient is not pure, since it can fail, but it is the same each time.
+        fn calm(e: &Expr) -> bool {
+            crate::infer::pure(e) || matches!(&e.kind, ExprKind::Binary { l, r, .. } if calm(l) && calm(r))
+        }
+        if !calm(e) {
             return false;
         }
         let mut ok = true;
@@ -1365,12 +1415,36 @@ impl Gen<'_> {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
                     ok &= !self.resized(body, self.f.root(t.node));
                 }
+                // `setValue` puts another one there.
+                ExprKind::Op(name, _) if name == "entry.value" => ok = false,
                 ExprKind::Call { .. } => ok = false,
                 _ => {}
             },
             &mut |_| {},
         );
         ok
+    }
+
+    /// Whether `body` itself changes the characters of the builder `text`.
+    fn edited(&self, body: &[Stmt], text: &Expr) -> bool {
+        let of = self.f.of(text);
+        if *self.f.shape(of) != Shape::Builder {
+            return false;
+        }
+        let mut found = false;
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Op(name, args) = &e.kind
+                    && name.starts_with("sb.")
+                    && let Some(t) = args.first().and_then(|a| self.f.exprs[a.id as usize])
+                {
+                    found |= self.f.root(t.node) == self.f.root(of.node);
+                }
+            },
+            &mut |_| {},
+        );
+        found
     }
 
     /// Whether running `body` can change how many elements a container of this kind has.
@@ -1511,6 +1585,8 @@ impl Gen<'_> {
         } else {
             ("", items.mode)
         };
+        // The loan of an element that can be missing is one of the `Option` itself, as of a field.
+        let lent = mode == Mode::Ref && !items.strs && self.f.null(items.elem);
         let mut again = String::new();
         let item = matches!(over.kind, ExprKind::Local(_))
             && matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque);
@@ -1520,7 +1596,17 @@ impl Gen<'_> {
                 null: self.f.null(items.elem),
                 declared: true,
                 item,
-                ..Local::new("", if owned { Mode::Own } else { mode }, ty)
+                ..Local::new(
+                    "",
+                    if owned {
+                        Mode::Own
+                    } else if lent {
+                        Mode::Place
+                    } else {
+                        mode
+                    },
+                    ty,
+                )
             },
         );
         let word = self.mut_word(name);

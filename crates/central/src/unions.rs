@@ -676,6 +676,7 @@ impl Unions<'_> {
                     ty: m.of.clone(),
                     is_static: false,
                     is_final: true,
+                    at: 0,
                     init: None,
                 };
                 class(&m.class, short, ClassKind::Record, above, vec![field], self.source(&m.of));
