@@ -1324,7 +1324,18 @@ impl Gen<'_> {
     fn note_copy(&mut self, t: Ty) {
         let t = self.inner(t);
         let Shape::Class(c) = self.f.shape(t) else { return };
-        if self.is_exception(c) || !self.plan.recursive(c) {
+        if self.is_exception(c) {
+            return;
+        }
+        if !self.plan.recursive(c) {
+            let family = self.family(c);
+            if self.d.share
+                && family.storage == Storage::Value
+                && family.form == Form::Struct
+                && family.classes.iter().any(|c| self.holds_much(c, 0))
+            {
+                self.d.changed |= self.d.shared.insert(family.name.clone());
+            }
             return;
         }
         let mut work = vec![c.clone()];
@@ -1342,6 +1353,26 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+
+    /// Whether an object of the class has containers in it, or others of its kind behind it.
+    fn holds_much(&self, class: &str, depth: u32) -> bool {
+        self.p.classes[class].fields.iter().any(|f| {
+            let t = self.inner(self.f.fields[&(class.to_string(), f.name.clone())]);
+            match self.f.shape(t) {
+                Shape::Class(c) if self.is_exception(c) || self.is_copy(t) || self.is_shared(c) => false,
+                Shape::Class(c) => {
+                    self.plan.recursive(c)
+                        || depth < 4 && self.family(c).classes.iter().any(|c| self.holds_much(c, depth + 1))
+                }
+                _ => self.is_container(t) && self.f.length(t).is_none() && !self.pooled_node(t),
+            }
+        })
+    }
+
+    /// Whether the objects of the class are behind an `Rc` wherever they are.
+    pub fn is_shared(&self, class: &str) -> bool {
+        self.d.shared.contains(&self.family(class).name)
     }
 
     /// What objects of the class are held behind, where they lead to others of their kind.
@@ -2477,6 +2508,7 @@ impl Gen<'_> {
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
             let code = self.braced(class, &head, &parts);
+            let code = if self.is_shared(class) { format!("Rc::new({code})") } else { code };
             return self.own_val(code, ATOM, ty);
         }
         self.want(Wanted::Method(key.clone()));
@@ -2490,6 +2522,8 @@ impl Gen<'_> {
         let code = format!("{}::{name}({})", self.type_name(class), list.join(", "));
         let (code, prec) =
             if self.failures.fails.contains(&self.group_of(&key)) { self.unfold(code) } else { (code, ATOM) };
+        let (code, prec) =
+            if self.is_shared(class) { (format!("Rc::new({code})"), ATOM) } else { (code, prec) };
         self.own_val(code, prec, ty)
     }
 

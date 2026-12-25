@@ -113,6 +113,10 @@ pub struct Decisions {
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
+    /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
+    pub shared: HashSet<String>,
+    /// Whether objects may be shared like that.
+    pub share: bool,
     /// The orders that the queues of each kind are made with, by where they are made.
     pub queues: HashMap<u32, BTreeMap<ExprId, String>>,
     /// The order of queues of objects that have none of their own, and whether there are several.

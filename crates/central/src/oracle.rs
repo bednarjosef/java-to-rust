@@ -14,6 +14,7 @@ use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -29,10 +30,13 @@ const WORKERS: usize = 4;
 const TRIES: usize = 16;
 
 /// The program as some repairs make it.
+#[derive(Default)]
 struct Draft {
     repairs: HashSet<Repair>,
     written: Written,
     support: Option<String>,
+    /// Some objects are behind an `Rc`, instead of being copied.
+    shares: bool,
 }
 
 impl Draft {
@@ -46,6 +50,8 @@ struct Oracle<'a> {
     facts: &'a Facts,
     explain: bool,
     checker: Checker,
+    /// Whether objects that never change may be shared instead of copied.
+    share: Cell<bool>,
 }
 
 /// What the program could be written another way for.
@@ -81,13 +87,22 @@ pub fn settle(
         }
         open
     };
-    let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new(closed)? };
+    let checker = Checker::new(closed)?;
+    let oracle = Oracle { closed, facts, explain: options.explain, checker, share: Cell::new(true) };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         let open = open(&draft);
         return Ok(Some(output(format(&without_marks(&draft.written.main)), draft.support, open)));
     }
-    let (draft, checked) = match oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)? {
+    let mut repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)?;
+    if let Repaired::Refused(draft, _) = &repaired
+        && draft.shares
+    {
+        oracle.say(|| "nothing is shared".to_string());
+        oracle.share.set(false);
+        repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)?;
+    }
+    let (draft, checked) = match repaired {
         Repaired::Fine(draft, checked) => (draft, checked),
         Repaired::Instead => return Ok(None),
         Repaired::Refused(draft, errors) => {
@@ -138,13 +153,14 @@ impl Oracle<'_> {
 
     /// Writes the program until writing it changes none of the decisions it is written by.
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
-        let mut decisions = Decisions { repairs, ..Decisions::default() };
+        let mut decisions = Decisions { repairs, share: self.share.get(), ..Decisions::default() };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             if !decisions.changed {
                 let written = written?;
                 let support = support::text(&written.helpers, &written.main);
-                return Ok(Draft { repairs: decisions.repairs, written, support });
+                let shares = !decisions.shared.is_empty();
+                return Ok(Draft { repairs: decisions.repairs, written, support, shares });
             }
         }
         Err(Refusal::mistake("the decisions about the program do not settle"))
@@ -307,7 +323,7 @@ impl Oracle<'_> {
     ) -> Result<(String, Option<String>), Refusal> {
         let Some(other) = other else { return Ok((main, support)) };
         let written = Written { main: other, ..Written::default() };
-        let draft = Draft { repairs: HashSet::new(), written, support };
+        let draft = Draft { written, support, ..Draft::default() };
         let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
         if let Some(error) = checked.errors.first() {
             self.say(|| format!("not another way: {}", error.rendered));
@@ -326,7 +342,7 @@ impl Oracle<'_> {
         let Some(mut by_id) = ids::indexed(&main, pools) else { return Ok((main, support)) };
         for _ in 0..3 {
             let written = Written { main: by_id.clone(), ..Written::default() };
-            let draft = Draft { repairs: HashSet::new(), written, support: support.clone() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok((by_id, support));
@@ -404,8 +420,7 @@ impl Oracle<'_> {
             };
             let main = less(true, &draft.written.main);
             let support = draft.support.as_deref().map(|s| less(false, s));
-            let less =
-                Draft { repairs: HashSet::new(), written: Written { main, ..Written::default() }, support };
+            let less = Draft { written: Written { main, ..Written::default() }, support, ..Draft::default() };
             let again = self.checker.check(&[&less], false)?.pop().expect("one for the draft");
             if !again.errors.is_empty() {
                 self.say(|| format!("what is unused is not: {}", again.errors[0].rendered));

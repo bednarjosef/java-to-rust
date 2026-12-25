@@ -824,7 +824,13 @@ impl<'a> Gen<'a> {
                 if self.is_exception(c) {
                     self.helpers.insert("Error");
                 }
-                if self.pooled(c) { self.id_name(&name) } else { name }
+                if self.pooled(c) {
+                    self.id_name(&name)
+                } else if self.is_shared(c) {
+                    format!("Rc<{name}>")
+                } else {
+                    name
+                }
             }
             Shape::Array
             | Shape::List
@@ -886,6 +892,9 @@ impl<'a> Gen<'a> {
             {
                 let a = self.f.arg(t, 0);
                 format!("&{exclusive_}[{}]", self.ty(a))
+            }
+            Shape::Class(c) if !self.is_exception(c) && self.is_shared(c) => {
+                format!("&{}", self.type_name(c))
             }
             _ => format!("&{exclusive_}{}", self.ty_there(t)),
         };
