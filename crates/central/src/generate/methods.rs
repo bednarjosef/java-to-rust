@@ -7,8 +7,8 @@ use super::edits::{At, at};
 use super::ids::Pool;
 use super::snake;
 use super::syntax::{names_in, takes_world, type_name};
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use std::collections::{HashMap, HashSet};
 use walk::Walk;
 
 /// Between the name of a method that objects have by their ids, and the type of the ids: it tells

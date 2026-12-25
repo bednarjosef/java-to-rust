@@ -3,7 +3,7 @@
 
 use crate::generate::edits::{At, at};
 use crate::generate::syntax::arguments;
-use std::collections::HashSet;
+use hashbrown::HashSet;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 

@@ -13,7 +13,8 @@ use crate::dissolve::Numbers;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::Touches;
-use std::collections::{BTreeSet, HashSet};
+use hashbrown::HashSet;
+use std::collections::BTreeSet;
 
 mod streams;
 

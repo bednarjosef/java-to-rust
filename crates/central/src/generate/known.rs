@@ -5,8 +5,8 @@ use crate::ir::{ExprKind, walk};
 use crate::specialize::MethodKey;
 use crate::spread::{Set, Thing, spread};
 use crate::touches;
+use hashbrown::{HashMap, HashSet};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Known {

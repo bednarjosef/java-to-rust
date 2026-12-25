@@ -63,9 +63,10 @@ use crate::plan::{Decisions, Family, Form, Plan, QueueOrder, Repair, Storage, Us
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
+use hashbrown::{HashMap, HashSet};
 pub use items::lineage;
 use parts::Part;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -262,8 +263,10 @@ pub struct Gen<'a> {
     /// The expressions being written, and which failures of each have a form that was chosen for
     /// what sees them.
     doing: Vec<u32>,
-    chosen: std::cell::RefCell<std::collections::HashSet<(u32, String)>>,
-    begun: std::collections::HashSet<MethodKey>,
+    chosen: std::cell::RefCell<HashSet<(u32, String)>>,
+    /// Where what each method lends comes from, once it has been found.
+    sources: std::cell::RefCell<HashMap<MethodKey, lasting::Sources>>,
+    begun: HashSet<MethodKey>,
     /// Places that the condition at hand has shown to be there.
     there: Vec<Expr>,
     /// Whether the operation at hand has been tested for a part that is not there.
@@ -347,6 +350,9 @@ pub struct Gen<'a> {
     /// The value of a local that gets its name from the test for whether there is one.
     offered: Option<(String, Val)>,
 }
+
+/// What the type of the places in a pool can do.
+const ID_DERIVES: &str = "Clone, Copy, PartialEq, Eq, Hash";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Wanted {
@@ -481,6 +487,7 @@ impl<'a> Gen<'a> {
             messages: HashMap::new(),
             doing: Vec::new(),
             chosen: Default::default(),
+            sources: Default::default(),
             begun: Default::default(),
             there: Vec::new(),
             ranged: false,
@@ -804,7 +811,7 @@ impl<'a> Gen<'a> {
     /// The declaration of a pool's `NodeId`.
     pub fn id_type(&self, ty: &str) -> String {
         let Some(id) = self.ids.get(ty) else { return String::new() };
-        format!("#[derive(Clone, Copy, PartialEq, Eq, Hash)]\nstruct {id}(usize);\n\n")
+        format!("#[derive({ID_DERIVES})]\nstruct {id}(usize);\n\n")
     }
 
     // ---- types

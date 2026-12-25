@@ -4,7 +4,7 @@
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 /// So many lines are worth the lines that the buffer takes in the program itself: they cost a
 /// hundredth of a second when each is written alone.

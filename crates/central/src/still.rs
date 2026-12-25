@@ -6,7 +6,7 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches;
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 /// What running a piece of the program does to lists and to the fields that lead to them.
 #[derive(Default, Clone)]

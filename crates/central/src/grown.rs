@@ -9,7 +9,8 @@ use crate::fill::same;
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeSet, HashSet};
+use hashbrown::HashSet;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {

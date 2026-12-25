@@ -9,8 +9,8 @@ use super::syntax::{
 };
 use crate::ir::{ExprKind, MethodKind, walk};
 use crate::specialize::Closed;
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use std::collections::{HashMap, HashSet};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Token};

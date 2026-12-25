@@ -6,7 +6,7 @@
 use crate::infer::{Facts, Shape};
 use crate::ir::*;
 use crate::specialize::Closed;
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 /// The nodes of such containers. `writes` are all changes of containers: the expression that is
 /// changed, and its node.

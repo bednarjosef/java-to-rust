@@ -7,8 +7,8 @@ mod walk;
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, bare, is_name, names_in, type_name};
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use std::collections::{HashMap, HashSet};
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 use walk::{Parent, Part, tested, walk};

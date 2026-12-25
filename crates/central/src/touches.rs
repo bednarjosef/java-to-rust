@@ -6,7 +6,7 @@
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Place, Places, spread};
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 /// What the library calls on the program's objects without the program saying so.
 pub const UNSAID: [&str; 6] =

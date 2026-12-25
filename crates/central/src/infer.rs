@@ -15,7 +15,8 @@ use crate::left::Place;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::Touches;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 pub type Q = u32;
 
@@ -237,9 +238,12 @@ pub fn infer(p: &Closed) -> Facts {
         let Some(body) = &m.body else { continue };
         i.method = k.clone();
         i.known.clear();
-        i.returns.push(i.f.returns[k]);
-        i.stmts(body);
-        i.returns.pop();
+        i.returns = vec![i.f.returns[k]];
+        if let Some(fault) = crate::left::method(k, || _ = i.stmts(body)) {
+            let line = i.line;
+            i.f.errors.push(Place { line, ..fault });
+            continue;
+        }
         if m.kind == MethodKind::Ctor && p.created.contains(&k.0) {
             let plan = crate::construct::plan(body);
             let mut at = vec![k.0.clone()];
@@ -342,6 +346,21 @@ impl Facts {
     pub fn size(&self, t: Ty) -> Ty {
         let wide = self.numbers[1].1 == t.node || *self.shape(t) == Shape::Prim(Type::I64);
         Ty { node: self.numbers[usize::from(wide)].1, ..t }
+    }
+
+    /// The classes whose objects are told apart by which one they are: some are compared by that, or
+    /// are looked for by it.
+    pub fn told_apart(&self, p: &Closed) -> std::collections::BTreeSet<String> {
+        let mut out: std::collections::BTreeSet<String> = self.identity.iter().cloned().collect();
+        for n in self.nodes.iter().filter(|n| matches!(n.shape, Shape::Map | Shape::Set)) {
+            if let Some(Shape::Class(c)) = n.args.first().map(|k| self.shape(*k))
+                && matches!(p.classes[c].kind, ClassKind::Class | ClassKind::Interface)
+                && p.targets(c, "equals/1").is_empty()
+            {
+                out.insert(c.clone());
+            }
+        }
+        out
     }
 
     /// Whether the program has values of the library's type.

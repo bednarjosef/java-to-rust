@@ -247,9 +247,8 @@ public class JavaFrontend {
             String generated = Files.createTempDirectory("generated").toString();
             options.addAll(List.of("-processorpath", processors, "-s", generated, "-d", generated));
         }
-        if (classpath != null) {
-            options.addAll(List.of("-classpath", classpath));
-        }
+        // Without one, javac would take the classes of this front end for the program's.
+        options.addAll(List.of("-classpath", classpath == null ? "no-classes" : classpath));
         List<File> sources = new ArrayList<>(files);
         sources.addAll(library.needed(files));
         JavacTask task = (JavacTask) compiler.getTask(null, manager, diagnostics, options, null,

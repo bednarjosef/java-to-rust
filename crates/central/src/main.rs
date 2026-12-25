@@ -29,6 +29,10 @@ main.rs is printed.
   --help                print this
 ";
 
+/// The translation makes and drops a great many small texts.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// What the command is asked to do.
 #[derive(Default)]
 struct Task {

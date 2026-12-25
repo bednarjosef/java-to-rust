@@ -7,6 +7,8 @@ repository.workspace = true
 description = "The central layer: turns programs in Core, which any language's front end can write, into lean Rust"
 
 [dependencies]
+hashbrown = { version = "0.17", features = ["serde"] }
+mimalloc = { version = "0.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }

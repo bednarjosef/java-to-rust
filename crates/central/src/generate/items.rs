@@ -1345,6 +1345,8 @@ impl Gen<'_> {
             if let Shape::Class(c) = &n.shape
                 && !self.is_exception(c)
                 && self.p.classes.contains_key(c)
+                // Of an object in a pool, there is only its place.
+                && !self.pooled(c)
                 && seen.insert(self.family_index(c))
             {
                 for m in &self.family(c).members {
@@ -1785,6 +1787,7 @@ impl Gen<'_> {
             let error = self.error_types(&rest);
             code.push_str(&error);
         }
+        code = self.shown_ids(code);
         code.push_str(&free);
         code.push('\n');
         if self.asks {
@@ -1815,6 +1818,22 @@ impl Gen<'_> {
         }
         let uses = self.uses(&code);
         format!("{uses}{code}")
+    }
+
+    /// The types with a text for the places in pools that others show for themselves.
+    fn shown_ids(&self, mut code: String) -> String {
+        for id in self.ids.values() {
+            let mut items = code.split("\n\n").filter(|item| {
+                item.split_once("#[derive(")
+                    .and_then(|i| i.1.split_once(')'))
+                    .is_some_and(|i| i.0.contains("Debug"))
+            });
+            if items.any(|item| mentions(item, id)) {
+                let plain = format!("({ID_DERIVES})]\nstruct {id}(usize);");
+                code = code.replacen(&plain, &plain.replacen(')', ", Debug)", 1), 1);
+            }
+        }
+        code
     }
 
     /// What the program names from elsewhere.

@@ -58,10 +58,11 @@ mod trim;
 mod unions;
 mod walks;
 
+use hashbrown::HashSet;
 use left::Place;
 use oracle::{Answer, Ask};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -216,11 +217,8 @@ fn dependencies(text: &str) -> String {
     format!("[dependencies]\n{lines}\n")
 }
 
-/// The size of a program's text from which on there is only one way to write it.
-const LARGE: usize = 500_000;
-
-/// How many methods a program has that is written with as few drafts as possible.
-const MANY: usize = 2000;
+/// How many methods a program has that is written in only one way, with as few drafts as possible.
+const MANY: usize = 400;
 
 /// When the translation started, where each step is to say when it was done.
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -272,7 +270,12 @@ fn written(program: &ir::Program, closed: specialize::Closed, options: &Options)
     let first = improved(closed)?;
     passed_step("improved");
     // With the classes that are used by themselves as structs that the enums hold, if that is nicer.
-    let apart = parted(&first, options.explain).and_then(|p| {
+    let apart = parted(&first, options.explain);
+    if first.methods.len() > MANY {
+        // Writing a large program twice to compare the two takes more than it brings.
+        return accepted(program, apart.unwrap_or(first), options);
+    }
+    let apart = apart.and_then(|p| {
         passed_step("with structs of their own");
         let done = left::guarded(|| accepted(program, p, options));
         passed_step("written with structs of their own");
@@ -281,11 +284,6 @@ fn written(program: &ir::Program, closed: specialize::Closed, options: &Options)
         }
         done.ok()
     });
-    // Writing a large program twice to compare the two takes more than it brings.
-    let apart = match apart {
-        Some(large) if large.main.len() > LARGE => return Ok(large),
-        apart => apart,
-    };
     let as_it_is = accepted(program, first, options);
     passed_step("written as it is");
     match (as_it_is, apart) {
@@ -307,20 +305,37 @@ fn is_nicer(one: &Output, other: &Output) -> bool {
 /// The program with a struct of its own for each class that is used by itself, and that is also one
 /// of the kinds of objects of an interface.
 fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
+    let mut open = vec![among::alone(p)];
+    if open[0].is_empty() {
+        return None;
+    }
+    let told_apart = infer::infer(p).told_apart(p);
+    open[0].retain(|a| a.interfaces.is_disjoint(&told_apart) && a.enums.is_disjoint(&told_apart));
     let mut out: Option<specialize::Closed> = None;
-    for among in among::alone(p) {
+    // All at once, and where that does not work out, each half of them.
+    while let Some(mut some) = open.pop().filter(|s| !s.is_empty()) {
+        let mut all = among::Among::default();
+        for a in &some {
+            all.enums.extend(a.enums.iter().cloned());
+            all.interfaces.extend(a.interfaces.iter().cloned());
+        }
         let from = out.as_ref().unwrap_or(p);
         let with = left::guarded(|| {
-            let apart = among::apart(from, &among)?;
-            let held = unions::hold_constants(&apart, &infer::infer(&apart), &among);
+            let apart = among::apart(from, &all)?;
+            let held = unions::hold_constants(&apart, &infer::infer(&apart), &all);
             held.map_err(Refusal::program)
         });
         match with {
-            Ok(with) if infer::infer(&with).errors.is_empty() => out = Some(with),
-            Err(refusal) if explain => {
-                eprintln!("{:?} has no struct of its own:\n{refusal}", among.enums);
+            Ok(with) if infer::infer(&with).errors.is_empty() => {
+                out = Some(with);
+                continue;
             }
+            Err(refusal) if explain => eprintln!("no structs of their own: {:?}\n{refusal}", all.enums),
             _ => {}
+        }
+        if some.len() > 1 {
+            let rest = some.split_off(some.len() / 2);
+            open.extend([rest, some]);
         }
     }
     out.as_mut().into_iter().for_each(specialize::dissolved);
@@ -345,13 +360,13 @@ fn accepted(
         facts.fixed = layout::fixed(&closed, &facts);
         passed_step("facts");
         let mut next = None;
-        let done = oracle::settle(program, &closed, &facts, options, &mut known, &mut |ask| {
+        let known_names = OnceCell::new();
+        tries.go_on();
+        let mut write = |ask: Ask| {
             next = match ask {
                 Ask::Pool(_, methods) if large => {
-                    let from = next.as_ref().unwrap_or(&closed);
-                    let Some(with) = tries.followed(from, &facts, methods) else { return Answer::No };
-                    next = Some(with);
-                    return Answer::Later;
+                    let known = known_names.get_or_init(|| tries.known(&closed, &facts));
+                    return if tries.follow(known, &mut next, methods) { Answer::Later } else { Answer::No };
                 }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
@@ -363,7 +378,19 @@ fn accepted(
                 first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
-        });
+        };
+        let done =
+            left::guarded(|| oracle::settle(program, &closed, &facts, options, &mut known, &mut write));
+        // What is refused of a large program is left open where it is.
+        if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
+            && left::leave(&mut closed, refusal.places())
+        {
+            left::leave(&mut first, refusal.places());
+            if options.explain {
+                eprintln!("left open in a large program:\n{refusal}");
+            }
+            continue;
+        }
         if !large {
             known.clear();
         }
