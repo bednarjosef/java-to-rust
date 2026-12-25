@@ -1489,7 +1489,8 @@ pub fn first_value(ty: &Type) -> Expr {
 
 // ---- parameters
 
-/// The methods that some call can run in each other's place.
+/// The methods that some call can run in each other's place, or could: what overrides a method takes
+/// and gives the same, also where nothing calls it by the name of the class above.
 pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
     let mut of: BTreeMap<MethodKey, usize> = BTreeMap::new();
     let mut all: Vec<BTreeSet<MethodKey>> = Vec::new();
@@ -1497,7 +1498,14 @@ pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
         of.insert(k.clone(), all.len());
         all.push(BTreeSet::from([k.clone()]));
     }
-    for to in targets.0.values() {
+    let overriding = |k: &MethodKey| -> Vec<MethodKey> {
+        if p.methods[k].kind != MethodKind::Instance || k.1.starts_with('<') {
+            return Vec::new();
+        }
+        p.targets(&k.0, &k.1).into_iter().map(|(_, owner)| (owner, k.1.clone())).chain([k.clone()]).collect()
+    };
+    let related: Vec<Vec<MethodKey>> = p.methods.keys().map(overriding).collect();
+    for to in targets.0.values().chain(&related) {
         let mut to = to.iter().filter_map(|k| of.get(k).copied()).collect::<Vec<_>>().into_iter();
         let Some(first) = to.next() else { continue };
         for other in to.filter(|o| *o != first).collect::<BTreeSet<_>>() {
