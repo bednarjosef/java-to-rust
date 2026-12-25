@@ -302,7 +302,7 @@ pub fn without_empty(mut text: String) -> String {
 }
 
 /// The end of the item that starts at `start`, with the empty line after it.
-fn end_of(text: &str, start: usize) -> usize {
+pub fn end_of(text: &str, start: usize) -> usize {
     let bytes = text.as_bytes();
     let mut depth = 0;
     let mut i = start;

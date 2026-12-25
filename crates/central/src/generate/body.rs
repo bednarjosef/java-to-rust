@@ -149,7 +149,7 @@ impl Gen<'_> {
     }
 
     pub fn stmts(&mut self, body: &[Stmt], tail: &Tail) -> String {
-        let mut out = String::new();
+        let mut parts: Vec<(String, String, BTreeSet<String>)> = Vec::new();
         let mut i = 0;
         while i < body.len() {
             let rest = &body[i + 1..];
@@ -179,12 +179,23 @@ impl Gen<'_> {
                 used += 1;
             }
             let pre = std::mem::replace(&mut self.pre, outer);
-            out.push_str(&pre);
-            out.push_str(&code);
-            if !code.is_empty() && !code.ends_with('\n') {
-                out.push('\n');
-            }
+            // What a block could hide by its names, were it not one.
+            let around = if code.starts_with('{') {
+                let known = [&self.locals, &self.narrow, &self.built].into_iter();
+                known.flat_map(|l| l.values()).map(|l| l.rust.clone()).collect()
+            } else {
+                BTreeSet::new()
+            };
+            parts.push((pre, code, around));
             i += 1 + used;
+        }
+        let mut out = String::new();
+        for (pre, code, around) in parts.into_iter().rev() {
+            let mut text = pre + unwrapped(&code, &around, &out).unwrap_or(&code);
+            if !code.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            out.insert_str(0, &text);
         }
         out
     }
@@ -2907,4 +2918,34 @@ pub fn frozen(f: &Facts, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// What is in a block that is a statement of its own, where the block does nothing: no name in it
+/// hides one from `around` it or what `after` it calls, and none holds a loan while it is there.
+fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Option<&'c str> {
+    let code = code.trim_end();
+    let mut inside = code.strip_prefix('{')?.strip_suffix('}')?;
+    if crate::trim::end_of(code, 0) != code.len() {
+        return None;
+    }
+    let whole = inside.trim_start();
+    while !inside.trim().is_empty() {
+        inside = inside.trim_start();
+        let end = crate::trim::end_of(inside, 0);
+        if let Some(rest) = inside[..end].strip_prefix("let ") {
+            let (names, value) = rest.split_once('=').unwrap_or((rest, ""));
+            let called = |n: &str| {
+                after.match_indices(&format!("{n}(")).any(|(i, _)| {
+                    !after[..i].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '!'))
+                })
+            };
+            let mut names =
+                names.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|n| !n.is_empty());
+            if value.contains("iter") || names.any(|n| around.contains(n) || called(n)) {
+                return None;
+            }
+        }
+        inside = &inside[end..];
+    }
+    Some(whole)
 }
