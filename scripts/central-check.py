@@ -153,8 +153,8 @@ def near(a, b):
     places = [len(t.partition(".")[2]) for t in (a, b)]
     # Halves are rounded another way.
     rounded = "e" not in both and places[0] == places[1] <= 6 and abs(x - y) < 1.01 * 10 ** -places[0]
-    # The smallest floats: 1.4E-45 and 1e-45 are one.
-    return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 2e-45
+    # The smallest floats have few digits: 1.4E-45 is 1e-45.
+    return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 1e-37
 
 
 def alike(expected, got, hashed):

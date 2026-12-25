@@ -46,8 +46,6 @@ const PARTS: &[Part] = &[
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("nonzero", &["nonzero"], &[], file!("nonzero")),
     part("size", &["size"], &[], file!("size")),
-    part("Pool", &["Pool", "Id"], &[], file!("pool")),
-    part("pool_release", &[], &["Pool"], file!("pool_release")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
@@ -138,7 +136,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     let named = |p: &Part| {
         p.names.iter().any(|n| crate::generate::mentions(main, n))
             || p.key == "HashCode" && main.contains(".hash_code()")
-            || p.key == "pool_release"
             || p.key == "gaussian" && main.contains(".gaussian()")
     };
     let used: BTreeSet<&'static str> = PARTS

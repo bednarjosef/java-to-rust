@@ -198,6 +198,8 @@ pub struct Gen<'a> {
     work: Vec<Wanted>,
     seen: HashSet<Wanted>,
     pub pools: BTreeMap<String, String>,
+    /// The types that say which object of a pool is meant, by what the pool holds.
+    ids: BTreeMap<String, String>,
     pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
     pub statics_used: BTreeSet<(String, String)>,
     /// Enums whose constants are listed somewhere.
@@ -313,6 +315,12 @@ pub fn snake(name: &str) -> String {
     }
 }
 
+/// The words of a type, as a name in snake case: `vec_i32`.
+fn words_of(ty: &str) -> String {
+    let words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
+    words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
+}
+
 pub fn camel(name: &str) -> String {
     let shouted = name.chars().all(|c| !c.is_lowercase());
     let mut out = String::new();
@@ -339,7 +347,7 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-const TAKEN: [&str; 24] = [
+const TAKEN: [&str; 22] = [
     "Box",
     "Vec",
     "String",
@@ -358,8 +366,6 @@ const TAKEN: [&str; 24] = [
     "World",
     "Error",
     "ErrorKind",
-    "Pool",
-    "Id",
     "Self",
     "Ordering",
     "Default",
@@ -391,6 +397,7 @@ impl<'a> Gen<'a> {
             work: Vec::new(),
             seen: HashSet::new(),
             pools: BTreeMap::new(),
+            ids: BTreeMap::new(),
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
             enum_tables: BTreeSet::new(),
@@ -575,11 +582,7 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.pools.get(ty) {
             return n.clone();
         }
-        let mut words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
-        while words.contains("__") {
-            words = words.replace("__", "_");
-        }
-        let words = words.trim_matches('_').to_string();
+        let words = words_of(ty);
         let mut name = if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
             format!("{words}es")
         } else if words.ends_with('y') && !words.ends_with("ay") && !words.ends_with("ey") {
@@ -592,6 +595,41 @@ impl<'a> Gen<'a> {
         }
         self.pools.insert(ty.to_string(), name.clone());
         name
+    }
+
+    /// The type that says which object of a pool is meant: `NodeId`.
+    pub fn id_name(&mut self, ty: &str) -> String {
+        self.pool(ty);
+        if let Some(n) = self.ids.get(ty) {
+            return n.clone();
+        }
+        let base = if ty.contains('<') { camel(&words_of(ty)) } else { ty.to_string() };
+        let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
+        let mut name = format!("{base}Id");
+        while taken(&name) {
+            name = format!("{name}x");
+        }
+        self.ids.insert(ty.to_string(), name.clone());
+        name
+    }
+
+    /// The object of a pool that `index` says.
+    pub fn slot(pool: &str, index: &str, prec: u8) -> String {
+        let index = index.strip_prefix('*').filter(|_| prec == UNARY).unwrap_or(index);
+        let prec = if prec == UNARY && !index.starts_with(['&', '*', '-', '!']) { ATOM } else { prec };
+        format!("world.{pool}[{}.0]", expr::tight(index, prec, ATOM))
+    }
+
+    /// What puts an object into the pool of its type, and the place that it has there then.
+    pub fn add_to_pool(&mut self, ty: &str, object: &str) -> (String, String) {
+        let (pool, id) = (self.pool(ty), self.id_name(ty));
+        (format!("world.{pool}.push({object});\n"), format!("{id}(world.{pool}.len() - 1)"))
+    }
+
+    /// The declaration of a pool's `NodeId`.
+    pub fn id_type(&self, ty: &str) -> String {
+        let Some(id) = self.ids.get(ty) else { return String::new() };
+        format!("#[derive(Clone, Copy, PartialEq, Eq, Hash)]\nstruct {id}(usize);\n\n")
     }
 
     // ---- types
@@ -677,13 +715,7 @@ impl<'a> Gen<'a> {
                 if self.is_exception(c) {
                     self.helpers.insert("Error");
                 }
-                if self.pooled(c) {
-                    self.pool(&name);
-                    self.helpers.insert("Pool");
-                    format!("Id<{name}>")
-                } else {
-                    name
-                }
+                if self.pooled(c) { self.id_name(&name) } else { name }
             }
             Shape::Array
             | Shape::List
@@ -693,13 +725,7 @@ impl<'a> Gen<'a> {
             | Shape::Random
             | Shape::Input => {
                 let inner = self.container_ty(t);
-                if self.pooled_node(t) {
-                    self.pool(&inner);
-                    self.helpers.insert("Pool");
-                    format!("Id<{inner}>")
-                } else {
-                    inner
-                }
+                if self.pooled_node(t) { self.id_name(&inner) } else { inner }
             }
             Shape::Entry => {
                 let parts: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();

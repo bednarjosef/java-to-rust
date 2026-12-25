@@ -617,7 +617,7 @@ impl Gen<'_> {
             "into.map" => {
                 self.need_key(to);
                 let vt = self.f.arg(to, 1);
-                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1]);
+                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 if args.len() < 3 {
@@ -730,9 +730,18 @@ impl Gen<'_> {
     }
 
     /// One pattern for an element, and the key and the value that two functions make of it.
-    fn key_and_value(&mut self, s: &Items, key: &Expr, value: &Expr) -> (String, String, String) {
-        let (p, k) = self.over(key, s, false, Inline::Own);
-        let (q, v) = self.over(value, s, false, Inline::Own);
+    fn key_and_value(&mut self, s: &Items, key: &Expr, value: &Expr, to: Ty) -> (String, String, String) {
+        let mut one = |f: &Expr, i: usize| {
+            let (p, v) = self.over(f, s, false, Inline::Own);
+            let kept = self.f.arg(to, i);
+            // One of the program's literals becomes a text of its own where the map has others.
+            if *self.f.shape(v.ty) == Shape::Str && !self.f.dynamic(v.ty) && self.f.dynamic(kept) {
+                let code = self.to_own(v.clone(), None, self.f.null(kept), true).0;
+                return (p, Val { code, ..v });
+            }
+            (p, v)
+        };
+        let ((p, k), (q, v)) = (one(key, 0), one(value, 1));
         if p == q || q == "_" {
             return (p, k.code, v.code);
         }
