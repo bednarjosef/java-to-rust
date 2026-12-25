@@ -112,6 +112,13 @@ after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(te
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 
+**What is written out is known before the program runs**
+([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
+`const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
+and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
+function: `match name { "small" => Some(1), .. }`. What a block of code puts into a table before anything
+asks for it counts as written out.
+
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
@@ -189,10 +196,9 @@ of the program is ported, so that what is left is a list of things to do by hand
 such a program instead.
 
 Threads, reflection, and programs that need the inside of large libraries are left open that way. How
-far a program comes depends on how its objects are tied together: programs of a few hundred lines
+far a program comes depends on how its objects are tied together: programs of a few thousand lines
 mostly come out whole; in one of tens of thousands, where most objects know each other, the
-borrow checker can have more complaints than the repairs above settle, and then the result does not
-build yet.
+borrow checker can have more complaints than the repairs above settle, and a few functions stay open.
 
 ## An example
 

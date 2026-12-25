@@ -66,7 +66,6 @@ features/CaughtToStringFailures
 features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
-features/CharactersInPairs
 features/CheckedBoxesInConditions
 features/ClassCastCaught
 features/ClassNumberTests
@@ -157,7 +156,6 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsPassedOn
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -440,6 +438,7 @@ whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
 whole-program/ChainsInTables
 whole-program/CharacterSteps
+whole-program/CharactersInPairs
 whole-program/ChecksWithMessages
 whole-program/ClassNameOfNoObject
 whole-program/ComparableThroughInterface
@@ -494,7 +493,9 @@ whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
+whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/KeptButNotRead
 whole-program/KeptByChains
 whole-program/KeptForGood
 whole-program/KeptFunctions
@@ -515,6 +516,7 @@ whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LocksAndReferences
+whole-program/LookedUpInTables
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
@@ -619,6 +621,7 @@ whole-program/StringArrayWritesThatCannotRun
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
+whole-program/TablesFilledAtStart
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout

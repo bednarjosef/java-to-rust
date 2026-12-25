@@ -40,6 +40,8 @@ pub struct Wanted {
     makers: HashSet<MethodKey>,
     /// Whether the program catches the failure to make an array of a negative size.
     sizes: bool,
+    /// Whether it catches the failure to find an element.
+    places: bool,
 }
 
 impl Wanted {
@@ -51,7 +53,8 @@ impl Wanted {
 fn wanted(p: &Closed) -> Wanted {
     let caught = crate::tidy::caught(p);
     let needed = if caught.contains("Null") { p.needed.clone() } else { HashSet::new() };
-    let mut out = Wanted { needed, makers: HashSet::new(), sizes: caught.contains("Size") };
+    let places = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
+    let mut out = Wanted { needed, makers: HashSet::new(), sizes: caught.contains("Size"), places };
     let mut left: Vec<&MethodKey> =
         p.methods.keys().filter(|k| p.methods[*k].kind == MethodKind::Ctor).collect();
     loop {
@@ -1903,7 +1906,17 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
                 ..
             }) => match &target.kind {
                 ExprKind::Field { class, name, .. } if gone.contains(&(class.clone(), name.clone())) => {
-                    Some((!idle(value, &wanted)).then(|| (**value).clone()))
+                    // An element that was only kept there is not looked for any more.
+                    let found = match &value.kind {
+                        ExprKind::Index { array, index } if !wanted.places => {
+                            idle(array, &wanted) && idle(index, &wanted)
+                        }
+                        ExprKind::Op(name, args) if name == "list.get" && !wanted.places => {
+                            args.iter().all(|a| idle(a, &wanted))
+                        }
+                        _ => idle(value, &wanted),
+                    };
+                    Some((!found).then(|| (**value).clone()))
                 }
                 _ => None,
             },

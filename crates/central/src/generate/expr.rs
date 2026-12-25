@@ -1011,6 +1011,18 @@ impl Gen<'_> {
 
     /// Whether a static is a constant of the program, and if so, whether it is an array.
     pub fn constant(&self, class: &str, name: &str) -> Option<bool> {
+        let key = (class.to_string(), name.to_string());
+        if let Some(known) = self.constants.borrow().get(&key) {
+            return *known;
+        }
+        // One that is made of itself is none.
+        self.constants.borrow_mut().insert(key.clone(), None);
+        let is = self.as_constant(class, name);
+        self.constants.borrow_mut().insert(key, is);
+        is
+    }
+
+    fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
         let init = &*self.with_constants(s.init.as_ref()?);
         if !s.is_final
@@ -1018,8 +1030,14 @@ impl Gen<'_> {
         {
             return None;
         }
-        fn literal(e: &Expr) -> bool {
+        let named = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Static { class, name } if self.constant(class, name) == Some(false))
+                && !matches!(&e.ty, Type::Lib(_))
+        };
+        fn literal(e: &Expr, named: &dyn Fn(&Expr) -> bool) -> bool {
+            let literal = |e: &Expr| literal(e, named);
             match &e.kind {
+                ExprKind::Static { .. } => named(e),
                 ExprKind::Int(_)
                 | ExprKind::Float(_)
                 | ExprKind::Bool(_)
@@ -1041,6 +1059,7 @@ impl Gen<'_> {
                 _ => false,
             }
         }
+        let literal = |e: &Expr| literal(e, &named);
         if matches!(&init.kind, ExprKind::Op(name, args) if name == "regex.new" && literal(&args[0])) {
             return Some(false);
         }
@@ -1049,8 +1068,9 @@ impl Gen<'_> {
             return Some(false);
         }
         // An array or a list, or rows of the same length, that nothing changes.
-        fn all_literal(e: &Expr) -> bool {
-            super::tables::items(e).map_or_else(|| literal(e), |items| items.iter().all(all_literal))
+        fn all_literal(e: &Expr, literal: &dyn Fn(&Expr) -> bool) -> bool {
+            let all = |items: &[Expr]| items.iter().all(|e| all_literal(e, literal));
+            super::tables::items(e).map_or_else(|| literal(e), all)
         }
         // What changes a list like it changes another one: this one refuses to.
         let refuses = matches!(&init.kind, ExprKind::Op(name, _) if name == "list.of");
@@ -1065,7 +1085,7 @@ impl Gen<'_> {
             }
             elem = self.f.arg(elem, 0);
         }
-        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init);
+        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init, &literal);
         (table && self.rows_stay(class, name, init)).then_some(true)
     }
 

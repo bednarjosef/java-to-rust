@@ -1272,6 +1272,7 @@ impl Gen<'_> {
             }
             // Nothing has what is made.
             _ if idle(e) && !self.ends_program(e) => String::new(),
+            ExprKind::Op(name, _) if name == "list.get" => self.looked_at(e),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing looks at what is taken out of a queue.
@@ -1301,8 +1302,14 @@ impl Gen<'_> {
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
             }
-            _ => self.val(e, false).code,
+            _ => self.looked_at(e),
         }
+    }
+
+    /// The value where nothing takes it: it is only looked at, for the failure where there is none.
+    fn looked_at(&mut self, e: &Expr) -> String {
+        let v = self.val(e, false);
+        if v.mode == Mode::Place && !self.is_copy(v.ty) { format!("let _ = &{}", v.code) } else { v.code }
     }
 
     pub fn ret_value(&mut self, e: &Expr) -> String {

@@ -1622,6 +1622,9 @@ impl Gen<'_> {
     /// Whether a loan is one of the value itself, not of the `Rc` that holds it: parameters lend
     /// what is behind it.
     pub fn is_bare_loan(&self, e: &Expr) -> bool {
+        if let ExprKind::Cond { t, e: other, .. } = &e.kind {
+            return self.is_bare_loan(t) || self.is_bare_loan(other);
+        }
         let ExprKind::Local(n) = &e.kind else {
             let class = &self.this_class;
             return matches!(e.kind, ExprKind::This)
