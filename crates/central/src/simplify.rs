@@ -1277,7 +1277,8 @@ pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
 /// Takes the branches whose condition is known, and drops what follows an end.
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
-    for mut s in std::mem::take(body) {
+    let mut left = std::mem::take(body).into_iter();
+    while let Some(mut s) = left.next() {
         match &mut s.kind {
             StmtKind::If { c, t, e } => {
                 stmts(t);
@@ -1287,6 +1288,13 @@ fn stmts(body: &mut Vec<Stmt>) {
                     if out.last().is_some_and(ends) {
                         break;
                     }
+                    continue;
+                }
+                // `if (x) { return; } else { a(); } b();`: no `else` is needed.
+                if left.len() > 0 && !e.is_empty() && leaves(t) && !leaves(e) {
+                    let e = std::mem::take(e);
+                    out.push(s);
+                    out.extend(e);
                     continue;
                 }
             }
@@ -1329,6 +1337,15 @@ fn stmts(body: &mut Vec<Stmt>) {
         .collect();
     out.retain(|s| !matches!(&s.kind, StmtKind::Let { name, init: None, .. } if unused.contains(name)));
     *body = out;
+}
+
+/// Whether nothing after the statements runs.
+fn leaves(body: &[Stmt]) -> bool {
+    body.last().is_some_and(|s| match &s.kind {
+        StmtKind::If { t, e, .. } => leaves(t) && leaves(e),
+        StmtKind::Block(body) => leaves(body),
+        _ => ends(s),
+    })
 }
 
 fn ends(s: &Stmt) -> bool {

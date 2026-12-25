@@ -50,6 +50,7 @@ features/BegunRightAway
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
+features/BooleanMethods
 features/BothOrNeither
 features/BoxedArrayOverridingTypeVariableArray
 features/BoxedArrays
@@ -80,6 +81,7 @@ features/CompoundEvaluationOrder
 features/CompoundIndexOrder
 features/CompoundNarrowing
 features/CompoundOrder
+features/CompoundTargets
 features/CompoundThroughNullableField
 features/ConcatOfNullableStrings
 features/ConcatOfThrowingOperands
@@ -99,6 +101,7 @@ features/ConversionNamesThatClash
 features/CountedByHand
 features/CountedDown
 features/CountingLoops
+features/CovariantArrayStoreValues
 features/CovariantReturns
 features/CubeObjects
 features/DateLikeHierarchies
@@ -170,6 +173,7 @@ features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
 features/HeapArrayBoundsGuards
+features/HeldInBranches
 features/Hello
 features/Identity
 features/IdiomaticBooleans
@@ -455,6 +459,7 @@ whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
+whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
@@ -515,6 +520,7 @@ whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
+whole-program/LocalsUsedAgain
 whole-program/LocksAndReferences
 whole-program/LookedUpInTables
 whole-program/LoopsAsValues
