@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, hashes};
+use crate::generate::{alike, hashes, methods};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -83,7 +83,7 @@ pub fn settle(
     let open = |draft: &Draft| {
         let mut open = left::open(program, closed);
         for o in &mut open {
-            o.function = draft.written.functions.get(&o.method).cloned();
+            o.function = draft.written.functions.get(&o.method).map(|n| methods::unmarked(n));
         }
         open
     };
@@ -92,7 +92,11 @@ pub fn settle(
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         let open = open(&draft);
-        return Ok(Some(output(format(&without_marks(&draft.written.main)), draft.support, open)));
+        return Ok(Some(output(
+            format(&methods::unmarked(&without_marks(&draft.written.main))),
+            draft.support,
+            open,
+        )));
     }
     let mut repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)?;
     if let Repaired::Refused(draft, _) = &repaired
@@ -122,10 +126,11 @@ pub fn settle(
     let pools = draft.written.pools.clone();
     let (main, support) = oracle.trimmed(draft, checked)?;
     let main = without_marks(&main);
-    let (main, support) = oracle.indexed(main, support, &pools)?;
     let other = alike::merged(&main).map(|other| (other, support.clone()));
     let (main, support) = oracle.accepted(other, main, support)?;
     let (main, support) = oracle.accepted(hashes::quick(&main, support.as_deref()), main, support)?;
+    let main = oracle.methods(main, &support, &pools)?;
+    let (main, support) = oracle.indexed(main, support, &pools)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
@@ -332,6 +337,43 @@ impl Oracle<'_> {
             return Ok((main, support));
         }
         Ok((draft.written.main, draft.support))
+    }
+
+    /// The accepted program with the functions that work on what it shares as methods of that, but
+    /// for those that rustc has something against.
+    fn methods(&self, main: String, support: &Option<String>, pools: &[Pool]) -> Result<String, Refusal> {
+        let mut stay = HashSet::new();
+        for _ in 0..12 {
+            let Some((text, keys)) = methods::of_world(&main, pools, &stay) else { break };
+            let written = Written { main: text, ..Written::default() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok(methods::unmarked(&draft.written.main));
+            }
+            let text = &draft.written.main;
+            let before = stay.len();
+            for e in &checked.errors {
+                self.say(|| format!("not a method: {}", e.rendered));
+                let Some(&(start, end)) = e.spans.first() else { continue };
+                let from = text[..start].rfind('\n').map_or(0, |n| n + 1);
+                let to = text[end..].find('\n').map_or(text.len(), |n| end + n);
+                let is_name = |c: char| c.is_alphanumeric() || c == '_';
+                // The methods that the place calls, or else the one that it is in.
+                let called = text[from..to].split(|c| !is_name(c)).filter_map(|w| keys.get(w));
+                let mut found: Vec<&String> = called.collect();
+                if found.is_empty() {
+                    let within = text[..start].rfind("fn ").map(|n| &text[n + 3..]);
+                    let name = within.and_then(|t| t.split(|c| !is_name(c)).next());
+                    found.extend(name.and_then(|n| keys.get(n)));
+                }
+                stay.extend(found.into_iter().cloned());
+            }
+            if stay.len() == before {
+                break;
+            }
+        }
+        Ok(methods::unmarked(&main))
     }
 
     /// The accepted program with its objects found by their ids, `world.units[id]`, if rustc agrees.

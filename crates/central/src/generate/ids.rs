@@ -10,7 +10,24 @@ const IMPORT: &str = "use std::ops::{Index, IndexMut};\n";
 
 /// The code with `world.pool[id]` for `world.pool[id.0]`, and how many there are.
 pub fn by_id(code: &str, pool: &str) -> (String, usize) {
-    let start = format!("world.{pool}[");
+    // In the methods of what is shared, that is `self`.
+    const METHODS: &str = "\nimpl World {\n";
+    let (mut out, mut rest, mut times) = (String::new(), code, 0);
+    while let Some(open) = rest.find(METHODS).map(|n| n + METHODS.len() - 2) {
+        let Some(end) = closing(&rest[open..]).map(|n| open + n) else { break };
+        let (before, more) = found_in(&rest[..open], "world", pool);
+        let (inside, others) = found_in(&rest[open..end], "self", pool);
+        out.push_str(&before);
+        out.push_str(&inside);
+        times += more + others;
+        rest = &rest[end..];
+    }
+    let (last, more) = found_in(rest, "world", pool);
+    (out + &last, times + more)
+}
+
+fn found_in(code: &str, world: &str, pool: &str) -> (String, usize) {
+    let start = format!("{world}.{pool}[");
     let (mut out, mut rest, mut times) = (String::new(), code, 0);
     while let Some(at) = rest.find(&start) {
         let open = at + start.len() - 1;
@@ -21,12 +38,12 @@ pub fn by_id(code: &str, pool: &str) -> (String, usize) {
         match inside.strip_suffix(".0") {
             Some(id) if !id.is_empty() => {
                 times += 1;
-                let (id, more) = by_id(id, pool);
+                let (id, more) = found_in(id, world, pool);
                 times += more;
                 out.push_str(&id);
             }
             _ => {
-                let (inside, more) = by_id(inside, pool);
+                let (inside, more) = found_in(inside, world, pool);
                 times += more;
                 out.push_str(&inside);
             }

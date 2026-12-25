@@ -17,6 +17,7 @@ mod library;
 mod literal;
 mod made;
 mod matches;
+pub mod methods;
 mod moves;
 mod numbers;
 mod opened;

@@ -2715,7 +2715,8 @@ impl Gen<'_> {
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
                 let base = if several { format!("{class_short}_{}", snake(&short)) } else { snake(&short) };
-                self.function_name(&scope, &key, &base, &more)
+                let name = self.function_name(&scope, &key, &base, &more);
+                self.by_id_of(name, &k.0, &scope)
             }
         }
     }
@@ -2723,7 +2724,13 @@ impl Gen<'_> {
     pub fn dispatch_name(&mut self, class: &str, method: &str) -> String {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
-        self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of")
+        let name = self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of");
+        self.by_id_of(name, class, &scope)
+    }
+
+    /// The name of a method, with a mark where others know the objects by their ids.
+    fn by_id_of(&self, name: String, class: &str, scope: &str) -> String {
+        if self.pooled(class) { format!("{name}{}{scope}", super::methods::MARK) } else { name }
     }
 
     /// Whether a method without an object is a function of its own: its class has no type to put it
