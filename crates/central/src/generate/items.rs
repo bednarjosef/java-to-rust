@@ -1444,8 +1444,10 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        // A panic ends a Rust program with 101, which says as much as the 1 of others.
+        let hooked = self.guards;
         let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
-        if self.panics || self.guards {
+        if hooked && (self.panics || self.guards) {
             self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
@@ -1460,7 +1462,10 @@ impl Gen<'_> {
             start.push_str("};\n");
             start.push_str(&after);
         }
-        if fails {
+        if fails && !hooked {
+            let main = main.trim_end();
+            code.push_str(&format!("fn main() -> Result<(), Error> {{\n{start}{main}\n}}\n"));
+        } else if fails {
             self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };

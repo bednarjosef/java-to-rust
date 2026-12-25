@@ -95,7 +95,7 @@ impl Oracle<'_> {
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, String> {
         let mut decisions = Decisions { repairs, ..Decisions::default() };
         for _ in 0..ROUNDS {
-            let written = Gen::new(self.closed, self.facts, &mut decisions, &self.program.language).finish();
+            let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             if !decisions.changed {
                 let written = written?;
                 let support = support::text(&written.helpers, &written.main);

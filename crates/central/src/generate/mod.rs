@@ -172,7 +172,6 @@ pub struct Gen<'a> {
     pub d: &'a mut Decisions,
     pub plan: Plan,
     pub failures: Failures,
-    pub language: String,
     pub errors: BTreeSet<String>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
@@ -355,7 +354,7 @@ const TAKEN: [&str; 24] = [
 ];
 
 impl<'a> Gen<'a> {
-    pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, language: &str) -> Gen<'a> {
+    pub fn new(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions) -> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
         let group = |k: &MethodKey| group_of(p, &plan, k);
@@ -366,7 +365,6 @@ impl<'a> Gen<'a> {
             d,
             plan,
             failures,
-            language: language.to_string(),
             errors: BTreeSet::new(),
             deeper: Vec::new(),
             marks: Vec::new(),

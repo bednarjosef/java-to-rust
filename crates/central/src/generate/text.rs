@@ -265,14 +265,7 @@ impl Gen<'_> {
             return plain(format!("{base}.map_or_else(|| \"null\".to_string(), |it| {code})"));
         }
         match &shape {
-            Shape::Prim(Type::F64) => {
-                self.helpers.insert("decimal");
-                plain(format!("decimal({})", v.code))
-            }
-            Shape::Prim(Type::F32) => {
-                self.helpers.insert("decimal_f32");
-                plain(format!("decimal_f32({})", v.code))
-            }
+            Shape::Prim(Type::F64 | Type::F32) => Piece::Code(v.code, "?".into()),
             Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
             Shape::Class(c) => {
                 let c = c.clone();
@@ -373,7 +366,9 @@ impl Gen<'_> {
                     && !self.pooled_node(a)
                     && (matches!(
                         self.f.shape(a),
-                        Shape::Prim(Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool)
+                        Shape::Prim(
+                            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Bool | Type::F32 | Type::F64
+                        )
                     ) || self.debugs(a))
             }
             _ => false,
@@ -650,7 +645,10 @@ impl Gen<'_> {
                     };
                     if flags.contains(',') {
                         self.helpers.insert("grouped");
-                        out.push(Piece::Code(format!("grouped({code} as i64)"), number_spec));
+                        out.push(Piece::Code(
+                            format!("grouped({}.to_string())", tight(&code, 0, ATOM)),
+                            number_spec,
+                        ));
                     } else if number_spec.is_empty() && matches!(arg.kind, ExprKind::Int(_)) {
                         out.push(Piece::Text(code));
                     } else {
@@ -666,13 +664,15 @@ impl Gen<'_> {
                     } else {
                         code
                     };
-                    let helper = match (kind, flags.contains(',')) {
-                        ('e', _) => "scientific",
-                        (_, true) => "fixed_grouped",
-                        _ => "fixed",
-                    };
-                    self.helpers.insert(helper);
-                    out.push(Piece::Code(format!("{helper}({code}, {})", places.unwrap_or(6)), number_spec));
+                    let places = places.unwrap_or(6);
+                    if flags.contains(',') {
+                        self.helpers.insert("grouped");
+                        let number = self.code_of("format!", "", &[Piece::Code(code, format!(".{places}"))]);
+                        out.push(Piece::Code(format!("grouped({number})"), number_spec));
+                    } else {
+                        let end = if kind == 'e' { "e" } else { "" };
+                        out.push(Piece::Code(code, format!("{number_spec}.{places}{end}")));
+                    }
                 }
                 'x' | 'X' | 'o' if !null => {
                     let code = self.prim(arg).0;
@@ -707,6 +707,10 @@ impl Gen<'_> {
                     }
                     let code = match &inner[..] {
                         [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                            code.clone()
+                        }
+                        [Piece::Code(code, s)] if s == "?" && kind != 'S' => {
+                            spec.push('?');
                             code.clone()
                         }
                         [Piece::Text(t)] => literal(t),
