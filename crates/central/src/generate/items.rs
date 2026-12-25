@@ -177,6 +177,7 @@ impl Gen<'_> {
         self.yields.clear();
         self.chars.clear();
         self.cursors.clear();
+        self.emptied.clear();
         self.pre.clear();
         self.top = false;
         self.pair = false;
@@ -421,14 +422,11 @@ impl Gen<'_> {
                     self.line = e.line;
                     let owner = self.p.declaring(&class, name).expect("a field of the class").to_string();
                     let (t, null) = self.repr_of_field(&owner, name);
-                    let boxed = self.plan.boxed.contains(&(owner.clone(), name.to_string()));
+                    let boxed = self.field_boxed(&owner, name);
                     self.top = true;
-                    let mut value = self.own_as(e, null, self.f.dynamic(t)).0;
+                    let mut value = self.own_in(e, null, boxed, self.f.dynamic(t)).0;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
-                    if boxed {
-                        value = box_it(value, null, self.pointer(&owner));
-                    }
                     let rust = self.field_name(&owner, name);
                     let later = &plan.parts[i + 1..];
                     let read = later.iter().any(|p| match p {
@@ -460,7 +458,7 @@ impl Gen<'_> {
                                 || value.contains("Default::default()")
                             {
                                 let t = self.ty_with(t, null);
-                                format!(": {}", if boxed { "_".into() } else { t })
+                                format!(": {}", if boxed && !null { "_".into() } else { t })
                             } else {
                                 String::new()
                             };
@@ -515,8 +513,9 @@ impl Gen<'_> {
         if family.form == Form::Flat {
             parts.push(format!("kind: {ty_name}Kind::{}", self.variant(&class)));
         }
-        parts
-            .extend(first.into_iter().chain(last).map(|(n, v)| if n == v { n } else { format!("{n}: {v}") }));
+        parts.extend(
+            first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
+        );
         if missing {
             self.blanks.insert(self.family_index(&class));
             parts.push(format!("..{ty_name}::blank({ty_name}Kind::{})", self.variant(&class)));
@@ -686,9 +685,8 @@ impl Gen<'_> {
                 // Its fields come from the pattern.
                 for (c, f) in &fields {
                     let (t, null) = self.repr_of_field(c, f);
-                    let boxed = self.plan.boxed.contains(&(c.clone(), f.clone()));
+                    let boxed = self.field_boxed(c, f);
                     let rust = self.free_name(&snake(f));
-                    let copy = self.is_copy(t);
                     let l = self.field_local(&rust, t, null, boxed);
                     self.built.insert(f.clone(), l);
                 }
@@ -826,7 +824,7 @@ impl Gen<'_> {
         let key = (class.to_string(), format!("~{name}"));
         self.start(&key);
         let copy = self.is_copy(t);
-        let boxed = self.plan.boxed.contains(&(class.to_string(), name.to_string()));
+        let boxed = self.field_boxed(class, name);
         let lent = if copy { self.ty_with(t, null) } else { self.param_ty(t, false) };
         let there = |g: &mut Self| {
             // The pattern lends the field.
@@ -925,7 +923,7 @@ impl Gen<'_> {
         let rust = snake(name);
         let key = (class.to_string(), format!("~{name}~mut"));
         self.start(&key);
-        let boxed = self.plan.boxed.contains(&(class.to_string(), name.to_string()));
+        let boxed = self.field_boxed(class, name);
         let lent = self.param_ty_as(t, null, true);
         let v = Val {
             code: rust.clone(),
@@ -1236,8 +1234,8 @@ impl Gen<'_> {
         for f in self.p.classes[class].fields.clone() {
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
-            if self.plan.boxed.contains(&(class.to_string(), f.name.clone())) {
-                ty = format!("{}<{ty}>", self.pointer(class));
+            if self.field_boxed(class, &f.name) {
+                ty = format!("{}<{ty}>", self.pointer_to(t));
             }
             let ty = if null { format!("Option<{ty}>") } else { ty };
             out.push(format!("{}: {ty}", self.field_name(class, &f.name)));
@@ -1465,6 +1463,11 @@ impl Gen<'_> {
     }
 }
 
+/// The code without the mark in front of it.
+pub fn bare(code: &str) -> &str {
+    code.strip_prefix("/*~").and_then(|c| c.split_once("~*/")).map_or(code, |(_, c)| c)
+}
+
 /// Whether the code names a helper: a macro is followed by `!`, and a trait by its methods.
 fn used(code: &str, name: &str) -> bool {
     match name {
@@ -1497,7 +1500,7 @@ fn reads_field(e: &Expr, name: &str) -> bool {
 }
 
 /// The class and those it extends, the highest first.
-fn lineage(p: &Closed, class: &str) -> Vec<String> {
+pub fn lineage(p: &Closed, class: &str) -> Vec<String> {
     let mut out = Vec::new();
     for s in p.supers(class) {
         for c in lineage(p, s) {

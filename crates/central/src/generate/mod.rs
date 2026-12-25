@@ -6,6 +6,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod moves;
 mod numbers;
 mod ops;
 mod scopes;
@@ -183,6 +184,8 @@ pub struct Gen<'a> {
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     pub helpers: BTreeSet<&'static str>,
+    /// Places of the world whose value a text copies when a later part changes the world.
+    pub copied: HashSet<String>,
     names: HashMap<usize, String>,
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
@@ -251,6 +254,9 @@ pub struct Gen<'a> {
     function: Option<u32>,
     /// Whether the elements of the stream at hand are pairs of loans.
     pair: bool,
+    /// Places that are given their next value before anything looks at them again: what the
+    /// statement at hand reads of them, it can move out.
+    emptied: Vec<Expr>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -374,6 +380,7 @@ impl<'a> Gen<'a> {
             deeper: Vec::new(),
             marks: Vec::new(),
             helpers: BTreeSet::new(),
+            copied: HashSet::new(),
             names: HashMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
@@ -417,6 +424,7 @@ impl<'a> Gen<'a> {
             function: None,
             pair: false,
             cursors: HashMap::new(),
+            emptied: Vec::new(),
         };
         g.name_families();
         g
@@ -592,6 +600,9 @@ impl<'a> Gen<'a> {
 
     pub fn ty_with(&mut self, t: Ty, null: bool) -> String {
         let inner = self.ty_there(t);
+        if self.in_box(t, null) {
+            return format!("Option<{}<{inner}>>", self.pointer_to(t));
+        }
         if null { format!("Option<{inner}>") } else { inner }
     }
 
@@ -622,9 +633,14 @@ impl<'a> Gen<'a> {
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
                     kind => {
-                        self.helpers.insert(if map { "OrderedMap" } else { "OrderedSet" });
-                        let kind = if kind == "Linked" { "Linked" } else { "Chained" };
-                        format!("{kind}{}<{args}>", if map { "Map" } else { "Set" })
+                        let name = match (kind, map) {
+                            ("Linked", true) => "LinkedMap",
+                            ("Linked", false) => "LinkedSet",
+                            (_, true) => "ChainedMap",
+                            (_, false) => "ChainedSet",
+                        };
+                        self.helpers.insert(name);
+                        format!("{name}<{args}>")
                     }
                 }
             }
@@ -654,6 +670,9 @@ impl<'a> Gen<'a> {
                 );
             }
             return "Linked";
+        }
+        if n.made.contains(&Made::Concurrent) {
+            self.error("the order of a ConcurrentHashMap, which the program shows");
         }
         "Chained"
     }

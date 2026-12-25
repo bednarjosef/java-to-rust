@@ -1,7 +1,8 @@
 /// What the program is given on standard input, read by lines, words and numbers.
 #[derive(Default)]
 pub struct Input {
-    line: String,
+    /// The lines that were read and are not used up.
+    text: String,
     at: usize,
 }
 
@@ -10,82 +11,82 @@ impl Input {
         Input::default()
     }
 
-    /// Reads another line once this one is used up; false at the end.
-    fn more(&mut self) -> bool {
-        if self.at < self.line.len() {
-            return true;
+    /// Reads another line; false at the end.
+    fn read(&mut self) -> bool {
+        if self.at == self.text.len() {
+            self.text.clear();
+            self.at = 0;
         }
-        self.line.clear();
-        self.at = 0;
         flush(); // buffered
-        std::io::stdin().read_line(&mut self.line).is_ok_and(|n| n > 0)
+        std::io::stdin().read_line(&mut self.text).is_ok_and(|n| n > 0)
     }
 
-    /// Finds the next word, and gives where it ends.
-    fn word(&mut self) -> Option<usize> {
+    /// Where the next word is. The spaces and the ends of lines before it stay, for `next_line`.
+    fn word(&mut self) -> Option<std::ops::Range<usize>> {
+        let mut spaces = 0;
         loop {
-            if !self.more() {
+            let rest = &self.text[self.at + spaces..];
+            if let Some(n) = rest.find(|c| !is_space(c)) {
+                let start = self.at + spaces + n;
+                let end = rest[n..].find(is_space).map_or(self.text.len(), |len| start + len);
+                return Some(start..end);
+            }
+            spaces = self.text.len() - self.at;
+            if !self.read() {
                 return None;
             }
-            let rest = &self.line[self.at..];
-            match rest.find(|c: char| !c.is_whitespace()) {
-                Some(start) => {
-                    let end = rest[start..].find(char::is_whitespace).map_or(rest.len(), |n| start + n);
-                    self.at += start;
-                    return Some(self.at + end - start);
-                }
-                // The end of the line stays, for `next_line`, unless another line follows.
-                None => self.at = self.line.len(),
-            }
         }
     }
 
-    fn peek(&mut self) -> Option<&str> {
-        let at = self.at;
-        let line = self.line.clone();
-        let end = self.word();
-        if end.is_none() {
-            (self.at, self.line) = (at, line);
-        }
-        end.map(|end| &self.line[self.at..end])
+    fn number<T: std::str::FromStr>(&mut self) -> Option<(T, usize)> {
+        let word = self.word()?;
+        Some((read_number(&self.text[word.clone()])?, word.end))
     }
 
+    /// Reads a number. Where there is another word, that word stays, but the spaces before it are
+    /// used up.
     fn take<T: std::str::FromStr>(&mut self) -> Option<T> {
-        let end = self.word()?;
-        let value = self.line[self.at..end].parse().ok()?;
-        self.at = end;
-        Some(value)
+        let number = self.number();
+        self.at = match (&number, self.word()) {
+            (Some((_, end)), _) => *end,
+            (None, word) => word.map_or(self.text.len(), |w| w.start),
+        };
+        number.map(|(value, _)| value)
     }
 
     pub fn has_line(&mut self) -> bool {
-        self.more()
+        self.at < self.text.len() || self.read()
     }
 
     pub fn next_line(&mut self) -> Option<String> {
-        if !self.more() {
+        if !self.has_line() {
             return None;
         }
-        let rest = &self.line[self.at..];
-        let line = rest.strip_suffix('\n').unwrap_or(rest);
-        let line = line.strip_suffix('\r').unwrap_or(line).to_string();
-        self.at = self.line.len();
+        let rest = &self.text[self.at..];
+        let end = rest.find(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']).unwrap_or(rest.len());
+        let (line, after) = rest.split_at(end);
+        let line = line.to_string();
+        let mark = if after.starts_with("\r\n") { 2 } else { after.chars().next().map_or(0, char::len_utf8) };
+        self.at += end + mark;
         Some(line)
     }
 
     pub fn has_word(&mut self) -> bool {
-        self.peek().is_some()
+        self.word().is_some()
     }
 
     pub fn has_i32(&mut self) -> bool {
-        self.peek().is_some_and(|w| w.parse::<i32>().is_ok())
+        self.number::<i32>().is_some()
     }
 
     pub fn has_f64(&mut self) -> bool {
-        self.peek().is_some_and(|w| w.parse::<f64>().is_ok())
+        self.number::<f64>().is_some()
     }
 
     pub fn next_word(&mut self) -> Option<String> {
-        self.take()
+        let word = self.word().unwrap_or(self.text.len()..self.text.len());
+        self.at = word.end;
+        (!word.is_empty()).then(|| self.text[word].to_string())
     }
 
     pub fn next_i32(&mut self) -> Option<i32> {
@@ -99,4 +100,20 @@ impl Input {
     pub fn next_f64(&mut self) -> Option<f64> {
         self.take()
     }
+}
+
+/// A number, whose thousands can have commas between them.
+fn read_number<T: std::str::FromStr>(word: &str) -> Option<T> {
+    let size = word.strip_prefix(['+', '-']).unwrap_or(word);
+    if size.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(size, "NaN" | "Infinity") {
+        return None;
+    }
+    let (whole, rest) = size.split_at(size.find(['.', 'e', 'E']).unwrap_or(size.len()));
+    if let Some((first, groups)) = whole.split_once(',') {
+        let lengths = (1..4).contains(&first.len()) && groups.split(',').all(|g| g.len() == 3);
+        if !lengths || first.starts_with('0') {
+            return None;
+        }
+    }
+    if rest.contains(',') { None } else { word.replace(',', "").parse().ok() }
 }

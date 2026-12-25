@@ -10,6 +10,7 @@
 
 mod construct;
 mod failures;
+mod fill;
 mod generate;
 mod infer;
 pub mod ir;
