@@ -2478,7 +2478,10 @@ impl Gen<'_> {
                         let text = *self.f.shape(elem) == Shape::Str && self.f.dynamic(self.f.of(&args[1]));
                         let k = match text {
                             true => self.look(&args[1], elem),
-                            false => self.own_as(&args[1], false, false).0,
+                            false => {
+                                let (code, prec) = self.own_as(&args[1], false, false);
+                                tight(&code, prec, UNARY)
+                            }
                         };
                         if self.is_queue(v.ty) {
                             let items = self.queue_iter(v.ty, &b);
@@ -5075,7 +5078,7 @@ impl Gen<'_> {
                 boxed: false,
             })
             .collect();
-        let shown: Vec<String> =
+        let mut shown: Vec<String> =
             names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect();
         let saved = (self.locals.clone(), self.narrow.clone());
         let mut reads = BTreeSet::new();
@@ -5096,6 +5099,10 @@ impl Gen<'_> {
             None => self.error(format!("the operation {name}")),
         };
         (self.locals, self.narrow) = saved;
+        if let Some(level) = self.d.fn_world.get(&self.f.root(ty.node)) {
+            let word = if mentions(&body, "world") { "" } else { "_" };
+            shown.push(format!("{word}world: &{}World", if *level == 2 { "mut " } else { "" }));
+        }
         let closure = format!("Rc::new({}|{}| {body})", if moved { "move " } else { "" }, shown.join(", "));
         if lets.is_empty() {
             self.own_val(closure, ATOM, ty)

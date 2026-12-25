@@ -284,7 +284,16 @@ impl Oracle<'_> {
                         self.say(|| format!("  {first} -> {r:?}"));
                         moved |= repairs.insert(r);
                     }
-                    None => self.say(|| format!("  {first}\n    no remedy")),
+                    None => self.say(|| {
+                        let line = |at: usize| {
+                            let text = &draft.written.main;
+                            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+                            text[start..].lines().next().unwrap_or_default().to_string()
+                        };
+                        let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
+                        at.dedup();
+                        format!("  {first}\n    no remedy: {}", at.join("\n      and: "))
+                    }),
                 }
             }
             if instead(Ask::Whole) == Answer::Yes {

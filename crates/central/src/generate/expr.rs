@@ -2045,7 +2045,14 @@ impl Gen<'_> {
             let a = self.own_as(t, null, dynamic);
             self.leave(test.1);
             let b = self.own_as(other, null, dynamic);
-            return self.made_as(two_ways(&test.0, &a.0, &b.0), BLOCK, ty, null);
+            // Each closure is of a type of its own.
+            let closures = a.0.starts_with("Rc::new(") && b.0.starts_with("Rc::new(");
+            let a = if closures && matches!(self.f.shape(ty), Shape::Fn) {
+                format!("{} as {}", a.0, self.ty_there(ty))
+            } else {
+                a.0
+            };
+            return self.made_as(two_ways(&test.0, &a, &b.0), BLOCK, ty, null);
         }
         let other = lend(self, b);
         let code = two_ways(&test.0, &lent, &other);

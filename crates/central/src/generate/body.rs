@@ -2182,6 +2182,12 @@ impl Gen<'_> {
             return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
         }
         let mut items = self.items(over, write);
+        if let ExprKind::Items(list) = &over.kind
+            && self.is_position(name)
+        {
+            let list: Vec<String> = list.iter().map(|i| self.index(i)).collect();
+            items.code = format!("[{}]", list.join(", "));
+        }
         let mark = if items.temp { String::new() } else { self.mark(Repair::ByIndex(over.id)) };
         let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
         let copy = self.is_copy(items.elem);
@@ -2279,7 +2285,8 @@ impl Gen<'_> {
         } else {
             self.local_mark(name, items.elem)
         };
-        format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
+        let (before, walked) = out_of_head(&walked);
+        format!("{before}{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
@@ -3163,6 +3170,26 @@ pub fn only_positions(body: &[Stmt], name: &str) -> bool {
         &mut |_| {},
     );
     positions == all && all > 0
+}
+
+/// What a loop goes over, without the block it starts with: the statements of the block, which go
+/// before the loop, and the rest. The head of a loop cannot start with a block.
+fn out_of_head(walked: &str) -> (String, String) {
+    let whole = || (String::new(), walked.to_string());
+    if !walked.starts_with('{') {
+        return whole();
+    }
+    let Some(end) = super::closing(walked) else { return whole() };
+    let (inside, rest) = (&walked[1..end], &walked[end + 1..]);
+    let mut depth = 0;
+    let last = inside.char_indices().rev().find(|(_, c)| {
+        depth += i32::from(")]}".contains(*c)) - i32::from("([{".contains(*c));
+        depth == 0 && *c == ';'
+    });
+    let Some((last, _)) = last else { return whole() };
+    let (first, value) = (inside[..=last].trim(), inside[last + 1..].trim());
+    let value = if rest.is_empty() { value.to_string() } else { format!("({value}){rest}") };
+    (format!("{first}\n"), value)
 }
 
 fn assigns_it(e: &Expr, n: &str) -> bool {
