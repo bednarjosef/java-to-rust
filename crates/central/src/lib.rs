@@ -33,6 +33,7 @@ mod oracle;
 mod other;
 mod passed;
 mod plan;
+mod polish;
 mod positions;
 mod printing;
 mod simplify;

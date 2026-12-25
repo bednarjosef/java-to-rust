@@ -8,6 +8,7 @@ use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
 use crate::plan::{Decisions, Repair};
+use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
@@ -98,6 +99,10 @@ pub fn settle(
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
     });
+    let texts = Texts { main: support.0, support: support.1 };
+    let externs = crate::kinds::externs(&texts.main)?;
+    let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
+    let support = (format(&texts.main), texts.support.map(|s| format(&s)));
     Ok(Some(output(support.0, support.1, open)))
 }
 

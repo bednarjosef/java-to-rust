@@ -1,0 +1,159 @@
+//! The last look at the program: what clippy knows how to say more simply is said that way, if
+//! clippy is there. A change stays only if the program still builds with it.
+
+use serde_json::Value;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Some changes that belong together, each in a file, at a place in it.
+#[derive(Clone)]
+struct Change(Vec<(bool, usize, usize, String)>);
+
+pub struct Texts {
+    pub main: String,
+    pub support: Option<String>,
+}
+
+/// Beyond what clippy looks at by itself.
+const MORE: &[&str] = &[
+    "explicit_iter_loop",
+    "implicit_clone",
+    "manual_let_else",
+    "map_unwrap_or",
+    "redundant_clone",
+    "redundant_else",
+    "semicolon_if_nothing_returned",
+    "uninlined_format_args",
+    "unnested_or_patterns",
+];
+
+/// What it proposes against what the program needs, or what is a matter of taste.
+const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
+
+pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
+    for _ in 0..6 {
+        let Some((true, changes)) = look(directory, &texts, externs) else { break };
+        let changes = apart(changes);
+        if changes.is_empty() {
+            break;
+        }
+        let Some(better) = tried(directory, &texts, externs, &changes) else { break };
+        texts = better;
+    }
+    texts
+}
+
+/// The texts with the changes that they still build with.
+fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
+    let better = changed(texts, changes);
+    if look(directory, &better, externs)?.0 {
+        return Some(better);
+    }
+    if changes.len() == 1 {
+        return None;
+    }
+    // The later ones first: the places of those before them stay.
+    let (a, b) = changes.split_at(changes.len() / 2);
+    let half = tried(directory, texts, externs, b);
+    let texts = half.as_ref().unwrap_or(texts);
+    tried(directory, texts, externs, a).or(half)
+}
+
+fn changed(texts: &Texts, changes: &[Change]) -> Texts {
+    let mut parts: Vec<&(bool, usize, usize, String)> = changes.iter().flat_map(|c| &c.0).collect();
+    parts.sort_by_key(|p| std::cmp::Reverse((p.1, p.2)));
+    let mut out = Texts { main: texts.main.clone(), support: texts.support.clone() };
+    for (main, start, end, text) in parts {
+        let whole = if *main { Some(&mut out.main) } else { out.support.as_mut() };
+        if let Some(whole) = whole {
+            whole.replace_range(*start..*end, text);
+        }
+    }
+    out
+}
+
+/// Those that do not touch each other, in the order of the text.
+fn apart(mut changes: Vec<Change>) -> Vec<Change> {
+    changes.sort_by_key(|c| c.0.iter().map(|p| (!p.0, p.1)).min());
+    let mut taken: Vec<(bool, usize, usize)> = Vec::new();
+    changes.retain(|c| {
+        // All of what a change is about: another one in between would move with it.
+        let of = |main: bool| {
+            let mine = || c.0.iter().filter(move |p| p.0 == main);
+            Some((main, mine().map(|p| p.1).min()?, mine().map(|p| p.2).max()?))
+        };
+        let mine: Vec<_> = [of(true), of(false)].into_iter().flatten().collect();
+        let free = mine.iter().all(|m| taken.iter().all(|t| t.0 != m.0 || t.2 <= m.1 || m.2 <= t.1));
+        if free {
+            taken.extend(mine);
+        }
+        free
+    });
+    changes
+}
+
+/// Whether the program builds, and what clippy would change in it; `None` without clippy.
+fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<(bool, Vec<Change>)> {
+    let directory = directory.join("polish");
+    std::fs::create_dir_all(&directory).ok()?;
+    std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
+    std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
+    let mut run = Command::new("clippy-driver");
+    run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
+    run.arg(&directory).arg(directory.join("main.rs")).stdin(Stdio::null()).stdout(Stdio::null());
+    MORE.iter().for_each(|l| {
+        run.args(["-W", &format!("clippy::{l}")]);
+    });
+    LESS.iter().for_each(|l| {
+        run.args(["-A", &format!("clippy::{l}")]);
+    });
+    // Checks of the translator look at the same texts again and again.
+    let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
+        let mut h = std::hash::DefaultHasher::new();
+        (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
+        std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
+    });
+    let report = match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+        Some(report) => report,
+        None => {
+            let run = run.output().ok()?;
+            let mut report = String::from_utf8_lossy(&run.stderr).into_owned();
+            if !run.status.success() {
+                report.push_str("{\"level\": \"error\"}\n");
+            }
+            if let Some(kept) = kept {
+                let part = kept.with_extension(std::process::id().to_string());
+                let _ = std::fs::write(&part, &report).and_then(|()| std::fs::rename(&part, &kept));
+            }
+            report
+        }
+    };
+    let mut changes = Vec::new();
+    for line in report.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        if d["level"] == "error" {
+            return Some((false, Vec::new()));
+        }
+        for child in d["children"].as_array().into_iter().flatten() {
+            let spans: Vec<&Value> = child["spans"].as_array().into_iter().flatten().collect();
+            let sure = |s: &&Value| s["suggestion_applicability"] == "MachineApplicable";
+            if spans.is_empty() || !spans.iter().all(sure) {
+                continue;
+            }
+            let part = |s: &Value| {
+                let file = s["file_name"].as_str()?;
+                let at = |k: &str| s[k].as_u64().map(|n| n as usize);
+                let main = file.ends_with("main.rs");
+                let known = main || file.ends_with("support.rs");
+                let text = s["suggested_replacement"].as_str()?.to_string();
+                known.then_some((main, at("byte_start")?, at("byte_end")?, text))
+            };
+            if let Some(parts) = spans.into_iter().map(part).collect() {
+                changes.push(Change(parts));
+                break;
+            }
+        }
+    }
+    Some((true, changes))
+}
