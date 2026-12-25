@@ -84,6 +84,7 @@ mod specialize;
 mod spread;
 mod still;
 mod stores;
+mod subjects;
 mod sunk;
 mod support;
 mod tested;
@@ -440,7 +441,10 @@ fn accepted(
     if large && let Some(with) = only::flat(&first, |p, class| only::holders(p, class) > 1) {
         first = with;
         if options.explain {
-            eprintln!("only one: {}", first.lone.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+            let mut held: Vec<_> = first.held.iter().map(|(c, n)| (*n, c.as_str())).collect();
+            held.sort_by(|a, b| b.cmp(a));
+            let held: Vec<String> = held.iter().map(|(n, c)| format!("{c} ({n})")).collect();
+            eprintln!("only one: {}", held.join(", "));
         }
         passed_step("what there is one of");
     }

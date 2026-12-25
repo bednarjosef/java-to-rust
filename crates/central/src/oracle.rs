@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, direct, first, hashes, holders, maker, methods, named, outright, root,
-    shorter, stacks, steady, syntax, unfolded, usual, whole,
+    shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -240,10 +240,10 @@ pub fn settle(
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
     // What holds all is called after the object that `main` works with, or else after the one that
-    // had the most of it.
-    let had = |c: &&String| closed.statics.iter().filter(|s| s.class == **c).count();
-    let most = closed.lone.iter().max_by_key(|c| (had(c), std::cmp::Reverse(c.len())));
-    let whole = closed.whole.as_ref().or(most).map(String::as_str);
+    // the most places held.
+    let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
+    let most = closed.held.iter().max_by_key(|(c, held)| (**held, had(c), std::cmp::Reverse(c.len())));
+    let whole = closed.whole.as_ref().or(most.map(|(c, _)| c)).map(String::as_str);
     let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
@@ -252,26 +252,17 @@ pub fn settle(
     passed_step("names for what is there");
     let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
+    let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+    let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
-    let shorter: Step = &|main, support| Some((shorter::shorter(main, &HashSet::new())?, support));
-    let steps = [certain, made, usual, whole, steady, cases, direct, shorter];
-    let (main, support) = match oracle.at_once(&main, &support, &steps)? {
-        Some(done) => done,
-        None => {
-            let main = oracle.by_function(main, &support, &certain::certain)?;
-            let main = oracle.made(main, &support)?;
-            let (main, support) = oracle.accepted(usual(&main, support.clone()), main, support)?;
-            let (main, support) = oracle.accepted(whole(&main, support.clone()), main, support)?;
-            let main = oracle.by_function(main, &support, &steady::steady)?;
-            let main = oracle.by_function(main, &support, &cases::cases)?;
-            let (main, support) = oracle.accepted(direct(&main, support.clone()), main, support)?;
-            (oracle.by_function(main, &support, &shorter::shorter)?, support)
-        }
-    };
+    let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
+    let tails: Step = &|main, support| Some((tails::tails(main)?, support));
+    let steps = [certain, made, made_by_steps, usual, whole, steady, elements, cases, direct, shorter, tails];
+    let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -639,47 +630,62 @@ impl Oracle<'_> {
         Ok((best, accepted))
     }
 
-    /// The program after several steps, if rustc accepts what comes of all of them: most of the time
-    /// it does, and need not look at each.
-    fn at_once(
+    /// The program after several steps. Rustc looks at what comes of all of them; functions that it does
+    /// not accept then go through one step after the other, and stay without those that they cannot take.
+    fn stepped(
         &self,
-        main: &str,
-        support: &Option<String>,
-        steps: &[Step],
-    ) -> Result<Option<(String, Option<String>)>, Refusal> {
-        let mut now = (main.to_string(), support.clone());
-        for step in steps {
-            now = step(&now.0, now.1.clone()).unwrap_or(now);
-        }
-        if now.0 == main && now.1 == *support {
-            return Ok(Some(now));
-        }
-        let written = Written { main: now.0, ..Written::default() };
-        let draft = Draft { written, support: now.1, ..Draft::default() };
-        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-        if let Some(error) = checked.errors.first() {
-            self.say(|| format!("not all at once: {}", error.rendered));
-            return Ok(None);
-        }
-        Ok(Some((draft.written.main, draft.support)))
-    }
-
-    /// The program written another way, if there is one and rustc accepts it.
-    fn accepted(
-        &self,
-        other: Option<(String, Option<String>)>,
         main: String,
         support: Option<String>,
+        steps: &[Step],
     ) -> Result<(String, Option<String>), Refusal> {
-        let Some((other, with)) = other else { return Ok((main, support)) };
-        let written = Written { main: other, ..Written::default() };
-        let draft = Draft { written, support: with, ..Draft::default() };
-        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-        if let Some(error) = checked.errors.first() {
-            self.say(|| format!("not another way: {}", error.rendered));
-            return Ok((main, support));
+        let all: Step = &|main, support| {
+            let mut now = (main.to_string(), support);
+            for step in steps {
+                now = step(&now.0, now.1.clone()).unwrap_or(now);
+            }
+            Some(now)
+        };
+        let (mut now, whole) = self.but_refused((main, support), all)?;
+        if !whole {
+            for step in steps {
+                now = self.but_refused(now, step)?.0;
+            }
         }
-        Ok((draft.written.main, draft.support))
+        Ok(now)
+    }
+
+    /// The program after a step, with the functions as they were where rustc has something against what
+    /// becomes of them. Whether there are none of those.
+    fn but_refused(
+        &self,
+        now: (String, Option<String>),
+        step: Step,
+    ) -> Result<((String, Option<String>), bool), Refusal> {
+        let Some((new, with)) = step(&now.0, now.1.clone()) else { return Ok((now, true)) };
+        let mut refused: HashSet<String> = HashSet::new();
+        for _ in 0..8 {
+            let text = arms::Functions::kept(&now.0, &new, &refused);
+            if text == now.0 && with == now.1 {
+                break;
+            }
+            let written = Written { main: text, ..Written::default() };
+            let draft = Draft { written, support: with.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok(((draft.written.main, draft.support), refused.is_empty()));
+            }
+            let functions = arms::Functions::of(&draft.written.main);
+            let known = refused.len();
+            for e in &checked.errors {
+                self.say(|| format!("not in this function: {}", e.rendered));
+                refused.extend(e.about.iter().chain(&e.spans).filter_map(|p| functions.at(p.0)));
+            }
+            if refused.len() == known {
+                break;
+            }
+        }
+        let same = new == now.0;
+        Ok((now, same))
     }
 
     /// The program with names for what is there, but where rustc has something against one.
@@ -701,47 +707,6 @@ impl Oracle<'_> {
             }
             if refused.len() == known {
                 break;
-            }
-        }
-        Ok(main)
-    }
-
-    /// The program written another way, but in the functions where rustc has something against it.
-    fn by_function(
-        &self,
-        main: String,
-        support: &Option<String>,
-        other: &dyn Fn(&str, &HashSet<String>) -> Option<String>,
-    ) -> Result<String, Refusal> {
-        let mut refused = HashSet::new();
-        for _ in 0..8 {
-            let Some(text) = other(&main, &refused) else { break };
-            let written = Written { main: text, ..Written::default() };
-            let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-            if checked.errors.is_empty() {
-                return Ok(draft.written.main);
-            }
-            let functions = arms::Functions::of(&draft.written.main);
-            let known = refused.len();
-            for e in &checked.errors {
-                self.say(|| format!("not in this function: {}", e.rendered));
-                refused.extend(e.about.iter().chain(&e.spans).filter_map(|p| functions.at(p.0)));
-            }
-            if refused.len() == known {
-                break;
-            }
-        }
-        Ok(main)
-    }
-
-    /// The program with a function that makes what it shares, if rustc accepts one.
-    fn made(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
-        for fold in [true, false] {
-            let Some(other) = maker::made(&main, fold) else { break };
-            let (other, _) = self.accepted(Some((other, support.clone())), main.clone(), support.clone())?;
-            if other != main {
-                return Ok(other);
             }
         }
         Ok(main)
@@ -953,13 +918,7 @@ impl Oracle<'_> {
         let main = without_marks(&main);
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
-        let (main, support) = match self.at_once(&main, &support, &[alike, quick])? {
-            Some(done) => done,
-            None => {
-                let (main, support) = self.accepted(alike(&main, support.clone()), main, support)?;
-                self.accepted(quick(&main, support.clone()), main, support)?
-            }
-        };
+        let (main, support) = self.stepped(main, support, &[alike, quick])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");

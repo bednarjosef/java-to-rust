@@ -12,23 +12,20 @@ use syn::{Block, Expr, Pat, Stmt};
 /// How often what is shorter can make something else shorter.
 const ROUNDS: usize = 6;
 
-/// The program with what can be said shorter, but in the functions of `refused`.
-pub fn shorter(text: &str, refused: &HashSet<String>) -> Option<String> {
+/// The program with what can be said shorter.
+pub fn shorter(text: &str) -> Option<String> {
     let mut now = None;
     for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text), refused) else { break };
+        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
         now = Some(next);
     }
     now
 }
 
-fn once(text: &str, refused: &HashSet<String>) -> Option<String> {
+fn once(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     let mut look = Look { text, lent: HashSet::new(), found: Vec::new() };
-    for (of, _, sig, block) in all_functions(&file) {
-        if refused.contains(&format!("{of}::{}", sig.ident)) {
-            continue;
-        }
+    for (_, _, sig, block) in all_functions(&file) {
         look.lent = sig.inputs.iter().filter_map(lent).collect();
         look.visit_block(block);
     }
@@ -330,17 +327,13 @@ impl Look<'_> {
 mod tests {
     use super::*;
 
-    fn short(text: &str) -> Option<String> {
-        shorter(text, &HashSet::new())
-    }
-
     #[test]
     fn what_is_missing_has_another_value() {
         let text = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = if let Some(n) = x { n } else { 0 };\na\n}\n";
         let new = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = x.unwrap_or(0);\na\n}\n";
-        assert_eq!(short(text).as_deref(), Some(new));
-        assert_eq!(short(&text.replace("= x ", "= y ")), None);
-        assert_eq!(short(&text.replace("{ n }", "{ n + 1 }")), None);
+        assert_eq!(shorter(text).as_deref(), Some(new));
+        assert_eq!(shorter(&text.replace("= x ", "= y ")), None);
+        assert_eq!(shorter(&text.replace("{ n }", "{ n + 1 }")), None);
     }
 
     #[test]
@@ -348,7 +341,7 @@ mod tests {
         let text =
             "fn f(a: bool, b: bool) {\nif a {\ng();\n} else { if b {\nh();\n} else { if a { g() } } }\n}\n";
         let new = "fn f(a: bool, b: bool) {\nif a {\ng();\n} else if b {\nh();\n} else if a { g() }\n}\n";
-        assert_eq!(short(text).as_deref(), Some(new));
+        assert_eq!(shorter(text).as_deref(), Some(new));
     }
 
     #[test]
@@ -356,7 +349,7 @@ mod tests {
         let text =
             "fn f(a: bool, b: bool) {\nif let Some(x) = if a || b { find(1) } else { None } {\ng(x);\n}\n}\n";
         let new = "fn f(a: bool, b: bool) {\nif (a || b) && let Some(x) = find(1) {\ng(x);\n}\n}\n";
-        assert_eq!(short(text).as_deref(), Some(new));
+        assert_eq!(shorter(text).as_deref(), Some(new));
     }
 
     #[test]
@@ -364,7 +357,10 @@ mod tests {
         let text = "fn f(&mut self) {\nif self.names.is_none() {\nself.names = Some(Vec::new());\n}\nself.names.as_mut().unwrap().push(1);\n}\n";
         let new = "fn f(&mut self) {\nself.names.get_or_insert_with(Vec::new).push(1);\n}\n";
         let head = "impl A {\n";
-        assert_eq!(short(&format!("{head}{text}}}\n")), Some(format!("{head}{new}}}\n")));
-        assert_eq!(short(&format!("{head}{}}}\n", text.replace("push(1)", "push(self.names.len())"))), None);
+        assert_eq!(shorter(&format!("{head}{text}}}\n")), Some(format!("{head}{new}}}\n")));
+        assert_eq!(
+            shorter(&format!("{head}{}}}\n", text.replace("push(1)", "push(self.names.len())"))),
+            None
+        );
     }
 }

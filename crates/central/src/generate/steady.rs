@@ -5,6 +5,8 @@
 //! reads it once: `let view = battle.entities[owner].view;`. What a function that is called there
 //! changes counts too, and what those that it calls change.
 
+mod elements;
+
 use super::arms::Functions;
 use super::certain::copied;
 use super::edits::{At, Edits, at};
@@ -15,6 +17,8 @@ use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
+
+pub use elements::elements;
 
 /// Library methods that change what they are called on.
 const CHANGING: [&str; 34] = [
@@ -64,15 +68,26 @@ pub fn steady(text: &str, refused: &HashSet<String>) -> Option<String> {
     if known.ids.is_empty() {
         return None;
     }
+    each_function(text, &file, refused, |of, text| known.function(of, text))
+}
+
+/// The program with other texts for some of the functions, but not for those that are `refused`. Each
+/// is given with the type that it is of.
+fn each_function(
+    text: &str,
+    file: &syn::File,
+    refused: &HashSet<String>,
+    new: impl Fn(&str, &str) -> Option<String>,
+) -> Option<String> {
     let named = Functions::of(text);
-    let functions: Vec<(String, At)> = all_functions(&file)
+    let functions: Vec<(String, At)> = all_functions(file)
         .map(|(of, _, sig, block)| (of, at(sig).start..at(block).end))
         .filter(|(_, part)| !named.at(part.start).is_some_and(|f| refused.contains(&f)))
         .collect();
     let mut edits = Edits::new(text);
     let mut found = false;
     for (of, part) in functions {
-        if let Some(new) = known.function(&of, &text[part.clone()]) {
+        if let Some(new) = new(&of, &text[part.clone()]) {
             edits.put(part, new);
             found = true;
         }
@@ -302,20 +317,7 @@ impl Known {
     fn named(&self, of: &str, text: &str) -> Option<String> {
         let f: ImplItemFn = syn::parse_str(text).ok()?;
         let locals = Locals::new(of, &f.sig, &f.block);
-        let mut look =
-            Look { known: self, locals: &locals, scope: Vec::new(), uses: Vec::new(), spaces: Vec::new() };
-        for input in &f.sig.inputs {
-            match input {
-                syn::FnArg::Receiver(r) => look.scope.push(Bound {
-                    name: "self".into(),
-                    place: 0,
-                    changes: r.reference.is_none() && r.mutability.is_some(),
-                    stands_for: None,
-                }),
-                syn::FnArg::Typed(t) => look.bind(&t.pat, 0),
-            }
-        }
-        look.visit_block(&f.block);
+        let look = Look::of(self, &locals, &f);
         let mut by_key: HashMap<&str, Vec<&Use>> = HashMap::new();
         for u in &look.uses {
             by_key.entry(&u.path.key).or_default().push(u);
@@ -326,11 +328,7 @@ impl Known {
             return None;
         }
         often.sort_by_key(|(key, uses)| (key.len(), uses[0].at.start));
-        let mut names = HashSet::new();
-        names_in(f.to_token_stream(), &mut names);
-        let changes = changes(self, &locals, &f.block);
-        let changes = changes.into_iter().map(|(place, c)| (place, self.numbers(&c), c)).collect();
-        let room = Room { text, f: &f, look: &look, names, changes };
+        let room = Room::new(self, &locals, text, &f, &look);
         let runs: Vec<Run> = often.iter().filter_map(|(_, uses)| room.run(uses)).collect();
         runs.iter().find_map(|run| {
             // What is only a part of something else that is needed as often needs no name.
@@ -364,7 +362,15 @@ struct Room<'a> {
     changes: Vec<(usize, Numbers, Change)>,
 }
 
-impl Room<'_> {
+impl<'a> Room<'a> {
+    fn new(known: &Known, locals: &Locals, text: &'a str, f: &'a ImplItemFn, look: &'a Look<'a>) -> Room<'a> {
+        let mut names = HashSet::new();
+        names_in(f.to_token_stream(), &mut names);
+        let changes = changes(known, locals, &f.block);
+        let changes = changes.into_iter().map(|(place, c)| (place, known.numbers(&c), c)).collect();
+        Room { text, f, look, names, changes }
+    }
+
     /// Up to where the value stays as it is from a place on.
     fn until(&self, from: usize, path: &Path) -> usize {
         let changed = |numbers: &Numbers, c: &Change| {
@@ -863,10 +869,30 @@ struct Look<'a> {
     locals: &'a Locals<'a>,
     scope: Vec<Bound>,
     uses: Vec<Use>,
+    /// The elements of lists, with where they are.
+    elements: Vec<(At, Path)>,
     spaces: Vec<Space<'a>>,
 }
 
 impl<'a> Look<'a> {
+    fn of(known: &'a Known, locals: &'a Locals<'a>, f: &'a ImplItemFn) -> Look<'a> {
+        let (scope, uses, elements, spaces) = Default::default();
+        let mut look = Look { known, locals, scope, uses, elements, spaces };
+        for input in &f.sig.inputs {
+            match input {
+                syn::FnArg::Receiver(r) => look.scope.push(Bound {
+                    name: "self".into(),
+                    place: 0,
+                    changes: r.reference.is_none() && r.mutability.is_some(),
+                    stands_for: None,
+                }),
+                syn::FnArg::Typed(t) => look.bind(&t.pat, 0),
+            }
+        }
+        look.visit_block(&f.block);
+        look
+    }
+
     /// The names in the pattern stand for something from the place on.
     fn bind(&mut self, pat: &Pat, place: usize) {
         struct Names(Vec<(String, bool)>);
@@ -953,6 +979,7 @@ impl<'a> Look<'a> {
     }
 
     fn found(&mut self, e: &Expr, field: Option<(At, String)>) {
+        self.element(e);
         let way = match e {
             Expr::Field(_) => true,
             Expr::MethodCall(m) => m.method == "unwrap",
@@ -963,6 +990,14 @@ impl<'a> Look<'a> {
             && self.known.types.of(e, self.locals).is_some_and(|t| self.known.is_small(&t))
         {
             self.uses.push(Use { path, at: at(e), field });
+        }
+    }
+
+    fn element(&mut self, e: &Expr) {
+        if let Expr::Index(_) = e
+            && let Some(path) = self.path(e)
+        {
+            self.elements.push((at(e), path));
         }
     }
 
@@ -978,6 +1013,7 @@ impl<'a> Look<'a> {
         match e {
             Expr::Field(f) => self.place(&f.base),
             Expr::Index(i) => {
+                self.element(e);
                 self.place(&i.expr);
                 self.visit_expr(&i.index);
             }

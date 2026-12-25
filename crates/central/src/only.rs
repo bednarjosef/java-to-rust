@@ -412,6 +412,7 @@ fn without(p: &Closed, class: &str) -> Option<Closed> {
     };
     out.methods.insert((class.to_string(), NOTHING.to_string()), empty);
     out.exprs = next;
+    out.held.insert(class.to_string(), holders(p, class));
     out.lone.extend(own);
     Some(out)
 }

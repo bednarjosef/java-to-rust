@@ -50,6 +50,7 @@ features/BegunRightAway
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
+features/BooleanMethods
 features/BothOrNeither
 features/BoxedArrayOverridingTypeVariableArray
 features/BoxedArrays
@@ -67,8 +68,8 @@ features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
 features/CharactersInBoxes
-features/CharactersInPairs
 features/CheckedBoxesInConditions
+features/ChosenThenTested
 features/ClassCastCaught
 features/ClassNumberTests
 features/CloneCloneable
@@ -82,6 +83,7 @@ features/CompoundEvaluationOrder
 features/CompoundIndexOrder
 features/CompoundNarrowing
 features/CompoundOrder
+features/CompoundTargets
 features/CompoundThroughNullableField
 features/ConcatOfNullableStrings
 features/ConcatOfThrowingOperands
@@ -101,6 +103,7 @@ features/ConversionNamesThatClash
 features/CountedByHand
 features/CountedDown
 features/CountingLoops
+features/CovariantArrayStoreValues
 features/CovariantReturns
 features/CubeObjects
 features/DateLikeHierarchies
@@ -118,6 +121,7 @@ features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
 features/EnumCallOnTestedObject
 features/EnumConstantBodies
+features/EnumConstantBodyHelpers
 features/EnumConstantFields
 features/EnumConstructorChainsAndNulls
 features/EnumConstructorCode
@@ -157,7 +161,6 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsPassedOn
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -172,6 +175,7 @@ features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
 features/HeapArrayBoundsGuards
+features/HeldInBranches
 features/Hello
 features/Identity
 features/IdiomaticBooleans
@@ -196,6 +200,7 @@ features/InnerClassTrees
 features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
 features/InnerIterators
+features/InnerSubclassesOfGenericClasses
 features/InstanceOf
 features/InstanceOfComparable
 features/IntArithmetic
@@ -277,6 +282,7 @@ features/NullableStringAppends
 features/NullableSwitchValues
 features/NullableTextAsArgument
 features/NullableToStringVisited
+features/NumberPatterns
 features/ObjectAliasing
 features/ObjectArrays
 features/ObjectHeldPrimitives
@@ -310,6 +316,7 @@ features/RealGenericFailures
 features/RecordNullComponentEquals
 features/Records
 features/RepeatedElementReads
+features/RequireNonNullCharset
 features/RuntimeExceptionsCaught
 features/RuntimeShiftCounts
 features/RustKeywordNames
@@ -324,6 +331,7 @@ features/StackCaptures
 features/StackFactories
 features/StackObjectFieldsFromTheSlot
 features/StackObjects
+features/StackObjectsInLists
 features/StackObjectsMovedPastArgumentCopies
 features/StackObjectsMovedToTheHeap
 features/StackObjectsOfSameNamedVariables
@@ -416,6 +424,7 @@ features/WrapperSizes
 features/WrittenInto
 features/YieldThroughFinally
 whole-program/AddedLists
+whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
@@ -440,6 +449,7 @@ whole-program/CastOfABoxToItsOwnType
 whole-program/CausesAndMessages
 whole-program/ChainsInTables
 whole-program/CharacterSteps
+whole-program/CharactersInPairs
 whole-program/ChecksWithMessages
 whole-program/ClassNameOfNoObject
 whole-program/ClosedForNothing
@@ -457,6 +467,7 @@ whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
+whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
@@ -491,11 +502,14 @@ whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
 whole-program/HeldTwice
+whole-program/HitsThatWait
 whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
+whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/KeptButNotRead
 whole-program/KeptByChains
 whole-program/KeptForGood
 whole-program/KeptFunctions
@@ -511,11 +525,14 @@ whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
+whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
+whole-program/LocalsUsedAgain
 whole-program/LocksAndReferences
+whole-program/LookedUpInTables
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
@@ -526,12 +543,14 @@ whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
 whole-program/ManyFieldsMostlyEmpty
+whole-program/ManyVariables
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
 whole-program/MovedEntries
+whole-program/NamedInTests
 whole-program/NamesInSets
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
@@ -586,6 +605,7 @@ whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
+whole-program/RecordsInTables
 whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
@@ -599,11 +619,13 @@ whole-program/SameBoxes
 whole-program/SameFromTheStart
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
+whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
+whole-program/SingletonIteration
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
@@ -624,6 +646,7 @@ whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
+whole-program/TablesFilledAtStart
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout

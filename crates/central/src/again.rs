@@ -6,6 +6,7 @@ use crate::infer::pure;
 use crate::ir::*;
 use crate::tidy::not;
 use hashbrown::HashSet;
+use std::collections::BTreeSet;
 
 /// Gives such values variables of their own. `params`: the names that the list of statements
 /// starts with.
@@ -167,8 +168,15 @@ fn after(name: &str) -> String {
     if name.contains('#') { format!("{name}'") } else { format!("{name}#'") }
 }
 
+/// A name as [`after`] gives it that is not among those.
+pub fn free_after(name: &str, taken: &BTreeSet<String>) -> String {
+    let first = after(name);
+    let mut others = (2..).map(|k| format!("{first}{k}"));
+    if taken.contains(&first) { others.find(|n| !taken.contains(n)).expect("one is free") } else { first }
+}
+
 /// The variable whose name one takes over.
 pub fn before(name: &str) -> Option<&str> {
-    let before = name.strip_suffix('\'')?;
+    let before = name.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix('\'')?;
     Some(before.strip_suffix('#').unwrap_or(before))
 }

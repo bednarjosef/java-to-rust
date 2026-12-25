@@ -52,6 +52,7 @@ pub mod steady;
 mod streams;
 pub mod syntax;
 mod tables;
+pub mod tails;
 mod text;
 pub mod together;
 mod tries;
@@ -267,6 +268,8 @@ pub struct Gen<'a> {
     pub statics_used: BTreeSet<(String, String)>,
     /// Whether the constant tables that were looked at can be arrays of arrays.
     pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
+    /// Whether a static is a constant, where that has been asked.
+    pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
@@ -519,6 +522,7 @@ impl<'a> Gen<'a> {
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
             tables: Default::default(),
+            constants: Default::default(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             signs: HashMap::new(),
@@ -1047,7 +1051,7 @@ impl<'a> Gen<'a> {
         if null { format!("Option<{inner}>") } else { inner }
     }
 
-    pub fn repr_of_field(&mut self, class: &str, name: &str) -> (Ty, bool) {
+    pub fn repr_of_field(&self, class: &str, name: &str) -> (Ty, bool) {
         let t = self.f.fields[&(class.to_string(), name.to_string())];
         let null = self.f.null(t) || self.plan.optional.contains(&(class.to_string(), name.to_string()));
         (t, null)

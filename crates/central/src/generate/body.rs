@@ -21,6 +21,8 @@ pub enum Tail {
     Return,
     /// What the arm of a match gives, for a place of this type.
     Yield(Ty),
+    /// What the arm of a match gives that the function lends.
+    Lent,
     /// The first value of a local.
     Assign(String),
 }
@@ -45,6 +47,20 @@ pub enum Ret {
 pub struct Known {
     pub narrow: HashMap<String, Local>,
     pub aliases: Vec<(Expr, Local)>,
+}
+
+/// Whether the arm of a match gives its value at its end, on each way.
+fn yields_last(body: &[Stmt]) -> bool {
+    let Some((last, before)) = body.split_last() else { return true };
+    let mut early = false;
+    walk(before, &mut |_| {}, &mut |s| early |= matches!(s.kind, StmtKind::Yield(_)));
+    !early
+        && match &last.kind {
+            StmtKind::Yield(_) | StmtKind::Throw(_) => true,
+            StmtKind::Block(body) => yields_last(body),
+            StmtKind::If { t, e, .. } => yields_last(t) && yields_last(e),
+            _ => false,
+        }
 }
 
 /// Whether `e` is what is at a place in a list or an array, which are found without doing anything.
@@ -279,6 +295,15 @@ impl Gen<'_> {
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
                 .or_else(|| self.sign(&body[i], rest, tail));
+            // One that is a copy stays what it was in each branch, up to where the branch changes the place.
+            if whole.is_none()
+                && let StmtKind::If { c, .. } = &body[i].kind
+            {
+                let copies =
+                    ended.iter().filter(|(p, l)| self.is_copy(l.ty) && !self.changes(&Then::Expr(c), p));
+                let copies: Vec<_> = copies.cloned().collect();
+                self.aliases.extend(copies);
+            }
             let (code, mut used) = match whole {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
@@ -352,6 +377,8 @@ impl Gen<'_> {
                 if let Tail::Yield(to) = tail {
                     self.top = true;
                     self.own(e, *to)
+                } else if matches!(tail, Tail::Lent) {
+                    self.ret_value(e)
                 } else if let Some((label, used, to, depth)) = self.yields.last_mut() {
                     *used = true;
                     let (label, to, depth) = (label.clone(), *to, *depth);
@@ -652,21 +679,25 @@ impl Gen<'_> {
             self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
         });
         let region = &body[..end + usize::from(through)];
-        let mut uses = Uses::default();
-        for t in later {
-            walk_expr(t, &mut |e| uses.see(e, place), &mut |_| {});
+        let (mut tests, mut stmts): (Vec<&Expr>, Vec<&Stmt>) = (later.to_vec(), region.iter().collect());
+        if self.is_copy(v.ty) && !through {
+            self.up_to_change(place, &body[end..], &mut tests, &mut stmts);
         }
-        walk(region, &mut |e| uses.see(e, place), &mut |_| {});
+        let each = |f: &mut dyn FnMut(&Expr)| {
+            tests.iter().for_each(|t| walk_expr(t, &mut |e| f(e), &mut |_| {}));
+            stmts.iter().for_each(|s| walk_stmt(s, &mut |e| f(e), &mut |_| {}));
+        };
+        let mut uses = Uses::default();
+        each(&mut |e| uses.see(e, place));
         if uses.reads == 0 || uses.kept {
             return None;
         }
         // These reads are of the name.
-        let mut named = Vec::new();
-        for t in later {
-            walk_expr(t, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
-        }
-        walk(region, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
-        named.into_iter().for_each(|e| self.surely(e));
+        each(&mut |e| {
+            if same_place(e, place) {
+                self.surely(e);
+            }
+        });
         let ty = v.ty;
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -683,6 +714,31 @@ impl Gen<'_> {
         let mark = if mode == Mode::Own { String::new() } else { self.mark(unnamed) };
         self.aliases.push((place.clone(), Local { null: false, ..Local::new(&rust, mode, ty) }));
         Some(format!("let Some({rust}) = {mark}{subject}"))
+    }
+
+    /// What the statements work out before they change the place, in each of the ways through them.
+    fn up_to_change<'b>(
+        &self,
+        place: &Expr,
+        body: &'b [Stmt],
+        tests: &mut Vec<&'b Expr>,
+        stmts: &mut Vec<&'b Stmt>,
+    ) {
+        for s in body {
+            let moves = self.moves_on(place, s);
+            if !moves || self.takes_leave(place, s) {
+                stmts.push(s);
+            } else if let StmtKind::If { c, t, e } = &s.kind
+                && !self.changes(&Then::Expr(c), place)
+            {
+                tests.push(c);
+                self.up_to_change(place, t, tests, stmts);
+                self.up_to_change(place, e, tests, stmts);
+            }
+            if moves {
+                return;
+            }
+        }
     }
 
     /// Whether the statement can change what the place is.
@@ -1272,6 +1328,7 @@ impl Gen<'_> {
             }
             // Nothing has what is made.
             _ if idle(e) && !self.ends_program(e) => String::new(),
+            ExprKind::Op(name, _) if name == "list.get" => self.looked_at(e),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing looks at what is taken out of a queue.
@@ -1303,8 +1360,14 @@ impl Gen<'_> {
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
             }
-            _ => self.val(e, false).code,
+            _ => self.looked_at(e),
         }
+    }
+
+    /// The value where nothing takes it: it is only looked at, for the failure where there is none.
+    fn looked_at(&mut self, e: &Expr) -> String {
+        let v = self.val(e, false);
+        if v.mode == Mode::Place && !self.is_copy(v.ty) { format!("let _ = &{}", v.code) } else { v.code }
     }
 
     pub fn ret_value(&mut self, e: &Expr) -> String {
@@ -1319,13 +1382,20 @@ impl Gen<'_> {
                 self.top = false;
                 code
             }
+            Ret::Lent(_)
+                if let ExprKind::Match { subject, arms } = &e.kind
+                    && arms.iter().all(|a| yields_last(&a.body)) =>
+            {
+                self.match_(subject, arms, &Tail::Lent, true)
+            }
             Ret::Lent(ty) => {
                 let write = self.d.mutable_returns.contains(&self.group);
                 let null = self.f.null(ty);
                 self.top = true;
                 let v = self.val(e, write);
                 self.top = false;
-                let literal = matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty);
+                let literal =
+                    matches!(e.kind, ExprKind::Null) || self.is_copy(v.ty) || !write && self.is_fixed_list(e);
                 let local = matches!(&e.kind, ExprKind::Local(n)
                 if self.narrow.get(n).or_else(|| self.locals.get(n)).is_some_and(|l| {
                     l.mode == Mode::Own && !self.is_copy(l.ty)
@@ -3052,7 +3122,7 @@ impl Gen<'_> {
                 || match tail {
                     Tail::None | Tail::Next | Tail::Assign(_) => false,
                     Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
-                    Tail::Yield(_) => true,
+                    Tail::Yield(_) | Tail::Lent => true,
                 };
             if exhaustive {
                 code.push_str("_ => unreachable!(),\n");
