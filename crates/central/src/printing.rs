@@ -6,11 +6,12 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::HashMap;
 
-/// So many lines are many.
-const MANY: u64 = 1000;
+/// So many lines are worth the lines that the buffer takes in the program itself: they cost a
+/// hundredth of a second when each is written alone.
+const MANY: u64 = 10_000;
 
-/// How many elements a collection is taken to have.
-const SOME: u64 = 100;
+/// How often a loop is taken to run, and how many elements a collection has, where nothing says.
+const SOME: u64 = 40;
 
 /// Whether the program can print many lines.
 pub fn much(p: &Closed) -> bool {
@@ -111,26 +112,38 @@ impl Look<'_> {
 
     /// How often a loop with the condition runs: as often as its bound says, if that is a number.
     fn rounds(&self, cond: Option<&Expr>) -> u64 {
-        let Some(cond) = cond else { return MANY };
-        // `while (it.hasNext())`: as a loop over a collection.
-        let ExprKind::Binary { l, r, .. } = &cond.kind else {
-            return if matches!(cond.kind, ExprKind::Bool(_)) { MANY } else { SOME };
-        };
-        let number = |e: &Expr| match &e.kind {
+        let Some(ExprKind::Binary { l, r, .. }) = cond.map(|c| &c.kind) else { return SOME };
+        // Counting down to a number says nothing of where it began.
+        match self.number(r).or_else(|| self.number(l)) {
+            Some(n) if n > 1 => n.min(MANY),
+            _ => SOME,
+        }
+    }
+
+    /// The number that `e` is, by what the program says: a constant, a local that begins with one,
+    /// or what is taken where the program is given none.
+    fn number(&self, e: &Expr) -> Option<u64> {
+        match &e.kind {
             ExprKind::Int(n) => Some(n.unsigned_abs()),
             ExprKind::Static { class, name } => {
                 let s = self.p.statics.iter().find(|s| s.class == *class && s.name == *name && s.is_final)?;
-                match s.init.as_ref()?.kind {
-                    ExprKind::Int(n) => Some(n.unsigned_abs()),
-                    _ => None,
-                }
+                self.number(s.init.as_ref()?)
+            }
+            ExprKind::Cond { t, e, .. } => self.number(t).max(self.number(e)),
+            ExprKind::Local(n) => {
+                let body = self.p.methods.get(self.method)?.body.as_deref()?;
+                let mut first = None;
+                walk(body, &mut |_| {}, &mut |s| {
+                    if let StmtKind::Let { name, init: Some(init), .. } = &s.kind
+                        && name == n
+                        && !matches!(init.kind, ExprKind::Local(_))
+                    {
+                        first = self.number(init);
+                    }
+                });
+                first
             }
             _ => None,
-        };
-        // Counting down to a number says nothing of where it began.
-        match number(r).or_else(|| number(l)) {
-            Some(n) if n > 1 => n.min(MANY),
-            _ => MANY,
         }
     }
 }

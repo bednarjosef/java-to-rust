@@ -10,7 +10,8 @@ public class PrintsThenFails {
         return n / 2;
     }
 
-    static int count(List<Integer> seen, int n) {
+    static int count(List<Integer> seen) {
+        int n = 12_000;
         for (int i = 0; i < n; i++) {
             System.out.println("line " + i + " of " + n);
             seen.add(i);
@@ -21,7 +22,7 @@ public class PrintsThenFails {
 
     public static void main(String[] args) {
         List<Integer> seen = new ArrayList<>();
-        System.out.println("total " + count(seen, 5000));
+        System.out.println("total " + count(seen));
         System.out.println();
         for (int i = 4; i < 7; i++) {
             try {

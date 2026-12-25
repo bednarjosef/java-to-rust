@@ -9,12 +9,10 @@ public class PrintsThenExits {
 
     public static void main(String[] args) {
         long sum = 0;
-        int i = 0;
-        while (true) {
+        for (int i = 0; i < 50_000; i++) {
             sum += i * 7L % 1000;
             System.out.println(i + " " + sum);
             check(sum);
-            i++;
         }
     }
 }
