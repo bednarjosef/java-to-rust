@@ -210,7 +210,11 @@ impl Gen<'_> {
         };
         let (items, start) = self.tuple_items(over, Some(&want), &write);
         let by_copy = self.d.has(&Repair::ByIndex(over.id));
-        let part = Part { ty: items.elem, mode: items.mode, parts: items.parts.clone() };
+        let part = if by_copy {
+            Part { ty: items.elem, mode: Mode::Own, parts: Vec::new() }
+        } else {
+            Part { ty: items.elem, mode: items.mode, parts: items.parts.clone() }
+        };
         let mut found = Vec::new();
         // Positions that only choose elements are counted as such.
         let counts = start.as_ref().is_some_and(|s| s == "0")
@@ -275,7 +279,7 @@ impl Gen<'_> {
             self.names_used.remove(l.rust.trim_start_matches('*'));
         }
         if by_copy {
-            let whole = Items { code, ..items };
+            let whole = Items { code: iterator(&code), ..items };
             let elem = whole.elem;
             code = format!("{}.collect::<Vec<_>>()", self.owned_items(whole, elem));
         } else {

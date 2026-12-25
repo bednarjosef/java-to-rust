@@ -80,6 +80,9 @@ impl Infer<'_> {
                 self.made(r, Made::Linked)
             }
             "set.common" | "set.union" | "set.without" | "set.either" => {
+                // Rust compares sets of one type only.
+                let (a, b) = (self.arg(t[0], 0), self.arg(t[1], 0));
+                self.same(a, b);
                 let r = plain(self);
                 let to = self.arg(r, 0);
                 for s in &t[..if matches!(name, "set.union" | "set.either") { 2 } else { 1 }] {
@@ -88,7 +91,11 @@ impl Infer<'_> {
                 }
                 self.made(r, Made::Hash)
             }
-            "set.within" | "set.apart" => plain(self),
+            "set.within" | "set.apart" => {
+                let (a, b) = (self.arg(t[0], 0), self.arg(t[1], 0));
+                self.same(a, b);
+                plain(self)
+            }
             "tuple.new" => {
                 let r = plain(self);
                 for (i, a) in t.iter().enumerate() {

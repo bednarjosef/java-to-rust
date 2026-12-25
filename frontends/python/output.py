@@ -76,7 +76,10 @@ class Output(Lowering):
         if isinstance(x, T):
             return self.shown(x)
         if isinstance(x, dict):
-            return {k: self.plain(v) for k, v in x.items()}
+            out = {k: self.plain(v) for k, v in x.items()}
+            if out.get("t") == "Char" and isinstance(out["k"], dict) and "Str" in out["k"]:
+                out["k"] = {"Char": ord(out["k"]["Str"])}
+            return out
         if isinstance(x, (list, tuple)):
             return [self.plain(v) for v in x]
         return x

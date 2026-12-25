@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 type Place = (String, String);
 
 /// What the library calls on the program's objects without the program saying so.
-const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2"];
+const UNSAID: [&str; 6] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "compare/2", "literal/0"];
 
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone, PartialEq)]

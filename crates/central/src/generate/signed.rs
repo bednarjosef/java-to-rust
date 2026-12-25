@@ -64,6 +64,13 @@ impl Gen<'_> {
         format!("place({i}, {})", len.unwrap_or_else(|| format!("{base}.len()")))
     }
 
+    /// The element of `list` at a position that may count from the end, to change it.
+    fn pick_mut(&mut self, list: Val, i: &Expr) -> String {
+        self.helpers.insert("pick_mut");
+        let i = self.prim(i).0;
+        format!("pick_mut({}, {i})", self.adapt_mut(list, false))
+    }
+
     /// The range that a slice takes of `len` things, as it stands between brackets.
     fn range(&mut self, from: &Expr, to: &Expr, len: &str) -> String {
         let least = |g: &mut Self, e: &Expr| -> Option<String> {
@@ -76,7 +83,7 @@ impl Gen<'_> {
                     if i.0 == len {
                         return Some(i.0);
                     }
-                    Some(format!("{}.min({len})", tight(&with_type(&i.0), i.1, ATOM)))
+                    Some(format!("{len}.min({})", i.0))
                 }
                 _ => None,
             }
@@ -200,6 +207,19 @@ impl Gen<'_> {
                         boxed: false,
                     });
                 }
+                // The length cannot be read while the list is lent out to be changed.
+                if write && !self.natural(&args[1]) && !matches!(args[1].kind, ExprKind::Int(_)) {
+                    let code = self.pick_mut(v, &args[1]);
+                    let copy = self.is_copy(elem);
+                    return Some(Val {
+                        code: format!("{}{code}", if copy { "*" } else { "" }),
+                        prec: if copy { UNARY } else { ATOM },
+                        mode: if copy { Mode::Place } else { Mode::Mut },
+                        ty: elem,
+                        null,
+                        boxed: false,
+                    });
+                }
                 let i = self.at(&args[1], &base, None);
                 Val {
                     code: format!("{base}[{i}]"),
@@ -222,13 +242,9 @@ impl Gen<'_> {
                     return Some(self.own_val(format!("*{found} = {x}"), 30, ty));
                 }
                 self.panics = true;
-                if conflicts(&base, &i) && i.contains("place(") {
-                    let at = self.free_name("i");
-                    return Some(self.own_val(
-                        format!("{{ let {at} = {i}; {base}[{at}] = {x}; }}"),
-                        BLOCK,
-                        ty,
-                    ));
+                if i.contains("place(") {
+                    let code = self.pick_mut(v, &args[1]);
+                    return Some(self.own_val(format!("*{code} = {x}"), 30, ty));
                 }
                 self.own_val(format!("{base}[{i}] = {x}"), 30, ty)
             }
@@ -852,7 +868,9 @@ impl Gen<'_> {
             return self.index(n);
         }
         let v = self.prim(n);
-        format!("{}.max(0) as usize", tight(&v.0, v.1, ATOM))
+        // `max` would take a loan as it is.
+        let n = if v.0.starts_with('*') { format!("({})", v.0) } else { tight(&v.0, v.1, ATOM) };
+        format!("{n}.max(0) as usize")
     }
 
     /// `b` as the divisor of `op`, which fails if it is 0.

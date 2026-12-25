@@ -343,7 +343,7 @@ impl<'a> Specializer<'a> {
         if self.out.created.insert(class.to_string()) {
             // What texts, comparisons and collections ask of an object. The generator writes only
             // those that something does ask for.
-            for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1"] {
+            for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "literal/0"] {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
             }
             self.statics_of(class);

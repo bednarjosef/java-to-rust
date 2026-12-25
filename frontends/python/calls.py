@@ -26,8 +26,9 @@ class Calls:
 
     def invoke(self, e, m, args, node, direct=False):
         """A method of the program on the object `e`."""
-        call = {"class": m.cls.core, "on": e["t"], "method": m.core, "recv": e, "args": args, "direct": direct, "targs": []}
+        call = {"class": m.cls.core, "on": self.class_type(m.cls), "method": m.core, "recv": e, "args": args, "direct": direct, "targs": []}
         if not direct:
+            call["on"] = e["t"]
             call["class"] = self.class_of(e).core
         return self.core(m.ret, {"Call": call})
 
@@ -431,7 +432,7 @@ class Calls:
         n = self.one(node, 0, 1)
         pair = self.new(node, "pair", "tuple", [self.item(e), INT])
         streamed = self.stream_type(node, pair)
-        entries = self.op(streamed, "map.entries", e)
+        entries = self.op(streamed, "stream", self.op(T("set", [pair]), "map.entries", e))
         by = self.function_core([("it", pair)], self.part(self.local("it", pair), 1, "n"))
         compare = T("fn", [pair, pair, INT])
         s = self.op(streamed, "stream.sorted_by", entries, self.op(compare, "cmp.reversed", self.op(compare, "cmp.by", by)))
@@ -630,8 +631,8 @@ class Calls:
                 if not (isinstance(args[1], ast.Constant) and isinstance(args[1].value, str)):
                     raise Refused(node, "a fill that is not a constant")
                 fill = args[1].value
-            return self.op(self.long_type(), "text.laid_out", self.long(e), self.str(fill), self.str(align), self.str(""),
-                           self.whole(args[0]), self.null(), self.str(""))
+            return self.op(self.long_type(), "text.laid_out", self.long(e), self.word(fill), self.word(align), self.word(""),
+                           self.whole(args[0]), self.null(), self.word(""))
         return how
 
     str_ljust, str_rjust = _justify("<"), _justify(">")
@@ -689,8 +690,8 @@ class Calls:
             places = self.int(6)
         flags = ("+" if m["sign"] == "+" else "") + ("0" if m["zero"] and not m["align"] else "") + ("," if m["comma"] else "")
         align = m["align"] or ("" if width is None else "<" if c == "str" else ">")
-        return self.op(self.long_type(), "text.laid_out", e, self.str(m["fill"] or " "), self.str(align), self.str(flags),
-                       width or self.null(), places or self.null(), self.str(kind))
+        return self.op(self.long_type(), "text.laid_out", e, self.word(m["fill"] or " "), self.word(align), self.word(flags),
+                       width or self.null(), places or self.null(), self.word(kind))
 
     # ---- the functions of Python
 
@@ -855,7 +856,7 @@ class Calls:
             t = self.new(node, "found", "opt", [item])
             found = self.op(t, f"stream.{which}", s) if by is None else self.op(t, f"stream.{which}_by", s, by)
             if other is None:
-                return self.op(item, "or_empty", found, self.str(f"{which}() iterable argument is empty"))
+                return self.op(item, "or_empty", found, self.word(f"{which}() iterable argument is empty"))
             if self.con(self.expr(other)) == "none":
                 return found
             return self.op(item, "or_else", found, self.expr_for(other, item, node))
@@ -1024,7 +1025,7 @@ class Calls:
             if name == "math.log" and len(args) == 2:
                 raise Refused(node, "a logarithm to a base")
             if name in ("math.sqrt", "math.log", "math.log10"):
-                return self.op(FLOAT, "float.in_domain", self.str(name[5:]), *args)
+                return self.op(FLOAT, "float.in_domain", self.word(name[5:]), *args)
             return self.op(FLOAT, MATH[name], *args)
         if name in ("math.floor", "math.ceil", "math.trunc"):
             e = self.number(self.expr(self.one(node)[0]), node)

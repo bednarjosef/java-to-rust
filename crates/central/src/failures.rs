@@ -102,7 +102,7 @@ pub fn absent(p: &Closed, f: &Facts, e: &Expr) -> bool {
 
 /// The methods that Rust calls by a trait of its own, which give no `Result`.
 fn rigid(k: &MethodKey) -> bool {
-    matches!(k.1.as_str(), "toString/0" | "compareTo/1" | "equals/1" | "hashCode/0")
+    matches!(k.1.as_str(), "toString/0" | "compareTo/1" | "equals/1" | "hashCode/0" | "literal/0")
 }
 
 /// Stands for the function values that the program keeps or hands on: any call of one can run any.

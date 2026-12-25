@@ -56,6 +56,12 @@ class Lowering(Calls):
         t.long, t.single = len(s) != 1, len(s) == 1
         return self.core(t, {"Str": s})
 
+    def word(self, s):
+        """A text that an operation is told, of any length."""
+        t = T("str")
+        t.long = True
+        return self.core(t, {"Str": s})
+
     def null(self):
         return self.core(NONE, "Null")
 
@@ -855,7 +861,7 @@ class Lowering(Calls):
         t = self.types.find(e["t"]).args[i]
         if isinstance(e["k"], dict) and "Op" in e["k"] and e["k"]["Op"][0] == "tuple.new" and all(map(self.simple, e["k"]["Op"][1])):
             return e["k"]["Op"][1][i]
-        return self.op(t, "tuple.get", e, self.int(i), *([self.str(name)] if name else []))
+        return self.op(t, "tuple.get", e, self.int(i), *([self.word(name)] if name else []))
 
     def slice(self, e, node):
         s = node.slice
@@ -961,10 +967,17 @@ class Lowering(Calls):
         s = self.iterate(g.iter)
         t = self.types.find(s["t"]).args[0]
         name = self.element(g.target, t)
-        for c in g.ifs:
-            known = dict(self.narrowed)
-            s = self.op(s["t"], "stream.filter", s, self.function_core([(name, t)], self.truth(c)))
+        known = dict(self.narrowed)
+        try:
+            for c in g.ifs:
+                s = self.op(s["t"], "stream.filter", s, self.function_core([(name, t)], self.truth(c)))
+                self.narrow(c, True)
+            return self.given(node, s, name, t, rest, parts)
+        finally:
             self.narrowed = known
+
+    def given(self, node, s, name, t, rest, parts):
+        """What a comprehension makes of the elements `name` of `s`, or of the loops in it."""
         if rest:
             inner = self.generated(node, rest, parts)
             return self.op(inner["t"], "stream.flat_map", s, self.function_core([(name, t)], inner))
@@ -1238,7 +1251,7 @@ class Lowering(Calls):
                 e = self.temporary("parts", e)
             test = self.binary("Ne", self.op(INT, "len", e), self.int(n))
             self.pre.append(self.stmt({"If": {"c": test, "t": [self.raising(
-                "ValueError", self.str(f"not {n} values to unpack"))], "e": []}}))
+                "ValueError", self.word(f"not {n} values to unpack"))], "e": []}}))
             parts = [self.op(self.types.find(e["t"]).args[0], "list.at", e, self.int(i)) for i in range(n)]
         else:
             raise Refused(s, f"{show(e['t'])} taken apart")
@@ -1577,7 +1590,7 @@ class Lowering(Calls):
     def s_Assert(self, s):
         message = None if s.msg is None else self.text(self.expr(s.msg), s)
         test = self.negate(self.truth(s.test))
-        out = [self.stmt({"If": {"c": test, "t": [self.raising("AssertionError", message or self.str(""))], "e": []}})]
+        out = [self.stmt({"If": {"c": test, "t": [self.raising("AssertionError", message or self.word(""))], "e": []}})]
         self.narrow(s.test, True)
         return out
 

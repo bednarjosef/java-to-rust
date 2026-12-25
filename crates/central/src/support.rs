@@ -133,6 +133,7 @@ const SIGNED: &[Part] = &[
     part("or_none", &["or_none"], &[], file!("or_none")),
     part("place", &["place"], &[], file!("place")),
     part("pick", &["pick"], &["place"], file!("pick")),
+    part("pick_mut", &["pick_mut"], &["place"], file!("pick_mut")),
     part("span", &["span"], &[], file!("span")),
     part("letter", &["letter"], &[], file!("letter")),
     part("letters", &["letters"], &["span"], file!("letters")),
