@@ -30,8 +30,9 @@ pub struct Library {
     impls: HashSet<usize>,
 }
 
-/// What a type of the library is for: where the type is, these are too.
-const GIVEN: [&str; 6] = ["Default", "Order", "Index", "IndexMut", "Hasher", "Display"];
+/// What a type of the library is for: where the type is, these are too. That `Drop` is missing no
+/// error says.
+const GIVEN: [&str; 7] = ["Default", "Drop", "Order", "Index", "IndexMut", "Hasher", "Display"];
 
 fn is_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -132,6 +133,7 @@ impl Library {
             &|error, of, on| {
                 error.lines().any(|l| mentions(l, of) && l.contains(on))
                     || missing(error, of) && error.contains(on)
+                    || mentions(error, of) && receiver(error).is_some_and(|r| is_for(on, r))
             },
             &|error, of, _| mentions(error, of) || missing(error, of),
             &|_, of, _| of == "Clone" || of == "Copy",
@@ -154,6 +156,19 @@ impl Library {
         }
         false
     }
+}
+
+/// The type that an error says has no such method: `no method named `f` found for reference `&str``.
+fn receiver(error: &str) -> Option<&str> {
+    let first = error.lines().next()?.strip_prefix("no method named ")?;
+    let of = first.split(" found for ").nth(1)?.split('`').nth(1)?;
+    Some(of.trim_start_matches('&').trim_start_matches("mut "))
+}
+
+/// Whether an implementation for `on`, as `Library` writes it, is one for the type.
+fn is_for(on: &str, ty: &str) -> bool {
+    on.strip_prefix('`')
+        .map_or_else(|| first_name(ty) == on && ty.starts_with(is_name), |c| ty.starts_with(c))
 }
 
 /// The items of a text or of a block, each with its comments and the empty line after it.

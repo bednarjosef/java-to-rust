@@ -46,11 +46,9 @@ const PARTS: &[Part] = &[
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("nonzero", &["nonzero"], &[], file!("nonzero")),
     part("size", &["size"], &[], file!("size")),
-    part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("LinkedMap", &["LinkedMap"], &[], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
-    part("hash_places", &[], &["HashCode", "Pool"], file!("hash_places")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
@@ -77,6 +75,12 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("output", &["Flush"], &[], file!("output")),
+    part("print", &["print!"], &["output"], file!("print")),
+    part("println", &["println!"], &["output"], file!("println")),
+    part("eprint", &["eprint!"], &["output"], file!("eprint")),
+    part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
     part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
@@ -122,18 +126,26 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
-    if keys.contains("HashCode") && keys.contains("Pool") {
-        keys.insert("hash_places");
-    }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
     if parts.is_empty() {
         return None;
     }
-    let code = parts.join("\n");
+    // Some lines are only for a program that keeps what it prints for a while.
+    let buffered = keys.contains("output");
+    let mut code = String::new();
+    for line in parts.join("\n").lines() {
+        match line.strip_suffix(" // buffered") {
+            Some(line) if buffered => code.push_str(line),
+            Some(_) => continue,
+            None => code.push_str(line),
+        }
+        code.push('\n');
+    }
     let mut uses = String::new();
     for (word, path) in [
         ("Borrow", "std::borrow::Borrow"),
+        ("RefCell", "std::cell::RefCell"),
         ("Ordering", "std::cmp::Ordering"),
         ("HashMap", "std::collections::HashMap"),
         ("HashSet", "std::collections::HashSet"),

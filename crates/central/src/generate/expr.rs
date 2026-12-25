@@ -246,7 +246,7 @@ impl Gen<'_> {
                     ty,
                 )
             }
-            ExprKind::Cond { c, t, e: other } => self.conditional(c, t, other, ty),
+            ExprKind::Cond { c, t, e: other } => self.conditional(c, t, other, ty, write),
             ExprKind::Cast(inner) => self.cast(e, inner, ty, write),
             ExprKind::Is { e: inner, class } => {
                 let code = self.is(inner, class);
@@ -255,7 +255,7 @@ impl Gen<'_> {
             ExprKind::Call { class, method, recv, args, direct, .. } => {
                 self.call(e, class, method, recv.as_deref(), args, *direct, write, top)
             }
-            ExprKind::New { ctor, args } => self.create(e, ctor, args, top),
+            ExprKind::New { ctor, args } => self.create(e, ctor, args),
             ExprKind::Lambda { .. } => {
                 let code = self.closure_value(e);
                 self.own_val(format!("Rc::new({code})"), ATOM, ty)
@@ -300,7 +300,15 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
-        self.element_at(a, at, fate, get, write)
+        let v = self.element_at(a, at, fate, get, write);
+        if !self.holds_parts(items) {
+            return v;
+        }
+        // The element is a loan itself.
+        match v.mode {
+            Mode::Ref => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
+            _ => Val { mode: Mode::Ref, ..v },
+        }
     }
 
     fn element_at(&mut self, a: Val, at: String, fate: Fate, get: &'static str, write: bool) -> Val {
@@ -366,16 +374,16 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         let inner = self.container_ty(ty);
-        let pool = self.pool(&inner);
-        self.helpers.insert("Pool");
         self.world(2);
         let text = if mentions(&code, "world") {
             let name = self.free_name("made");
-            format!("{{ let {name} = {code}; world.{pool}.add({name}) }}")
+            let (push, id) = self.add_to_pool(&inner, &name);
+            format!("{{ let {name} = {code}; {push}{id} }}")
         } else {
-            format!("world.{pool}.add({code})")
+            let (push, id) = self.add_to_pool(&inner, &code);
+            format!("{{ {push}{id} }}")
         };
-        self.own_val(text, if text_is_block(&code) { BLOCK } else { ATOM }, ty)
+        self.own_val(text, BLOCK, ty)
     }
 
     /// The container that `e` gives, itself: through its pool where it lives in one.
@@ -396,10 +404,9 @@ impl Gen<'_> {
     fn reach(&mut self, v: Val, write: bool) -> Val {
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
-        self.helpers.insert("Pool");
         self.world(if write { 2 } else { 1 });
         Val {
-            code: format!("world.{pool}[{}]", v.code),
+            code: Self::slot(&pool, &v.code, v.prec),
             prec: ATOM,
             mode: Mode::Place,
             null: false,
@@ -438,6 +445,8 @@ impl Gen<'_> {
                 }
                 None => self.d.changed |= self.d.exclusive_locals.insert(key),
             },
+            // What an `Option` holds is lent again from a place that can change.
+            Mode::Mut if l.null => self.d.changed |= self.d.mutable_locals.insert(key),
             Mode::Mut => {}
         }
     }
@@ -520,8 +529,7 @@ impl Gen<'_> {
             self.world(if write { 2 } else { 1 });
             let name = self.type_name(class);
             let pool = self.pool(&name);
-            self.helpers.insert("Pool");
-            return self.in_pool(&pool, v.code, e, write);
+            return self.in_pool(&pool, (v.code, v.prec), e, write);
         }
         let v = self.val(e, write);
         let v = self.solid(v, write);
@@ -530,15 +538,16 @@ impl Gen<'_> {
 
     /// The object in a pool that `e`, written as `index`, says the place of. Where working that out
     /// changes the world, it goes before the loan of the pool.
-    pub fn in_pool(&mut self, pool: &str, index: String, e: &Expr, write: bool) -> String {
+    pub fn in_pool(&mut self, pool: &str, index: (String, u8), e: &Expr, write: bool) -> String {
+        let (index, prec) = index;
         if !mentions(&index, "world") || !index.contains('(') || !self.changes_world(e) {
-            return format!("world.{pool}[{index}]");
+            return Self::slot(pool, &index, prec);
         }
         let (first, index) = first_apart(&index).unwrap_or((String::new(), index));
         let name = self.free_name("found");
         self.names_used.insert(name.clone());
         let loan = if write { "&mut " } else { "&" };
-        format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}] }})")
+        format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}.0] }})")
     }
 
     /// Whether working out `e` runs something that takes the world to change it.
@@ -796,7 +805,9 @@ impl Gen<'_> {
             Mode::Place if v.boxed || self.is_text(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
             Mode::Place => (format!("{base}.as_ref()"), Mode::Ref),
             Mode::Ref => (base, Mode::Ref),
-            Mode::Mut => (format!("{base}.as_deref_mut()"), Mode::Mut),
+            Mode::Mut if fresh(&v.code) => (base, Mode::Mut),
+            Mode::Mut if write => (format!("{base}.as_deref_mut()"), Mode::Mut),
+            Mode::Mut => (format!("{base}.as_deref()"), Mode::Ref),
         }
     }
 
@@ -1261,6 +1272,9 @@ impl Gen<'_> {
     }
 
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
+        if null && v.code == "None" || null == v.null && v.mode == Mode::Mut && fresh(&v.code) {
+            return v.code;
+        }
         if v.null && !null {
             let v = self.solid(v, true);
             return self.adapt_mut(v, false);
@@ -1594,7 +1608,7 @@ impl Gen<'_> {
         self.own_val(format!("to_char({})", v.0), ATOM, ty)
     }
 
-    fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty) -> Val {
+    fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
         let test = self.cond(c, t);
         let null = self.f.null(ty);
         if self.is_copy(ty) {
@@ -1610,14 +1624,15 @@ impl Gen<'_> {
             let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
             return Val { null, ..self.own_val(code, BLOCK, ty) };
         }
-        let a = self.val(t, false);
+        let a = self.val(t, write);
         let temp = |g: &Self, v: &Val, e: &Expr| {
             v.mode == Mode::Own && !matches!(e.kind, ExprKind::Null) && !g.is_copy(v.ty)
         };
         let a_temp = temp(self, &a, t);
-        let lent = self.adapt_ref(&a, null);
+        let lend = |g: &mut Self, v: Val| if write { g.adapt_mut(v, null) } else { g.adapt_ref(&v, null) };
+        let lent = lend(self, a);
         self.leave(test.1);
-        let b = self.val(other, false);
+        let b = self.val(other, write);
         if a_temp || temp(self, &b, other) {
             // One side is made here, so both are values of their own.
             let test = self.cond(c, t);
@@ -1628,9 +1643,10 @@ impl Gen<'_> {
             let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
             return self.made_as(code, BLOCK, ty, null);
         }
-        let other = self.adapt_ref(&b, null);
+        let other = lend(self, b);
         let code = format!("if {} {{ {lent} }} else {{ {other} }}", test.0);
-        Val { null, mode: Mode::Ref, ..self.own_val(code, BLOCK, ty) }
+        let mode = if write { Mode::Mut } else { Mode::Ref };
+        Val { null, mode, ..self.own_val(code, BLOCK, ty) }
     }
 
     // ---- classes
@@ -1732,7 +1748,7 @@ impl Gen<'_> {
             let name = self.type_name(class);
             let pool = self.pool(&name);
             self.world(1);
-            self.in_pool(&pool, v.code, e, false)
+            self.in_pool(&pool, (v.code, v.prec), e, false)
         } else if v.null {
             // Never one of a class where it is missing.
             let name = if self.pooled(class) || self.is_copy(v.ty) {
@@ -1744,7 +1760,7 @@ impl Gen<'_> {
                 let name = self.type_name(class);
                 let pool = self.pool(&name);
                 self.world(1);
-                format!("world.{pool}[it]")
+                Self::slot(&pool, "it", ATOM)
             } else {
                 "it".to_string()
             };
@@ -1934,6 +1950,8 @@ impl Gen<'_> {
                 }
                 format!("{place}.{name}")
             }
+            // A local of the same name hides the function.
+            None if self.locals.values().any(|l| l.rust == name) => format!("self::{name}"),
             None => name,
         };
         let mut list: Vec<String> = codes.into_iter().map(|(_, c)| c).collect();
@@ -2038,7 +2056,7 @@ impl Gen<'_> {
         (format!("{code}.unwrap()"), ATOM)
     }
 
-    fn create(&mut self, e: &Expr, ctor: &str, args: &[Expr], top: bool) -> Val {
+    fn create(&mut self, e: &Expr, ctor: &str, args: &[Expr]) -> Val {
         let ty = self.f.of(e);
         let Type::Class(class, _) = &e.ty else {
             let code = self.error("an object of no class");
@@ -2061,7 +2079,6 @@ impl Gen<'_> {
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
-        let pooled = self.pooled(class);
         if let Some(fields) = self.literal_form(&key) {
             // A constructor that only keeps its arguments: the struct itself, written out.
             let name = self.type_name(class);
@@ -2082,23 +2099,7 @@ impl Gen<'_> {
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
             let code = self.braced(class, &head, &parts);
-            if !pooled {
-                return self.own_val(code, ATOM, ty);
-            }
-            let pool = self.pool(&name);
-            self.world(2);
-            return if mentions(&code, "world") {
-                let made = self.free_name(&snake(&name));
-                if top {
-                    self.names_used.insert(made.clone());
-                    self.pre.push_str(&format!("let {made} = {code};\n"));
-                    self.own_val(format!("world.{pool}.add({made})"), ATOM, ty)
-                } else {
-                    self.own_val(format!("{{ let {made} = {code}; world.{pool}.add({made}) }}"), BLOCK, ty)
-                }
-            } else {
-                self.own_val(format!("world.{pool}.add({code})"), ATOM, ty)
-            };
+            return self.own_val(code, ATOM, ty);
         }
         self.want(Wanted::Method(key.clone()));
         let name = self.method_name(&key);
@@ -2121,6 +2122,7 @@ impl Gen<'_> {
         let form = self.family(&key.0).form;
         if class.kind != ClassKind::Record && form != Form::Enum && !key.0.contains("$Lambda")
             || form == Form::Flat
+            || self.pooled(&key.0)
         {
             return None;
         }
@@ -2263,12 +2265,10 @@ impl Gen<'_> {
         let first = if dims.len() > 1 {
             let inner = self.new_array(&dims[1..], elem);
             if self.pooled_node(elem) {
-                let pool = {
-                    let inner = self.container_ty(elem);
-                    self.pool(&inner)
-                };
+                let row = self.container_ty(elem);
                 self.world(2);
-                return format!("(0..{n}).map(|_| world.{pool}.add({inner})).collect()");
+                let (push, id) = self.add_to_pool(&row, &inner);
+                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
             }
             inner
         } else {
@@ -2291,8 +2291,8 @@ impl Gen<'_> {
             Shape::Str if !self.f.dynamic(t) => "\"\"".into(),
             Shape::Str | Shape::Builder => "String::new()".into(),
             Shape::Class(c) if self.pooled(c) => {
-                self.helpers.insert("Pool");
-                "Id::NONE".into()
+                let name = self.type_name(c);
+                format!("{}(usize::MAX)", self.id_name(&name))
             }
             Shape::Class(c) if self.family(c).form == Form::Constants => {
                 let constants: Vec<String> = self
@@ -2312,8 +2312,8 @@ impl Gen<'_> {
             | Shape::Input
                 if self.is_copy(t) =>
             {
-                self.helpers.insert("Pool");
-                "Id::NONE".into()
+                let inner = self.container_ty(t);
+                format!("{}(usize::MAX)", self.id_name(&inner))
             }
             _ => "Default::default()".into(),
         }
@@ -2635,10 +2635,6 @@ fn takes_element(op: &str) -> bool {
     )
 }
 
-fn text_is_block(code: &str) -> bool {
-    mentions(code, "world")
-}
-
 /// Digits in groups of three: `1_000_000`.
 pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
@@ -2715,4 +2711,9 @@ pub fn reads(e: &Expr, target: &Expr) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= same_place(x, target), &mut |_| {});
     found
+}
+
+/// Whether the code gives a value that has no name yet: that of a call.
+fn fresh(code: &str) -> bool {
+    code.ends_with(')') || code.starts_with("if ")
 }
