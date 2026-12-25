@@ -255,8 +255,9 @@ pub fn settle(
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+    let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
-    let steps = [certain, made, usual, whole, steady, direct];
+    let steps = [certain, made, usual, whole, steady, elements, direct];
     let (main, support) = match oracle.at_once(&main, &support, &steps)? {
         Some(done) => done,
         None => {
@@ -265,6 +266,7 @@ pub fn settle(
             let (main, support) = oracle.accepted(usual(&main, support.clone()), main, support)?;
             let (main, support) = oracle.accepted(whole(&main, support.clone()), main, support)?;
             let main = oracle.by_function(main, &support, &steady::steady)?;
+            let main = oracle.by_function(main, &support, &steady::elements)?;
             oracle.accepted(direct(&main, support.clone()), main, support)?
         }
     };
