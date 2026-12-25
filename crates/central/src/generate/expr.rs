@@ -1093,6 +1093,16 @@ impl Gen<'_> {
         {
             return self.wrap_null(v.code, v.prec, (v.null, v.boxed), (null, boxed), v.ty);
         }
+        // A view of a container is the container.
+        let e = e.map(|e| {
+            let mut e = e;
+            while let ExprKind::Op(name, args) = &e.kind
+                && matches!(name.as_str(), "same_value" | "non_null" | "list.view")
+            {
+                e = &args[0];
+            }
+            e
+        });
         let base = tight(&v.code, v.prec, ATOM);
         let inner = self.inner(v.ty);
         let opt = self.is_opt(&v);
