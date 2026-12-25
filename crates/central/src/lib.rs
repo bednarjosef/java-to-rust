@@ -38,6 +38,7 @@ mod plan;
 mod polish;
 mod positions;
 mod printing;
+mod ranges;
 mod settled;
 mod simplify;
 mod specialize;
@@ -218,6 +219,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     for (i, c) in program.classes.iter_mut().enumerate() {
         c.place = i as u32;
     }
+    ranges::count(&mut program);
     specialize::open(&mut program);
     let mut closed = specialize::close(&program)?;
     if options.strict {

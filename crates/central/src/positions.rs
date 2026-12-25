@@ -270,7 +270,12 @@ fn plain(ty: &Type) -> &Type {
     if let Type::Boxed(t) = ty { t } else { ty }
 }
 
-fn whole(ty: &Type) -> bool {
+/// A number that is always there.
+pub fn is_plain(ty: &Type) -> bool {
+    matches!(ty, Type::I32 | Type::I64)
+}
+
+pub fn whole(ty: &Type) -> bool {
     matches!(plain(ty), Type::I32 | Type::I64)
 }
 
@@ -283,7 +288,7 @@ struct Find<'a> {
     facts: &'a Facts,
     touches: &'a Touches,
     flows: BTreeMap<Place, Vec<Flow<'a>>>,
-    /// Places of 64 bits and those that can be empty, which are never a `usize`.
+    /// Places that can be empty, which are never a `usize`.
     wide: HashSet<Place>,
     /// The parameters that some call gives a value.
     given: HashSet<Place>,
@@ -375,7 +380,7 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
     }
     for (k, m) in p.methods.iter().filter(|_| !f.caught) {
         let body = m.body.as_deref().unwrap_or_default();
-        let first = m.params.iter().filter(|x| x.ty == Type::I32 && indexes_first(body, &x.name));
+        let first = m.params.iter().filter(|x| is_plain(&x.ty) && indexes_first(body, &x.name));
         f.indexing.extend(first.map(|x| Place::Local(k.clone(), x.name.clone())));
     }
     for s in &p.statics {
@@ -435,7 +440,7 @@ impl<'a> Find<'a> {
 
     fn flow(&mut self, to: Place, ty: &Type, flow: Flow<'a>) {
         if whole(ty) {
-            if *ty != Type::I32 {
+            if matches!(ty, Type::Boxed(_)) {
                 self.wide.insert(to.clone());
             }
             self.flows.entry(to).or_default().push(flow);
@@ -498,7 +503,7 @@ impl<'a> Find<'a> {
     fn block(&mut self, body: &'a [Stmt]) -> bool {
         let mut goes = true;
         for (i, s) in body.iter().enumerate() {
-            if let StmtKind::Let { name, ty: Type::I32, init: Some(e) } = &s.kind
+            if let StmtKind::Let { name, ty: Type::I32 | Type::I64, init: Some(e) } = &s.kind
                 && !self.caught
                 && indexes_first(&body[i + 1..], name)
             {

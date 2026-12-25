@@ -5,7 +5,7 @@ use super::expr::{sign, tight};
 use super::*;
 use crate::facts::is_length;
 use crate::ir::*;
-use crate::positions::{Counted, Numbers, Sum};
+use crate::positions::{Counted, Numbers, Sum, is_plain, whole};
 
 impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
@@ -64,9 +64,9 @@ pub fn undecided(e: &Expr) -> bool {
 
 /// `e` where a box around its number, or one taken off, makes no difference.
 fn unboxed(e: &Expr) -> &Expr {
-    let whole = |t: &Type| matches!(t, Type::I32) || matches!(t, Type::Boxed(t) if **t == Type::I32);
+    let plain = |t: &Type| if let Type::Boxed(t) = t { (**t).clone() } else { t.clone() };
     match &e.kind {
-        ExprKind::Cast(inner) if whole(&e.ty) && whole(&inner.ty) => unboxed(inner),
+        ExprKind::Cast(inner) if whole(&e.ty) && plain(&e.ty) == plain(&inner.ty) => unboxed(inner),
         _ => e,
     }
 }
@@ -82,11 +82,12 @@ impl Gen<'_> {
             return v;
         }
         let ty = self.f.int(v.ty);
+        let int = if *self.f.shape(ty) == Shape::Prim(Type::I64) { "i64" } else { "i32" };
         if v.null {
-            let code = format!("{}.map(|n| n as i32)", tight(&v.code, v.prec, ATOM));
+            let code = format!("{}.map(|n| n as {int})", tight(&v.code, v.prec, ATOM));
             return Val { null: true, ..self.own_val(code, ATOM, ty) };
         }
-        self.own_val(format!("{} as i32", tight(&v.code, v.prec, AS)), AS, ty)
+        self.own_val(format!("{} as {int}", tight(&v.code, v.prec, AS)), AS, ty)
     }
 
     /// Two values to compare: both as a `usize` if they are.
@@ -187,7 +188,7 @@ impl Gen<'_> {
     /// Whether `e` is worked out from positions alone, and comes out right in `usize`.
     fn all_size(&self, e: &Expr) -> bool {
         let length = matches!(&e.kind, ExprKind::Op(name, _) if is_length(name));
-        length || unboxed(e).ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
+        length || is_plain(&unboxed(e).ty) && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
     }
 
     /// Whether the last 32 bits of `e` in `usize` are the number that the program works out.
@@ -260,7 +261,7 @@ impl Gen<'_> {
 
     /// The same where only the last bits are kept.
     pub fn cut_size(&mut self, e: &Expr) -> Option<(String, u8)> {
-        (e.ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.wraps(e)).then(|| self.in_size(e))
+        (is_plain(&e.ty) && matches!(self.leaves(e), (1.., 0)) && self.wraps(e)).then(|| self.in_size(e))
     }
 
     /// The value of a sum of several positions: one conversion instead of one for each.
@@ -269,7 +270,7 @@ impl Gen<'_> {
             return None;
         }
         let v = self.cut_size(e)?;
-        Some((format!("{} as i32", tight(&v.0, v.1, AS)), AS))
+        Some((format!("{} as {}", tight(&v.0, v.1, AS), prim(&e.ty)), AS))
     }
 
     /// The most that a number from zero on can be, where its form says so.
@@ -308,7 +309,7 @@ impl Gen<'_> {
     /// `l op r` for two numbers that are mostly positions.
     pub fn compare_sizes(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
         let (a, b) = (self.leaves(l), self.leaves(r));
-        if l.ty != Type::I32 || r.ty != Type::I32 || a.0 + b.0 == 0 || a.0 + b.0 < a.1 + b.1 {
+        if !is_plain(&l.ty) || !is_plain(&r.ty) || a.0 + b.0 == 0 || a.0 + b.0 < a.1 + b.1 {
             return None;
         }
         if self.fits(l) && self.fits(r) {

@@ -187,7 +187,11 @@ impl Wishes<'_, '_> {
                 self.value(m, c);
                 return Kind::Either;
             }
-            ExprKind::Cast(inner) if *plain(&inner.ty) == Type::I32 => return self.number(m, inner, index),
+            ExprKind::Cast(inner)
+                if whole(&inner.ty) && (plain(&inner.ty) == plain(&e.ty) || s.short(inner)) =>
+            {
+                return self.number(m, inner, index);
+            }
             ExprKind::Op(name, args) if is_length(name) => {
                 self.value(m, &args[0]);
                 return Kind::Size;
@@ -239,7 +243,7 @@ impl Wishes<'_, '_> {
 
     /// `e` where its own type is wanted.
     fn value(&mut self, m: &MethodKey, e: &Expr) {
-        if *plain(&e.ty) == Type::I32 {
+        if whole(&e.ty) {
             let kind = self.number(m, e, false);
             self.join(kind, Kind::Int);
         } else {
@@ -249,7 +253,7 @@ impl Wishes<'_, '_> {
 
     /// `e` where it does not matter which of the two it is.
     fn either(&mut self, m: &MethodKey, e: &Expr) {
-        if *plain(&e.ty) == Type::I32 {
+        if whole(&e.ty) {
             self.number(m, e, false);
         } else {
             self.inside(m, e);
@@ -264,7 +268,7 @@ impl Wishes<'_, '_> {
 
     /// `e` becomes the value of `to`.
     fn flow(&mut self, m: &MethodKey, to: Place, ty: &Type, e: &Expr) {
-        if *plain(ty) == Type::I32 && *plain(&e.ty) == Type::I32 {
+        if whole(ty) && whole(&e.ty) {
             let to = self.kind(&to);
             let kind = self.number(m, e, false);
             self.join(kind, to);
@@ -314,7 +318,7 @@ impl Wishes<'_, '_> {
             }
             ExprKind::Op(name, args) => return self.operation(m, name, args),
             ExprKind::Concat(parts) => return parts.iter().for_each(|p| self.either(m, p)),
-            ExprKind::Cast(inner) if e.ty == Type::Index && *plain(&inner.ty) == Type::I32 => {
+            ExprKind::Cast(inner) if e.ty == Type::Index && whole(&inner.ty) => {
                 return self.position(m, inner);
             }
             ExprKind::Cast(inner) if matches!(e.ty, Type::I64 | Type::F64 | Type::F32) => {
@@ -330,7 +334,7 @@ impl Wishes<'_, '_> {
                 op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
                 l,
                 r,
-            } if l.ty == Type::I32 && r.ty == Type::I32 => {
+            } if is_plain(&l.ty) && is_plain(&r.ty) => {
                 let s = Scope { find: self.find, method: m };
                 if s.sum(l).is_some() && s.sum(r).is_some() || s.fits(l) && s.fits(r) {
                     let (a, b) = (self.number(m, l, true), self.number(m, r, true));
@@ -371,8 +375,8 @@ impl Wishes<'_, '_> {
 
     fn operation(&mut self, m: &MethodKey, name: &str, args: &[Expr]) {
         if let ("compare", [a, b]) = (name, args)
-            && *plain(&a.ty) == Type::I32
-            && *plain(&b.ty) == Type::I32
+            && whole(&a.ty)
+            && whole(&b.ty)
         {
             let (a, b) = (self.number(m, a, false), self.number(m, b, false));
             return self.join(a, b);
@@ -391,8 +395,13 @@ impl Wishes<'_, '_> {
             || name.starts_with("out.print")
             || name.starts_with("err.print");
         let added = added(name).and_then(|i| Some((i, self.find.elements(&args[0])?)));
+        // Those that count from the end where they are negative.
+        let from_either_end = matches!(name, "list.at" | "list.put" | "list.take_at" | "str.at");
         for (i, a) in args.iter().enumerate() {
             match &added {
+                _ if from_either_end && i == 1 && (Scope { find: self.find, method: m }).natural(a) => {
+                    self.position(m, a);
+                }
                 _ if positions.contains(&i) => self.position(m, a),
                 Some((at, (to, ty))) if *at == i => self.flow(m, to.clone(), ty, a),
                 _ if written => self.either(m, a),
