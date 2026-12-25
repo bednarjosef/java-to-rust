@@ -1222,10 +1222,9 @@ impl Gen<'_> {
 
     /// The index `at` into the list `base`, if it is one, else the failure that it is not.
     fn within(&mut self, base: &str, at: &str, or_end: &str, fate: Fate, class: &str, says: &str) -> String {
-        let shown = says.replacen("{}", "{}", 1);
-        let message = format!("format!(\"{shown}\", at as i32, {base}.len())");
+        let number = at.strip_suffix(" as usize").unwrap_or(at);
+        let message = super::text::told(says, &[number, &format!("{base}.len()")]);
         let found = format!("Some({at}).filter(|at| *at <{or_end} {base}.len())");
-        let message = message.replace("at as i32", &format!("({at}) as i32"));
         self.or_failure(found, fate, class, Some(message))
     }
 
