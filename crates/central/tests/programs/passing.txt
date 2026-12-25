@@ -694,4 +694,5 @@ whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj
+whole-program/WorldAsked
 whole-program/WrittenAndRead

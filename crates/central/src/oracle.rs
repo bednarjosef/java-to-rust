@@ -280,6 +280,7 @@ pub fn settle(
         lookups,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
+    let main = named::plain(&main).unwrap_or(main);
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));

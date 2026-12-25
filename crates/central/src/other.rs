@@ -47,8 +47,9 @@ impl Tries {
         }
         let family = family.filter(|x| !self.pooled.contains(*x))?;
         let classes = elements::relatives(p, family);
-        // There is no need to find what there is only one of.
-        if let Some(next) = only::flat(p, |_, class| classes.contains(class)) {
+        // There is no need to find what there is only one of, nor for what holds that.
+        let lone = only::and_holders(p, &classes);
+        if let Some(next) = only::flat(p, |_, class| lone.contains(class)) {
             self.followed = true;
             return Some(next);
         }

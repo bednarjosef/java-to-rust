@@ -144,27 +144,36 @@ impl Sites {
     }
 }
 
-/// Whether nothing is lost if the object is not worked out: it is read, or given by a method that does
-/// no more than to read it.
+/// Whether nothing is lost if the object is not worked out: it is read, or given by methods that do no
+/// more than to read it.
 fn quiet(p: &Closed, e: &Expr) -> bool {
-    let gives = |k: &MethodKey| {
-        let body = p.methods.get(k).and_then(|m| m.body.as_deref());
-        matches!(body, Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) if pure(e))
-    };
+    reads(p, e, &mut HashSet::new())
+}
+
+/// `seen`: the methods that are looked at already, which can ask each other.
+fn reads(p: &Closed, e: &Expr, seen: &mut HashSet<MethodKey>) -> bool {
     match &e.kind {
         ExprKind::Call { class, method, recv: Some(recv), args, direct: false, .. } => {
             let targets = p.targets(class, method);
-            quiet(p, recv)
-                && args.iter().all(|a| quiet(p, a))
+            reads(p, recv, seen)
+                && args.iter().all(|a| reads(p, a, seen))
                 && !targets.is_empty()
-                && targets.into_iter().all(|(_, owner)| gives(&(owner, method.clone())))
+                && targets.into_iter().all(|(_, owner)| {
+                    let k = (owner, method.clone());
+                    if seen.contains(&k) {
+                        return true;
+                    }
+                    seen.insert(k.clone());
+                    let body = p.methods.get(&k).and_then(|m| m.body.as_deref());
+                    matches!(body, Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) if reads(p, e, seen))
+                })
         }
-        ExprKind::Field { obj, .. } => quiet(p, obj),
-        ExprKind::Cast(e) => quiet(p, e),
-        ExprKind::Cond { c, t, e } => quiet(p, c) && quiet(p, t) && quiet(p, e),
+        ExprKind::Field { obj, .. } => reads(p, obj, seen),
+        ExprKind::Cast(e) => reads(p, e, seen),
+        ExprKind::Cond { c, t, e } => reads(p, c, seen) && reads(p, t, seen) && reads(p, e, seen),
         ExprKind::New { ctor, .. } => ctor == NOTHING,
         // A lone object is there.
-        ExprKind::Op(name, args) if name == "needed" => args.iter().all(|a| quiet(p, a)),
+        ExprKind::Op(name, args) if name == "needed" => args.iter().all(|a| reads(p, a, seen)),
         _ => pure(e),
     }
 }
@@ -196,6 +205,26 @@ fn only(p: &Closed) -> Vec<String> {
     p.created.iter().filter(is).cloned().collect()
 }
 
+/// Those of the classes that the program makes only one object of, and all others of that kind that
+/// hold one of them, or hold what does.
+pub fn and_holders(p: &Closed, classes: &HashSet<String>) -> HashSet<String> {
+    let all = only(p);
+    let mut out: HashSet<String> = all.iter().filter(|c| classes.contains(*c)).cloned().collect();
+    loop {
+        let known: BTreeSet<String> = out.iter().flat_map(|c| own(p, c)).collect();
+        let holds = |c: &&String| {
+            let own = own(p, c);
+            let mut fields = own.iter().flat_map(|c| &p.classes[c].fields);
+            fields.any(|f| matches!(&f.ty, Type::Class(c, _) if known.contains(c)))
+        };
+        let more: Vec<String> = all.iter().filter(|c| !out.contains(*c)).filter(holds).cloned().collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
 /// The program without the lone objects that are `wanted`, nor the one that `main` works with, as that
 /// is what holds the others then.
 pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option<Closed> {
@@ -210,13 +239,14 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
             out = Some(with);
         }
     }
-    let mut out = out?;
     if let Some(root) = root.filter(|c| all.contains(c))
-        && let Some(with) = without(&out, &root)
+        && (out.is_some() || wanted(p, &root))
+        && let Some(mut with) = without(out.as_ref().unwrap_or(p), &root)
     {
-        out = with;
-        out.whole = Some(root);
+        with.whole = Some(root);
+        out = Some(with);
     }
+    let mut out = out?;
     forget(&mut out);
     dissolved(&mut out);
     // What they handed on is where all can find it now.
@@ -462,6 +492,13 @@ enum Place {
     Result(MethodKey),
 }
 
+/// What the method gives. A call on an object can run any method of the name, so that those are one
+/// place.
+fn result(p: &Closed, k: &MethodKey) -> Place {
+    let on_nothing = p.methods.get(k).is_some_and(|m| m.kind == MethodKind::Static);
+    Place::Result((if on_nothing { k.0.clone() } else { String::new() }, k.1.clone()))
+}
+
 /// Takes away what still names lone objects, where nothing asks whether they are there: they are given
 /// from one to the next, and nobody does anything with them.
 fn forget(p: &mut Closed) {
@@ -478,9 +515,15 @@ fn forget(p: &mut Closed) {
         Some((c.clone(), p.methods.keys().find(one)?.0.clone()))
     };
     let left: HashMap<String, String> = lone.iter().filter_map(left).collect();
-    let results = p.methods.iter().filter(|(k, m)| is(&m.ret) && gone(&Place::Result((*k).clone())));
+    let results = p.methods.iter().filter(|(k, m)| is(&m.ret) && gone(&result(p, k)));
     let results: HashSet<MethodKey> = results.map(|(k, _)| k.clone()).collect();
+    let calls: HashSet<Place> = results.iter().map(|k| result(p, k)).collect();
+    let statics = p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Static);
+    let statics: HashSet<MethodKey> = statics.map(|(k, _)| k.clone()).collect();
     for (k, m) in &mut p.methods {
+        if results.contains(k) {
+            m.ret = Type::Void;
+        }
         let Some(body) = &mut m.body else { continue };
         rewrite_stmts(body, &mut |e| {
             if idle.contains(&std::ptr::from_ref::<Expr>(e))
@@ -512,24 +555,30 @@ fn forget(p: &mut Closed) {
                         init.take().into_iter().for_each(run);
                         continue;
                     }
-                    StmtKind::Return(value) if results.contains(k) => value.take().into_iter().for_each(run),
+                    StmtKind::Return(value)
+                        if results.contains(k)
+                            && value.as_ref().is_some_and(|e| is(&e.ty) || e.ty == Type::Null) =>
+                    {
+                        value.take().into_iter().for_each(run);
+                    }
                     _ => {}
                 }
                 out.push(s);
             }
             *list = out;
         });
-        if results.contains(k) {
-            m.ret = Type::Void;
-            if matches!(body.last(), Some(Stmt { kind: StmtKind::Return(None), .. })) {
-                body.pop();
-            }
+        if results.contains(k) && matches!(body.last(), Some(Stmt { kind: StmtKind::Return(None), .. })) {
+            body.pop();
         }
         rewrite_stmts(body, &mut |e| {
-            if let ExprKind::Call { class, method, direct: true, .. } = &e.kind
-                && results.contains(&(class.clone(), method.clone()))
+            if let ExprKind::Call { class, method, .. } = &e.kind
+                && is(&e.ty)
             {
-                e.ty = Type::Void;
+                let k = (class.clone(), method.clone());
+                let of = if statics.contains(&k) { k.0 } else { String::new() };
+                if calls.contains(&Place::Result((of, k.1))) {
+                    e.ty = Type::Void;
+                }
             }
         });
     }
@@ -611,17 +660,19 @@ fn given_on(p: &Closed, is: &dyn Fn(&Type) -> bool) -> Given {
     // What a statement can work out on its own.
     let mut whole: HashSet<*const Expr> = HashSet::new();
     let mut targets: HashSet<*const Expr> = HashSet::new();
-    let bodies = || p.methods.iter().map(|(k, m)| (k, m.kind, m.body.as_deref().unwrap_or_default()));
+    let bodies = || p.methods.iter().map(|(k, m)| (k, m.body.as_deref().unwrap_or_default()));
     let params = |k: &MethodKey| {
         let params = p.methods.get(k).map(|m| m.params.iter());
         params.into_iter().flatten().map(|q| Place::Local(k.clone(), q.name.clone())).collect::<Vec<_>>()
     };
-    for (k, kind, body) in bodies() {
+    for (k, body) in bodies() {
         let mut inner: HashSet<*const Expr> = HashSet::new();
         walk(
             body,
             &mut |e| {
-                if let ExprKind::Lambda { body, .. } = &e.kind {
+                if let ExprKind::Lambda { body, method, .. } = &e.kind {
+                    // A function that stands for the method gives what it gives.
+                    asked.extend(method.iter().map(|m| Place::Result((String::new(), m.clone()))));
                     walk(body, &mut |e| _ = inner.insert(at(e)), &mut |_| {});
                 }
             },
@@ -679,17 +730,14 @@ fn given_on(p: &Closed, is: &dyn Fn(&Type) -> bool) -> Given {
                 statement(e, &[Place::Local(k.clone(), name.clone())], &mut whole);
             }
             StmtKind::Return(Some(e)) if is(&e.ty) && !inner.contains(&at(e)) => {
-                statement(e, &[Place::Result(k.clone())], &mut whole);
+                statement(e, &[result(p, k)], &mut whole);
             }
             _ => {}
         });
-        if kind != MethodKind::Static {
-            asked.insert(Place::Result(k.clone()));
-        }
     }
     let mut from: HashMap<Place, Vec<Place>> = HashMap::new();
     let mut idle: Vec<(&Expr, &Vec<Place>)> = Vec::new();
-    for (k, _, body) in bodies() {
+    for (k, body) in bodies() {
         walk(
             body,
             &mut |e| {
@@ -697,9 +745,7 @@ fn given_on(p: &Closed, is: &dyn Fn(&Type) -> bool) -> Given {
                     return;
                 }
                 let source = match &e.kind {
-                    ExprKind::Call { class, method, direct: true, .. } => {
-                        Some(Place::Result((class.clone(), method.clone())))
-                    }
+                    ExprKind::Call { class, method, .. } => Some(result(p, &(class.clone(), method.clone()))),
                     ExprKind::Assign { target, .. } if !targets.contains(&at(target)) => place_of(k, target),
                     _ => place_of(k, e),
                 };

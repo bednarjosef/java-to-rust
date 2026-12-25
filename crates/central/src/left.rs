@@ -112,20 +112,56 @@ pub fn leave(p: &mut Closed, refused: &[Place]) -> bool {
             let Some(m) = p.methods.get_mut(key) else { continue };
             let Some(body) = &mut m.body else { continue };
             let mut marks = Marks { next: p.exprs, what: brief(&r.what), line: r.line };
-            if r.line == 0 || !marks.statement(body) {
+            let before = whole(body).is_some();
+            if before || r.line == 0 || !marks.statement(body) {
                 if matches!(&body[..], [Stmt { kind: StmtKind::Expr(e), .. }] if marker(e).is_some()) {
                     continue;
                 }
                 let line = if r.line > 0 { r.line } else { m.line };
-                let e = Expr { id: marks.id(), ty: Type::Void, line, kind: ExprKind::Null };
-                let e = marks.marked(e);
-                *body = vec![Stmt { line, kind: StmtKind::Expr(e) }];
+                // The program knows on what the method would do, unless that is refused, too.
+                let ty = if before || body.is_empty() { Type::Void } else { Type::Bool };
+                let mark = Expr { id: marks.id(), ty, line, kind: ExprKind::Null };
+                let c = marks.marked(mark);
+                let kind = match c.ty {
+                    Type::Bool => StmtKind::If { c, t: std::mem::take(body), e: Vec::new() },
+                    _ => StmtKind::Expr(c),
+                };
+                *body = vec![Stmt { line, kind }];
             }
             p.exprs = marks.next;
             changed = true;
         }
     }
     changed
+}
+
+/// The marker that stands for the whole method, if the body has one: `if todo("..") { what it does }`.
+fn whole(body: &[Stmt]) -> Option<&Expr> {
+    match body {
+        [Stmt { kind: StmtKind::If { c, .. }, .. }, ..] => marker(c).map(|_| c),
+        _ => None,
+    }
+}
+
+/// The program as it is written: nothing but the marker of a method that is left open. What that would
+/// do is known until then, so that a field which only it gives a value is not taken for one that never
+/// has any.
+pub fn told(p: &Closed) -> Option<Closed> {
+    let body = |m: &crate::ir::Method| -> Option<Vec<Stmt>> {
+        let c = whole(m.body.as_deref()?)?;
+        let line = c.line;
+        Some(vec![Stmt { line, kind: StmtKind::Expr(Expr { ty: Type::Void, ..c.clone() }) }])
+    };
+    if !p.methods.values().any(|m| body(m).is_some()) {
+        return None;
+    }
+    let mut out = p.clone();
+    for m in out.methods.values_mut() {
+        if let Some(only) = body(m) {
+            m.body = Some(only);
+        }
+    }
+    Some(out)
 }
 
 /// The first line of what a refusal says, without the marks of the generator.
@@ -269,4 +305,54 @@ pub fn open(program: &Program, p: &Closed) -> Vec<Open> {
         ..Open::default()
     });
     left.chain(out).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Method, MethodKind};
+
+    #[test]
+    fn what_a_method_that_is_left_open_would_do_stays_known() {
+        let key: MethodKey = ("Node".into(), "choose/0".into());
+        let one = |kind: ExprKind, ty: Type| Expr { id: 0, ty, line: 3, kind };
+        let field = ExprKind::Field {
+            obj: Box::new(one(ExprKind::This, Type::Class("Node".into(), Vec::new()))),
+            class: "Node".into(),
+            name: "cost".into(),
+        };
+        let gives = ExprKind::Assign {
+            target: Box::new(one(field, Type::I32)),
+            value: Box::new(one(ExprKind::Int(3), Type::I32)),
+        };
+        let body = vec![Stmt { line: 3, kind: StmtKind::Expr(one(gives, Type::I32)) }];
+        let method = Method {
+            name: "choose".into(),
+            short: "choose".into(),
+            kind: MethodKind::Instance,
+            params: Vec::new(),
+            ret: Type::Void,
+            body: Some(body),
+            tparams: Vec::new(),
+            line: 2,
+        };
+        let mut p = Closed::default();
+        p.exprs = 9;
+        p.methods.insert(key.clone(), method);
+        let sets_it = |p: &Closed| {
+            let mut found = false;
+            let body = p.methods[&key].body.as_deref().expect("it has one");
+            walk(body, &mut |e| found |= matches!(e.kind, ExprKind::Assign { .. }), &mut |_| {});
+            found
+        };
+        let refused = [Place { methods: vec![key.clone()], ..Place::from("error: a borrow".to_string()) }];
+        assert!(leave(&mut p, &refused) && sets_it(&p));
+        let told = told(&p).expect("a method is open");
+        assert!(!sets_it(&told));
+        let body = told.methods[&key].body.as_deref().expect("it has one");
+        assert!(matches!(body, [Stmt { kind: StmtKind::Expr(e), .. }] if marker(e) == Some("a borrow")));
+        // What stands in the way even so is not kept.
+        assert!(leave(&mut p, &refused) && !sets_it(&p));
+        assert!(!leave(&mut p, &refused));
+    }
 }
