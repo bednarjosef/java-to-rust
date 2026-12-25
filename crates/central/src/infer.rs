@@ -2473,6 +2473,10 @@ pub fn pure(e: &Expr) -> bool {
         ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
         ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => pure(e),
         ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
+        // The program's own `equals` can do anything.
+        ExprKind::Op(name, args) if name == "equals" => {
+            args.iter().all(|a| matches!(a.ty, Type::Str | Type::Null) && pure(a))
+        }
         ExprKind::Op(name, args) => {
             matches!(
                 name.as_str(),

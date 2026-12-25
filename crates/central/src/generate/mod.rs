@@ -579,9 +579,10 @@ impl<'a> Gen<'a> {
             let arguments = || -> String {
                 let inside = family.name.split_once('<').map_or("", |x| x.1);
                 inside
-                    .split(|c: char| !c.is_alphanumeric())
+                    .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
+                    .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
                     .filter(|w| w.len() > 1)
-                    .map(|w| camel(w.rsplit('.').next().unwrap_or(w)))
+                    .map(camel)
                     .collect()
             };
             let mut name = base.clone();
