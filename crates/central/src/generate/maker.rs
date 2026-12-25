@@ -323,7 +323,9 @@ fn filled<'a>(
     let mut inner = e;
     while let Expr::MethodCall(c) = inner {
         if is_name(&c.receiver, &name) {
-            return (!words_in(&c.args).contains(&name)).then(|| Filled {
+            // What was its constructor. Any other method does something with it.
+            let begins = c.method.to_string().starts_with("init");
+            return (begins && !words_in(&c.args).contains(&name)).then(|| Filled {
                 of: empty.path.get_ident().map(ToString::to_string).unwrap_or_default(),
                 name: name.clone(),
                 made: at(&main.stmts[i]),
@@ -507,5 +509,6 @@ mod tests {
         assert!(
             out.contains("let n = 3;\nlet mut state = Game::new(n);\nstate.add(4);\nshow(&mut state);\n")
         );
+        assert_eq!(made(&TEXT.replace("init_game", "run"), true), None);
     }
 }
