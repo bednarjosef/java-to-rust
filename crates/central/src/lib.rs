@@ -60,6 +60,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod settings;
 mod settled;
 mod simplify;
 mod specialize;

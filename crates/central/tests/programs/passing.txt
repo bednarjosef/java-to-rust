@@ -138,6 +138,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlagsSwapped
 features/FloatIncrementValue
 features/FloatingPrinting
 features/FloatingPrintingSweep
@@ -531,6 +532,7 @@ whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
+whole-program/Preferences
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects

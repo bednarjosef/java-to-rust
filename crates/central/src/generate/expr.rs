@@ -1911,6 +1911,11 @@ impl Gen<'_> {
         ty: Ty,
     ) -> Val {
         let b = distance(op, at, r).unwrap_or(b);
+        // A literal does not say what kind of number a method is called on; `i64::MAX` does.
+        let kind = |e: &Expr| match e.kind {
+            ExprKind::Int(_) if at.is_int() && !a.0.contains("::") => format!("_{}", super::prim(at)),
+            _ => String::new(),
+        };
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1921,22 +1926,13 @@ impl Gen<'_> {
                 Fate::End => self.panics = true,
                 fate => {
                     let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
-                    let kind = match l.kind {
-                        ExprKind::Int(_) => format!("_{}", super::prim(at)),
-                        _ => String::new(),
-                    };
-                    let a = tight(&format!("{}{kind}", a.0), a.1, ATOM);
+                    let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
                     let quotient = format!("{a}.{whole}({})", b.0);
                     let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
                     return self.own_val(code, ATOM, ty);
                 }
             }
         }
-        // A literal does not say what kind of number a method is called on.
-        let kind = |e: &Expr| match e.kind {
-            ExprKind::Int(_) if at.is_int() => format!("_{}", super::prim(at)),
-            _ => String::new(),
-        };
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
         if at.is_int()
