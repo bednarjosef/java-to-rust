@@ -76,6 +76,7 @@ features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
 features/ComparableImpl
+features/ComparedWithItself
 features/CompoundAssignIndexedByLength
 features/CompoundAssignmentsThatThrow
 features/CompoundBoxedIntoSmall
