@@ -496,6 +496,7 @@ impl Gen<'_> {
                     }
                 }
                 Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
+                Piece::Code(code, _) if code == "true" || code == "false" => text.push_str(code),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
                     if is_name(code) || code == "self" {

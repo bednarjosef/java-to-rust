@@ -1362,20 +1362,8 @@ impl Gen<'_> {
         ty: Ty,
     ) -> Val {
         let mut b = distance(op, at, r).unwrap_or(b);
-        if matches!(op, BinOp::Div | BinOp::Rem)
-            && at.is_int()
-            && !matches!(r.kind, ExprKind::Int(n) if n != 0)
-        {
-            let class = self.failure_class("Arithmetic");
-            match self.fate(&class, true) {
-                Fate::Bare => {}
-                Fate::End => self.panics = true,
-                fate => {
-                    self.helpers.insert("nonzero");
-                    self.kind_variant(&class);
-                    b = self.settle(format!("nonzero({})", b.0), fate);
-                }
-            }
+        if matches!(op, BinOp::Div | BinOp::Rem) && at.is_int() {
+            b = self.divisor(b, r);
         }
         // A literal does not say what kind of number a method is called on.
         let kind = |e: &Expr| match e.kind {
@@ -1441,6 +1429,26 @@ impl Gen<'_> {
         let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
         let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
         self.own_val(code, level, ty)
+    }
+
+    /// What an `int` is divided by, checked first where something sees that it is zero.
+    pub fn divisor(&mut self, code: (String, u8), r: &Expr) -> (String, u8) {
+        if matches!(r.kind, ExprKind::Int(n) if n != 0) {
+            return code;
+        }
+        let class = self.failure_class("Arithmetic");
+        match self.fate(&class, true) {
+            Fate::Bare => code,
+            Fate::End => {
+                self.panics = true;
+                code
+            }
+            fate => {
+                self.helpers.insert("nonzero");
+                self.kind_variant(&class);
+                self.settle(format!("nonzero({})", code.0), fate)
+            }
+        }
     }
 
     /// Marks where the operation, whose last operand is `r`, starts and ends, if rustc has said of
@@ -1594,10 +1602,6 @@ impl Gen<'_> {
             }
         }
         self.val(inner, write)
-    }
-
-    fn is_literal_like(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Int(_))
     }
 
     /// A number as a character. `'a' + n` where the sum stays a byte is common enough to have a
@@ -2515,7 +2519,8 @@ impl Gen<'_> {
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.clone()));
         }
         // `x += e` reads `x` after `e` in Rust, and before it here.
-        let first = !crate::infer::pure(value) && self.plan.touches.ordered(self.p, target, value);
+        let impure = !crate::infer::pure(value);
+        let first = impure && self.plan.touches.ordered(self.p, target, value);
         if let ExprKind::Local(n) = &target.kind
             && let Some(l) = self.locals.get(n).filter(|l| l.size)
         {
@@ -2527,11 +2532,11 @@ impl Gen<'_> {
             }
             return format!("{name} {}= {}", sign(op), by.0);
         }
-        if let ExprKind::Field { obj, .. } = &target.kind
-            && first
-            && changes_local_of(value, obj)
+        if first
+            && let ExprKind::Field { obj: of, .. } | ExprKind::Index { array: of, .. } = &target.kind
+            && (changes_local_of(value, of) || self.plan.touches.replaces(self.p, value, of))
         {
-            return self.error("an operation on a field of an object that its right side replaces");
+            return self.error("an operation on a part of an object that its right side replaces");
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
@@ -2542,7 +2547,7 @@ impl Gen<'_> {
                     let v = Val { code: format!("*{place}"), ..v.clone() };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old, first);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old, impure);
                 let code = if v.mode == Mode::Mut { v.code } else { v.code.replacen('*', "", 1) };
                 if rest.matches(&place).count() == 1 && crate::infer::pure(value) {
                     return rest.replacen(&place, &code, 1);
@@ -2554,7 +2559,7 @@ impl Gen<'_> {
             let i = self.index(index);
             if conflicts(&format!("{place}["), &i)
                 || !crate::infer::pure(index)
-                || first && changes_local_of(value, index)
+                || first && self.plan.touches.ordered(self.p, index, value)
             {
                 let name = self.free_name("at");
                 let elem = self.f.arg(a.ty, 0);
@@ -2569,6 +2574,8 @@ impl Gen<'_> {
         }
         let v = self.val_as_is(target, true);
         let old = v.null.then(|| self.old_value(v.clone(), target));
+        // The object is looked for before the right side is worked out.
+        let first = first || impure && v.code.contains('?');
         self.update_place(&v.code, op, value, at, &ty, old, first)
     }
 

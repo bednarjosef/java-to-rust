@@ -1019,11 +1019,14 @@ impl Infer<'_> {
                 let out = self.fresh(&e.ty);
                 // The elements of the innermost array made are missing until they are set.
                 let mut at = out;
+                let mut ty = e.ty.clone();
                 for _ in 1..dims.len() {
                     at = self.arg(at, 0);
+                    ty = ty.parts().remove(0);
                 }
                 let element = self.arg(at, 0);
-                if !matches!(self.f.shape(element), Shape::Prim(_)) {
+                let boxed = matches!(&ty, Type::Array(t) if matches!(**t, Type::Boxed(_)));
+                if boxed || !matches!(self.f.shape(element), Shape::Prim(_)) {
                     self.mark(element.null);
                 }
                 out

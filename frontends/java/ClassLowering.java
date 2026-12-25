@@ -418,6 +418,14 @@ final class ClassLowering {
             Map.entry(JCTree.Tag.GT, "Gt"), Map.entry(JCTree.Tag.GE, "Ge"), Map.entry(JCTree.Tag.EQ, "Eq"),
             Map.entry(JCTree.Tag.NE, "Ne"));
 
+    static boolean isChars(Type t) {
+        return t instanceof ArrayType a && a.elemtype.hasTag(TypeTag.CHAR);
+    }
+
+    static int indexOf(List<Type> types, java.util.function.Predicate<Type> test) {
+        return IntStream.range(0, types.size()).filter(i -> test.test(types.get(i))).findFirst().orElse(-1);
+    }
+
     boolean isString(Type t) {
         return t.tsym != null && t.tsym.getQualifiedName().contentEquals("java.lang.String");
     }
@@ -624,7 +632,7 @@ final class ClassLowering {
                 m.args.forEach(a -> args.add(value(a)));
                 return op("\"Void\"", m, stream + ".printf", args);
             }
-            m.args.forEach(a -> args.add(value(a)));
+            m.args.forEach(a -> args.add(isChars(a.type) ? op("\"Str\"", m, "text", List.of(value(a))) : value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
         }
         String owner = sym.owner.getQualifiedName().toString();
@@ -702,6 +710,17 @@ final class ClassLowering {
             List<String> with = new ArrayList<>(List.of(receiver));
             with.addAll(args);
             return op(result, at, "call", with);
+        }
+        int chars = indexOf(sym.type.getParameterTypes(), ClassLowering::isChars);
+        if (chars >= 0 && (name.equals("valueOf") || name.equals("copyValueOf") || name.equals("append") || name.equals("insert"))) {
+            // An array of characters is a text here: all of it, or as many as the last two arguments say.
+            boolean part = args.size() > chars + 1;
+            String text = op("\"Str\"", at, part ? "str.from_range" : "text", args.subList(chars, args.size()));
+            if (receiver == null) {
+                return text;
+            }
+            return op(result, at, name.equals("append") ? "sb.push" : "sb.insert",
+                    chars == 0 ? List.of(receiver, text) : List.of(receiver, args.get(0), text));
         }
         // A class of the program that inherits the method from a library class or `Object`.
         String operation = JavaOps.operation(sym);

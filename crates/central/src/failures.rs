@@ -76,9 +76,10 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
         ExprKind::NewArray(dims) if dims.iter().any(|d| !matches!(d.kind, ExprKind::Int(n) if n >= 0)) => {
             out.push("Size")
         }
-        ExprKind::Op(name, _) => match name.as_str() {
+        ExprKind::Op(name, args) => match name.as_str() {
             "list.get" | "list.set" | "list.remove_at" | "list.insert" | "list.sub" => out.push("Index"),
-            "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
+            "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
+            "math.floor_div" | "math.floor_mod" if zero(&args[1]) => out.push("Arithmetic"),
             _ => {}
         },
         _ => {}
