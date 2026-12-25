@@ -64,8 +64,10 @@ features/CastOfVariableBeforeItsUpdate
 features/CastReceiverMessages
 features/CastsUnderEveryCreatedClass
 features/CaughtToStringFailures
+features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
+features/CharactersInPairs
 features/CheckedBoxesInConditions
 features/ClassCastCaught
 features/ClassNumberTests
@@ -112,6 +114,7 @@ features/DivisionByZero
 features/DollarEnumConstants
 features/EagerStaticObjects
 features/ElseIfConditionBorrows
+features/EncodingsByName
 features/EnumArrayForVarargs
 features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
@@ -156,6 +159,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FormatsPassedOn
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -362,6 +366,7 @@ features/SwitchOnFieldThenMutate
 features/SwitchesThatReturn
 features/SynchronizedInFinally
 features/TailReturns
+features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/ThreeLevelConstructors
 features/ThrowAndCatch
@@ -415,10 +420,12 @@ whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
+whole-program/AskedByInterface
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
+whole-program/BesideItsWhole
 whole-program/BigNumberBits
 whole-program/BigNumbersGrow
 whole-program/BitSetsAndTokens
@@ -436,6 +443,7 @@ whole-program/ClassNameOfNoObject
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
+whole-program/ComparedRows
 whole-program/ConcatOfNeverCast
 whole-program/ConstantArguments
 whole-program/ConstantBodyFieldLambdas
@@ -487,6 +495,7 @@ whole-program/InferredIntersections
 whole-program/IntStreams
 whole-program/JdkToStrings
 whole-program/KeptByChains
+whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
@@ -505,6 +514,7 @@ whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LocalsUsedAgain
+whole-program/LocksAndReferences
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
@@ -529,6 +539,7 @@ whole-program/NestedNamesThatJoin
 whole-program/NobodyListens
 whole-program/NullMessagesOfBoundReferences
 whole-program/NullableToStringInPatternSwitch
+whole-program/NumbersAmong
 whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
@@ -588,6 +599,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
 whole-program/SmallResultsAcrossCrates
+whole-program/SmallWords
 whole-program/SortedCopies
 whole-program/SoughtBySame
 whole-program/SplitParts
@@ -598,6 +610,7 @@ whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
 whole-program/StreamsGiven
+whole-program/StreamsOfIterators
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
@@ -605,9 +618,11 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TestsForThere
+whole-program/TestsThatFail
 whole-program/TextLayout
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
+whole-program/ThingsToWalk
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TwoCastsAtOnce

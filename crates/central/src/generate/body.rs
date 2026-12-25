@@ -185,18 +185,17 @@ pub fn diverges(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether all that the operation does is to make something.
+fn makes(op: &str) -> bool {
+    matches!(op, "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of")
+        || op.ends_with(".new") && !op.starts_with("input")
+        || op.contains(".new_hash")
+}
+
 /// Whether working the value out does nothing that anything else sees.
 fn idle(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, args) => {
-            let made = matches!(
-                name.as_str(),
-                "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of"
-            );
-            (made || name.ends_with(".new") && !name.starts_with("input") || name.contains(".new_hash"))
-                && args.iter().all(idle)
-                || crate::infer::pure(e)
-        }
+        ExprKind::Op(name, args) => makes(name) && args.iter().all(idle) || crate::infer::pure(e),
         ExprKind::Items(items) => items.iter().all(idle),
         _ => crate::infer::pure(e),
     }
@@ -293,7 +292,19 @@ impl Gen<'_> {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
-            self.emptied = emptied;
+            let places = std::mem::replace(&mut self.emptied, emptied);
+            // `let x = self.x.take();` leaves nothing there already.
+            if used == 0
+                && code.trim_end().ends_with(".take();")
+                && let StmtKind::Let { init: Some(from), .. } = &body[i].kind
+                && let Some(Stmt { kind: StmtKind::Expr(next), .. }) = rest.first()
+                && let ExprKind::Assign { target, value } = &next.kind
+                && matches!(value.kind, ExprKind::Null)
+                && super::moves::same_spot(target, from)
+                && places.iter().any(|p| super::moves::same_spot(p, from))
+            {
+                used = 1;
+            }
             if std::mem::replace(&mut self.even, outer_even).is_some_and(|(_, _, made)| made) {
                 used = used.max(1);
             }
@@ -1323,6 +1334,7 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
+            _ if crate::infer::pure(e) => String::new(),
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
@@ -3742,24 +3754,34 @@ fn numbered(
     (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
+/// Whether the code ends in a method that gives an iterator.
+fn iterates(code: &str) -> bool {
+    let mut depth = 0;
+    let start = code.char_indices().rev().find(|(_, c)| {
+        depth += match c {
+            ')' => 1,
+            '(' => -1,
+            _ => 0,
+        };
+        depth == 0
+    });
+    let head = start.map_or("", |(i, _)| &code[..i]);
+    let Some((of, name)) = head.rsplit_once('.') else { return false };
+    let name = name.split("::").next().unwrap_or(name);
+    let steps =
+        ["iter", "iter_mut", "into_iter", "rev", "copied", "cloned", "flatten", "flat_map", "enumerate"];
+    let some = ["filter", "filter_map", "skip", "skip_while", "take", "take_while", "chain", "zip"];
+    let parts = ["keys", "values", "values_mut", "into_keys", "into_values", "chars", "bytes", "lines"];
+    !of.is_empty() && [&steps[..], &some[..], &parts[..]].iter().any(|n| n.contains(&name))
+}
+
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [
-        ".iter()",
-        ".iter_mut()",
-        ".into_iter()",
-        ".rev()",
-        ".keys()",
-        ".values()",
-        ".values_mut()",
-        ".copied()",
-        ".cloned()",
-    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
         format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
         format!("{}.iter()", list.trim_start_matches('*'))
-    } else if ended.iter().any(|e| walked.ends_with(e)) {
+    } else if iterates(&walked) {
         walked
     } else {
         let how = match mode {

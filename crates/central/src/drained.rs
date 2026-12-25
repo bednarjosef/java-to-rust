@@ -46,7 +46,7 @@ fn streams(op: &str) -> bool {
 }
 
 /// Whether there is no last element, or a step of the chain does something that can be seen.
-fn stays(e: &Expr) -> bool {
+pub fn stays(e: &Expr) -> bool {
     let ExprKind::Op(op, args) = &e.kind else { return false };
     let mut seen = false;
     for a in args.iter().filter(|a| matches!(a.kind, ExprKind::Lambda { .. })) {
@@ -62,7 +62,7 @@ fn stays(e: &Expr) -> bool {
         );
     }
     seen || match op.as_str() {
-        "stream.generate" | "stream.iterate" => true,
+        "stream.generate" | "stream.iterate" | "stream.until_none" => true,
         "stream.limit" | "stream.take_while" => match &args[0].kind {
             ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
             _ => stays(&args[0]),

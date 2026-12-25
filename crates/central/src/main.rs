@@ -24,6 +24,7 @@ main.rs is printed.
   --survey              only count what stands in the way of the program, the most common first
   --strict              refuse a program that has something without a counterpart, instead of
                         writing `todo!` there and listing what is left to do
+  --one-file            keep all of a large program in one file
   --unchecked           do not have rustc check the result, which may not compile then
   --explain             say how the result came about, and where the translator itself fails
   --help                print this
@@ -98,6 +99,7 @@ impl Task {
                 "--survey" => task.survey = true,
                 "--explain" => task.options.explain = true,
                 "--strict" => (task.options.strict, task.settings.strict) = (true, true),
+                "--one-file" => task.options.one_file = true,
                 "--unchecked" => task.options.unchecked = true,
                 "--help" | "-h" => return Ok(None),
                 "--" => task.arguments = args.by_ref().collect(),
@@ -127,7 +129,9 @@ impl Task {
             }
             paths => Java::installed()?.read(paths, &self.settings)?,
         };
-        let output = central::translate(&core, &self.options)?;
+        // On standard output there is one file.
+        let one_file = self.options.one_file || self.directory.is_none() && !self.run;
+        let output = central::translate(&core, &Options { one_file, ..self.options.clone() })?;
         if !output.open.is_empty() {
             eprint!("{}", advice::left(&output.open));
         }
@@ -147,7 +151,7 @@ impl Task {
     }
 
     fn summary(&self, output: &Output, directory: &Path) {
-        let main = output.main.lines().count();
+        let whole: usize = output.code().map(|text| text.lines().count()).sum();
         let support = output.support.as_ref().map_or(0, |s| s.lines().count());
         let mut java = 0;
         for path in &self.paths {
@@ -156,7 +160,7 @@ impl Task {
         let from = if java > 0 { format!("{java} lines of Java are now ") } else { String::new() };
         let own =
             if support > 0 { format!(", {support} of them its support library") } else { String::new() };
-        eprintln!("{from}{} lines of Rust{own}, in {}", main + support, directory.display());
+        eprintln!("{from}{} lines of Rust{own}, in {}", whole, directory.display());
         if !self.run {
             let manifest = directory.join("Cargo.toml");
             eprintln!("Run them with: cargo run --release --manifest-path {}", manifest.display());

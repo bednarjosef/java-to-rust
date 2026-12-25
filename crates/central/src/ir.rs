@@ -24,6 +24,10 @@ pub struct Program {
     /// The texts of the files that the program finds by name, by the names it has for them.
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, String>,
+    /// Interfaces of the program's language that containers have too, and what the calls of their methods
+    /// are for a container: `iterator/0` of an `Iterable` is `iter`.
+    #[serde(default)]
+    pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,
     /// What the front end left out that no expression stands for: where, and what it is.
     #[serde(default)]
@@ -174,6 +178,7 @@ pub enum Type {
     Builder,
     Random,
     Input,
+    /// A class with what its type variables stand for. `Number`, which only tests name, is every number.
     Class(String, Vec<Type>),
     /// A value of a library's own type, by the name that `kinds` has for it.
     Lib(String),
@@ -198,6 +203,11 @@ pub enum Type {
 impl Type {
     pub fn is_number(&self) -> bool {
         self.is_int() || self.is_float()
+    }
+
+    /// Whether it is what a test for a `Number` finds.
+    pub fn tests_numbers(&self) -> bool {
+        matches!(self, Type::Class(n, _) if n == "Number")
     }
 
     pub fn is_int(&self) -> bool {
@@ -439,7 +449,8 @@ pub enum ExprKind {
     /// | `into.filtering` | collects the elements that pass a test |
     /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
     /// | `into.then` | what a function makes of what was collected |
-    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back; or in the encoding of the name |
+    /// | `stream.until_none` | what a function gives, called again and again until it gives nothing |
     /// | `fs.read_text`, `fs.read_bytes` | what a file holds |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |

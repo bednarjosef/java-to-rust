@@ -215,14 +215,21 @@ impl<'a> Unions<'a> {
         let mut taken: Vec<String> = self.p.classes.values().map(|c| c.short.clone()).collect();
         taken
             .extend(["World", "Error", "Option", "String", "Result", "Vec", "Box", "Some"].map(String::from));
+        // What the program calls by one name is one family, wherever it is.
+        let mut named: HashMap<String, usize> = HashMap::new();
         for (root, (_, name)) in found {
             let base = if name.is_empty() { "value".to_string() } else { name };
+            let all = self.all.len();
+            let u = *named.entry(base.clone()).or_insert(all);
+            self.of.insert(root, u);
+            if u < all {
+                continue;
+            }
             let mut class = crate::generate::camel(&base);
             while taken.contains(&class) {
                 class.push_str("Value");
             }
             taken.push(class.clone());
-            self.of.insert(root, self.all.len());
             self.all.push(Union { class, members: Vec::new() });
         }
     }
@@ -1007,6 +1014,7 @@ impl Tests<'_> {
     /// `first`: the expression is always evaluated, and nothing with an effect runs before it in
     /// its statement.
     fn expr(&mut self, e: &mut Expr, first: bool) {
+        self.converted(e);
         match &mut e.kind {
             ExprKind::Logic { l, r, .. } => {
                 self.expr(l, first);
@@ -1111,6 +1119,27 @@ impl Tests<'_> {
         }
     }
 
+    /// `number.intValue()` of a value of any kind: what each kind of number makes of it.
+    fn converted(&self, e: &mut Expr) {
+        let ExprKind::Op(op, args) = &mut e.kind else { return };
+        let ("num.to_i8" | "num.to_i16" | "num.to_i32" | "num.to_i64" | "num.to_f32" | "num.to_f64", [of]) =
+            (op.as_str(), &mut args[..])
+        else {
+            return;
+        };
+        let Some(u) = self.u.union(&of.ty) else { return };
+        let line = e.line;
+        let numbers = Type::Class("Number".into(), Vec::new());
+        let arms = self.matching(u, &numbers).into_iter().map(|(_, class, _)| {
+            let value = expr(class.clone(), line, ExprKind::Local("number#one".into()));
+            let value = expr(e.ty.clone(), line, ExprKind::Op(op.clone(), vec![value]));
+            let body = vec![Stmt { line, kind: StmtKind::Yield(value) }];
+            Arm { pats: vec![Pat::Type { class, bind: Some("number#one".into()) }], guard: None, body }
+        });
+        let arms = arms.collect();
+        e.kind = ExprKind::Match { subject: Box::new(std::mem::replace(of, nothing())), arms };
+    }
+
     /// The members of a family that `class` says something of, and whether it is all of the member.
     fn matching(&self, u: usize, class: &Type) -> Vec<(String, Type, bool)> {
         let class = bare(class);
@@ -1118,6 +1147,12 @@ impl Tests<'_> {
         members
             .filter_map(|m| {
                 let whole = match (&m.of, class) {
+                    (a, b) if b.tests_numbers() => {
+                        if !bare(a).is_number() {
+                            return None;
+                        }
+                        true
+                    }
                     (Type::Class(a, _), Type::Class(b, _)) => {
                         if self.u.p.extends(a, b) {
                             true

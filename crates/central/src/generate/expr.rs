@@ -376,6 +376,9 @@ impl Gen<'_> {
                 if !other && ["true", "false"].contains(&b.0.as_str()) || a == b && crate::infer::pure(r) {
                     return self.own_val(a.0, a.1, ty);
                 }
+                if let Some((code, alone)) = super::matches::either(&a.0, &b.0, *and) {
+                    return self.own_val(code, if alone { UNARY } else { level }, ty);
+                }
                 self.own_val(
                     format!("{} {sign} {}", tight(&a.0, a.1, level), tight(&b.0, b.1, level + 1)),
                     level,
@@ -1887,6 +1890,15 @@ impl Gen<'_> {
         {
             return self.own_val(format!("{a} {} {b}", sign(op)), 50, ty);
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+            && matches!(r.kind, ExprKind::Int(0))
+            && matches!(&l.kind, ExprKind::Op(name, _) if name == "int.compare_unsigned")
+            && let code = self.prim(l).0
+            && let Some((a, b)) = code.strip_suffix(") as i32").and_then(|c| c.split_once(".cmp(&"))
+        {
+            let b = b.strip_prefix('(').and_then(|b| b.strip_suffix(')')).unwrap_or(b);
+            return self.own_val(format!("{a} {} {b}", sign(op)), 50, ty);
+        }
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
             // `v.len() == 0` is `v.is_empty()`.
             if let (ExprKind::Op(name, args), ExprKind::Int(0)) = (&l.kind, &r.kind)
@@ -2830,6 +2842,15 @@ impl Gen<'_> {
             let star = if v.mode == Mode::Own { "" } else { "*" };
             return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
+        // The object is of the only class that has the method, whatever interface asks for it.
+        let known = recv.is_some_and(|r| {
+            matches!(self.f.shape(self.f.of(r)), Shape::Class(k)
+                if self.family_index(k) == self.family_index(&first))
+        });
+        let class = match owners.len() {
+            1 if known && self.family_index(class) != self.family_index(&first) => first.as_str(),
+            _ => class,
+        };
         let key = (first.clone(), method.to_string());
         if !self.p.methods.contains_key(&key) {
             let code = self.error(format!("a call of {class}.{method}, which is not there"));
@@ -2926,6 +2947,7 @@ impl Gen<'_> {
                     && part.strip_prefix(lent).is_some_and(|rest| rest.starts_with('.'))
             });
             if whole {
+                self.note_copy(self.f.of(&args[i]));
                 codes[i].1 = format!("{mark}&{part}.clone()");
             }
         }

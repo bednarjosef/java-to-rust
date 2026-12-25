@@ -835,6 +835,10 @@ fn path(p: &Closed, e: &Expr) -> Option<String> {
 /// Whether every object of type `t` is a `class`: `None` where that depends on the object.
 fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
     let known = |n: &str| p.classes.contains_key(n);
+    if class.tests_numbers() {
+        let one = bare(t).is_number() || matches!(t, Type::Any | Type::Null | Type::Var(_) | Type::Lib(_));
+        return if one { None } else { Some(false) };
+    }
     match (t, class) {
         (Type::Class(a, _), Type::Class(b, _)) if known(a) && known(b) => {
             let some = p.created.iter().any(|c| p.extends(c, a) && p.extends(c, b));
@@ -856,6 +860,7 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
 /// Whether all objects that `t` can have are of the class.
 fn every(p: &Closed, t: &Type, class: &Type) -> bool {
     match (t, class) {
+        (a, b) if b.tests_numbers() => bare(a).is_number(),
         (Type::Class(a, _), Type::Class(b, _)) => {
             p.classes.contains_key(a) && p.created.iter().filter(|c| p.extends(c, a)).all(|c| p.extends(c, b))
         }

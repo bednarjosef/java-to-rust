@@ -101,7 +101,7 @@ fn inside<'a>(t: &'a Type, of: &str) -> Option<&'a Type> {
 }
 
 /// The types that are copied: numbers, and those of the program that say so.
-fn copied(file: &syn::File) -> HashSet<String> {
+pub fn copied(file: &syn::File) -> HashSet<String> {
     let numbers = ["bool", "char", "f32", "f64", "i32", "i64", "u8", "u32", "u64", "usize"];
     let mut out: HashSet<String> = numbers.iter().map(ToString::to_string).collect();
     let copy = |attrs: &[syn::Attribute]| {

@@ -161,6 +161,16 @@ final class Iterators {
             }
         }
 
+        /** {@code things.spliterator().forEachRemaining(use)} is a loop over the things. */
+        @Override
+        public void visitApply(JCMethodInvocation m) {
+            super.visitApply(m);
+            JCExpression things = m.meth instanceof JCFieldAccess f && f.name.contentEquals("forEachRemaining") ? calls(f.selected, "spliterator") : null;
+            if (things != null) {
+                m.meth = JavaFrontend.maker.at(m.meth.pos).Select(things, JavaFrontend.table.fromString("forEach"));
+            }
+        }
+
         /** The iterator that all of the class's methods hand their calls on to, or null. */
         private static JCExpression asked(JCNewClass n) {
             JCVariableDecl field = null;
