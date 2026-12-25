@@ -120,6 +120,9 @@ impl Types {
                     return Some(plain(own(ty, &of)));
                 }
                 match m.method.to_string().as_str() {
+                    "as_deref" if part(&on, 0).and_then(|t| type_name(&t)).is_some_and(|n| n == "String") => {
+                        syn::parse_quote!(Option<&str>)
+                    }
                     "iter" | "iter_mut" | "into_iter" | "drain" | "rev" | "skip" | "take" | "clone"
                     | "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "borrow" | "borrow_mut"
                     | "copied" | "cloned" | "filter" | "skip_while" | "take_while" | "inspect"

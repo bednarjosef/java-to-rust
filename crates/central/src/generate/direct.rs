@@ -179,7 +179,9 @@ impl<'a> Visit<'a> for Look<'_, '_> {
                 let step = &self.text[at(&first.args[0])];
                 self.edits.put(at(&first.method).start..at(m).end, format!("map_or({other}, {step})"));
                 self.found = true;
-            } else if self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t)) {
+            } else if lends_text(&m.receiver)
+                || self.types.of(&m.receiver, self.locals).is_some_and(|t| holds_text(&t))
+            {
                 self.edits.put(at(&m.method).start..at(m).end, format!("unwrap_or({other})"));
                 self.found = true;
             }
@@ -193,6 +195,13 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// `found.as_deref()`, and `found.and_then(|it| it.as_deref())`
+fn lends_text(e: &Expr) -> bool {
+    let Expr::MethodCall(m) = e else { return false };
+    m.method == "as_deref"
+        || m.method == "and_then" && matches!(m.args.first(), Some(Expr::Closure(c)) if lends_text(&c.body))
 }
 
 /// `Option<&str>`
