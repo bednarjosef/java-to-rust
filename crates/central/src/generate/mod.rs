@@ -234,6 +234,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The locals that the parts of a text after the one at hand give other values.
+    given_later: HashSet<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -407,6 +409,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            given_later: HashSet::new(),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),

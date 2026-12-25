@@ -1473,6 +1473,11 @@ impl Gen<'_> {
             t => t.clone(),
         };
         let (from, to) = (unboxed(&inner.ty), unboxed(&e.ty));
+        // Only a box of the very type can be opened as it.
+        if matches!(inner.ty, Type::Boxed(_)) && from != to && to.is_prim() {
+            let code = self.error(format!("a cast to {to:?} of an object that holds {from:?}"));
+            return self.own_val(code, ATOM, ty);
+        }
         if from.is_prim() && to.is_prim() {
             if from == to {
                 let v = self.val(inner, false);
@@ -1514,6 +1519,11 @@ impl Gen<'_> {
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
+            if !all && self.p.untested.contains(&e.id) {
+                let code =
+                    self.error(format!("a cast to a type variable, here {b}, of what may be another class"));
+                return self.own_val(code, ATOM, ty);
+            }
             // Reading the value of a member of a union fails if it is another.
             if !all && self.p.classes[b].source.is_none() {
                 if self.p.failures.get("Cast").is_some_and(|c| {
@@ -1844,6 +1854,10 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
+            if self.p.created.iter().any(|c| self.p.extends(c, class)) {
+                let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
+                return self.own_val(code, ATOM, ty);
+            }
             // No object of the class is ever made.
             self.panics = true;
             return self.own_val("unreachable!()", ATOM, ty);
@@ -1852,6 +1866,16 @@ impl Gen<'_> {
         if !self.p.methods.contains_key(&key) {
             let code = self.error(format!("a call of {class}.{method}, which is not there"));
             return self.own_val(code, ATOM, ty);
+        }
+        // What every constant has is asked of it directly, also where an interface declares it.
+        if let ([_], Some(r)) = (&owners[..], recv)
+            && let Some([Stmt { kind: StmtKind::Return(Some(own)), .. }]) =
+                self.p.methods[&key].body.as_deref()
+            && let ExprKind::Op(op, on) = &own.kind
+            && matches!(op.as_str(), "enum.name" | "enum.ordinal")
+            && matches!(on[..], [Expr { kind: ExprKind::This, .. }])
+        {
+            return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
         let name = if owners.len() == 1 {

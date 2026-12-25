@@ -456,6 +456,9 @@ impl Casts<'_> {
         let proved =
             local.as_ref().is_some_and(|n| self.known.iter().any(|(k, c)| k == n && self.p.extends(c, to)));
         if !sure && !proved {
+            if self.p.untested.contains(&e.id) {
+                return;
+            }
             // What takes the value out of a member of a union fails there if it is another.
             if self.p.classes.get(to).is_some_and(|c| c.source.is_some()) && !caught(self.p, "Cast") {
                 return;

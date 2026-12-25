@@ -749,6 +749,12 @@ impl Gen<'_> {
             arms.push((pattern, code));
         }
         if !all {
+            // Every object has these, also one whose class leaves them as they are.
+            if ["equals/1", "hashCode/0"].contains(&method) {
+                self.error(format!(
+                    "{method} of a class that leaves it to Object, next to one that does not"
+                ));
+            }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
         }
@@ -966,8 +972,10 @@ impl Gen<'_> {
     }
 
     /// Refuses the constants of an enum whose making a program can tell from giving their fields'
-    /// values where they are asked for: one that runs code of its own, or that can fail.
+    /// values where they are asked for: one that runs code of its own, or one that can fail in a
+    /// program that goes on after such a failure.
     fn check_constants(&mut self, i: usize) {
+        let watched = self.catches_errors();
         for c in self.plan.families[i].classes.clone() {
             for k in self.p.classes[&c].constants.clone() {
                 let Some(m) = self.p.methods.get(&(c.clone(), k.ctor.clone())).cloned() else { continue };
@@ -980,12 +988,32 @@ impl Gen<'_> {
                     return;
                 }
                 let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
-                if self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
+                if watched && self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
                     self.error(format!("the constant {} of an enum, whose making can fail", k.name));
                     return;
                 }
             }
         }
+    }
+
+    /// Whether the program has a catch that takes what a class fails with while it starts.
+    fn catches_errors(&self) -> bool {
+        const TAKES: [&str; 5] = [
+            "java.lang.Throwable",
+            "java.lang.Error",
+            "java.lang.LinkageError",
+            "java.lang.ExceptionInInitializerError",
+            "java.lang.NoClassDefFoundError",
+        ];
+        let mut found = false;
+        for m in self.p.methods.values() {
+            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+                if let StmtKind::Try { catches, .. } = &s.kind {
+                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                }
+            });
+        }
+        found
     }
 
     /// Whether running the code can throw, or divide by what may be zero.
