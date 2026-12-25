@@ -356,7 +356,12 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let body = self.body_text(m.body.as_deref().unwrap_or_default());
+        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
+        if self.world_of(key) == 1 {
+            let places: Vec<(String, String)> =
+                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+            body = super::bindings::named(body, self.this == This::Index, &places);
+        }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();

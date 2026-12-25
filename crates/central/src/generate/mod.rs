@@ -1,6 +1,7 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+mod bindings;
 mod body;
 mod exceptions;
 mod expr;
