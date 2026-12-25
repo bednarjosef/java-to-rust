@@ -183,6 +183,29 @@ pub fn separator(pattern: &str) -> Option<Separator> {
 
 impl Gen<'_> {
     /// The parts of `e` as text.
+    /// The parts of one text. Rust reads a name in the text after all of the other parts are worked
+    /// out: a local that a later part changes is written out as a part of its own.
+    fn pieces_all(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
+        for (i, p) in parts.iter().enumerate() {
+            let from = out.len();
+            self.pieces(p, out);
+            let later = &parts[i + 1..];
+            for piece in &mut out[from..] {
+                let Piece::Code(code, spec) = piece else { continue };
+                let ExprKind::Local(n) = &bare(p).kind else { continue };
+                if is_name(code) && later.iter().any(|e| changes_local(e, n)) {
+                    *code = if self.is_copy(self.f.of(bare(p))) {
+                        format!("{{ {code} }}")
+                    } else if spec.is_empty() {
+                        format!("{code}.to_string()")
+                    } else {
+                        format!("format!(\"{{{code}:{}}}\")", std::mem::take(spec))
+                    };
+                }
+            }
+        }
+    }
+
     fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
         match &e.kind {
             ExprKind::Str(s) => out.push(Piece::Text(s.clone())),
@@ -195,7 +218,7 @@ impl Gen<'_> {
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
             ExprKind::Null => out.push(Piece::Text("null".into())),
-            ExprKind::Concat(parts) => parts.iter().for_each(|p| self.pieces(p, out)),
+            ExprKind::Concat(parts) => self.pieces_all(&parts.iter().collect::<Vec<_>>(), out),
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -475,18 +498,13 @@ impl Gen<'_> {
 
     /// `format!("..", ..)` and its kin over the texts of `parts`.
     pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
-        let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        let pieces = self.pieces_of(parts);
         self.code_of(name, prefix, &pieces)
     }
 
     pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
         let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        self.pieces_all(parts, &mut pieces);
         pieces
     }
 
@@ -568,6 +586,13 @@ impl Gen<'_> {
             [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
             _ => rest.iter().collect(),
         };
+        for (i, a) in list.iter().enumerate() {
+            if let ExprKind::Local(n) = &bare(a).kind
+                && list[i + 1..].iter().any(|e| changes_local(e, n))
+            {
+                self.error("a value in a format that a later one changes");
+            }
+        }
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
@@ -959,4 +984,31 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
+}
+
+/// The value that a text is made of.
+fn bare(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Op(name, args) if name == "text" => bare(&args[0]),
+        _ => e,
+    }
+}
+
+/// Whether working out `e` can change the local `n`: what it holds, or what is in it.
+fn changes_local(e: &Expr, n: &str) -> bool {
+    let mut found = false;
+    let is_n = |e: &Expr| matches!(&e.kind, ExprKind::Local(l) if l == n);
+    walk_expr(
+        e,
+        &mut |e| match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => found |= is_n(target),
+            ExprKind::Op(_, args) => found |= args.first().is_some_and(is_n) && !crate::infer::pure(e),
+            ExprKind::Call { recv, args, .. } => {
+                found |= recv.as_deref().is_some_and(is_n) || args.iter().any(is_n);
+            }
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found
 }

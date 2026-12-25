@@ -1835,6 +1835,10 @@ impl Gen<'_> {
             let v = self.val(recv, false);
             let v = self.needed(v, recv, false);
             let v = self.solid(v, false);
+            // The handle of an object is a value, even where no object is.
+            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+            }
             let star = if v.mode == Mode::Own { "" } else { "*" };
             return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };

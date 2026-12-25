@@ -1878,6 +1878,20 @@ impl Gen<'_> {
             }
             "list.view" | "non_null" | "same_value" | "str.same" | "stream.iter_next" => {
                 let v = self.val(&args[0], write);
+                if name == "non_null" && v.null && v.code != "None" {
+                    let class = self.failure_class("Null");
+                    let fate = self.fate(&class, false);
+                    if fate != Fate::End {
+                        let message = match args.get(1).map(|m| &m.kind) {
+                            None => None,
+                            Some(ExprKind::Str(m)) => Some(super::text::literal(m)),
+                            Some(_) => Some(self.error("a message for a missing value that is worked out")),
+                        };
+                        let (option, mode) = self.lent_there(&v, write);
+                        let code = self.or_failure(option, fate, &class, message);
+                        return Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty };
+                    }
+                }
                 if name == "non_null"
                     || matches!(
                         e.ty,

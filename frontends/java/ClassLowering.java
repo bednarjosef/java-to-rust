@@ -1350,7 +1350,15 @@ final class ClassLowering {
             case JCClassDecl c:
                 return null;
             case JCSynchronized y:
-                return stmt(y, Json.tuple("Block", Json.list(statements(y.body.stats))));
+                List<String> body = statements(y.body.stats);
+                JCExpression lock = TreeInfo.skipParens(y.lock);
+                String of = value(lock);
+                String held = needed(of, lock);
+                if (!held.equals(of)) {
+                    // There is one thread: all that the lock does is to be there.
+                    body.addFirst(stmt(y, Json.tuple("Expr", op(lock.type, y, "non_null", List.of(of)))));
+                }
+                return stmt(y, Json.tuple("Block", Json.list(body)));
             default:
                 return stmt(s, Json.tuple("Expr", unsupported(s, "the statement " + s.getKind())));
         }
@@ -1580,6 +1588,7 @@ final class ClassLowering {
             yields.add(type);
         }
         List<String> arms = new ArrayList<>();
+        String rest = null;
         List<String> patterns = new ArrayList<>();
         for (int i = 0; i < cases.size(); i++) {
             JCCase c = cases.get(i);
@@ -1610,11 +1619,20 @@ final class ClassLowering {
                     }
                 }
             }
-            arms.add(Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body))));
+            String arm = Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body)));
+            // The default is for what no case has, those after it too.
+            if (patterns.contains("\"Default\"")) {
+                rest = arm;
+            } else {
+                arms.add(arm);
+            }
             patterns.clear();
         }
         if (!patterns.isEmpty()) {
             arms.add(Json.object("pats", Json.list(patterns), "guard", "null", "body", "[]"));
+        }
+        if (rest != null) {
+            arms.add(rest);
         }
         if (type != null) {
             yields.removeLast();

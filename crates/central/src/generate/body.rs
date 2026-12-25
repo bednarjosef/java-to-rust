@@ -2361,7 +2361,10 @@ impl Gen<'_> {
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
         if open && !all {
-            let exhaustive = value || !matches!(tail, Tail::None | Tail::Assign(_));
+            // What a match without a value has no arm for, it goes past.
+            let gives = !matches!(tail, Tail::Return)
+                || matches!(self.ret, Ret::Value(_) | Ret::Lent(_) | Ret::Ordering);
+            let exhaustive = value || !matches!(tail, Tail::None | Tail::Assign(_)) && gives;
             code.push_str(if exhaustive { "_ => unreachable!(),\n" } else { "_ => {}\n" });
         }
         if pre.is_empty() {
