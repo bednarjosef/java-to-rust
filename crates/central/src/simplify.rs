@@ -15,7 +15,7 @@ pub fn simplify(p: &mut Closed) {
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);
         stmts(&mut body);
-        Casts { p, known: Vec::new(), there: None, checks: Vec::new() }.stmts(&mut body);
+        Casts { p, known: Vec::new(), there: None, checks: Vec::new(), named: 0 }.stmts(&mut body);
         crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
@@ -331,6 +331,8 @@ struct Casts<'a> {
     /// The local that is not missing here, by the test of the expression around.
     there: Option<String>,
     checks: Vec<Stmt>,
+    /// How many objects have got a name for their test.
+    named: u32,
 }
 
 impl Casts<'_> {
@@ -342,6 +344,7 @@ impl Casts<'_> {
             let mut after = Vec::new();
             match &mut s.kind {
                 StmtKind::If { c, t, e } => {
+                    self.lead(c);
                     self.expr(c, true);
                     let (yes, no) = (proves(c, true), proves(c, false));
                     self.under(yes.clone(), |s| s.stmts(t));
@@ -364,13 +367,19 @@ impl Casts<'_> {
                     self.stmts(update);
                 }
                 StmtKind::Each { over, body, .. } => {
+                    self.lead(over);
                     self.expr(over, true);
                     self.forget(body);
                     self.stmts(body);
                 }
-                StmtKind::Let { init, .. } => init.iter_mut().for_each(|e| self.expr(e, true)),
-                StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => self.expr(e, true),
-                StmtKind::Return(e) => e.iter_mut().for_each(|e| self.expr(e, true)),
+                StmtKind::Let { init: e, .. } | StmtKind::Return(e) => e.iter_mut().for_each(|e| {
+                    self.lead(e);
+                    self.expr(e, true);
+                }),
+                StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => {
+                    self.lead(e);
+                    self.expr(e, true);
+                }
                 StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => self.stmts(b),
                 StmtKind::Try { resources, body, catches, last } => {
                     for r in resources {
@@ -404,6 +413,42 @@ impl Casts<'_> {
             if crate::specialize::assigns(body, &k.0) {
                 k.1.clear();
             }
+        }
+    }
+
+    /// An object that the statement works out first, and takes for one of another class, gets a
+    /// name, so that the test can come before the statement.
+    fn lead(&mut self, e: &mut Expr) {
+        let mut at = e;
+        loop {
+            at = match &mut at.kind {
+                ExprKind::Cast(inner) => {
+                    if let (Type::Class(from, _), Type::Class(to, _)) = (&inner.ty, &at.ty)
+                        && !matches!(inner.kind, ExprKind::Local(_) | ExprKind::Null)
+                        && self.p.classes.get(to).is_some_and(|c| c.source.is_none())
+                        && self.p.created.iter().any(|c| self.p.extends(c, from) && !self.p.extends(c, to))
+                    {
+                        self.lead(inner);
+                        self.expr(inner, true);
+                        self.named += 1;
+                        let name = format!("object#cast{}", self.named);
+                        let local = make(inner.ty.clone(), inner.line, ExprKind::Local(name.clone()));
+                        let init = std::mem::replace(inner.as_mut(), local);
+                        let kind = StmtKind::Let { name, ty: init.ty.clone(), init: Some(init) };
+                        self.checks.push(Stmt { line: at.line, kind });
+                        return;
+                    }
+                    inner
+                }
+                ExprKind::Field { obj, .. } => obj,
+                ExprKind::Call { recv: Some(recv), .. } => recv,
+                ExprKind::Index { array, .. } => array,
+                ExprKind::Binary { l, .. } | ExprKind::Logic { l, .. } => l,
+                ExprKind::Cond { c, .. } => c,
+                ExprKind::Assign { target, value } if matches!(target.kind, ExprKind::Local(_)) => value,
+                ExprKind::Op(_, args) if !args.is_empty() => &mut args[0],
+                _ => return,
+            };
         }
     }
 
@@ -707,7 +752,8 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         }
         ExprKind::Call { recv: Some(of), method, args, .. }
             if method == "equals/1"
-                && pure(of)
+                && (pure(of)
+                    || matches!(&of.kind, ExprKind::Index { array, index } if pure(array) && pure(index)))
                 && args[0].ty != Type::Null
                 && pure(&args[0])
                 && matches!(&of.ty, Type::Class(c, _) if p.created.iter().filter(|x| p.extends(x, c)).all(|x| {
@@ -715,7 +761,16 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 }))
                 && is(p, &of.ty, &args[0].ty) == Some(false) =>
         {
-            Some(ExprKind::Bool(false))
+            let no = ExprKind::Bool(false);
+            if pure(of) {
+                Some(no)
+            } else {
+                // The element has to be there all the same.
+                let null = Box::new(make(Type::Null, e.line, ExprKind::Null));
+                let there = ExprKind::Binary { op: BinOp::Ne, l: Box::new(take(of)), r: null };
+                let l = Box::new(make(Type::Bool, e.line, there));
+                Some(ExprKind::Logic { and: true, l, r: Box::new(make(Type::Bool, e.line, no)) })
+            }
         }
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => {
             // Nothing but null has the type of a class that no object is made of.

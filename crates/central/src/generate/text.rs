@@ -228,6 +228,11 @@ impl Gen<'_> {
                 }
                 let v = self.val(e, false);
                 let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
+                if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
+                    let code = self.optional_text(&e.ty, v);
+                    out.push(Piece::Code(code, String::new()));
+                    return;
+                }
                 let mut piece = self.piece(v);
                 // The parts are all borrowed at once, also while a later one changes the object.
                 if let Piece::Code(code, _) = &mut piece
@@ -247,6 +252,21 @@ impl Gen<'_> {
                 out.push(piece);
             }
         }
+    }
+
+    /// `Optional[5]` or `Optional.empty`, with the language's name for the type.
+    fn optional_text(&mut self, ty: &Type, v: Val) -> String {
+        let name = self.p.names.get(&format!("{ty:?}")).or(self.p.names.get("Opt")).cloned();
+        let Some(name) = name else { return self.error("the text of an optional value") };
+        let name = name.rsplit('.').next().unwrap_or("").to_string();
+        let v = self.solid(v, false);
+        let t = self.f.arg(v.ty, 0);
+        let code = self.adapt_ref(&v, false);
+        let mode = if self.is_copy(t) || v.mode == Mode::Own { Mode::Own } else { Mode::Ref };
+        let it = Val { code: "it".into(), prec: ATOM, mode, ty: t, null: false, boxed: false };
+        let pieces = [Piece::Text(format!("{name}[")), self.piece(it), Piece::Text("]".into())];
+        let there = self.code_of("format!", "", &pieces);
+        format!("{}.map_or_else(|| \"{name}.empty\".to_string(), |it| {there})", tight(&code, ATOM, ATOM))
     }
 
     /// A value as part of a text.
@@ -320,6 +340,9 @@ impl Gen<'_> {
                 } else {
                     v
                 };
+                if shape == Shape::Opt {
+                    return plain(self.error("the text of an optional value in another one"));
+                }
                 let heap = self.f.node(v.ty).made.contains(&Made::Heap);
                 if self.debugs(v.ty) && !heap {
                     return Piece::Code(v.code, "?".into());
@@ -414,13 +437,9 @@ impl Gen<'_> {
                     _ => false,
                 }
             }
-            Shape::List
-            | Shape::Array
-            | Shape::Deque
-            | Shape::Set
-            | Shape::Map
-            | Shape::Opt
-            | Shape::Entry => n.args.iter().all(|a| self.shows(*a, depth + 1)),
+            Shape::List | Shape::Array | Shape::Deque | Shape::Set | Shape::Map | Shape::Entry => {
+                n.args.iter().all(|a| self.shows(*a, depth + 1))
+            }
             _ => false,
         }
     }
@@ -456,7 +475,8 @@ impl Gen<'_> {
                 self.helpers.insert("join");
                 format!("format!(\"{{{{{{}}}}}}\", join({base}.iter().map(|(k, v)| {one}), \", \"))")
             }
-            _ => self.error("the text of an optional value or an entry that needs the world"),
+            _ => self
+                .error("the text of an optional value in another one, or of an entry that needs the world"),
         }
     }
 
@@ -561,6 +581,13 @@ impl Gen<'_> {
             [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
             _ => rest.iter().collect(),
         };
+        for (i, a) in list.iter().enumerate() {
+            if let ExprKind::Local(n) = &bare(a).kind
+                && list[i + 1..].iter().any(|e| changes_local(e, n))
+            {
+                self.error("a value in a format that a later one changes");
+            }
+        }
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
@@ -971,4 +998,31 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
+}
+
+/// The value that a text is made of.
+fn bare(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Op(name, args) if name == "text" => bare(&args[0]),
+        _ => e,
+    }
+}
+
+/// Whether working out `e` can change the local `n`: what it holds, or what is in it.
+fn changes_local(e: &Expr, n: &str) -> bool {
+    let mut found = false;
+    let is_n = |e: &Expr| matches!(&e.kind, ExprKind::Local(l) if l == n);
+    walk_expr(
+        e,
+        &mut |e| match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => found |= is_n(target),
+            ExprKind::Op(_, args) => found |= args.first().is_some_and(is_n) && !crate::infer::pure(e),
+            ExprKind::Call { recv, args, .. } => {
+                found |= recv.as_deref().is_some_and(is_n) || args.iter().any(is_n);
+            }
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found
 }

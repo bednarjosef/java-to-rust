@@ -102,23 +102,6 @@ pub fn open(program: &mut Program) {
     }
 }
 
-/// Finds what the type variable `v` of a parameter's type is in an argument's.
-fn find(param: &Type, v: &str, arg: &Type) -> Option<Type> {
-    match (param, arg) {
-        (Type::Var(x), a) if x == v => {
-            Some(if a.is_prim() { Type::Boxed(Box::new(a.clone())) } else { a.clone() })
-        }
-        (Type::Class(a, x), Type::Class(b, y)) if a == b => x.iter().zip(y).find_map(|(p, a)| find(p, v, a)),
-        (Type::Fn(a, x), Type::Fn(b, y)) => {
-            a.iter().zip(b).find_map(|(p, a)| find(p, v, a)).or_else(|| find(x, v, y))
-        }
-        (p, a) => {
-            let (p, a) = (p.parts(), a.parts());
-            p.iter().zip(&a).find_map(|(p, a)| find(p, v, a))
-        }
-    }
-}
-
 pub fn close(program: &Program) -> Result<Closed, String> {
     // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is.
     let first = close_with(program, HashMap::new())?;
@@ -193,6 +176,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         }
     }
     s.name_objects();
+    s.complete()?;
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
@@ -427,6 +411,22 @@ impl<'a> Specializer<'a> {
             }
             self.statics_of(class);
         }
+    }
+
+    /// Every object has a version of every method that is called on its type. A front end that left
+    /// one out would have the call go to another object's version.
+    fn complete(&self) -> Result<(), String> {
+        for (class, method, _) in &self.virtual_calls {
+            if matches!(method.as_str(), "toString/0" | "equals/1" | "hashCode/0" | "compareTo/1") {
+                continue;
+            }
+            for c in self.out.created.iter().filter(|c| self.out.extends(c, class)) {
+                if self.implementation(c, method).is_none() {
+                    return Err(format!("{c} has no version of {method}, which is called on {class}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn method_of(&self, class: &str, method: &str) -> Option<&'a Method> {
@@ -821,17 +821,29 @@ impl<'a> Specializer<'a> {
                     self.source.get(owner.as_str()).and_then(|c| c.methods.iter().find(|m| m.name == *method))
                 {
                     for v in m.tparams.iter().skip(targs.len()) {
-                        let found = m.params.iter().zip(&args).find_map(|(p, a)| find(&p.ty, v, &a.ty));
+                        let found = m.params.iter().zip(&args).find_map(|(p, a)| self.find(&p.ty, v, &a.ty));
                         targs.push(self.widest(found.unwrap_or(Type::Any)));
                     }
                 }
                 let on = match on {
                     Some(t) => match self.ty(t, subst) {
+                        on @ Type::Class(..) if hollow(&on) => {
+                            let from = recv.as_ref().and_then(|r| self.above(&r.ty, &on));
+                            let Type::Class(n, _) = from.unwrap_or(on) else { unreachable!("a class above") };
+                            n
+                        }
                         Type::Class(n, _) => n,
                         _ => self.class(owner, &[]),
                     },
                     None => self.class(owner, &[]),
                 };
+                if ty == Type::Any
+                    && let Some(m) = self.method_of(&on, method)
+                    && let Some((_, held)) = self.origin.get(&on)
+                {
+                    let (ret, held) = (m.ret.clone(), held.clone());
+                    ty = self.ty(&ret, &held);
+                }
                 if recv.is_none() || *direct {
                     let target = if *direct {
                         self.implementation(&on, method).unwrap_or(on.clone())
@@ -897,6 +909,40 @@ impl<'a> Specializer<'a> {
             self.out.untested.insert(self.next);
         }
         Expr { id: self.next, ty, line: e.line, kind }
+    }
+
+    /// The type that `from` is or extends, of the class that `ty` leaves open: `Shelf<Book>` for
+    /// `Shelf<?>` and a `BookShelf`.
+    fn above(&self, from: &Type, ty: &Type) -> Option<Type> {
+        let (Type::Class(from_, _), Type::Class(to, _)) = (from, ty) else { return None };
+        if self.out.kinds.get(from_)?.0 == self.out.kinds.get(to)?.0 {
+            return Some(from.clone());
+        }
+        self.out.classes[from_].supers.iter().find_map(|s| self.above(s, ty))
+    }
+
+    /// Finds what the type variable `v` of a parameter's type is in an argument's.
+    fn find(&self, param: &Type, v: &str, arg: &Type) -> Option<Type> {
+        match (param, arg) {
+            (Type::Var(x), a) if x == v => {
+                Some(if a.is_prim() { Type::Boxed(Box::new(a.clone())) } else { a.clone() })
+            }
+            (Type::Class(a, x), Type::Class(b, _)) => {
+                // `Shelf<?>` for a `BookShelf`, which extends `Shelf<Book>`.
+                let (source, held) = self.out.kinds.get(b)?;
+                if source == a {
+                    return x.iter().zip(held).find_map(|(p, a)| self.find(p, v, a));
+                }
+                self.out.classes[b].supers.iter().find_map(|s| self.find(param, v, s))
+            }
+            (Type::Fn(a, x), Type::Fn(b, y)) => {
+                a.iter().zip(b).find_map(|(p, a)| self.find(p, v, a)).or_else(|| self.find(x, v, y))
+            }
+            (p, a) => {
+                let (p, a) = (p.parts(), a.parts());
+                p.iter().zip(&a).find_map(|(p, a)| self.find(p, v, a))
+            }
+        }
     }
 
     /// The class at the top of a class's line: one version of a method serves the whole line.
