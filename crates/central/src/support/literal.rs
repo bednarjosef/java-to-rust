@@ -1,6 +1,6 @@
 /// Values that have a text as the program would write them itself: `['a', 1.5, True, None]`.
 pub trait Literal {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result;
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result;
 }
 
 pub struct Written<'a, T: ?Sized>(&'a T);
@@ -16,25 +16,25 @@ impl<T: Literal + ?Sized> fmt::Display for Written<'_, T> {
             let plus = f.sign_plus() && !text.starts_with('-');
             return f.pad(&if plus { format!("+{text}") } else { text });
         }
-        self.0.write(f)
+        self.0.spell(f)
     }
 }
 
 impl Literal for i64 {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{self}")
     }
 }
 
 impl Literal for bool {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(if *self { "True" } else { "False" })
     }
 }
 
 impl Literal for f64 {
     /// The shortest number that reads as the same: `1.0`, `1e+16`, `1.5e-05`.
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let size = self.abs();
         if self.is_nan() {
             return f.write_str("nan");
@@ -50,7 +50,7 @@ impl Literal for f64 {
 }
 
 impl Literal for str {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let quote = if self.contains('\'') && !self.contains('"') { '"' } else { '\'' };
         write!(f, "{quote}")?;
         for c in self.chars() {
@@ -69,60 +69,60 @@ impl Literal for str {
 }
 
 impl Literal for String {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.as_str().write(f)
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.as_str().spell(f)
     }
 }
 
 impl Literal for char {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.encode_utf8(&mut [0; 4]).write(f)
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.encode_utf8(&mut [0; 4]).spell(f)
     }
 }
 
 impl<T: Literal + ?Sized> Literal for &T {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        (**self).write(f)
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        (**self).spell(f)
     }
 }
 
 impl<T: Literal> Literal for Option<T> {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Some(value) => value.write(f),
+            Some(value) => value.spell(f),
             None => f.write_str("None"),
         }
     }
 }
 
-fn write_all<T: Literal>(f: &mut fmt::Formatter, items: impl Iterator<Item = T>) -> fmt::Result {
+fn write_items<T: Literal>(f: &mut fmt::Formatter, items: impl Iterator<Item = T>) -> fmt::Result {
     for (i, item) in items.enumerate() {
         if i > 0 {
             f.write_str(", ")?;
         }
-        item.write(f)?;
+        item.spell(f)?;
     }
     Ok(())
 }
 
 impl<T: Literal> Literal for [T] {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("[")?;
-        write_all(f, self.iter())?;
+        write_items(f, self.iter())?;
         f.write_str("]")
     }
 }
 
 impl<T: Literal> Literal for Vec<T> {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.as_slice().write(f)
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.as_slice().spell(f)
     }
 }
 
 impl<T: Literal> Literal for VecDeque<T> {
-    fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("deque([")?;
-        write_all(f, self.iter())?;
+        write_items(f, self.iter())?;
         f.write_str("])")
     }
 }
@@ -130,13 +130,13 @@ impl<T: Literal> Literal for VecDeque<T> {
 macro_rules! tuples {
     ($($($name:ident $at:tt)+;)*) => {$(
         impl<$($name: Literal),+> Literal for ($($name,)+) {
-            fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            fn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str("(")?;
                 $(
                     if $at > 0 {
                         f.write_str(", ")?;
                     }
-                    self.$at.write(f)?;
+                    self.$at.spell(f)?;
                 )+
                 f.write_str(if [$($at),+].len() == 1 { ",)" } else { ")" })
             }
@@ -156,9 +156,9 @@ pub fn write_pairs<'a, K: Literal + 'a, V: Literal + 'a>(
         if i > 0 {
             f.write_str(", ")?;
         }
-        key.write(f)?;
+        key.spell(f)?;
         f.write_str(": ")?;
-        value.write(f)?;
+        value.spell(f)?;
     }
     f.write_str("}")
 }

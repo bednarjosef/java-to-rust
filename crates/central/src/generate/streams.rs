@@ -386,10 +386,7 @@ impl Gen<'_> {
                 let s = self.whole(s);
                 let natural = name == "stream.sorted"
                     || matches!(&args[1].kind, ExprKind::Op(n, _) if n == "cmp.natural");
-                if natural
-                    && matches!(self.f.shape(s.elem), Shape::Prim(_) | Shape::Str)
-                    && !matches!(self.f.shape(s.elem), Shape::Prim(Type::F32 | Type::F64))
-                {
+                if natural && self.partly_ordered(s.elem) == Some(true) {
                     self.helpers.insert("sorted");
                     return Items { code: format!("sorted({}).into_iter()", s.code), ..s };
                 }

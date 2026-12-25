@@ -47,9 +47,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
         "list.at" | "list.put" | "list.take_at" | "list.take_last" | "list.heap_pop" | "str.at" => "Index",
         "map.at" | "map.take" | "set.take_out" => "Key",
-        "list.place_of" | "list.take_out" | "int.read" | "float.read" | "or_empty" | "float.in_domain" => {
-            "Argument"
-        }
+        "list.place_of" | "str.place_of" | "list.take_out" | "int.read" | "float.read" | "or_empty"
+        | "float.in_domain" => "Argument",
         "int.floor_div" | "int.floor_mod" | "int.quotient" | "float.quotient" | "float.floor_div"
         | "float.floor_mod" => "Division",
         "math.add_exact" | "math.mul_exact" | "math.sub_exact" => "Arithmetic",

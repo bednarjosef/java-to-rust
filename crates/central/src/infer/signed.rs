@@ -63,7 +63,7 @@ impl Infer<'_> {
                 self.write(t[0]);
                 plain(self)
             }
-            "list.place_of" => plain(self),
+            "list.place_of" | "str.place_of" => plain(self),
             "map.at" | "map.take" => {
                 if name == "map.take" {
                     self.write(t[0]);

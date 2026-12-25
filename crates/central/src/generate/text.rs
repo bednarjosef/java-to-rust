@@ -239,6 +239,15 @@ impl Gen<'_> {
                 ));
             }
         }
+        let v = if !v.null && !matches!(shape, Shape::Class(_)) && self.pooled_node(v.ty) {
+            let inner = self.container_ty(v.ty);
+            let pool = self.pool(&inner);
+            self.world(1);
+            let at = if v.mode == Mode::Ref { format!("*{}", v.code) } else { v.code };
+            Val { code: format!("world.{pool}[{at}]"), prec: ATOM, mode: Mode::Place, ..v }
+        } else {
+            v
+        };
         if !v.null && self.debugs(v.ty) && !self.has_bools(v.ty) && !matches!(shape, Shape::Deque) {
             return Piece::Code(v.code, "?".into());
         }
@@ -262,9 +271,9 @@ impl Gen<'_> {
         matches!(n.shape, Shape::Prim(Type::Bool)) || n.args.iter().any(|a| self.has_bools(*a))
     }
 
-    /// Whether the support's `Literal` can write the value without the world.
+    /// Whether the support's `Literal` can write the value, which is at hand, without the world.
     fn writes(&mut self, t: Ty, depth: u32) -> bool {
-        if depth > 8 || self.pooled_node(t) {
+        if depth > 8 || depth > 0 && self.pooled_node(t) {
             return false;
         }
         let n = self.f.node(t).clone();

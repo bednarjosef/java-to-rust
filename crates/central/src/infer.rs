@@ -7,11 +7,13 @@
 //! shared by it (a container's elements, its kind). One pass over the program collects both; the
 //! edges are then followed from their sources.
 
+mod orders;
 mod signed;
 
 use crate::ir::*;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type Q = u32;
@@ -114,6 +116,9 @@ struct Infer<'a> {
     yields: Vec<Ty>,
     /// Streams whose elements come out the same in whatever order they come.
     any_order: HashSet<ExprId>,
+    /// Containers whose order gives that of others, and those others.
+    follows: Vec<(Ty, Ty)>,
+    touches: Option<Touches>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -141,6 +146,8 @@ pub fn infer(p: &Closed) -> Facts {
         known: HashSet::new(),
         returns: Vec::new(),
         any_order: HashSet::new(),
+        follows: Vec::new(),
+        touches: None,
         yields: Vec::new(),
     };
     for (name, c) in &p.classes {
@@ -291,6 +298,21 @@ impl Infer<'_> {
                 if !std::mem::replace(&mut self.f.on[to as usize], true) {
                     work.push(to);
                 }
+            }
+        }
+        loop {
+            let seen = |t: Ty, i: &Self| i.f.node(t).ordered;
+            let more: Vec<Ty> = self
+                .follows
+                .iter()
+                .filter(|(a, b)| seen(*b, self) && !seen(*a, self))
+                .map(|(a, _)| *a)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for t in more {
+                self.node(t).ordered = true;
             }
         }
     }
@@ -697,9 +719,17 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 let from = self.arg(list, 0);
                 self.flow(from, to);
-                if !order_free(body) {
-                    self.node(list).ordered = true;
-                    self.order_of_views(over);
+                match self.order_free(body) {
+                    Some(into) => {
+                        for n in into {
+                            let made = self.f.locals[&(self.method.clone(), n.to_string())];
+                            self.order_follows(over, made);
+                        }
+                    }
+                    None => {
+                        self.node(list).ordered = true;
+                        self.order_of_views(over);
+                    }
                 }
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
@@ -1029,9 +1059,7 @@ impl Infer<'_> {
                 out
             }
             ExprKind::Op(name, args) => {
-                if orders_itself(name) {
-                    self.leave_order(&args[0]);
-                }
+                let sources = self.leave_order(e, name, args);
                 // Values of any types side by side, each for itself.
                 let loose = matches!(name.as_str(), "str.format" | "out.printf" | "err.printf" | "hash_all");
                 let mut parts = Vec::new();
@@ -1049,6 +1077,12 @@ impl Infer<'_> {
                     }
                 }
                 let out = self.operation(e, name, args, &tys);
+                for s in sources {
+                    // A number or a truth has no order to give away.
+                    if matches!(e.ty, Type::Set(_)) {
+                        self.order_follows(s, out);
+                    }
+                }
                 if name.contains("new")
                     || name.contains(".copy")
                     || name.contains("to_array")
@@ -1193,42 +1227,10 @@ impl Infer<'_> {
         }
     }
 
-    /// Nobody sees the order in which the elements of the stream `e` come.
-    fn leave_order(&mut self, e: &Expr) {
-        let ExprKind::Op(name, args) = &e.kind else { return };
-        let elem = match &e.ty {
-            Type::Stream(t) => &**t,
-            _ => return,
-        };
-        // Two that compare as equal are the same.
-        if !matches!(elem, Type::I32 | Type::I64 | Type::Char | Type::Str) {
-            return;
-        }
-        if name == "stream" {
-            self.any_order.insert(e.id);
-        } else if name == "stream.filter"
-            && let ExprKind::Lambda { body, .. } = &args[1].kind
-            && let [Stmt { kind: StmtKind::Return(Some(test)), .. }] = &body[..]
-            && pure(test)
-        {
-            self.leave_order(&args[0]);
-        }
-    }
-
     /// The order of `m.keys()` is the order of `m`.
     fn order_of_views(&mut self, e: &Expr) {
         if let ExprKind::Op(name, args) = &e.kind
-            && matches!(
-                name.as_str(),
-                "map.keys"
-                    | "map.values"
-                    | "map.entries"
-                    | "stream"
-                    | "list.view"
-                    | "map.head"
-                    | "map.tail"
-                    | "iter"
-            )
+            && orders::views(name)
         {
             let t = self.f.of(&args[0]);
             self.node(t).ordered = true;
@@ -2149,27 +2151,6 @@ fn labelled_breaks(body: &[Stmt]) -> bool {
     walk(body, &mut |_| {}, &mut |s| found |= matches!(&s.kind, StmtKind::Break(Some(_))));
     found
 }
-
-/// Whether a loop's body gives the same whatever order it gets the elements in: it only adds
-/// whole numbers up.
-fn order_free(body: &[Stmt]) -> bool {
-    body.iter().all(|s| match &s.kind {
-        StmtKind::Expr(e) => match &e.kind {
-            ExprKind::Update { target, op: BinOp::Add | BinOp::Sub, value, at, .. } => {
-                at.is_int() && matches!(target.kind, ExprKind::Local(_)) && pure(value)
-            }
-            _ => false,
-        },
-        StmtKind::If { c, t, e } => pure(c) && order_free(t) && order_free(e),
-        _ => false,
-    })
-}
-
-/// Whether the operation gives the same for the elements of a stream in any order.
-fn orders_itself(name: &str) -> bool {
-    matches!(name, "stream.sorted" | "stream.count" | "stream.min" | "stream.max")
-}
-
 /// Whether evaluating `e` does nothing but give its value, by its form alone.
 pub fn pure(e: &Expr) -> bool {
     match &e.kind {

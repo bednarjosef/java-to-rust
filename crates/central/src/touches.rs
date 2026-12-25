@@ -119,6 +119,18 @@ impl Touches {
         found
     }
 
+    /// Whether working out `e` does nothing that can be told, and reads no field that can hold one
+    /// of the containers `kinds`.
+    pub fn quiet(&self, p: &Closed, e: &Expr, kinds: &[&Type]) -> bool {
+        let deeds = self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
+        let holds = |(class, name): &Place| {
+            let field = p.classes.get(class).and_then(|c| c.fields.iter().find(|f| &f.name == name));
+            let fixed = || p.statics.iter().find(|s| &s.class == class && &s.name == name).map(|s| &s.ty);
+            field.map(|f| &f.ty).or_else(fixed).is_none_or(|t| !t.is_prim() && kinds.contains(&t))
+        };
+        !deeds.acts && !deeds.unknown && !deeds.places.iter().any(holds)
+    }
+
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
         let mut f = look(p, body);
         for c in &f.calls {
@@ -273,7 +285,7 @@ fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 fn reads(op: &str) -> bool {
-    const READERS: [&str; 34] = [
+    const READERS: [&str; 38] = [
         "array.copy",
         "array.len",
         "array.text",
@@ -281,6 +293,7 @@ fn reads(op: &str) -> bool {
         "char.",
         "class.",
         "cmp.",
+        "tuple.",
         "deque.new",
         "deque.peek",
         "entry.key",
@@ -299,6 +312,9 @@ fn reads(op: &str) -> bool {
         "list.index_of",
         "list.new",
         "list.of",
+        "list.with",
+        "list.at",
+        "list.slice",
         "map.contains",
         "map.get",
         "map.new",
@@ -311,7 +327,17 @@ fn reads(op: &str) -> bool {
     ];
     matches!(
         op,
-        "len" | "is_empty" | "same_value" | "non_null" | "is_null" | "sb.new" | "sb.text" | "sb.from"
+        "len"
+            | "is_empty"
+            | "has"
+            | "equals"
+            | "stream"
+            | "same_value"
+            | "non_null"
+            | "is_null"
+            | "sb.new"
+            | "sb.text"
+            | "sb.from"
     ) || READERS.iter().any(|r| op.starts_with(r))
 }
 

@@ -176,6 +176,14 @@ impl Gen<'_> {
 
     /// Two operands that `==` compares as the program's `equals` does.
     pub fn equal_operands(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+        let (s, t) = (self.f.of(a), self.f.of(b));
+        if self.contents_apart(s) || self.contents_apart(t) {
+            if self.f.null(s) || self.f.null(t) {
+                self.error("a comparison of what several places share and what can be missing");
+            }
+            self.need_contents(s, "PartialEq", 0);
+            return (self.contents(a), self.contents(b));
+        }
         let (x, y) = (self.val(a, false), self.val(b, false));
         self.equal_vals(x, y)
     }
@@ -210,6 +218,45 @@ impl Gen<'_> {
         (self.adapt_ref(&x, null), self.adapt_ref(&y, null))
     }
 
+    /// Whether values of the type are places in a pool, but equal if what is there is equal.
+    fn contents_apart(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Array => false,
+            Shape::Class(c) => {
+                let family = self.family(c);
+                family.storage == Storage::Pooled
+                    && family.members.iter().all(|m| {
+                        self.p.classes[m].kind == ClassKind::Record
+                            && self.p.implementation(m, "equals/1").is_none()
+                    })
+            }
+            _ => self.pooled_node(t),
+        }
+    }
+
+    /// What `e` stands for, to compare it with another such value.
+    fn contents(&mut self, e: &Expr) -> String {
+        let t = self.f.of(e);
+        let shape = self.f.shape(t).clone();
+        if self.contents_apart(t) {
+            let pool = match &shape {
+                Shape::Class(c) => self.type_name(c),
+                _ => self.container_ty(t),
+            };
+            let pool = self.pool(&pool);
+            self.helpers.insert("Pool");
+            self.world(1);
+            let v = self.val(e, false);
+            let code = self.in_pool(&pool, v.code, e, false);
+            return if code.starts_with('(') { format!("*{code}") } else { code };
+        }
+        let v = self.val(e, false);
+        let v = self.collected_as(v);
+        let there = matches!(v.mode, Mode::Place | Mode::Own);
+        let code = tight(&v.code, v.prec, if there { 51 } else { UNARY });
+        if there { code } else { format!("*{code}") }
+    }
+
     /// `==` on objects: which object it is, or where that cannot be told, what is in it.
     pub fn same_object(&mut self, a: &Expr, b: &Expr) -> (String, String) {
         let (x, y) = (self.val(a, false), self.val(b, false));
@@ -233,13 +280,21 @@ impl Gen<'_> {
     }
 
     pub fn need(&mut self, t: Ty, what: &'static str, depth: u32) {
+        if self.contents_apart(t) {
+            self.error("a comparison of containers that hold what several places share, by what is in them");
+            return;
+        }
+        self.need_contents(t, what, depth);
+    }
+
+    fn need_contents(&mut self, t: Ty, what: &'static str, depth: u32) {
         if depth > 8 {
             return;
         }
         let n = self.f.node(t).clone();
         if let Shape::Class(c) = &n.shape {
             let family = self.family(c).clone();
-            if family.storage == Storage::Pooled {
+            if family.storage == Storage::Pooled && !self.contents_apart(t) {
                 // They are compared by their places in the pool.
                 let equal = family.members.iter().find_map(|m| self.p.implementation(m, "equals/1"));
                 if what != "Ord" && equal.is_some() {
@@ -425,7 +480,10 @@ impl Gen<'_> {
                 (format!("{}.{name}({b}, world).cmp(&0)", tight(&a.code, a.prec, ATOM)), ATOM)
             }
             Shape::Entry | Shape::List if self.partly_ordered(a.ty).is_some() => {
-                let lent = self.adapt_ref(&b, false);
+                let lent = match b.code.strip_prefix('*') {
+                    Some(code) => code.to_string(),
+                    None => self.adapt_ref(&b, false),
+                };
                 let a_code = tight(&a.code, a.prec, ATOM);
                 if self.partly_ordered(a.ty) == Some(true) {
                     return (format!("{a_code}.cmp({lent})"), ATOM);
@@ -1590,6 +1648,11 @@ impl Gen<'_> {
         if *self.f.shape(key) == Shape::Str {
             if !self.f.dynamic(key) && v.mode == Mode::Place && self.f.dynamic(v.ty) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
+            }
+            // A pattern lends the `String` itself.
+            let bound = matches!(k.kind, ExprKind::Field { .. }) && !v.code.contains('.');
+            if v.mode == Mode::Ref && bound && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
+                return format!("{}.as_str()", v.code);
             }
             if v.mode == Mode::Own && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
@@ -3562,12 +3625,8 @@ impl Gen<'_> {
             | "math.acos" | "math.atan" | "math.exp" | "math.cbrt" | "math.log10" | "math.to_radians"
             | "math.to_degrees" => {
                 let x = number!(0);
-                let x = if x.ends_with(".0") && matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_))
-                {
-                    format!("{x}_f64")
-                } else {
-                    x
-                };
+                let digits = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit() || c == '.');
+                let x = if digits(x.strip_prefix('-').unwrap_or(&x)) { format!("{x}_f64") } else { x };
                 out!("{x}.{}()", &name[5..])
             }
             "math.log" => out!("{}.ln()", number!(0)),

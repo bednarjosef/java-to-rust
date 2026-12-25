@@ -68,7 +68,24 @@ impl Gen<'_> {
     fn pick_mut(&mut self, list: Val, i: &Expr) -> String {
         self.helpers.insert("pick_mut");
         let i = self.prim(i).0;
-        format!("pick_mut({}, {i})", self.adapt_mut(list, false))
+        format!("pick_mut({}, {i})", self.lend_mut(list))
+    }
+
+    /// The loan of a container, which can be in a pool.
+    fn loan(&mut self, list: &Val) -> String {
+        match list.mode {
+            Mode::Place | Mode::Own => format!("&{}", tight(&list.code, list.prec, UNARY)),
+            _ => self.adapt_ref(list, false),
+        }
+    }
+
+    fn lend_mut(&mut self, list: Val) -> String {
+        match list.mode {
+            Mode::Place | Mode::Own if self.pooled_node(list.ty) => {
+                format!("&mut {}", tight(&list.code, list.prec, UNARY))
+            }
+            _ => self.adapt_mut(list, false),
+        }
     }
 
     /// The range that a slice takes of `len` things, as it stands between brackets.
@@ -101,6 +118,61 @@ impl Gen<'_> {
         format!("span({a}, {b}, {len})")
     }
 
+    /// Whether the operation names its first argument more than once: also for its length.
+    fn looks_twice(&self, name: &str, args: &[Expr]) -> bool {
+        let start = |e: &Expr| matches!(e.kind, ExprKind::Null | ExprKind::Int(0));
+        let wide = |g: &Self| name.starts_with("str.") && g.f.wide(g.f.of(&args[0]));
+        match name {
+            "list.at" | "str.at" => !self.natural(&args[1]) && !wide(self),
+            "list.slice" | "str.slice" => {
+                !(start(&args[1]) && matches!(args[2].kind, ExprKind::Null)) && !wide(self)
+            }
+            "list.slice_by" | "str.slice_by" => true,
+            _ => false,
+        }
+    }
+
+    /// The operation on something that has to be worked out first.
+    fn held(&mut self, e: &Expr, name: &str, args: &[Expr], top: bool) -> Val {
+        let v = self.val(&args[0], false);
+        let v = self.solid(v, false);
+        let v = self.collected_as(v);
+        let ty = self.f.of(e);
+        let own = v.mode == Mode::Own;
+        // The first or the last elements of a list that nobody else has.
+        if name == "list.slice" && own && !self.pooled_node(v.ty) && !self.pooled_node(ty) {
+            let start = matches!(args[1].kind, ExprKind::Null | ExprKind::Int(0));
+            let taken = match (&args[1], &args[2]) {
+                (_, to) if start && self.natural(to) => Some(format!("take({})", self.index(to))),
+                (from, Expr { kind: ExprKind::Null, .. }) if self.natural(from) => {
+                    Some(format!("skip({})", self.index(from)))
+                }
+                _ => None,
+            };
+            if let Some(taken) = taken {
+                let items = match v.code.strip_suffix(".collect::<Vec<_>>()") {
+                    Some(items) => items.to_string(),
+                    None => format!("{}.into_iter()", tight(&v.code, v.prec, ATOM)),
+                };
+                return self.own_val(format!("{items}.{taken}.collect::<Vec<_>>()"), ATOM, ty);
+            }
+        }
+        let rust = self.free_name(if name.starts_with("str") { "text" } else { "items" });
+        self.names_used.insert(rust.clone());
+        let code = if own { v.code.clone() } else { self.adapt_ref(&v, false) };
+        let key = format!("{rust}#held");
+        let mode = if own { Mode::Own } else { Mode::Ref };
+        self.locals.insert(key.clone(), Local { declared: true, ..Local::new(&rust, mode, v.ty) });
+        let mut args = args.to_vec();
+        args[0].kind = ExprKind::Local(key.clone());
+        self.top = top;
+        let found = self.op(e, name, &args, false);
+        self.locals.remove(&key);
+        let null = found.null;
+        let (made, _) = self.to_own(found, None, null, self.f.dynamic(ty));
+        Val { null, ..self.own_val(format!("{{ let {rust} = {code}; {made} }}"), BLOCK, ty) }
+    }
+
     /// A text to look into, as a place.
     fn text_place(&mut self, e: &Expr) -> (String, String, bool) {
         let v = self.val(e, false);
@@ -113,6 +185,9 @@ impl Gen<'_> {
     #[allow(clippy::too_many_lines)]
     pub fn signed(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool, top: bool) -> Option<Val> {
         let ty = self.f.of(e);
+        if !write && self.looks_twice(name, args) && !settled(&args[0]) {
+            return Some(self.held(e, name, args, top));
+        }
         macro_rules! out {
             ($($code:tt)*) => {{ let code = format!($($code)*); self.own_val(code, ATOM, ty) }};
         }
@@ -149,7 +224,7 @@ impl Gen<'_> {
                 }
                 let x = args.get(1).map(|x| self.own(x, elem));
                 let v = self.container(&args[0], true);
-                let list = self.adapt_mut(v, false);
+                let list = self.lend_mut(v);
                 match x {
                     Some(x) if mentions(&x, root(&list)) => {
                         let item = self.free_name("item");
@@ -196,7 +271,7 @@ impl Gen<'_> {
                 if base.contains('(') && !write && !self.natural(&args[1]) {
                     self.helpers.insert("pick");
                     let i = self.prim(&args[1]).0;
-                    let list = self.adapt_ref(&v, false);
+                    let list = self.loan(&v);
                     let copy = self.is_copy(elem);
                     return Some(Val {
                         code: format!("{}pick({list}, {i})", if copy { "*" } else { "" }),
@@ -252,6 +327,17 @@ impl Gen<'_> {
                 let v = self.container(&args[0], write);
                 let base = tight(&v.code, v.prec, ATOM);
                 let range = self.range(&args[1], &args[2], &format!("{base}.len()"));
+                if self.pooled_node(ty) {
+                    let (from, to) = (self.f.arg(v.ty, 0), self.f.arg(ty, 0));
+                    let copied =
+                        self.owned_items(Items { mode: Mode::Ref, ..Items::own(String::new(), from) }, to);
+                    let code = if self.is_copy(to) {
+                        format!("{base}[{range}].to_vec()")
+                    } else {
+                        format!("{base}[{range}].iter(){copied}.collect::<Vec<_>>()")
+                    };
+                    return Some(self.made(code, ty));
+                }
                 Val {
                     code: format!("&{base}[{range}]"),
                     prec: UNARY,
@@ -304,7 +390,7 @@ impl Gen<'_> {
                     return Some(self.made(format!("vec![{code}.collect::<Vec<_>>(); {n}].concat()"), ty));
                 }
                 let list = self.container(&args[0], false);
-                let list = self.adapt_ref(&list, false);
+                let list = self.loan(&list);
                 self.made(format!("vec![{list}; {n}].concat()"), ty)
             }
             "list.joined" => {
@@ -381,6 +467,19 @@ impl Gen<'_> {
                 let code = self.or_stop(name, &found, Some(&args[1]));
                 self.own_val(format!("{code} as i64"), AS, ty)
             }
+            "str.place_of" => {
+                let wide = self.f.wide(self.f.of(&args[0]));
+                let base = self.text_of(&args[0]);
+                let base = tight(&base, if base.starts_with('&') { UNARY } else { ATOM }, ATOM);
+                let x = self.needle(&args[1]);
+                let code = self.or_stop(name, &format!("{base}.find({x})"), Some(&args[1]));
+                if wide {
+                    let (at, chars) = (self.free_name("at"), "chars().count() as i64");
+                    let code = format!("{{ let {at} = {code}; {base}[..{at}].{chars} }}");
+                    return Some(self.own_val(code, BLOCK, ty));
+                }
+                self.own_val(format!("{code} as i64"), AS, ty)
+            }
             "list.swap_at" => {
                 let v = self.container(&args[0], true);
                 let base = tight(&v.code, v.prec, ATOM);
@@ -455,7 +554,7 @@ impl Gen<'_> {
                 self.need_key(a.ty);
                 self.need_key(b.ty);
                 self.need_key(ty);
-                let b = self.adapt_ref(&b, false);
+                let b = self.loan(&b);
                 let items = Items {
                     mode: Mode::Ref,
                     ..Items::own(format!("{}.{how}({b})", tight(&a.code, a.prec, ATOM)), a.ty)
@@ -470,7 +569,7 @@ impl Gen<'_> {
                 let (a, b) = (self.container(&args[0], false), self.container(&args[1], false));
                 self.need_key(a.ty);
                 self.need_key(b.ty);
-                let b = self.adapt_ref(&b, false);
+                let b = self.loan(&b);
                 let how = if name == "set.within" { "is_subset" } else { "is_disjoint" };
                 out!("{}.{how}({b})", tight(&a.code, a.prec, ATOM))
             }
@@ -1001,6 +1100,24 @@ impl Gen<'_> {
             out.push(Piece::Text(after));
         }
     }
+}
+
+/// Whether the value is there already: naming it twice works nothing out twice.
+fn settled(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } | ExprKind::Str(_) => true,
+        ExprKind::Field { obj, .. } => settled(obj),
+        ExprKind::Cast(e) => settled(e),
+        ExprKind::Index { array, .. } => settled(array),
+        ExprKind::Op(name, args) => {
+            matches!(name.as_str(), "tuple.get" | "list.at" | "map.at") && args.iter().all(settled_or_number)
+        }
+        _ => false,
+    }
+}
+
+fn settled_or_number(e: &Expr) -> bool {
+    settled(e) || crate::infer::pure(e)
 }
 
 /// A number that a method is called on has to say what it is.

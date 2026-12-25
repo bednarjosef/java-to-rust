@@ -413,7 +413,8 @@ impl<'a> Find<'a> {
                 let of = |i: usize| self.look(m, &args[i], here);
                 match name.as_str() {
                     "len" | "array.len" | "str.len" | "math.abs" | "int.gcd" | "int.root"
-                    | "stream.count" | "list.count" | "list.place_of" | "str.occurrences" | "char.code" => 0,
+                    | "stream.count" | "list.count" | "list.place_of" | "str.place_of"
+                    | "str.occurrences" | "char.code" => 0,
                     "math.max" => of(0).max(of(1)),
                     "math.min" => of(0).min(of(1)),
                     "non_null" => of(0),

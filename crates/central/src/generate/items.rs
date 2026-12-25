@@ -992,6 +992,34 @@ impl Gen<'_> {
 
     // ---- the program
 
+    fn fractions_in(&self, t: Ty) -> bool {
+        let n = self.f.node(t);
+        matches!(n.shape, Shape::Prim(Type::F32 | Type::F64)) || n.args.iter().any(|a| self.fractions_in(*a))
+    }
+
+    /// Whether a failure of the program holds an object of the family.
+    fn in_errors(&self, i: usize) -> bool {
+        let mut seen = HashSet::new();
+        let mut work: Vec<Ty> = Vec::new();
+        for k in &self.kinds {
+            work.extend(self.error_fields(k).iter().map(|f| self.f.fields[f]));
+        }
+        while let Some(t) = work.pop() {
+            let n = self.f.node(t);
+            work.extend(&n.args);
+            if let Shape::Class(c) = &n.shape
+                && !self.is_exception(c)
+                && self.p.classes.contains_key(c)
+                && seen.insert(self.family_index(c))
+            {
+                for m in &self.family(c).members {
+                    work.extend(self.error_fields(m).iter().map(|f| self.f.fields[f]));
+                }
+            }
+        }
+        seen.contains(&i)
+    }
+
     fn type_text(&mut self, i: usize) -> String {
         let family = self.plan.families[i].clone();
         let name = self.names[&i].clone();
@@ -1011,6 +1039,9 @@ impl Gen<'_> {
                 .flat_map(|c| self.p.classes[c].constants.iter().map(|k| k.name.clone()))
                 .collect();
             let list: String = constants.iter().map(|c| format!("{},\n", camel(c))).collect();
+            if self.in_errors(i) {
+                derives.push("Debug");
+            }
             out.push_str(&format!("#[derive({})]\nenum {name} {{\n{list}}}\n\n", derives.join(", ")));
             let mut own = String::new();
             if self.enum_tables.contains(&i) {
@@ -1037,18 +1068,25 @@ impl Gen<'_> {
             if family.copy {
                 derives.push("Copy");
             }
+            if self.in_errors(i) {
+                derives.push("Debug");
+            }
             let mut by_hand = String::new();
             if derived.contains("PartialEq") || derived.contains("Hash") {
                 let floats = family.members.iter().any(|m| {
                     self.p.classes[m].fields.iter().any(|f| {
-                        matches!(
-                            self.f.shape(self.f.fields[&(m.clone(), f.name.clone())]),
-                            Shape::Prim(Type::F32 | Type::F64)
-                        )
+                        let t = self.f.fields[&(m.clone(), f.name.clone())];
+                        matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64))
+                            || self.compared() && self.fractions_in(t)
                     })
                 });
-                if floats && family.form == Form::Struct {
-                    // Java compares the bits of a record's numbers.
+                if floats && self.compared() {
+                    derives.push("PartialEq");
+                    if derived.contains("Hash") {
+                        self.error("a key with a floating-point number in it");
+                    }
+                } else if floats && family.form == Form::Struct {
+                    // Every number is equal to itself, and 0.0 is not -0.0.
                     let fields = self.p.classes[&family.members[0]].fields.clone();
                     let mut tests = Vec::new();
                     let mut hashes = String::new();
@@ -1196,7 +1234,7 @@ impl Gen<'_> {
                 }
                 None => "f.write_str(self.name())".into(),
             };
-            out.push_str(&format!("impl Literal for {name} {{\nfn write(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{body}\n}}\n}}\n\n"));
+            out.push_str(&format!("impl Literal for {name} {{\nfn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{body}\n}}\n}}\n\n"));
         }
         if derived.contains("Show") {
             self.helpers.insert("Show");
