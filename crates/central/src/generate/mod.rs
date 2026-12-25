@@ -474,9 +474,10 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-pub const TAKEN: [&str; 21] = [
+pub const TAKEN: [&str; 22] = [
     "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
     "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
+    "ToString",
 ];
 
 impl<'a> Gen<'a> {

@@ -76,6 +76,16 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     lifetimes::shorter(directory, texts, externs)
 }
 
+/// The code without the ways to what every program knows by its name.
+fn known_names(code: &str) -> String {
+    let mut code = code.to_string();
+    for (module, name) in [("string", "String"), ("string", "ToString"), ("vec", "Vec"), ("option", "Option")]
+    {
+        code = code.replace(&format!("std::{module}::{name}::"), &format!("{name}::"));
+    }
+    code
+}
+
 /// Where in the program each error of a report is, the place itself first, and what is said of it.
 fn errors(report: &str) -> Vec<Vec<(usize, String)>> {
     let known: Vec<Value> = report.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -352,7 +362,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
                 let main = file.ends_with("main.rs");
                 let known = main || file.ends_with("support.rs");
-                let text = s["suggested_replacement"].as_str()?.to_string();
+                let text = known_names(s["suggested_replacement"].as_str()?);
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
             let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };

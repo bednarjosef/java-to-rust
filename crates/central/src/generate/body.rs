@@ -1236,6 +1236,17 @@ impl Gen<'_> {
         code
     }
 
+    /// Whether an operation in `e` fails where it gets a wrong number, or where something is missing.
+    fn ends_program(&self, e: &Expr) -> bool {
+        let mut fails = false;
+        let mut look = |e: &Expr| {
+            let how = crate::failures::panics(self.p, self.f, e);
+            fails |= !how.is_empty() && (how[0] == "Null" || matches!(e.kind, ExprKind::Op(..)));
+        };
+        walk_expr(e, &mut look, &mut |_| {});
+        fails
+    }
+
     fn effect_of(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
@@ -1249,7 +1260,7 @@ impl Gen<'_> {
                 String::new()
             }
             // Nothing has what is made.
-            _ if idle(e) => String::new(),
+            _ if idle(e) && !self.ends_program(e) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing looks at what is taken out of a queue.
@@ -2791,7 +2802,11 @@ impl Gen<'_> {
             Local { null: g.f.null(t), declared: true, ..Local::new(&rust, mode, t) }
         };
         let k = part(self, 0, kt, "key");
-        let mut v = part(self, 1, vt, "value");
+        // `ages` holds each `age`.
+        let of = base.rsplit('.').next().unwrap_or(&base);
+        let one = crate::unions::singular(of);
+        let named = one != of && one.len() > 2 && one.chars().all(|c| c.is_lowercase() || c == '_');
+        let mut v = part(self, 1, vt, if named { &one } else { "value" });
         let shown = |used: bool, l: &Local, copied: bool| {
             if !used {
                 "_".to_string()
@@ -3692,6 +3707,7 @@ fn stepped(walked: String, mode: Mode) -> String {
         ".iter_mut()",
         ".into_iter()",
         ".rev()",
+        ".keys()",
         ".values()",
         ".values_mut()",
         ".copied()",
