@@ -84,7 +84,7 @@ pub struct Node {
 }
 
 pub struct Facts {
-    nodes: Vec<Node>,
+    pub nodes: Vec<Node>,
     edges: Vec<Vec<Q>>,
     on: Vec<bool>,
     pub exprs: Vec<Option<Ty>>,

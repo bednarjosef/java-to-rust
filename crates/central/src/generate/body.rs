@@ -3407,6 +3407,10 @@ fn first_only(code: &str, label: &str, unit: bool, wrapped: bool) -> Option<(Str
         "_".to_string()
     } else {
         let name = before.strip_prefix("let ")?.strip_suffix(" = ")?;
+        if name.contains(['=', ';']) {
+            // Other statements come before it.
+            return None;
+        }
         name.split(':').next()?.trim().to_string()
     };
     let rest = after[end + 1..].strip_prefix(";\n")?;

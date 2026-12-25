@@ -725,6 +725,17 @@ fn pure(e: &Expr) -> bool {
     }
 }
 
+/// How many bits a whole number of the type has.
+fn bits(ty: &Type) -> Option<u32> {
+    match ty {
+        Type::I8 => Some(8),
+        Type::I16 => Some(16),
+        Type::I32 => Some(32),
+        Type::I64 => Some(64),
+        _ => None,
+    }
+}
+
 /// The only class of objects that `t` can have.
 fn only<'a>(p: &'a Closed, t: &Type) -> Option<&'a String> {
     let Type::Class(n, _) = t else { return None };
@@ -823,6 +834,18 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         }
         ExprKind::Unary { op: UnOp::Not, e } => match e.kind {
             ExprKind::Bool(b) => Some(ExprKind::Bool(!b)),
+            _ => None,
+        },
+        ExprKind::Unary { op: UnOp::Neg, e: of } => match (&of.kind, bits(&e.ty)) {
+            (ExprKind::Int(n), Some(bits)) if of.ty == e.ty && *n != i64::MIN >> (64 - bits) => {
+                Some(ExprKind::Int(-n))
+            }
+            _ => None,
+        },
+        ExprKind::Cast(of) => match (&of.kind, bits(&e.ty)) {
+            (ExprKind::Int(n), Some(bits)) if of.ty.is_int() => {
+                Some(ExprKind::Int(n << (64 - bits) >> (64 - bits)))
+            }
             _ => None,
         },
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {

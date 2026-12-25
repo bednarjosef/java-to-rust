@@ -166,6 +166,8 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            // rustc refuses a division by a zero that it sees.
+            || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
                 || times == 1 && weight(m, value) <= 10 && !branches(value))
         {
@@ -476,6 +478,19 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
     }
 }
 
+/// Whether the value divides whole numbers by something: rustc refuses a zero that it sees there.
+fn divides(value: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(
+        value,
+        &mut |e| {
+            found |= matches!(e.kind, ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. }) && e.ty.is_int()
+        },
+        &mut |_| {},
+    );
+    found
+}
+
 fn is_const(a: &Expr) -> bool {
     matches!(
         a.kind,
@@ -500,6 +515,9 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>) 
         _ => is_const(a),
     };
     let mut last = 0;
+    if given.iter().any(|(_, a)| matches!(a.kind, ExprKind::Int(0))) && divides(value) {
+        return false;
+    }
     for (i, (name, a)) in given.iter().enumerate() {
         let kept = all.iter().any(|s| matches!(s, Step::Keeps(n) if *n == name.as_str()));
         let takes: Vec<(usize, bool)> = all
@@ -594,7 +612,9 @@ fn in_place(p: &mut Closed) -> bool {
     let mut few: BTreeMap<MethodKey, (Vec<Param>, Vec<Stmt>)> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
-        if m.kind == MethodKind::Ctor || is_fixed(p, k) {
+        let zero =
+            |s: &Stmt| matches!(&s.kind, StmtKind::Return(Some(e)) if matches!(e.kind, ExprKind::Int(0)));
+        if m.kind == MethodKind::Ctor || is_fixed(p, k) || body.last().is_some_and(zero) {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
@@ -1032,6 +1052,16 @@ fn parameters(p: &mut Closed) -> bool {
                 let m = &p.methods[k];
                 assigns(m.body.as_deref().unwrap_or_default(), &m.params[i].name)
             });
+            let zero = args.iter().any(|a| matches!(a.kind, ExprKind::Int(0)))
+                && g.iter().any(|k| {
+                    let mut found = false;
+                    walk(
+                        p.methods[k].body.as_deref().unwrap_or_default(),
+                        &mut |e| found |= divides(e),
+                        &mut |_| {},
+                    );
+                    found
+                });
             let same = args.windows(2).all(|w| same_const(w[0], w[1]))
                 && args.first().is_some_and(|a| same_const(a, a));
             // What a function is called with once is what it is to work on, and no setting of it.
@@ -1040,8 +1070,11 @@ fn parameters(p: &mut Closed) -> bool {
                 ExprKind::Str(_) => args.len() > 2,
                 _ => args.len() > 1,
             });
-            let constant =
-                same && !moved && setting && g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty);
+            let constant = same
+                && !moved
+                && !zero
+                && setting
+                && g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty);
             if constant || uses == 0 && args.iter().all(|a| pure(a)) {
                 for k in &g {
                     gone.entry(k.clone()).or_default().insert(i);

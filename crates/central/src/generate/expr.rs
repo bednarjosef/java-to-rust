@@ -2354,7 +2354,10 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
-                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
+                return match self.f.length(ty) {
+                    Some(_) => format!("std::array::from_fn(|_| {{ {push}{id} }})"),
+                    None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
+                };
             }
             inner
         } else {
@@ -2365,6 +2368,7 @@ impl Gen<'_> {
             return format!("nones({n})");
         }
         match self.f.length(ty) {
+            Some(n) if first == "None" && !self.is_copy(elem) => format!("[const {{ None }}; {n}]"),
             Some(n) => format!("[{first}; {n}]"),
             None => format!("vec![{first}; {n}]"),
         }
