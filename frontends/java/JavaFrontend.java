@@ -466,19 +466,33 @@ final class Lowering {
             return name;
         }
         int same = 0;
+        boolean alike = false;
+        String shown = parameters(root, false);
         for (Symbol s : ((ClassSymbol) root.owner).members().getSymbolsByName(root.name)) {
             if (s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()) {
                 same++;
+                alike |= o != root && parameters(o, false).equals(shown);
             }
         }
         boolean hiding = hiding().contains(root);
         if (same > 1 || hiding) {
-            name += ":" + root.type.getParameterTypes().stream()
-                    .map(t -> JavaFrontend.types.erasure(t).tsym.getSimpleName().toString()
-                            + (t.hasTag(TypeTag.ARRAY) ? "[]" : "")).collect(Collectors.joining(","));
+            name += ":" + (alike ? parameters(root, true) : shown);
         }
         // Another class's method can have the very same signature.
         return hiding && (root.isStatic() || root.isPrivate()) ? name + "@" + name((ClassSymbol) root.owner) : name;
+    }
+
+    /** The types of the method's parameters, by their simple names unless `whole`. */
+    private static String parameters(MethodSymbol m, boolean whole) {
+        return m.type.getParameterTypes().stream().map(t -> parameter(JavaFrontend.types.erasure(t), whole))
+                .collect(Collectors.joining(","));
+    }
+
+    private static String parameter(Type t, boolean whole) {
+        if (t instanceof Type.ArrayType a) {
+            return parameter(a.elemtype, whole) + "[]";
+        }
+        return (whole ? t.tsym.getQualifiedName() : t.tsym.getSimpleName()).toString();
     }
 
     /** The first method that `m` overrides, or `m`. */
