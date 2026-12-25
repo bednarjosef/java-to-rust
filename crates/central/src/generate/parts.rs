@@ -270,7 +270,7 @@ impl Gen<'_> {
         {
             self.locals.insert(name.to_string(), tree(found.clone(), ty));
         }
-        let (tag, inner) = self.looped(label, rest, &[]);
+        let (tag, inner) = self.looped(label, &[over], rest, &[]);
         for (_, l) in &found {
             self.names_used.remove(l.rust.trim_start_matches('*'));
         }

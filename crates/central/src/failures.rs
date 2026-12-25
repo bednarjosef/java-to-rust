@@ -2,7 +2,13 @@
 //! the type of each function that has one. So only failures that something catches become
 //! `Result`s, along the calls between the place that raises and the place that catches. All others
 //! end the program where they happen.
+//!
+//! A failure of the machine (an index, a missing value, a division) can happen nearly anywhere.
+//! Where a handler sees few places that have one, each of them tests and gives an `Err`. Where it
+//! sees many, or one that a function value or a trait's method cannot hand on, they stay as they
+//! are, and the handler catches the panic (`support/guard.rs`).
 
+use crate::infer::Facts;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -10,16 +16,25 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// A `finally` or a resource: it has to run whatever is raised.
 pub const ANY: &str = "*";
 
+/// How many places that can fail a handler sees at most for each of them to test for it.
+const FEW: usize = 12;
+
+type Set = BTreeSet<String>;
+
 #[derive(Default)]
 pub struct Failures {
     /// What is caught around some call of each method, the calls of its callers included.
-    pub observed: HashMap<MethodKey, BTreeSet<String>>,
+    pub observed: HashMap<MethodKey, Set>,
     /// The methods that give a `Result`, under the name their whole family shares.
     pub fails: HashSet<MethodKey>,
     /// What each of them can fail with.
-    pub thrown: HashMap<MethodKey, BTreeSet<String>>,
-    /// The failures of the machine that can happen in each method, or in what it calls.
-    pub implicit: HashMap<MethodKey, BTreeSet<&'static str>>,
+    pub thrown: HashMap<MethodKey, Set>,
+    /// The methods that test for the failures of the machine that something around them sees.
+    pub tested: HashSet<MethodKey>,
+    /// What can leave each method as a panic, of what something around it catches.
+    pub panics: HashMap<MethodKey, Set>,
+    /// The failures of the machine that something sees and that stay as they are.
+    pub bare: Set,
 }
 
 /// Core's name of the failure that an operation raises when it cannot do its work.
@@ -43,49 +58,106 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     })
 }
 
-/// The failure of an operation that Rust has too, as a panic: an index, a division, a missing value.
-pub fn panics(e: &Expr) -> Option<&'static str> {
-    match &e.kind {
-        ExprKind::Index { .. } => Some("ArrayIndex"),
-        ExprKind::Binary { op: BinOp::Div | BinOp::Rem, l, r } if l.ty.is_int() => match r.kind {
-            ExprKind::Int(n) if n != 0 => None,
-            _ => Some("Arithmetic"),
-        },
-        ExprKind::Update { op: BinOp::Div | BinOp::Rem, value, at, .. } if at.is_int() => match value.kind {
-            ExprKind::Int(n) if n != 0 => None,
-            _ => Some("Arithmetic"),
-        },
-        ExprKind::Op(name, _) => match name.as_str() {
-            "list.get" | "list.set" | "list.remove_at" | "list.insert" | "list.sub" => Some("Index"),
-            "str.char_at" | "str.sub" | "str.sub_from" => Some("TextIndex"),
-            _ => None,
-        },
-        _ => None,
+/// The failures of an operation that Rust has too, as a panic: an index, a division, a size, a
+/// missing value.
+pub fn panics(p: &Closed, f: &Facts, e: &Expr) -> Vec<&'static str> {
+    let mut out = apart_from_null(e);
+    if absent(p, f, e) {
+        out.insert(0, "Null");
     }
+    out
 }
 
-pub fn find(p: &Closed, group: &dyn Fn(&MethodKey) -> MethodKey, frozen: &dyn Fn(&Expr) -> bool) -> Failures {
-    let mut calls: Vec<(MethodKey, MethodKey, BTreeSet<String>)> = Vec::new();
-    let mut raises: Vec<(MethodKey, String, BTreeSet<String>)> = Vec::new();
+/// The same, whatever may be missing: what can be told before anything is known of the values.
+pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let zero = |r: &Expr| !matches!(r.kind, ExprKind::Int(n) if n != 0);
+    match &e.kind {
+        ExprKind::Index { .. } => out.push("ArrayIndex"),
+        ExprKind::Binary { op: BinOp::Div | BinOp::Rem, l, r } if l.ty.is_int() && zero(r) => {
+            out.push("Arithmetic")
+        }
+        ExprKind::Update { op: BinOp::Div | BinOp::Rem, value, at, .. } if at.is_int() && zero(value) => {
+            out.push("Arithmetic")
+        }
+        ExprKind::NewArray(dims) if dims.iter().any(|d| !matches!(d.kind, ExprKind::Int(n) if n >= 0)) => {
+            out.push("Size")
+        }
+        ExprKind::Op(name, _) => match name.as_str() {
+            "list.get" | "list.set" | "list.remove_at" | "list.insert" | "list.sub" => out.push("Index"),
+            "str.char_at" | "str.sub" | "str.sub_from" => out.push("TextIndex"),
+            _ => {}
+        },
+        _ => {}
+    }
+    out
+}
+
+/// Whether the program needs a value where it can be missing.
+pub fn absent(p: &Closed, f: &Facts, e: &Expr) -> bool {
+    p.needed.contains_key(&e.id)
+        && !f.narrowed.contains(&e.id)
+        && f.exprs[e.id as usize].is_some_and(|t| f.null(t))
+}
+
+/// The methods that Rust calls by a trait of its own, which give no `Result`.
+fn rigid(k: &MethodKey) -> bool {
+    matches!(k.1.as_str(), "toString/0" | "compareTo/1" | "equals/1" | "hashCode/0")
+}
+
+/// Stands for the function values that the program keeps or hands on: any call of one can run any.
+pub fn functions() -> MethodKey {
+    (String::new(), "a function value".into())
+}
+
+/// A place that raises.
+struct Site {
+    method: MethodKey,
+    class: String,
+    machine: bool,
+    /// What is caught around it.
+    around: Set,
+    function: bool,
+}
+
+struct Call {
+    from: MethodKey,
+    to: MethodKey,
+    around: Set,
+    /// Of that the part inside of the function value that the call is in.
+    near: Set,
+    function: bool,
+}
+
+/// A `try`, with what can reach it: its failures of the machine, and the methods that it calls.
+struct Handler {
+    method: MethodKey,
+    catches: Set,
+    sites: Vec<(String, bool)>,
+    calls: Vec<MethodKey>,
+}
+
+pub struct Program<'a> {
+    pub p: &'a Closed,
+    pub f: &'a Facts,
+    pub group: &'a dyn Fn(&MethodKey) -> MethodKey,
+}
+
+pub fn find(it: &Program) -> Failures {
+    let p = it.p;
+    let mut v = Visit::new(it, MethodKey::default());
     for (k, m) in &p.methods {
-        let mut v = Visit {
-            p,
-            group,
-            frozen,
-            method: k.clone(),
-            around: Vec::new(),
-            calls: &mut calls,
-            raises: &mut raises,
-        };
+        v.method = k.clone();
         v.stmts(m.body.as_deref().unwrap_or_default());
     }
+    let Visit { sites, calls, handlers, .. } = v;
     let mut out = Failures::default();
     loop {
         let mut changed = false;
-        for (from, to, around) in &calls {
-            let mut set = around.clone();
-            set.extend(out.observed.get(&group(from)).into_iter().flatten().cloned());
-            let known = out.observed.entry(to.clone()).or_default();
+        for c in &calls {
+            let mut set = c.around.clone();
+            set.extend(out.observed.get(&(it.group)(&c.from)).into_iter().flatten().cloned());
+            let known = out.observed.entry(c.to.clone()).or_default();
             let n = known.len();
             known.extend(set);
             changed |= known.len() != n;
@@ -94,140 +166,258 @@ pub fn find(p: &Closed, group: &dyn Fn(&MethodKey) -> MethodKey, frozen: &dyn Fn
             break;
         }
     }
-    let mut thrown: HashMap<MethodKey, BTreeSet<String>> = HashMap::new();
+    out.tested = tested(it, &sites, &calls, &handlers);
+    for s in sites.iter().filter(|s| s.machine) {
+        let from = (it.group)(&s.method);
+        let mut around = s.around.clone();
+        around.extend(out.observed.get(&from).into_iter().flatten().cloned());
+        if !out.tested.contains(&from) && observes(p, &s.class, &around) {
+            out.bare.insert(s.class.clone());
+        }
+    }
     loop {
-        let mut changed = false;
-        let mut found: Vec<(MethodKey, String)> = Vec::new();
-        for (m, class, around) in &raises {
-            if !caught(p, class, around) {
-                found.push((group(m), class.clone()));
+        let mut found: Vec<(bool, MethodKey, String)> = Vec::new();
+        for s in &sites {
+            let from = (it.group)(&s.method);
+            if !caught(p, &s.class, &s.around) {
+                let value = (!s.machine || out.tested.contains(&from)) && !s.function && !rigid(&from);
+                found.push((value, from, s.class.clone()));
             }
         }
-        for (from, to, around) in &calls {
-            for class in thrown.get(to).into_iter().flatten() {
-                if !caught(p, class, around) {
-                    found.push((group(from), class.clone()));
+        for c in &calls {
+            let from = (it.group)(&c.from);
+            for (value, set) in [(true, &out.thrown), (false, &out.panics)] {
+                for class in set.get(&c.to).into_iter().flatten() {
+                    if caught(p, class, &c.near) || caught(p, class, &c.around) {
+                        continue;
+                    }
+                    found.push((value && !c.function && !rigid(&from), from.clone(), class.clone()));
                 }
             }
         }
-        for (m, class) in found {
-            if out.observed.get(&m).is_some_and(|o| observes(p, &class, o)) {
-                changed |= thrown.entry(m).or_default().insert(class);
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    out.fails = thrown.keys().cloned().collect();
-    out.thrown = thrown;
-    for (k, m) in &p.methods {
-        let own = &mut |e: &Expr| {
-            if let Some(kind) = panics(e) {
-                out.implicit.entry(group(k)).or_default().insert(kind);
-            }
-        };
-        walk(m.body.as_deref().unwrap_or_default(), own, &mut |_| {});
-    }
-    loop {
         let mut changed = false;
-        for (from, to, _) in &calls {
-            let more = out.implicit.get(to).cloned().unwrap_or_default();
-            if !more.is_empty() {
-                let known = out.implicit.entry(group(from)).or_default();
-                let n = known.len();
-                known.extend(more);
-                changed |= known.len() != n;
+        for (value, m, class) in found {
+            if out.observed.get(&m).is_some_and(|o| observes(p, &class, o)) {
+                let set = if value { &mut out.thrown } else { &mut out.panics };
+                changed |= set.entry(m).or_default().insert(class);
             }
         }
         if !changed {
             break;
         }
     }
+    out.fails = out.thrown.keys().cloned().collect();
     out
 }
 
-/// The failures that leave `body` as values.
-pub fn raised_in(
-    p: &Closed,
-    group: &dyn Fn(&MethodKey) -> MethodKey,
-    frozen: &dyn Fn(&Expr) -> bool,
-    known: &Failures,
-    body: &[Stmt],
-) -> BTreeSet<String> {
-    let (mut calls, mut raises) = (Vec::new(), Vec::new());
-    let mut v = Visit {
-        p,
-        group,
-        frozen,
-        method: MethodKey::default(),
-        around: Vec::new(),
-        calls: &mut calls,
-        raises: &mut raises,
-    };
-    v.stmts(body);
-    let mut out: BTreeSet<String> =
-        raises.into_iter().filter(|(_, c, around)| !caught(p, c, around)).map(|(_, c, _)| c).collect();
-    for (_, to, around) in calls {
-        out.extend(known.thrown.get(&to).into_iter().flatten().filter(|c| !caught(p, c, &around)).cloned());
+/// The methods whose failures of the machine become values: those that a handler sees where it
+/// sees few of them.
+fn tested(it: &Program, sites: &[Site], calls: &[Call], handlers: &[Handler]) -> HashSet<MethodKey> {
+    let mut own: HashMap<MethodKey, Vec<&Site>> = HashMap::new();
+    for s in sites.iter().filter(|s| s.machine) {
+        own.entry((it.group)(&s.method)).or_default().push(s);
+    }
+    let mut next: HashMap<MethodKey, Vec<&MethodKey>> = HashMap::new();
+    for c in calls {
+        next.entry((it.group)(&c.from)).or_default().push(&c.to);
+    }
+    let mut out = HashSet::new();
+    for h in handlers {
+        let sees = |class: &str| observes(it.p, class, &h.catches);
+        let mut stuck = h.sites.iter().any(|(c, function)| *function && sees(c));
+        let mut count = h.sites.iter().filter(|(c, _)| sees(c)).count();
+        let mut with = Vec::new();
+        if count > 0 {
+            with.push(h.method.clone());
+        }
+        let mut seen: HashSet<&MethodKey> = h.calls.iter().collect();
+        let mut work: Vec<&MethodKey> = h.calls.iter().collect();
+        while let Some(m) = work.pop() {
+            let mine: Vec<&&Site> =
+                own.get(m).into_iter().flatten().filter(|s| !s.function && sees(&s.class)).collect();
+            if !mine.is_empty() {
+                count += mine.len();
+                stuck |= rigid(m);
+                with.push(m.clone());
+            }
+            work.extend(next.get(m).into_iter().flatten().filter(|m| seen.insert(m)));
+        }
+        if !stuck && count <= FEW {
+            out.extend(with);
+        }
     }
     out
 }
 
-/// The failures of the machine that can happen while `body` runs.
-pub fn implicit_in(
-    p: &Closed,
-    group: &dyn Fn(&MethodKey) -> MethodKey,
+/// The failures that leave `body` as values, and those that leave it as panics. A failure raised in
+/// it is one if it is `seen` from there.
+pub fn leaving(
+    it: &Program,
     known: &Failures,
+    method: &MethodKey,
     body: &[Stmt],
-) -> BTreeSet<&'static str> {
-    let (mut calls, mut raises) = (Vec::new(), Vec::new());
-    let mut v = Visit {
-        p,
-        group,
-        frozen: &|_| false,
-        method: MethodKey::default(),
-        around: Vec::new(),
-        calls: &mut calls,
-        raises: &mut raises,
-    };
+    seen: &dyn Fn(&str) -> bool,
+) -> (Set, Set) {
+    let mut v = Visit::new(it, method.clone());
     v.stmts(body);
-    let mut out = BTreeSet::new();
-    walk(body, &mut |e| out.extend(panics(e)), &mut |_| {});
-    for (_, to, _) in &calls {
-        out.extend(known.implicit.get(to).into_iter().flatten().copied());
+    let tested = known.tested.contains(&(it.group)(method));
+    let (mut values, mut panics) = (Set::new(), Set::new());
+    for s in v.sites.iter().filter(|s| s.method == *method && !caught(it.p, &s.class, &s.around)) {
+        if !seen(&s.class) {
+            continue;
+        }
+        let value = (!s.machine || tested) && !s.function;
+        if value { &mut values } else { &mut panics }.insert(s.class.clone());
     }
-    out
+    for c in v.calls.iter().filter(|c| c.from == *method) {
+        for (value, set) in [(true, &known.thrown), (false, &known.panics)] {
+            for class in set.get(&c.to).into_iter().flatten().filter(|k| !caught(it.p, k, &c.around)) {
+                if value && !c.function { &mut values } else { &mut panics }.insert(class.clone());
+            }
+        }
+    }
+    (values, panics)
 }
 
 /// Whether one of the catches takes every failure of the class.
-fn caught(p: &Closed, class: &str, around: &BTreeSet<String>) -> bool {
+pub fn caught(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k != ANY && p.extends(class, k))
 }
 
 /// Whether one of the catches can take a failure of the class.
-pub fn observes(p: &Closed, class: &str, around: &BTreeSet<String>) -> bool {
+pub fn observes(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k == ANY || p.extends(class, k) || p.extends(k, class))
 }
 
-struct Visit<'a> {
-    p: &'a Closed,
-    group: &'a dyn Fn(&MethodKey) -> MethodKey,
-    frozen: &'a dyn Fn(&Expr) -> bool,
-    method: MethodKey,
-    around: Vec<String>,
-    calls: &'a mut Vec<(MethodKey, MethodKey, BTreeSet<String>)>,
-    raises: &'a mut Vec<(MethodKey, String, BTreeSet<String>)>,
+/// Whether anyone could tell that the code ran if the program ended right after it.
+pub fn shows(last: &[Stmt]) -> bool {
+    let shows = std::cell::Cell::new(false);
+    walk(
+        last,
+        &mut |e| {
+            shows.set(
+                shows.get()
+                    || match &e.kind {
+                        ExprKind::Call { .. } | ExprKind::New { .. } => true,
+                        ExprKind::Op(name, _) => {
+                            name.starts_with("out.")
+                                || name.starts_with("err.")
+                                || matches!(name.as_str(), "call" | "sys.exit" | "exc.print")
+                        }
+                        _ => false,
+                    },
+            )
+        },
+        &mut |s| {
+            shows.set(
+                shows.get()
+                    || matches!(
+                        s.kind,
+                        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+                    ),
+            )
+        },
+    );
+    shows.get()
 }
 
-impl Visit<'_> {
-    fn raise(&mut self, class: &str) {
-        self.raises.push((self.method.clone(), class.to_string(), self.around.iter().cloned().collect()));
+struct Visit<'a> {
+    it: &'a Program<'a>,
+    method: MethodKey,
+    around: Vec<String>,
+    /// How much of `around` is outside of the function value that is being read.
+    outside: usize,
+    /// Whether that function value is kept, so that others can run it.
+    function: Option<bool>,
+    /// The handlers around, and how much of `around` was there before each.
+    open: Vec<(usize, usize)>,
+    sites: Vec<Site>,
+    calls: Vec<Call>,
+    handlers: Vec<Handler>,
+}
+
+impl<'a> Visit<'a> {
+    fn new(it: &'a Program<'a>, method: MethodKey) -> Visit<'a> {
+        Visit {
+            it,
+            method,
+            around: Vec::new(),
+            outside: 0,
+            function: None,
+            open: Vec::new(),
+            sites: Vec::new(),
+            calls: Vec::new(),
+            handlers: Vec::new(),
+        }
+    }
+
+    fn raise(&mut self, class: &str, machine: bool) {
+        let set = |a: &[String]| -> Set { a.iter().cloned().collect() };
+        let site = |method: MethodKey, around: Set| Site {
+            method,
+            class: class.to_string(),
+            machine,
+            around,
+            function: self.function.is_some(),
+        };
+        if self.function == Some(true) {
+            self.sites.push(site(functions(), set(&self.around[self.outside..])));
+        }
+        self.sites.push(site(self.method.clone(), set(&self.around)));
+        if machine {
+            for (h, before) in &self.open {
+                let catches = self.handlers[*h].catches.len();
+                let nearer = set(&self.around[(before + catches).min(self.around.len())..]);
+                if !caught(self.it.p, class, &nearer) {
+                    let leaves = self.function.is_some() && *before < self.outside;
+                    self.handlers[*h].sites.push((class.to_string(), leaves));
+                }
+            }
+        }
+    }
+
+    /// A failure of one of Core's own operations.
+    fn fail(&mut self, kind: &str, machine: bool) {
+        if let Some(class) = self.it.p.failures.get(kind) {
+            self.raise(&class.clone(), machine);
+        }
     }
 
     fn call(&mut self, to: MethodKey) {
-        let to = (self.group)(&to);
-        self.calls.push((self.method.clone(), to, self.around.iter().cloned().collect()));
+        let to = (self.it.group)(&to);
+        let set = |a: &[String]| -> Set { a.iter().cloned().collect() };
+        let call = |from: MethodKey, around: Set| Call {
+            from,
+            to: to.clone(),
+            around,
+            near: set(&self.around[self.outside..]),
+            function: self.function.is_some(),
+        };
+        if self.function == Some(true) {
+            self.calls.push(call(functions(), set(&self.around[self.outside..])));
+        }
+        self.calls.push(call(self.method.clone(), set(&self.around)));
+        for (h, _) in &self.open {
+            self.handlers[*h].calls.push(to.clone());
+        }
+    }
+
+    /// Opens a handler; `close` takes it back.
+    fn handle(&mut self, catches: Vec<String>) {
+        let before = self.around.len();
+        self.handlers.push(Handler {
+            method: (self.it.group)(&self.method),
+            catches: catches.iter().cloned().collect(),
+            sites: Vec::new(),
+            calls: Vec::new(),
+        });
+        self.open.push((self.handlers.len() - 1, before));
+        self.around.extend(self.handlers[self.handlers.len() - 1].catches.iter().cloned());
+    }
+
+    fn close(&mut self) {
+        let (_, before) = self.open.pop().expect("a handler is open");
+        self.around.truncate(before);
     }
 
     fn stmts(&mut self, body: &[Stmt]) {
@@ -239,31 +429,47 @@ impl Visit<'_> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Try { resources, body, catches, last } => {
-                let outer = self.around.len();
-                if !last.is_empty() {
-                    self.around.push(ANY.to_string());
+                let finally = shows(last);
+                if finally {
+                    self.handle(vec![ANY.to_string()]);
                 }
-                let middle = self.around.len();
-                self.around.extend(catches.iter().flat_map(|c| c.classes.iter().cloned()));
+                if !catches.is_empty() {
+                    self.handle(catches.iter().flat_map(|c| c.classes.iter().cloned()).collect());
+                }
                 for r in resources {
                     self.expr(&r.init);
                     self.expr(&r.close);
                 }
                 if !resources.is_empty() {
-                    self.around.push(ANY.to_string());
+                    self.handle(vec![ANY.to_string()]);
                 }
                 self.stmts(body);
-                self.around.truncate(middle);
+                if !resources.is_empty() {
+                    self.close();
+                }
+                if !catches.is_empty() {
+                    self.close();
+                }
                 for c in catches {
                     self.stmts(&c.body);
                 }
-                self.around.truncate(outer);
+                if finally {
+                    self.close();
+                }
                 self.stmts(last);
             }
             StmtKind::Throw(e) => {
                 self.expr(e);
                 if let Type::Class(c, _) = &e.ty {
-                    self.raise(&c.clone());
+                    self.raise(&c.clone(), false);
+                    // One that was caught before can be of any class below.
+                    if !matches!(e.kind, ExprKind::New { .. }) {
+                        let p = self.it.p;
+                        let all: Set = p.created.iter().chain(p.failures.values()).cloned().collect();
+                        for k in all.iter().filter(|k| *k != c && p.extends(k, c)) {
+                            self.raise(k, false);
+                        }
+                    }
                 }
             }
             _ => {
@@ -276,18 +482,44 @@ impl Visit<'_> {
         }
     }
 
+    /// The body of a function value: what it raises leaves it as a panic.
+    fn function(&mut self, body: &[Stmt], kept: bool) {
+        let outer = (self.function, self.outside);
+        self.function = Some(kept || self.function == Some(true));
+        self.outside = self.around.len();
+        self.stmts(body);
+        (self.function, self.outside) = outer;
+    }
+
     fn expr(&mut self, e: &Expr) {
+        if let ExprKind::Lambda { body, .. } = &e.kind {
+            return self.function(body, true);
+        }
         let mut exprs = Vec::new();
         let mut stmts = Vec::new();
         children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-        exprs.into_iter().for_each(|e| self.expr(e));
+        let used = matches!(&e.kind, ExprKind::Op(name, _) if !keeps(name));
+        for x in exprs {
+            match &x.kind {
+                ExprKind::Lambda { body, .. } if used => self.function(body, false),
+                _ => {
+                    self.expr(x);
+                    if used && matches!(x.ty, Type::Fn(..)) {
+                        self.call(functions());
+                    }
+                }
+            }
+        }
         stmts.into_iter().for_each(|s| self.stmt(s));
+        for kind in panics(self.it.p, self.it.f, e) {
+            self.fail(kind, true);
+        }
         match &e.kind {
             ExprKind::Call { class, method, direct, .. } => {
                 if *direct {
                     self.call((class.clone(), method.clone()));
                 } else {
-                    for (_, owner) in self.p.targets(class, method) {
+                    for (_, owner) in self.it.p.targets(class, method) {
                         self.call((owner, method.clone()));
                     }
                 }
@@ -297,28 +529,73 @@ impl Visit<'_> {
                     self.call((c.clone(), ctor.clone()));
                 }
             }
-            ExprKind::Op(name, _) => {
-                let failure = if (self.frozen)(e) { Some("Unsupported") } else { raised_by(name) };
-                // A program can say of one operation what it raises.
-                if let Some(f) = failure
-                    && let Some(class) = self.p.failures.get(name).or_else(|| self.p.failures.get(f)).cloned()
-                {
-                    self.raise(&class);
+            ExprKind::Concat(parts) => self.hidden("text", parts),
+            ExprKind::Op(name, args) => {
+                self.hidden(name, args);
+                if name == "call" {
+                    self.call(functions());
+                }
+                let frozen = crate::generate::frozen(self.it.f, e);
+                if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {
+                    // A program can say of one operation what it raises.
+                    self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, false);
+                }
+                if name == "non_null" && self.it.f.null(self.it.f.of(&args[0])) {
+                    self.fail("Null", false);
                 }
                 if name == "opt.or_else_throw" {
-                    self.raise(&self.p.failures["Null"].clone());
+                    self.fail("Null", false);
                 }
             }
             ExprKind::Cast(inner) => {
                 if let (Type::Class(to, _), from) = (&e.ty, &inner.ty) {
-                    let safe = matches!(from, Type::Class(c, _) if self.p.extends(c, to))
+                    let safe = matches!(from, Type::Class(c, _) if self.it.p.extends(c, to))
                         || matches!(from, Type::Null);
-                    if !safe && let Some(class) = self.p.failures.get("Cast").cloned() {
-                        self.raise(&class);
+                    if !safe {
+                        self.fail("Cast", false);
                     }
                 }
             }
             _ => {}
         }
     }
+
+    /// The program's own `toString`, `compareTo`, .. that an operation on its objects runs.
+    fn hidden(&mut self, op: &str, args: &[Expr]) {
+        let has = |words: &[&str]| words.iter().any(|w| op.contains(w));
+        let methods: &[&str] = if has(&["text", "out.", "err.", "join", "format", "sb."]) {
+            &["toString/0"]
+        } else if has(&["compare", "sort", "tree", "heap", "min", "max", "deque."]) {
+            &["compareTo/1"]
+        } else if has(&["equals", "has", "index_of", "remove", "map.", "set.", "count", "distinct"]) {
+            &["equals/1", "hashCode/0", "compareTo/1"]
+        } else {
+            return;
+        };
+        fn classes(t: &Type, out: &mut Vec<String>) {
+            if let Type::Class(c, _) = t {
+                out.push(c.clone());
+            }
+            t.parts().iter().for_each(|t| classes(t, out));
+        }
+        let mut found = Vec::new();
+        args.iter().for_each(|a| classes(&a.ty, &mut found));
+        found.sort();
+        found.dedup();
+        for c in found {
+            for m in methods {
+                for (_, owner) in self.it.p.targets(&c, m) {
+                    self.call((owner, m.to_string()));
+                }
+            }
+        }
+    }
+}
+
+/// Whether the operation keeps a function that it is given, to be run later.
+fn keeps(op: &str) -> bool {
+    matches!(op, "call" | "entry.new" | "opt.some" | "opt.of_nullable" | "same_value" | "non_null")
+        || ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
+            .iter()
+            .any(|w| op.contains(w))
 }

@@ -5,6 +5,7 @@ use super::expr::*;
 use super::ops::{Inline, Items};
 use super::text::Piece;
 use super::*;
+use crate::positions::Numbers;
 
 /// What a collector makes: the code that makes it empty, and the code that adds one element.
 struct Sink {
@@ -397,6 +398,12 @@ impl Gen<'_> {
                 let outer = std::mem::replace(&mut self.pair, s.pair);
                 let order = self.comparator(if name == "stream.sorted" { &null } else { &args[1] }, s.elem);
                 self.pair = outer;
+                // The elements are loans already: what compares them sees them, not loans of loans.
+                let order = if s.mode == Mode::Ref && !s.pair && !self.is_copy(s.elem) {
+                    order.replacen('|', "|&", 1).replacen(", ", ", &", 1)
+                } else {
+                    order
+                };
                 Items { code: format!("sorted_by({}, {order}).into_iter()", s.code), ..s }
             }
             "stream.distinct" => {

@@ -1,4 +1,4 @@
-/// The position that `i` names among `len` things: one below 0 counts from the end.
-pub fn at(i: i64, len: usize) -> usize {
-    if i < 0 { (i + len as i64) as usize } else { i as usize }
+/// The element at `index`, or the failure that there is none.
+pub fn at<T>(items: &[T], index: usize) -> Result<&T, crate::Error> {
+    items.get(index).ok_or_else(|| no_element(crate::ErrorKind::ArrayIndexOutOfBounds, index, items.len()))
 }

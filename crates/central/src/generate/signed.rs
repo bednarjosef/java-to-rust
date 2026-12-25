@@ -6,6 +6,7 @@ use super::expr::*;
 use super::ops::{Items, root};
 use super::text::Piece;
 use super::*;
+use crate::positions::Numbers;
 
 impl Gen<'_> {
     /// The failure that `op` raises, under Core's name for it.
@@ -58,9 +59,9 @@ impl Gen<'_> {
         if self.natural(i) {
             return self.index(i);
         }
-        self.helpers.insert("at");
+        self.helpers.insert("place");
         let i = self.prim(i).0;
-        format!("at({i}, {})", len.unwrap_or_else(|| format!("{base}.len()")))
+        format!("place({i}, {})", len.unwrap_or_else(|| format!("{base}.len()")))
     }
 
     /// The range that a slice takes of `len` things, as it stands between brackets.
@@ -221,7 +222,7 @@ impl Gen<'_> {
                     return Some(self.own_val(format!("*{found} = {x}"), 30, ty));
                 }
                 self.panics = true;
-                if conflicts(&base, &i) && i.contains("at(") {
+                if conflicts(&base, &i) && i.contains("place(") {
                     let at = self.free_name("i");
                     return Some(self.own_val(
                         format!("{{ let {at} = {i}; {base}[{at}] = {x}; }}"),
@@ -660,7 +661,7 @@ impl Gen<'_> {
                     self.divisor(name, b).0
                 };
                 let small = |g: &Self, e: &Expr| {
-                    matches!(e.kind, ExprKind::Int(n) if n.abs() < 1 << 53) || g.sized(e)
+                    matches!(e.kind, ExprKind::Int(n) if n.abs() < 1 << 53) || g.short(e)
                 };
                 if small(self, &args[0]) && small(self, &args[1]) {
                     let part = |g: &mut Self, e: &Expr, code: Option<&str>| match e.kind {
@@ -671,10 +672,10 @@ impl Gen<'_> {
                         }
                     };
                     let a = part(self, &args[0], None);
-                    let given = (!self.sized(&args[1])).then_some(&r[..]);
-                    let b = if self.sized(&args[1]) && r.contains("nonzero") {
-                        self.helpers.insert("nonzero");
-                        format!("nonzero({}) as f64", self.prim(&args[1]).0)
+                    let given = (!self.short(&args[1])).then_some(&r[..]);
+                    let b = if self.short(&args[1]) && r.contains("nonzero_f64") {
+                        self.helpers.insert("nonzero_f64");
+                        format!("nonzero_f64({}) as f64", self.prim(&args[1]).0)
                     } else {
                         part(self, &args[1], given)
                     };
@@ -717,7 +718,7 @@ impl Gen<'_> {
                 if let ExprKind::Int(n) = args[0].kind {
                     return Some(out!("{n}.0"));
                 }
-                let v = if self.sized(&args[0]) { self.index_code(&args[0]) } else { self.prim(&args[0]) };
+                let v = if self.short(&args[0]) { self.index_code(&args[0]) } else { self.prim(&args[0]) };
                 self.own_val(format!("{} as f64", tight(&v.0, v.1, AS)), AS, ty)
             }
             "int.read" | "float.read" => {
@@ -869,8 +870,8 @@ impl Gen<'_> {
         if op == "int.quotient" {
             return b;
         }
-        self.helpers.insert("nonzero");
-        (format!("nonzero({})", b.0), ATOM)
+        self.helpers.insert("nonzero_f64");
+        (format!("nonzero_f64({})", b.0), ATOM)
     }
 
     /// `f"{x:>10.2f}"` and its kin.
