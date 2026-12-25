@@ -17,6 +17,7 @@ impl Input {
             self.text.clear();
             self.at = 0;
         }
+        flush(); // buffered
         std::io::stdin().read_line(&mut self.text).is_ok_and(|n| n > 0)
     }
 
@@ -58,11 +59,20 @@ impl Input {
     }
 
     pub fn next_line(&mut self) -> Option<String> {
+        self.until(&['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+    }
+
+    /// The next line for a program that reads only lines: fewer characters end one.
+    pub fn line(&mut self) -> Option<String> {
+        self.until(&['\n', '\r'])
+    }
+
+    fn until(&mut self, ends: &[char]) -> Option<String> {
         if !self.has_line() {
             return None;
         }
         let rest = &self.text[self.at..];
-        let end = rest.find(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']).unwrap_or(rest.len());
+        let end = rest.find(ends).unwrap_or(rest.len());
         let (line, after) = rest.split_at(end);
         let line = line.to_string();
         let mark = if after.starts_with("\r\n") { 2 } else { after.chars().next().map_or(0, char::len_utf8) };

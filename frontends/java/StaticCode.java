@@ -5,6 +5,7 @@ import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -65,8 +66,24 @@ final class StaticCode {
                 found = found == null ? seen(c, def) : found;
             }
         }
+        if (found == null && JavaFrontend.types.supertype(c.type).tsym instanceof ClassSymbol s && all.classes.containsKey(s)
+                && seen(s) != null) {
+            found = "extends " + s.name + ", whose static code " + seen(s);
+        }
         known.put(c, found);
         return found;
+    }
+
+    /**
+     * Whether the class's static code runs at the class's first use, in a method that every use
+     * from outside calls first: it can be seen when it runs. Code that can throw is left out, as its
+     * exception would become another, and so is an interface whose classes start it.
+     */
+    boolean late(ClassSymbol c) {
+        return c != all.start && all.start != null && all.classes.containsKey(c) && all.reached.initialized.contains(c)
+                && !c.isEnum() && c.type.allparams().isEmpty() && seen(c) != null && !(c.isInterface() && c.members().getSymbols(
+                        m -> m instanceof MethodSymbol && (m.flags() & Flags.DEFAULT) != 0).iterator().hasNext())
+                && statics(all.classes.get(c)).stream().allMatch(def -> search(def, i -> i.fails ? "throws" : null) == null);
     }
 
     /** The same for one initializer or static block of the class. */
@@ -80,10 +97,7 @@ final class StaticCode {
                 }
             }
         }
-        Set<Object> done = new HashSet<>();
-        Deque<JCTree> work = new ArrayDeque<>(List.of(code));
-        while (!work.isEmpty()) {
-            Info info = info(work.pop());
+        return search(code, info -> {
             if (info.seen != null) {
                 return info.seen;
             }
@@ -98,9 +112,23 @@ final class StaticCode {
                 }
             }
             for (ClassSymbol k : info.starts) {
-                if (k != c && done.add(k) && all.classes.containsKey(k) && seen(k) != null) {
+                if (k != c && all.classes.containsKey(k) && seen(k) != null) {
                     return "uses " + k.name + ", whose static code " + seen(k);
                 }
+            }
+            return null;
+        });
+    }
+
+    /** What is found first in the code, or in code that it calls. */
+    private String search(JCTree code, Function<Info, String> test) {
+        Set<Object> done = new HashSet<>();
+        Deque<JCTree> work = new ArrayDeque<>(List.of(code));
+        while (!work.isEmpty()) {
+            Info info = info(work.pop());
+            String found = test.apply(info);
+            if (found != null) {
+                return found;
             }
             for (ClassSymbol k : info.creates) {
                 for (ClassSymbol at = k; at != null && all.classes.containsKey(at) && done.add("new " + at);

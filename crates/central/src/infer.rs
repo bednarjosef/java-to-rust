@@ -1673,7 +1673,7 @@ impl Infer<'_> {
                 self.flow(from, to);
                 r
             }
-            "opt.get" | "opt.or_else_throw" => {
+            "opt.get" | "opt.need" | "opt.or_else_throw" => {
                 if t.len() > 1 {
                     self.call(t[1], &[]);
                 }
@@ -1930,6 +1930,12 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
+            "input.line" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                self.missing(r)
+            }
             "exc.message" => {
                 let r = out(self);
                 self.mark(r.dynamic);

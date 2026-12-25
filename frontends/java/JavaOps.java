@@ -34,6 +34,11 @@ final class JavaOps {
             "I32", "java.lang.Integer", "I64", "java.lang.Long", "F32", "java.lang.Float", "F64", "java.lang.Double",
             "Str", "java.lang.String"));
 
+    static {
+        NAMES.putAll(Map.of("Opt", "java.util.Optional", "Opt(I32)", "java.util.OptionalInt", "Opt(I64)", "java.util.OptionalLong",
+                "Opt(F64)", "java.util.OptionalDouble"));
+    }
+
     private static final Map<String, String> TYPES = new HashMap<>();
     private static final Map<String, String> OPS = new HashMap<>();
 
@@ -78,7 +83,7 @@ final class JavaOps {
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random");
-        types("Input", "java.util.Scanner");
+        types("Input", "java.util.Scanner", "java.io.BufferedReader");
         types("OptInt", "java.util.OptionalInt");
         types("OptDouble", "java.util.OptionalDouble");
         types("OptLong", "java.util.OptionalLong");
@@ -228,6 +233,7 @@ final class JavaOps {
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close
             nextLong/0=input.next_i64 hasNextDouble/0=input.has_f64""");
+        ops("java.io.BufferedReader", "readLine/0=input.line close/0=input.close");
         ops("java.lang.Throwable", """
             getMessage/0=exc.message getCause/0=exc.cause toString/0=exc.text getSuppressed/0=exc.suppressed
             addSuppressed/1=exc.add_suppressed initCause/1=exc.init_cause printStackTrace/0=exc.print

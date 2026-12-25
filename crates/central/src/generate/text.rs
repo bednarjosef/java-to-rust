@@ -228,6 +228,11 @@ impl Gen<'_> {
                 }
                 let v = self.val(e, false);
                 let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
+                if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
+                    let code = self.optional_text(&e.ty, v);
+                    out.push(Piece::Code(code, String::new()));
+                    return;
+                }
                 let mut piece = self.piece(v);
                 // The parts are all borrowed at once, also while a later one changes the object.
                 if let Piece::Code(code, _) = &mut piece
@@ -247,6 +252,21 @@ impl Gen<'_> {
                 out.push(piece);
             }
         }
+    }
+
+    /// `Optional[5]` or `Optional.empty`, with the language's name for the type.
+    fn optional_text(&mut self, ty: &Type, v: Val) -> String {
+        let name = self.p.names.get(&format!("{ty:?}")).or(self.p.names.get("Opt")).cloned();
+        let Some(name) = name else { return self.error("the text of an optional value") };
+        let name = name.rsplit('.').next().unwrap_or("").to_string();
+        let v = self.solid(v, false);
+        let t = self.f.arg(v.ty, 0);
+        let code = self.adapt_ref(&v, false);
+        let mode = if self.is_copy(t) || v.mode == Mode::Own { Mode::Own } else { Mode::Ref };
+        let it = Val { code: "it".into(), prec: ATOM, mode, ty: t, null: false, boxed: false };
+        let pieces = [Piece::Text(format!("{name}[")), self.piece(it), Piece::Text("]".into())];
+        let there = self.code_of("format!", "", &pieces);
+        format!("{}.map_or_else(|| \"{name}.empty\".to_string(), |it| {there})", tight(&code, ATOM, ATOM))
     }
 
     /// A value as part of a text.
@@ -316,10 +336,13 @@ impl Gen<'_> {
                     let inner = self.container_ty(v.ty);
                     let pool = self.pool(&inner);
                     self.world(1);
-                    Val { code: format!("world.{pool}[{}]", v.code), prec: ATOM, mode: Mode::Place, ..v }
+                    Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
                 } else {
                     v
                 };
+                if shape == Shape::Opt {
+                    return plain(self.error("the text of an optional value in another one"));
+                }
                 let heap = self.f.node(v.ty).made.contains(&Made::Heap);
                 if self.debugs(v.ty) && !heap {
                     return Piece::Code(v.code, "?".into());
@@ -414,13 +437,9 @@ impl Gen<'_> {
                     _ => false,
                 }
             }
-            Shape::List
-            | Shape::Array
-            | Shape::Deque
-            | Shape::Set
-            | Shape::Map
-            | Shape::Opt
-            | Shape::Entry => n.args.iter().all(|a| self.shows(*a, depth + 1)),
+            Shape::List | Shape::Array | Shape::Deque | Shape::Set | Shape::Map | Shape::Entry => {
+                n.args.iter().all(|a| self.shows(*a, depth + 1))
+            }
             _ => false,
         }
     }
@@ -456,7 +475,8 @@ impl Gen<'_> {
                 self.helpers.insert("join");
                 format!("format!(\"{{{{{{}}}}}}\", join({base}.iter().map(|(k, v)| {one}), \", \"))")
             }
-            _ => self.error("the text of an optional value or an entry that needs the world"),
+            _ => self
+                .error("the text of an optional value in another one, or of an entry that needs the world"),
         }
     }
 
