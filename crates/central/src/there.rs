@@ -201,7 +201,7 @@ fn assigned_field(e: &Expr) -> Option<FieldKey> {
 }
 
 /// The methods that `e` itself can call.
-fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
+pub fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
     match &e.kind {
         ExprKind::Call { class, method, direct: true, .. } => {
             let owner = p.implementation(class, method).unwrap_or_else(|| class.clone());

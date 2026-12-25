@@ -459,7 +459,7 @@ impl Gen<'_> {
         let closing = matches!(last, [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(n, _), .. }), .. }] if n == "close");
         let last = &self.closing(last);
         let any = Classes::from([crate::failures::ANY.to_string()]);
-        let catches = if crate::failures::shows(last) { any.clone() } else { Classes::new() };
+        let catches = if crate::failures::shows(self.p, last) { any.clone() } else { Classes::new() };
         let (raised, panics) = self.leaving(inner, &catches);
         if raised.is_empty() && panics.is_empty() {
             return self.finally_calm(inner, last, tail);

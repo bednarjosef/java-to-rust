@@ -414,7 +414,7 @@ fn seen(p: &Closed) -> BTreeSet<&'static str> {
             let StmtKind::Try { resources, body, catches, last } = &s.kind else { return };
             let mut around: Set = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
             // A resource is closed all the same: the program ends.
-            if shows(last) {
+            if shows(p, last) {
                 around.insert(ANY.to_string());
             }
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);
@@ -524,38 +524,63 @@ impl Reach {
     }
 }
 
+fn visible(p: &Closed, e: &Expr) -> bool {
+    acts(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }])
+}
+
 /// Whether anyone could tell that the code ran if the program ended right after it.
-pub fn shows(last: &[Stmt]) -> bool {
-    let shows = std::cell::Cell::new(false);
-    walk(last, &mut |e| shows.set(shows.get() || acts(e)), &mut |s| {
-        shows.set(
-            shows.get()
-                || matches!(
-                    s.kind,
-                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
-                ),
-        )
+pub fn shows(p: &Closed, last: &[Stmt]) -> bool {
+    let mut leaves = false;
+    walk(last, &mut |_| {}, &mut |s| {
+        leaves |= matches!(
+            s.kind,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+        );
     });
-    shows.get()
+    leaves || acts(p, last)
 }
 
-fn visible(e: &Expr) -> bool {
-    let mut found = false;
-    walk_expr(e, &mut |e| found |= acts(e), &mut |_| {});
-    found
-}
-
-/// Whether the expression itself can do something that others see.
-fn acts(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Call { .. } | ExprKind::New { .. } => true,
-        ExprKind::Op(name, _) => {
-            name.starts_with("out.")
-                || name.starts_with("err.")
-                || matches!(name.as_str(), "call" | "sys.exit" | "exc.print")
-        }
-        _ => false,
+/// Whether the code, or what it calls, does something that others see: what is only written down in
+/// the program itself is gone with it.
+fn acts(p: &Closed, body: &[Stmt]) -> bool {
+    let mut work: Vec<MethodKey> = Vec::new();
+    let mut seen: HashSet<MethodKey> = HashSet::new();
+    let look = |body: &[Stmt], work: &mut Vec<MethodKey>| {
+        let mut found = false;
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Call { .. } | ExprKind::New { .. } => {
+                    let to = crate::there::targets(p, e);
+                    found |= to.is_empty();
+                    work.extend(to);
+                }
+                ExprKind::Op(name, _) => {
+                    found |= name.starts_with("out.")
+                        || name.starts_with("err.")
+                        || matches!(name.as_str(), "call" | "sys.exit" | "exc.print");
+                }
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        found
+    };
+    if look(body, &mut work) {
+        return true;
     }
+    while let Some(k) = work.pop() {
+        if !seen.insert(k.clone()) {
+            continue;
+        }
+        let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_deref()) else { return true };
+        let mut raises = false;
+        walk(body, &mut |_| {}, &mut |s| raises |= matches!(s.kind, StmtKind::Throw(_)));
+        if raises || seen.len() > NEAR || look(body, &mut work) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Visit<'a> {
@@ -669,7 +694,7 @@ impl<'a> Visit<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Try { resources, body, catches, last } => {
-                let finally = shows(last);
+                let finally = shows(self.it.p, last);
                 if finally {
                     self.handle(vec![ANY.to_string()]);
                 }
@@ -679,13 +704,13 @@ impl<'a> Visit<'a> {
                 // Each is closed after what follows it, whatever that raises.
                 for r in resources {
                     self.expr(&r.init);
-                    if visible(&r.close) {
+                    if visible(self.it.p, &r.close) {
                         self.handle(vec![ANY.to_string()]);
                     }
                 }
                 self.stmts(body);
                 for r in resources.iter().rev() {
-                    if visible(&r.close) {
+                    if visible(self.it.p, &r.close) {
                         self.close();
                     }
                     self.expr(&r.close);
