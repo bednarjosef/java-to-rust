@@ -97,6 +97,14 @@ impl Gen<'_> {
         }
     }
 
+    /// Nothing in `e` can fail where it is, by how the code around it is written.
+    pub fn settled(&self, e: &Expr) {
+        let mut ids = HashSet::new();
+        walk_expr(e, &mut |e| _ = ids.insert(e.id), &mut |_| {});
+        let sites = self.failures.seen.iter().filter(|s| ids.contains(&s.expr));
+        self.chosen.borrow_mut().extend(sites.map(|s| (s.expr, s.class.clone())));
+    }
+
     /// Refuses what fails with a panic of Rust's, or not at all, where the program catches the
     /// failure: every such operation has to have been written in a form that hands it on.
     pub fn gate(&mut self) {

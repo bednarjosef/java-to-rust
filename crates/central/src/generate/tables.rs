@@ -45,7 +45,9 @@ impl Gen<'_> {
             }
             _ => String::new(),
         };
-        Some(format!("let {name}{kind} = {code};"))
+        // What its elements hold can still change.
+        let word = self.mut_word(core);
+        Some(format!("let {word}{name}{kind} = {code};"))
     }
 
     /// `let parts: Vec<&str> = line.split(' ').collect();`, where the local is only looked into and

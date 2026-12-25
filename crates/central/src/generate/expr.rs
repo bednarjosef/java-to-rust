@@ -2413,6 +2413,7 @@ impl Gen<'_> {
             && super::unwrapped(l).ty == target.ty
             && super::same_value(super::unwrapped(l), target)
             && !self.f.null(to)
+            && !self.read_first(target, r)
         {
             return self.update(target, *op, r, &target.ty);
         }
@@ -2571,16 +2572,18 @@ impl Gen<'_> {
         }
     }
 
+    /// `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last, but in
+    /// `count = count + visit()`.
+    fn read_first(&self, target: &Expr, value: &Expr) -> bool {
+        matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+            && !crate::infer::pure(value)
+            && self.changes(&super::body::Then::Expr(value), target)
+    }
+
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
-        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
-        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
-            && target.ty == *at
-            && value.ty == *at
-            && !crate::infer::pure(value)
-            && self.changes(&super::body::Then::Expr(value), target)
-        {
+        if target.ty == *at && value.ty == *at && self.read_first(target, value) {
             let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
             return self.assign(target, &Expr { kind: sum, ..value.clone() });
         }

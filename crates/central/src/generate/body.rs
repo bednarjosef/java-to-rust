@@ -714,7 +714,7 @@ impl Gen<'_> {
         name
     }
 
-    fn mut_word(&self, core: &str) -> &'static str {
+    pub fn mut_word(&self, core: &str) -> &'static str {
         if self.d.mutable_locals.contains(&(self.method.clone(), core.to_string())) { "mut " } else { "" }
     }
 
@@ -1681,6 +1681,16 @@ impl Gen<'_> {
             }
             _ => None,
         };
+        // The loop gives the elements that are there: none of them is looked for.
+        walk(
+            body,
+            &mut |e| {
+                if moves::same_spot(e, &at) {
+                    self.settled(e);
+                }
+            },
+            &mut |_| {},
+        );
         let used = positions > reads;
         let ty = self.f.of(&at);
         let core = match &named {
