@@ -8,6 +8,7 @@ use super::ops::Items;
 use super::*;
 use crate::positions::{Counted, Numbers, counted, letters};
 use crate::spread::Places;
+use crate::touches::fresh;
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -864,7 +865,10 @@ impl Gen<'_> {
                 let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0.replace('\0', &l);
                 self.locals.get_mut(core).expect("just declared").rust = l.clone();
                 let word = self.mut_word(core);
-                return (format!("let {word}{l} = {code};"), 1);
+                // Each function that it may be has a type of its own.
+                let function = *self.f.shape(ty) == Shape::Fn;
+                let kind = if function { format!(": {}", self.ty_with(ty, null)) } else { String::new() };
+                return (format!("let {word}{l}{kind} = {code};"), 1);
             }
         }
         let Some(e) = init else {
@@ -997,6 +1001,15 @@ impl Gen<'_> {
         let typed = Repair::Typed(self.method.clone(), core.to_string());
         if self.tells(&code, &annotate) && !self.d.has(&typed) {
             (mark, annotate) = (self.mark(typed), String::new());
+        } else if (mark.is_empty() && annotate.is_empty())
+            && matches!(e.kind, ExprKind::Cond { .. })
+            && code.contains("::new()")
+        {
+            // `if many { Some(Vec::new()) } else { None }`
+            match self.d.has(&typed) {
+                true => annotate = format!(": {}", self.ty_with(ty, null)),
+                false => mark = self.mark(typed),
+            }
         }
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
@@ -1235,14 +1248,10 @@ impl Gen<'_> {
             {
                 String::new()
             }
+            // Nothing has what is made.
+            _ if idle(e) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
-                // Nothing has what is made.
-                if code.strip_suffix("::new()").is_some_and(|of| of.chars().all(char::is_alphanumeric))
-                    && name.ends_with(".new")
-                {
-                    return String::new();
-                }
                 // Nothing looks at what is taken out of a queue.
                 code.strip_suffix(".map(|it| it.0)").map(str::to_string).unwrap_or(code)
             }
@@ -1265,7 +1274,6 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
-            _ if crate::infer::pure(e) => String::new(),
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
@@ -2330,6 +2338,16 @@ impl Gen<'_> {
         element: Option<Element>,
         counter: Option<&str>,
     ) -> String {
+        // A copy that the loop goes over, so that it can change the list meanwhile, says nothing where
+        // nothing does.
+        if let ExprKind::Op(op, args) = &over.kind
+            && matches!(op.as_str(), "list.copy" | "list.frozen_copy" | "deque.copy")
+            && let [of] = &args[..]
+            && self.f.of(of).node != self.f.of(over).node
+            && (fresh(of) || !self.changes(&Then::Body(body), of) && !self.changes_inside(of, body))
+        {
+            return self.each_in(label, name, ty, of, body, element, counter);
+        }
         self.lend_sorted(over, body);
         // From the last entry to the first.
         let (entries, back) = match &over.kind {
@@ -2433,7 +2451,19 @@ impl Gen<'_> {
                     self.not_apart(elem);
                     format!("{}.clone()", items.code)
                 }
-                _ => format!("{}.collect::<Vec<_>>()", self.owned_items(items, elem)),
+                _ => {
+                    let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array);
+                    let code = if items.pair { items.code } else { stepped(items.code, items.mode) };
+                    match code.strip_suffix(".iter()").filter(|_| list && !items.pair) {
+                        Some(whole) => {
+                            self.not_apart(elem);
+                            super::queues::to_vec(whole)
+                        }
+                        None => {
+                            format!("{}.collect::<Vec<_>>()", self.owned_items(Items { code, ..items }, elem))
+                        }
+                    }
+                }
             };
             items = Items { temp: true, ..Items::own(code, elem) };
         }
@@ -2573,6 +2603,13 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+
+    /// Whether running `body` can change what is in the container.
+    fn changes_inside(&self, container: &Expr, body: &[Stmt]) -> bool {
+        let looks = ExprKind::Op("len".into(), vec![container.clone()]);
+        let looks = Expr { id: 0, ty: Type::I32, line: container.line, kind: looks };
+        self.plan.touches.changes(self.p, body, &looks)
     }
 
     /// Whether the loop can take the list that it walks out of the field that holds it: running its

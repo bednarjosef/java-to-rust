@@ -1,0 +1,224 @@
+//! A stream that goes elsewhere than into the next step of its chain is a list of what it gives: one
+//! that a method or a function gives, that a variable keeps while other steps are added to it, or that
+//! is handed to a method. Whoever takes it streams the list. One without an end, or whose steps can
+//! be seen to run, has to stay where it is.
+
+use crate::ir::*;
+use crate::left;
+use crate::specialize::Closed;
+
+/// Makes the streams that are kept lists.
+pub fn improve(p: &mut Closed) {
+    let mut drain = Drain { next: p.exprs };
+    for m in p.methods.values_mut() {
+        plain(&mut m.ret);
+        m.params.iter_mut().for_each(|p| plain(&mut p.ty));
+        m.body.iter_mut().for_each(|body| drain.stmts(body, false));
+    }
+    for c in p.classes.values_mut() {
+        c.fields.iter_mut().for_each(|f| plain(&mut f.ty));
+    }
+    for s in &mut p.statics {
+        plain(&mut s.ty);
+        s.init.iter_mut().for_each(|e| drain.expr(e, false));
+    }
+    p.exprs = drain.next;
+}
+
+/// The type with a list for each stream in it.
+fn plain(t: &mut Type) {
+    fn go(t: &Type) -> Type {
+        match t.map(&mut go) {
+            Type::Stream(of) => Type::List(of),
+            t => t,
+        }
+    }
+    *t = go(t);
+}
+
+struct Drain {
+    next: ExprId,
+}
+
+/// Whether the operation takes the elements of its first operand one after the other.
+fn streams(op: &str) -> bool {
+    op.starts_with("stream.")
+}
+
+/// Whether there is no last element, or a step of the chain does something that can be seen.
+fn stays(e: &Expr) -> bool {
+    let ExprKind::Op(op, args) = &e.kind else { return false };
+    let mut seen = false;
+    for a in args.iter().filter(|a| matches!(a.kind, ExprKind::Lambda { .. })) {
+        let shows = |op: &str| ["out.", "err.", "input."].iter().any(|k| op.starts_with(k));
+        walk_expr(
+            a,
+            &mut |e| match &e.kind {
+                ExprKind::Op(op, _) => seen |= shows(op),
+                ExprKind::Assign { .. } | ExprKind::Update { .. } => seen = true,
+                _ => {}
+            },
+            &mut |_| {},
+        );
+    }
+    seen || match op.as_str() {
+        "stream.generate" | "stream.iterate" => true,
+        "stream.limit" | "stream.take_while" => match &args[0].kind {
+            ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
+            _ => stays(&args[0]),
+        },
+        _ => streams(op) && args.iter().any(stays),
+    }
+}
+
+impl Drain {
+    fn wrap(&mut self, e: &mut Expr, op: &str, ty: Type) {
+        self.next += 1;
+        let line = e.line;
+        let inner = std::mem::replace(e, Expr { id: self.next, ty, line, kind: ExprKind::Null });
+        e.kind = ExprKind::Op(op.into(), vec![inner]);
+    }
+
+    fn stmts(&mut self, body: &mut [Stmt], stream: bool) {
+        body.iter_mut().for_each(|s| self.stmt(s, stream));
+    }
+
+    /// `stream`: what the function gives goes on as a stream.
+    fn stmt(&mut self, s: &mut Stmt, stream: bool) {
+        match &mut s.kind {
+            StmtKind::Let { ty, init, .. } => {
+                plain(ty);
+                init.iter_mut().for_each(|e| self.expr(e, false));
+            }
+            StmtKind::Return(Some(e)) => self.expr(e, stream),
+            StmtKind::Expr(e) if matches!(e.ty, Type::Stream(_)) => self.expr(e, true),
+            StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => self.expr(e, false),
+            StmtKind::If { c, t, e } => {
+                self.expr(c, false);
+                self.stmts(t, stream);
+                self.stmts(e, stream);
+            }
+            StmtKind::Loop { cond, update, body, .. } => {
+                cond.iter_mut().for_each(|e| self.expr(e, false));
+                self.stmts(body, stream);
+                self.stmts(update, stream);
+            }
+            StmtKind::Each { ty, over, body, .. } => {
+                plain(ty);
+                self.expr(over, false);
+                self.stmts(body, stream);
+            }
+            StmtKind::Block(body) | StmtKind::Labeled { body, .. } => self.stmts(body, stream),
+            StmtKind::Try { resources, body, catches, last } => {
+                for r in resources {
+                    plain(&mut r.ty);
+                    self.expr(&mut r.init, false);
+                    self.expr(&mut r.close, false);
+                }
+                self.stmts(body, stream);
+                catches.iter_mut().for_each(|c| self.stmts(&mut c.body, stream));
+                self.stmts(last, stream);
+            }
+            StmtKind::Construct { args, .. } => args.iter_mut().for_each(|e| self.expr(e, false)),
+            _ => {}
+        }
+    }
+
+    /// `wanted`: the place that the value goes to takes a stream.
+    fn expr(&mut self, e: &mut Expr, wanted: bool) {
+        let Type::Stream(of) = &e.ty else {
+            self.within(e);
+            plain(&mut e.ty);
+            return;
+        };
+        let mut of = (**of).clone();
+        plain(&mut of);
+        match &e.kind {
+            ExprKind::Op(op, _)
+                if !matches!(op.as_str(), "call" | "same_value" | "todo")
+                    && (op == "opt.stream" || !op.starts_with("opt.")) =>
+            {
+                let stays = !wanted && stays(e);
+                self.within(e);
+                e.ty = Type::Stream(Box::new(of.clone()));
+                if stays {
+                    let what = "a stream without an end, or with steps that show, that is kept in a variable";
+                    self.next += 1;
+                    let text =
+                        Expr { id: self.next, ty: Type::Str, line: e.line, kind: ExprKind::Str(what.into()) };
+                    *e = Expr {
+                        ty: Type::List(Box::new(of)),
+                        kind: ExprKind::Op("todo".into(), vec![text]),
+                        ..*e
+                    };
+                } else if !wanted {
+                    self.wrap(e, "stream.to_frozen_list", Type::List(Box::new(of)));
+                }
+            }
+            _ => {
+                self.within(e);
+                e.ty = Type::List(Box::new(of.clone()));
+                if wanted && !left::is_open(e) {
+                    self.wrap(e, "stream", Type::Stream(Box::new(of)));
+                }
+            }
+        }
+    }
+
+    /// `f`, which gives lists, as the function that streams what it gives: `x -> f(x).stream()`.
+    fn each(&mut self, f: &mut Expr) {
+        let Type::Fn(given, made) = f.ty.clone() else { return };
+        let (Type::List(of), [of_param]) = (&*made, &given[..]) else { return };
+        let mut new = |ty: Type, kind: ExprKind| {
+            self.next += 1;
+            Expr { id: self.next, ty, line: f.line, kind }
+        };
+        let name = "each".to_string();
+        let it = new(of_param.clone(), ExprKind::Local(name.clone()));
+        let call = new((*made).clone(), ExprKind::Op("call".into(), vec![f.clone(), it]));
+        let all = new(Type::Stream(of.clone()), ExprKind::Op("stream".into(), vec![call]));
+        let body = vec![Stmt { line: f.line, kind: StmtKind::Return(Some(all)) }];
+        let params = vec![Param { name, ty: of_param.clone() }];
+        *f = new(f.ty.clone(), ExprKind::Lambda { params, body, method: None });
+    }
+
+    fn within(&mut self, e: &mut Expr) {
+        if let ExprKind::Lambda { params, .. } = &mut e.kind {
+            params.iter_mut().for_each(|p| plain(&mut p.ty));
+        }
+        match &mut e.kind {
+            ExprKind::Op(op, args) if streams(op) => {
+                let flat = op == "stream.flat_map";
+                for (i, a) in args.iter_mut().enumerate() {
+                    match &mut a.kind {
+                        ExprKind::Lambda { params, body, method: None } if flat && i == 1 => {
+                            params.iter_mut().for_each(|p| plain(&mut p.ty));
+                            self.stmts(body, true);
+                        }
+                        _ if flat && i == 1 => {
+                            self.expr(a, false);
+                            self.each(a);
+                        }
+                        _ => self.expr(a, true),
+                    }
+                }
+            }
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject, false);
+                for arm in arms {
+                    arm.guard.iter_mut().for_each(|e| self.expr(e, false));
+                    self.stmts(&mut arm.body, false);
+                }
+            }
+            ExprKind::Is { class, .. } => plain(class),
+            _ => {}
+        }
+        if !matches!(&e.kind, ExprKind::Op(op, _) if streams(op)) && !matches!(e.kind, ExprKind::Match { .. })
+        {
+            let this = std::cell::RefCell::new(self);
+            children_mut(e, &mut |e| this.borrow_mut().expr(e, false), &mut |body| {
+                this.borrow_mut().stmts(body, false)
+            });
+        }
+    }
+}

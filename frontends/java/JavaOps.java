@@ -87,14 +87,17 @@ final class JavaOps {
 
     static {
         types("List", "java.util.List", "java.util.ArrayList", "java.util.Collection", "java.util.AbstractList",
-                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector");
+                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector",
+                "java.util.concurrent.CopyOnWriteArrayList");
         types("Deque", "java.util.Deque", "java.util.ArrayDeque", "java.util.Queue", "java.util.PriorityQueue",
-                "java.util.LinkedList");
+                "java.util.LinkedList", "java.util.concurrent.ConcurrentLinkedQueue", "java.util.concurrent.ConcurrentLinkedDeque");
         types("Map", "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap",
                 "java.util.SortedMap", "java.util.NavigableMap", "java.util.EnumMap", "java.util.AbstractMap",
-                "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
+                "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap",
+                "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentNavigableMap", "java.util.concurrent.ConcurrentSkipListMap");
         types("Set", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet",
-                "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet");
+                "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet",
+                "java.util.concurrent.CopyOnWriteArraySet", "java.util.concurrent.ConcurrentSkipListSet");
         types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
                 "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
@@ -197,16 +200,16 @@ final class JavaOps {
             size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all addAll/2=list.insert_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
             containsAll/1=has_all toString/0=text equals/1=equals hashCode/0=hash toArray/1=to_array toArray/0=to_array""";
-        ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue",
+        ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue java.util.concurrent.CopyOnWriteArrayList java.util.concurrent.CopyOnWriteArraySet java.util.concurrent.ConcurrentSkipListSet java.util.concurrent.ConcurrentLinkedQueue java.util.concurrent.ConcurrentLinkedDeque",
                 collection);
-        ops("java.util.List java.util.ArrayList java.util.AbstractList java.util.Collection java.util.LinkedList java.util.Vector", """
+        ops("java.util.List java.util.ArrayList java.util.AbstractList java.util.Collection java.util.LinkedList java.util.Vector java.util.concurrent.CopyOnWriteArrayList", """
             add/1=list.push add/2=list.insert get/1=list.get set/2=list.set remove/1i=list.remove_at
             remove/1=list.remove indexOf/1=list.index_of lastIndexOf/1=list.last_index_of sort/1=list.sort
             subList/2=list.sub getFirst/0=list.first getLast/0=list.last removeFirst/0=list.remove_first
             removeLast/0=list.remove_last reversed/0=list.reversed addFirst/1=list.push_first addLast/1=list.push
             copyOf/1=list.frozen_copy of/v=list.of listIterator/0=iter ensureCapacity/1=list.reserve
             replaceAll/1=list.replace_all trimToSize/0=list.trim""");
-        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection", """
+        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection java.util.concurrent.ConcurrentLinkedQueue java.util.concurrent.ConcurrentLinkedDeque", """
             push/1=deque.push_front pop/0=deque.pop_front offer/1=deque.offer offerLast/1=deque.offer add/1=deque.offer
             addLast/1=deque.push_back addFirst/1=deque.push_front offerFirst/1=deque.offer_front poll/0=deque.poll_front
             pollFirst/0=deque.poll_front pollLast/0=deque.poll_back peek/0=deque.peek_front peekFirst/0=deque.peek_front
@@ -217,12 +220,12 @@ final class JavaOps {
         ops("java.util.Vector", """
             addElement/1=list.push elementAt/1=list.get firstElement/0=list.first lastElement/0=list.last removeAllElements/0=clear
             removeElementAt/1=list.remove_at""");
-        ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet", """
+        ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet java.util.concurrent.CopyOnWriteArraySet java.util.concurrent.ConcurrentSkipListSet", """
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
             pollLast/0=set.poll_last headSet/1=set.head tailSet/1=set.tail noneOf/1=set.new_tree allOf/1=set.all_of
             complementOf/1=set.enum_rest range/2=set.enum_range subSet/2=set.range subSet/4=set.range headSet/2=set.head tailSet/2=set.tail of/1=set.enum_of of/2=set.enum_of of/3=set.enum_of of/4=set.enum_of""");
-        ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap", """
+        ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap java.util.concurrent.ConcurrentSkipListMap", """
             size/0=len isEmpty/0=is_empty clear/0=clear containsKey/1=map.has containsValue/1=map.has_value
             get/1=map.get getOrDefault/2=map.get_or put/2=map.put putIfAbsent/2=map.put_if_absent remove/1=map.remove
             computeIfAbsent/2=map.compute_if_absent computeIfPresent/2=map.compute_if_present compute/2=map.compute

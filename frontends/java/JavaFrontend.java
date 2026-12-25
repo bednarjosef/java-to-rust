@@ -62,8 +62,6 @@ public class JavaFrontend {
     static boolean asks;
     /** Whether the program reads its standard input. */
     static boolean reads;
-    /** How much javac last found wrong with the program. */
-    private static int refused;
 
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
@@ -294,32 +292,36 @@ public class JavaFrontend {
                 }
             }
         }
-        refused = errors.length() + broken.size();
-        if (refused > 0 && library.flows() && !library.settled) {
-            int before = refused;
-            library.settled = true;
-            library.streams = false;
-            errors.setLength(0);
-            String program = lower(files, mainClass, classpath, processors, errors);
-            library.streams = true;
-            if (refused >= before) {
-                errors.setLength(0);
-                program = lower(files, mainClass, classpath, processors, errors);
+        String program = null;
+        boolean refused = !errors.isEmpty();
+        if (!refused) {
+            Lowering lowering = new Lowering(List.copyOf(units), broken);
+            program = lowering.program(mainClass);
+            refused = lowering.refused();
+            if (!problems.isEmpty()) {
+                program = null;
+                problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
+                        survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
             }
-            library.settled = false;
-            return program;
         }
-        if (!errors.isEmpty()) {
-            return null;
+        if (refused && library.flows() && library.streams) {
+            // With the classes of `java.io` here, or without: what leaves less of the program open.
+            StringBuilder others = new StringBuilder();
+            library.streams = false;
+            String other = lower(files, mainClass, classpath, processors, others);
+            library.streams = true;
+            if (open(other) < open(program)) {
+                errors.setLength(0);
+                errors.append(others);
+                return other;
+            }
         }
-        Lowering lowering = new Lowering(List.copyOf(units), broken);
-        String program = lowering.program(mainClass);
-        if (problems.isEmpty()) {
-            return program;
-        }
-        problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
-                survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
-        return null;
+        return program;
+    }
+
+    /** How much of the program is left open. */
+    private static long open(String program) {
+        return program == null ? Long.MAX_VALUE : java.util.regex.Pattern.compile("\\{\"Op\":\\[\"todo\"").matcher(program).results().count();
     }
 }
 
@@ -718,7 +720,8 @@ final class Lowering {
         return false;
     }
 
-    String program(String mainClass) {
+    /** The method that the program starts with. */
+    private MethodSymbol main(String mainClass) {
         MethodSymbol main = null;
         for (var e : classes.entrySet()) {
             for (Symbol s : e.getKey().members().getSymbols()) {
@@ -729,6 +732,16 @@ final class Lowering {
                 }
             }
         }
+        return main;
+    }
+
+    /** Whether javac refuses a member that the program can come to. */
+    boolean refused() {
+        return JavaFrontend.everything ? !broken.isEmpty() : broken.keySet().stream().anyMatch(reached::comesTo);
+    }
+
+    String program(String mainClass) {
+        MethodSymbol main = main(mainClass);
         if (main == null && !JavaFrontend.everything) {
             JavaFrontend.problem("the program", "no main method" + (mainClass == null ? "" : " in " + mainClass));
             return null;

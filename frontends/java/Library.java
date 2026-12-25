@@ -40,9 +40,8 @@ final class Library {
     private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
-    /** Whether the program can have the classes of {@code java.io} here, and whether that is settled. */
+    /** Whether the program can have the classes of {@code java.io} here. */
     boolean streams = true;
-    boolean settled;
     /** Which of them it has. */
     private final Set<String> flowing = new HashSet<>();
     private static final String IO = "java.io.";

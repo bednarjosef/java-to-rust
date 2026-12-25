@@ -90,7 +90,10 @@ pub fn indexed(program: &str, pools: &[Pool]) -> Option<String> {
             found = true;
             continue;
         }
-        if times < OFTEN || ["Index", "IndexMut"].iter().any(|n| mentions(program, n)) {
+        let taken = ["struct", "enum", "trait", "type"].iter().any(|kind| {
+            ["Index", "IndexMut"].iter().any(|name| mentions(program, &format!("{kind} {name}")))
+        });
+        if times < OFTEN || taken {
             continue;
         }
         let own = format!(

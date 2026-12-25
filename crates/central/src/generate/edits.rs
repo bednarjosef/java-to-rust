@@ -39,6 +39,11 @@ impl<'a> Edits<'a> {
         self.instead(part.start..part.end + line, "");
     }
 
+    /// The part of the text as it was.
+    pub fn text(&self, part: &At) -> &'a str {
+        &self.text[part.clone()]
+    }
+
     /// The part of the text with the changes in it.
     pub fn rendered(&self, part: &At) -> String {
         let inside = |e: &&Edit| part.start <= e.at.start && e.at.end <= part.end;

@@ -295,6 +295,16 @@ pub fn copied(loans: &str) -> String {
     }
 }
 
+/// A list of its own from the loan of one.
+pub fn to_vec(lent: &str) -> String {
+    // One that a map may not have.
+    let whole = lent.strip_prefix('(').and_then(|l| l.strip_suffix(')')).unwrap_or(lent);
+    match whole.strip_suffix(".map(Vec::as_slice).unwrap_or(&Vec::new())") {
+        Some(found) => format!("{found}.cloned().unwrap_or_default()"),
+        None => format!("{lent}.to_vec()"),
+    }
+}
+
 /// What the option holds, where the program is sure that it holds something.
 pub fn unwrapped(option: &str) -> String {
     if let Some(place) = option.strip_suffix(".copied()").and_then(looked_up) {

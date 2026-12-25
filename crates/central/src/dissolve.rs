@@ -204,7 +204,7 @@ impl Targets {
 }
 
 /// Every expression of the program.
-fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
+pub fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), f, &mut |_| {});
     }
@@ -217,7 +217,7 @@ fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
 }
 
 /// The class and constructor that a statement in a constructor runs on the same object.
-fn constructs(s: &Stmt) -> Option<MethodKey> {
+pub fn constructs(s: &Stmt) -> Option<MethodKey> {
     match &s.kind {
         StmtKind::Construct { on: Type::Class(c, _), ctor, .. } => Some((c.clone(), ctor.clone())),
         _ => None,
@@ -1343,7 +1343,7 @@ pub fn stands_alone(p: &Closed, class: &str) -> bool {
 }
 
 /// What a field of the type holds until it is given something.
-fn first_value(ty: &Type) -> Expr {
+pub fn first_value(ty: &Type) -> Expr {
     let kind = match ty {
         Type::Bool => ExprKind::Bool(false),
         Type::Char => ExprKind::Char(0),
@@ -1385,7 +1385,7 @@ fn uses_local(body: &[Stmt], name: &str) -> usize {
     n
 }
 
-fn same_const(a: &Expr, b: &Expr) -> bool {
+pub fn same_const(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Null, ExprKind::Null) => true,
         (ExprKind::Bool(a), ExprKind::Bool(b)) => a == b,
@@ -1711,16 +1711,25 @@ fn constants(p: &mut Closed) -> bool {
             }
         });
     }
-    for (class, name) in named {
-        if !p.statics.iter().any(|s| s.class == class && s.name == name) {
-            let mut value = same[&(class.clone(), name.clone())].clone();
+    name_constants(p, named, &|key| same[key].clone());
+    changed
+}
+
+/// Gives the classes the constants that something asks for by these names.
+pub fn name_constants(
+    p: &mut Closed,
+    named: BTreeSet<(String, String)>,
+    value: &dyn Fn(&(String, String)) -> Expr,
+) {
+    for key in named {
+        if !p.statics.iter().any(|s| (&s.class, &s.name) == (&key.0, &key.1)) {
+            let mut value = value(&key);
             p.exprs += 1;
             value.id = p.exprs;
-            let ty = value.ty.clone();
+            let (ty, (class, name)) = (value.ty.clone(), key);
             p.statics.push(crate::specialize::Static { class, name, ty, init: Some(value), is_final: true });
         }
     }
-    changed
 }
 
 /// Takes away the fields that are only ever given values.

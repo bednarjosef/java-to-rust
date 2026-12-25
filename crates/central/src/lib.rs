@@ -27,6 +27,7 @@ mod constants;
 mod construct;
 mod counts;
 mod dissolve;
+mod drained;
 mod early;
 mod elements;
 mod endings;
@@ -64,6 +65,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod settings;
 mod settled;
 mod shifted;
 mod simplify;
@@ -386,7 +388,7 @@ fn accepted(
         passed_step("what there is one of");
     }
     let mut closed = first.clone();
-    let mut known = HashSet::new();
+    let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
     loop {
         let mut facts = infer::infer(&closed);
@@ -429,8 +431,9 @@ fn accepted(
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
-        let done =
-            left::guarded(|| oracle::settle(program, &closed, &facts, options, &mut known, &mut write));
+        let done = left::guarded(|| {
+            oracle::settle(program, &closed, &facts, options, &mut known, &mut wanted, &mut write)
+        });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
@@ -459,6 +462,7 @@ fn accepted(
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     constants::improve(&mut closed);
+    drained::improve(&mut closed);
     ahead::improve(&mut closed);
     passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);

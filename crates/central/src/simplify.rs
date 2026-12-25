@@ -29,7 +29,8 @@ pub fn simplify(p: &mut Closed) {
         stmts(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
         crate::sunk::sink(&mut body, &mut names);
-        Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, named: 0 }.stmts(&mut body);
+        Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, names: &mut names }
+            .stmts(&mut body);
         let mut types: HashMap<String, Type> =
             p.methods[&k].params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
         one_name(&mut body, &mut types);
@@ -370,8 +371,8 @@ struct Casts<'a> {
     checks: Vec<Stmt>,
     /// Whether something catches the failure of a cast.
     caught: bool,
-    /// How many values have got a name for a test before their statement.
-    named: u32,
+    /// The locals of the method, with the values that have got a name for a test before their statement.
+    names: &'a mut BTreeSet<String>,
 }
 
 impl Casts<'_> {
@@ -383,7 +384,7 @@ impl Casts<'_> {
             let mut after = Vec::new();
             match &mut s.kind {
                 StmtKind::If { c, t, e } => {
-                    self.lead(c);
+                    self.lead(c, None);
                     self.expr(c, true);
                     let (yes, no) = (proves(self.p, c, true), proves(self.p, c, false));
                     self.under(yes.clone(), |s| s.stmts(t));
@@ -406,17 +407,22 @@ impl Casts<'_> {
                     self.stmts(update);
                 }
                 StmtKind::Each { over, body, .. } => {
-                    self.lead(over);
+                    self.lead(over, None);
                     self.expr(over, true);
                     self.forget(body);
                     self.stmts(body);
                 }
-                StmtKind::Let { init: e, .. } | StmtKind::Return(e) => e.iter_mut().for_each(|e| {
-                    self.lead(e);
+                StmtKind::Let { name, init: Some(e), .. } => {
+                    self.lead(e, Some(name));
                     self.expr(e, true);
-                }),
+                }
+                StmtKind::Let { .. } | StmtKind::Return(None) => {}
+                StmtKind::Return(Some(e)) => {
+                    self.lead(e, None);
+                    self.expr(e, true);
+                }
                 StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => {
-                    self.lead(e);
+                    self.lead(e, None);
                     self.expr(e, true);
                 }
                 StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => self.stmts(b),
@@ -457,8 +463,7 @@ impl Casts<'_> {
 
     /// Gives the value of `e` a name before the statement it is in, among the tests there.
     fn name(&mut self, e: &mut Expr, at: usize) -> String {
-        self.named += 1;
-        let name = format!("value#cast{}", self.named);
+        let name = self.new_name("value");
         let (id, ty, line) = (e.id, e.ty.clone(), e.line);
         let kind = ExprKind::Local(name.clone());
         let init = std::mem::replace(e, Expr { id, ty: ty.clone(), line, kind });
@@ -467,11 +472,27 @@ impl Casts<'_> {
         name
     }
 
+    /// A name that hides none of the others.
+    fn new_name(&mut self, base: &str) -> String {
+        let taken = |n: &String| self.names.iter().any(|m| m.split('#').next() == Some(n));
+        let mut name = base.to_string();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{base}{n}");
+            n += 1;
+        }
+        name += "#cast";
+        self.names.insert(name.clone());
+        name
+    }
+
     /// An object that the statement works out first, and takes for one of another class, gets a
-    /// name, so that the test can come before the statement.
-    fn lead(&mut self, e: &mut Expr) {
+    /// name, so that the test can come before the statement: the one that it is for, if there is one.
+    fn lead(&mut self, e: &mut Expr, goal: Option<&str>) {
+        let whole: *const Expr = e;
         let mut at = e;
         loop {
+            let goal = goal.filter(|_| std::ptr::eq(at, whole));
             at = match &mut at.kind {
                 ExprKind::Cast(inner) => {
                     if let (Type::Class(from, _), Type::Class(to, _)) = (&inner.ty, &at.ty)
@@ -479,10 +500,14 @@ impl Casts<'_> {
                         && self.p.classes.get(to).is_some_and(|c| c.source.is_none())
                         && self.p.created.iter().any(|c| self.p.extends(c, from) && !self.p.extends(c, to))
                     {
-                        self.lead(inner);
+                        self.lead(inner, None);
                         self.expr(inner, true);
-                        self.named += 1;
-                        let name = format!("object#cast{}", self.named);
+                        let own = goal.map(|n| format!("{n}#cast")).filter(|n| self.names.insert(n.clone()));
+                        let name = own.unwrap_or_else(|| {
+                            let mut base = self.p.classes[to].short.clone();
+                            base[..1].make_ascii_lowercase();
+                            self.new_name(&base)
+                        });
                         let local = make(inner.ty.clone(), inner.line, ExprKind::Local(name.clone()));
                         let init = std::mem::replace(inner.as_mut(), local);
                         let kind = StmtKind::Let { name, ty: init.ty.clone(), init: Some(init) };

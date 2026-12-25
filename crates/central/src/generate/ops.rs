@@ -1429,9 +1429,9 @@ impl Gen<'_> {
     }
 
     /// The copies that a function takes with it of the locals it reads, and whether it reads any.
-    fn kept(&mut self, reads: BTreeSet<String>) -> (String, bool) {
+    fn kept(&mut self, reads: BTreeMap<String, &Expr>) -> (String, bool) {
         let (mut lets, mut moved) = (String::new(), false);
-        for n in reads {
+        for (n, read) in reads {
             let Some(l) = self.narrow.get(&n).or(self.locals.get(&n)).cloned() else { continue };
             moved = true;
             if *self.f.shape(l.ty) == Shape::Fn && !self.is_copy(l.ty) && l.param.is_some() && !l.owned {
@@ -1445,7 +1445,7 @@ impl Gen<'_> {
             if self.is_copy(l.ty) && !l.rust.contains('*') {
                 continue;
             }
-            let (code, l) = self.kept_as(&n, l);
+            let (code, l) = self.kept_as(&n, l, Some(read));
             lets.push_str(&code);
             self.narrow.remove(&n);
             self.locals.insert(n.clone(), l);
@@ -1453,10 +1453,12 @@ impl Gen<'_> {
         (lets, moved)
     }
 
-    /// A copy of the local for a function that outlives it.
-    fn kept_as(&mut self, n: &str, l: Local) -> (String, Local) {
+    /// The local for a function that outlives it, which reads it there: a copy, unless nothing else
+    /// has a use for it.
+    fn kept_as(&mut self, n: &str, l: Local, read: Option<&Expr>) -> (String, Local) {
         let v = self.local_val(&l);
-        let own = self.to_own(v, None, l.null, self.f.dynamic(l.ty)).0;
+        let read = read.filter(|_| l.mode == Mode::Own && self.is_value(l.ty));
+        let own = self.to_own(v, read, l.null, self.f.dynamic(l.ty)).0;
         let name = snake(n.split('#').next().unwrap_or(n));
         (format!("let {name} = {own};\n"), Local { mode: Mode::Own, rust: name, param: None, ..l })
     }
@@ -1470,14 +1472,14 @@ impl Gen<'_> {
         let built = self.built.clone();
         let (mut lets, mut moved) = (String::new(), false);
         if keeps {
-            let mut seen = BTreeSet::new();
+            let mut seen = BTreeMap::new();
             // How often the object is named, and those of its fields that have a name here.
             let (mut this, mut named, mut fields) = (0, 0, BTreeSet::new());
             walk(
                 body,
                 &mut |x| match &x.kind {
                     ExprKind::Local(n) => {
-                        seen.insert(n.clone());
+                        seen.entry(n.clone()).or_insert(x);
                     }
                     ExprKind::This => this += 1,
                     ExprKind::Field { obj, name, .. }
@@ -1497,7 +1499,7 @@ impl Gen<'_> {
             let this = this > named;
             for n in fields {
                 moved = true;
-                let (code, l) = self.kept_as(&n, built[&n].clone());
+                let (code, l) = self.kept_as(&n, built[&n].clone(), None);
                 lets.push_str(&code);
                 self.built.insert(n, l);
             }
@@ -2800,6 +2802,9 @@ impl Gen<'_> {
                 ),
             };
         }
+        if !null && !v.null && self.is_counted(elem) && self.is_bare_loan(x) {
+            return format!("|it| **it == *{}", tight(&v.code, v.prec, UNARY));
+        }
         let code = if self.is_copy(elem) {
             self.adapt_ref(&v, null)
         } else {
@@ -3370,7 +3375,7 @@ impl Gen<'_> {
                     || name == "list.frozen_copy"
                     || name == "to_array"
                 {
-                    let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if n.starts_with("map.") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
+                    let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "map.keys" | "map.values" | "map.entries") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
                         && matches!(self.f.shape(self.f.of(&args[0])), Shape::List | Shape::Array);
                     let source = self.f.arg(self.f.of(&args[0]), 0);
                     let same = self.f.null(source) == self.f.null(elem)
@@ -3402,7 +3407,7 @@ impl Gen<'_> {
                         let code = if v.mode == Mode::Own {
                             v.code
                         } else {
-                            format!("{}.to_vec()", tight(&v.code, v.prec, ATOM))
+                            super::queues::to_vec(&tight(&v.code, v.prec, ATOM))
                         };
                         return self.made(code, ty);
                     }
@@ -6081,13 +6086,13 @@ impl Gen<'_> {
             names.iter().zip(params).map(|(n, t)| format!("{n}: {}", self.param_ty(*t, false))).collect()
         };
         let saved = (self.locals.clone(), self.narrow.clone());
-        let mut reads = BTreeSet::new();
+        let mut reads = BTreeMap::new();
         for a in args {
             walk_expr(
                 a,
                 &mut |x| {
                     if let ExprKind::Local(n) = &x.kind {
-                        reads.insert(n.clone());
+                        reads.entry(n.clone()).or_insert(x);
                     }
                 },
                 &mut |_| {},

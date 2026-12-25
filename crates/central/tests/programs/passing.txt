@@ -139,6 +139,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlagsSwapped
 features/FlexibleConstructors
 features/FloatIncrementValue
 features/FloatingPrinting
@@ -485,6 +486,7 @@ whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
 whole-program/LibraryCounters
 whole-program/LinesAndWords
+whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsKeptOpen
@@ -500,6 +502,7 @@ whole-program/MachineCellsAndLife
 whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
+whole-program/ManyFieldsMostlyEmpty
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -538,11 +541,13 @@ whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
+whole-program/PickedOnce
 whole-program/PlacesInDeques
 whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
+whole-program/Preferences
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueuesOfSharedObjects
@@ -562,6 +567,7 @@ whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameFromTheStart
 whole-program/SameNamedAnonymousClasses
+whole-program/SameNames
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
@@ -577,6 +583,7 @@ whole-program/StacksThatAreEmpty
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
+whole-program/StreamsGiven
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
@@ -586,8 +593,10 @@ whole-program/SwitchOnBoxes
 whole-program/TestsForThere
 whole-program/TextLayout
 whole-program/TheSameEverywhere
+whole-program/ThereForCertain
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
+whole-program/TwoCastsAtOnce
 whole-program/TwoKindsOfTree
 whole-program/UnboxedMethodReferenceResult
 whole-program/UntilNothingIsLeft

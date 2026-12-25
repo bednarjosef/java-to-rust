@@ -60,6 +60,11 @@ pub fn ends_as_type(code: &str, prec: u8) -> bool {
             })
 }
 
+/// Whether the code is a `None`, with or without the type of what is not there.
+fn is_none(code: &str) -> bool {
+    code == "None" || code.starts_with("None::<") && code.ends_with('>')
+}
+
 /// Whether `code` names `word` on its own.
 pub fn mentions(code: &str, word: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -342,10 +347,16 @@ impl Gen<'_> {
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
             },
-            ExprKind::Binary { op, l, r } => match self.whole_size(e) {
-                Some(v) => self.own_val(v.0, v.1, ty),
-                None => self.binary(*op, l, r, ty),
-            },
+            ExprKind::Binary { op, l, r } => {
+                let v = match self.whole_size(e) {
+                    Some(v) => self.own_val(v.0, v.1, ty),
+                    None => self.binary(*op, l, r, ty),
+                };
+                // What never comes to a value has none to compare.
+                let ends = v.code.starts_with("unreachable!() ")
+                    || v.code.ends_with(" unreachable!()") && crate::infer::pure(l);
+                if ends { self.own_val("unreachable!()", ATOM, ty) } else { v }
+            }
             ExprKind::Logic { and, l, r } => {
                 if let Some(v) = self.with_there(e, ty) {
                     return v;
@@ -1920,11 +1931,9 @@ impl Gen<'_> {
         ty: Ty,
     ) -> Val {
         let b = distance(op, at, r).unwrap_or(b);
-        // A literal does not say what kind of number a method is called on; `i32::MAX` does.
-        let kind = |e: &Expr, code: &str| match e.kind {
-            ExprKind::Int(_) if at.is_int() && code.ends_with(|c: char| c.is_ascii_digit()) => {
-                format!("_{}", super::prim(at))
-            }
+        // A literal does not say what kind of number a method is called on; `i64::MAX` does.
+        let kind = |e: &Expr| match e.kind {
+            ExprKind::Int(_) if at.is_int() && !a.0.contains("::") => format!("_{}", super::prim(at)),
             _ => String::new(),
         };
         if matches!(op, BinOp::Div | BinOp::Rem)
@@ -1937,17 +1946,15 @@ impl Gen<'_> {
                 Fate::End => self.panics = true,
                 fate => {
                     let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
-                    let kind = kind(l, &a.0);
-                    let a = tight(&format!("{}{kind}", a.0), a.1, ATOM);
+                    let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
                     let quotient = format!("{a}.{whole}({})", b.0);
                     let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
                     return self.own_val(code, ATOM, ty);
                 }
             }
         }
-        let method = |name: &str| {
-            format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l, &a.0)), a.1, ATOM), b.0)
-        };
+        let method =
+            |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
         if at.is_int()
             && !self.p.traps
             && self.d.has(&Repair::Wrap(r.id))
@@ -1960,7 +1967,7 @@ impl Gen<'_> {
                     let code = format!("({} as {unsigned}).{name}({n}) as {signed}", tight(&a.0, a.1, AS));
                     return self.own_val(code, AS, ty);
                 }
-                let a = tight(&format!("{}{}", a.0, kind(l, &a.0)), a.1, ATOM);
+                let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
                 return self.own_val(format!("{a}.{name}({n})"), ATOM, ty);
             }
             return self.own_val(method(name), ATOM, ty);
@@ -2687,7 +2694,7 @@ impl Gen<'_> {
         };
         let long = of.map(|of| format!("{of}_{base}")).filter(|n| !self.has_name(n));
         match long {
-            Some(long) if self.has_name(base) => long,
+            Some(long) if self.has_name(base) || self.called.contains(base) => long,
             _ => self.free_name(base),
         }
     }
@@ -2756,6 +2763,9 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             let v = self.val(recv, false);
+            if is_none(&v.code) {
+                return self.own_val("unreachable!()", ATOM, ty);
+            }
             let v = self.needed(v, recv, false);
             let v = self.solid(v, false);
             // The handle of an object is a value, even where no object is.
@@ -2892,6 +2902,11 @@ impl Gen<'_> {
                 }
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
                 let mut v = self.val(r, write);
+                // Nothing is ever there.
+                if is_none(&v.code) && args.iter().all(crate::infer::pure) {
+                    self.panics = true;
+                    return self.own_val("unreachable!()", ATOM, ty);
+                }
                 if level == 2 && !write && !self.pooled(class) {
                     v = self.apart_from_world(v);
                 }
@@ -2921,11 +2936,11 @@ impl Gen<'_> {
                 format!("{place}.{name}")
             }
             // A local of the same name hides the function.
-            None if self
-                .locals
-                .values()
-                .chain(self.built.values())
-                .any(|l| l.rust.trim_start_matches('*') == name) =>
+            None if [&self.locals, &self.built, &self.narrow]
+                .into_iter()
+                .flat_map(|m| m.values())
+                .chain(self.aliases.iter().map(|(_, l)| l))
+                .any(|l| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == name) =>
             {
                 format!("self::{name}")
             }

@@ -328,10 +328,11 @@ impl Gen<'_> {
     /// Finds which locals the method reads and how often it assigns each.
     fn count_uses(&mut self, key: &MethodKey) {
         self.reads.clear();
+        self.called.clear();
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, assignments) = (&mut self.reads, &mut self.assignments);
+        let (reads, called, assignments) = (&mut self.reads, &mut self.called, &mut self.assignments);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -345,6 +346,9 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Call { recv: None, method, .. } => {
+                    called.insert(snake(method.split('/').next().unwrap_or(method)));
                 }
                 _ => {}
             },

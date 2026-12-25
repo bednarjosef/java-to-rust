@@ -261,3 +261,23 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_call_is_given_outlives_what_is_worked_out_before_it() {
+        let units = Pool { name: "units".into(), of: "Unit".into(), id: "UnitId".into() };
+        let text = "struct World {\nunits: Vec<Unit>,\n}\n\n\
+                    impl UnitId {\nfn hit(self, by: Option<&Tool>, times: i32, world: &mut World) {\n\
+                    world.units[self.0].hits += times;\n}\n\n\
+                    fn next(self, world: &mut World) -> i32 {\nworld.units[self.0].hits -= 1;\n1\n}\n\n\
+                    fn step(self, world: &mut World) {\n\
+                    self.hit(world.units[self.0].tool.clone().as_deref(), self.next(world), world);\n}\n}\n";
+        let (new, _) = of_world(text, &[units], &HashSet::new(), None).expect("there are methods");
+        let new = unmarked(&new);
+        assert!(new.contains(".tool.clone();\nlet times = self.next("), "{new}");
+        assert!(new.contains("by.as_deref(), times"), "{new}");
+    }
+}

@@ -123,6 +123,9 @@ final class ClassLowering {
         return Json.tuple("Class", Json.string(name), Json.list(args));
     }
 
+    /** The captured types whose bounds are being written. */
+    private final Set<Type> inside = new HashSet<>();
+
     String type(Type t) {
         switch (t.getTag()) {
             case ERROR: return JavaFrontend.strict ? "\"Any\"" : absent(t.tsym.name.toString(), List.of(), 0);
@@ -139,7 +142,13 @@ final class ClassLowering {
             case ARRAY: return Json.tuple("Array", type(((ArrayType) t).elemtype));
             case TYPEVAR:
                 if (t instanceof CapturedType c) {
-                    return c.lower != null && !c.lower.hasTag(TypeTag.BOT) ? type(c.lower) : type(c.getUpperBound());
+                    // `B extends Builder<T, B>` leads back to itself.
+                    if (!inside.add(c)) {
+                        return "\"Any\"";
+                    }
+                    String bound = type(c.lower != null && !c.lower.hasTag(TypeTag.BOT) ? c.lower : c.getUpperBound());
+                    inside.remove(c);
+                    return bound;
                 }
                 return Json.tuple("Var", Json.string(variable(t)));
             case WILDCARD:
@@ -1189,7 +1198,7 @@ final class ClassLowering {
         }
         List<String> with = new ArrayList<>();
         if (receiver != null) {
-            with.add(receiver);
+            with.add(operation.equals("for_each") || operation.equals("iter") ? snapshot(receiver, siteType, at) : receiver);
         }
         with.addAll(demanded(operation, args, given, with.size()));
         if ((operation.equals("list.of") || operation.equals("set.of")) && sym.isVarArgs() && given.size() == 1
@@ -1393,9 +1402,10 @@ final class ClassLowering {
             case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
             case "java.io.BufferedReader" -> !JavaFrontend.reads ? "lines.of"
                     : TreeInfo.skipParens(n.args.head) instanceof JCIdent ? "input.new" : null;
-            case "java.util.ArrayList", "java.util.Stack", "java.util.Vector" ->
+            case "java.util.ArrayList", "java.util.Stack", "java.util.Vector", "java.util.concurrent.CopyOnWriteArrayList" ->
                     first == null ? "list.new" : sized ? "list.sized" : "list.copy";
-            case "java.util.LinkedList", "java.util.ArrayDeque" ->
+            case "java.util.LinkedList", "java.util.ArrayDeque", "java.util.concurrent.ConcurrentLinkedQueue",
+                    "java.util.concurrent.ConcurrentLinkedDeque" ->
                     first == null || sized ? "deque.new" : "deque.copy";
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";
@@ -1406,11 +1416,11 @@ final class ClassLowering {
                     : first == null || sized ? "map.new_hash" : "map.copy_hash";
             case "java.util.LinkedHashMap" -> first == null || sized && args.size() < 3 ? "map.new_linked"
                     : sized ? null : "map.copy_linked";
-            case "java.util.TreeMap" -> first == null ? "map.new_tree" : compared ? "map.new_tree_by" : "map.copy_tree";
+            case "java.util.TreeMap", "java.util.concurrent.ConcurrentSkipListMap" -> first == null ? "map.new_tree" : compared ? "map.new_tree_by" : "map.copy_tree";
             case "java.util.EnumMap" -> "map.new_tree";
             case "java.util.HashSet" -> first == null || sized ? "set.new_hash" : "set.copy_hash";
-            case "java.util.LinkedHashSet" -> first == null || sized ? "set.new_linked" : "set.copy_linked";
-            case "java.util.TreeSet" -> first == null ? "set.new_tree" : compared ? "set.new_tree_by" : "set.copy_tree";
+            case "java.util.LinkedHashSet", "java.util.concurrent.CopyOnWriteArraySet" -> first == null || sized ? "set.new_linked" : "set.copy_linked";
+            case "java.util.TreeSet", "java.util.concurrent.ConcurrentSkipListSet" -> first == null ? "set.new_tree" : compared ? "set.new_tree_by" : "set.copy_tree";
             case "java.lang.StringBuilder", "java.lang.StringBuffer" -> first == null || sized ? "sb.new" : "sb.from";
             case "java.lang.String" -> first == null ? null : first.hasTag(TypeTag.ARRAY)
                     ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() < 3 ? "str.from_bytes" : null : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
@@ -1937,6 +1947,7 @@ final class ClassLowering {
         if ("Lib:Json".equals(JavaOps.type(t.tsym.getQualifiedName().toString()))) {
             over = op(Json.tuple("List", DOCUMENT), f.expr, "json.array", List.of(over));
         }
+        over = snapshot(over, t, f.expr);
         Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
         String name = declare(f.var.sym);
         List<String> body = loopBody(f, f.body);
@@ -1946,6 +1957,15 @@ final class ClassLowering {
         }
         return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(name), "ty", type(f.var.type), "over", over,
                 "body", Json.list(body)));
+    }
+
+    /** A copy of what {@code over} gives, where that can be a list whose iterators do not see what is changed meanwhile. */
+    String snapshot(String over, Type t, JCTree at) {
+        Type elements = t.hasTag(TypeTag.ARRAY) ? null : JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+        if (elements == null || elements.getTypeArguments().isEmpty() || !all.reached.snapshots(t, elements.getTypeArguments().head)) {
+            return over;
+        }
+        return op(Json.tuple("List", type(elements.getTypeArguments().head)), at, "list.copy", List.of(over));
     }
 
     static MethodSymbol member(Symbol type, String name) {

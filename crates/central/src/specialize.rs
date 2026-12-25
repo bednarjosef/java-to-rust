@@ -45,7 +45,7 @@ pub struct Closed {
     kin: Option<Kin>,
     /// The failures of the machine that something catches. In a large program they are looked for
     /// once: there can only be fewer later.
-    pub(crate) machine: std::cell::OnceCell<BTreeSet<&'static str>>,
+    pub(crate) machine: std::sync::OnceLock<BTreeSet<&'static str>>,
 }
 
 /// Which classes extend which: a large program asks it very often.
@@ -224,8 +224,11 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
 pub fn dissolved(p: &mut Closed) {
+    if crate::settings::improve(p) {
+        crate::simplify::simplify(p);
+    }
     for round in 1..=12 {
-        if !crate::dissolve::dissolve(p) {
+        if !crate::dissolve::dissolve(p) && !crate::settings::improve(p) {
             break;
         }
         crate::passed_step(&format!("    dissolved, round {round}"));

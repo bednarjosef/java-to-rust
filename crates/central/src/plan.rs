@@ -14,6 +14,7 @@
 //!    works, since an index borrows nothing.
 
 use crate::failures::Failures;
+use crate::generate::together::Start;
 use crate::generate::{Wanted, snake};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
@@ -23,7 +24,7 @@ use crate::touches::Touches;
 use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Storage {
@@ -157,7 +158,7 @@ pub struct Decisions {
     pub changed: bool,
     /// Who calls what, in the last draft: the world goes along where what is called needs it.
     pub calls: RefCell<HashSet<(User, User)>>,
-    pub found: Rc<RefCell<Found>>,
+    pub found: Arc<Mutex<Found>>,
 }
 
 /// Something that can take the program's world: a method, or the functions kept in values of one kind.
@@ -170,9 +171,11 @@ pub enum User {
 /// What has been found out about the program and holds for each draft.
 #[derive(Default)]
 pub struct Found {
-    pub touches: Option<Rc<Touches>>,
+    pub touches: Option<Arc<Touches>>,
     /// Which failures there are, given what stands for each method.
-    pub failures: Option<(Vec<MethodKey>, Rc<Failures>)>,
+    pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
+    /// What the last generators started with.
+    pub start: Option<Arc<Start>>,
     /// What the last text of all of the program has.
     pub wanted: Vec<Wanted>,
 }
@@ -253,6 +256,83 @@ impl Decisions {
         known.copied().unwrap_or(0)
     }
 
+    /// What has been found out about the program.
+    pub fn known(&self) -> std::sync::MutexGuard<'_, Found> {
+        self.found.lock().expect("nothing fails while it holds this")
+    }
+
+    /// Takes over what somebody else decided who started from the same decisions.
+    pub fn join(&mut self, other: Decisions) {
+        fn most<K: Eq + std::hash::Hash>(all: &mut HashMap<K, u8>, more: HashMap<K, u8>) {
+            for (k, n) in more {
+                let known = all.entry(k).or_default();
+                *known = n.max(*known);
+            }
+        }
+        // Whatever has been added to these has to be named here.
+        let Decisions {
+            repairs,
+            owned_params,
+            mutable_params,
+            mutable_self,
+            mutable_locals,
+            exclusive_locals,
+            mutable_returns,
+            moved_names,
+            world,
+            by_place,
+            fn_world,
+            counted,
+            shared,
+            copied,
+            alone,
+            share: _,
+            placed,
+            queues,
+            waiting,
+            errors,
+            kinds,
+            clashing,
+            changed,
+            calls,
+            found: _,
+        } = other;
+        self.repairs.extend(repairs);
+        self.owned_params.extend(owned_params);
+        self.mutable_params.extend(mutable_params);
+        self.mutable_self.extend(mutable_self);
+        self.mutable_locals.extend(mutable_locals);
+        self.exclusive_locals.extend(exclusive_locals);
+        self.mutable_returns.extend(mutable_returns);
+        self.moved_names.extend(moved_names);
+        most(&mut self.world, world);
+        self.by_place.extend(by_place);
+        most(&mut self.fn_world, fn_world);
+        self.counted.extend(counted);
+        self.shared.extend(shared);
+        self.copied.extend(copied);
+        self.alone.extend(alone);
+        self.placed.extend(placed);
+        for (kind, orders) in queues {
+            self.queues.entry(kind).or_default().extend(orders);
+        }
+        for (class, (orders, several)) in waiting {
+            let known = self.waiting.entry(class).or_default();
+            known.0.extend(orders);
+            known.1 |= several;
+        }
+        for (class, raised) in errors {
+            let known = self.errors.entry(class).or_default();
+            let both = |a: (bool, bool), b: (bool, bool)| (a.0 || b.0, a.1 || b.1);
+            known.message = both(known.message, raised.message);
+            known.cause = both(known.cause, raised.cause);
+        }
+        self.kinds |= kinds;
+        self.clashing.extend(clashing);
+        self.changed |= changed;
+        self.calls.get_mut().extend(calls.into_inner());
+    }
+
     pub fn repair(&mut self, r: Repair) {
         self.changed |= self.repairs.insert(r);
     }
@@ -286,7 +366,7 @@ pub struct Plan {
     pub unseen_assigns: Places,
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
-    pub touches: Rc<Touches>,
+    pub touches: Arc<Touches>,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -380,7 +460,7 @@ impl Plan {
             does: HashMap::new(),
             unseen_assigns: Places::default(),
             dispatched: HashSet::new(),
-            touches: d.found.borrow_mut().touches.get_or_insert_with(|| Rc::new(Touches::find(p))).clone(),
+            touches: d.known().touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone(),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {
