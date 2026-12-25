@@ -291,6 +291,8 @@ impl Gen<'_> {
             self.aliases = kept.iter().cloned().chain(last_use).collect();
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
+            let left = self.copied_and_left(&body[i], rest);
+            let given_up = std::mem::replace(&mut self.given_up, left);
             let whole = self.chain(&body[i], rest, tail);
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
@@ -313,6 +315,7 @@ impl Gen<'_> {
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
             let places = std::mem::replace(&mut self.emptied, emptied);
+            self.given_up = given_up;
             // `let x = self.x.take();` leaves nothing there already.
             if used == 0
                 && code.trim_end().ends_with(".take();")
@@ -2342,7 +2345,8 @@ impl Gen<'_> {
                 _ => String::new(),
             },
         };
-        if !one.is_empty() && !one.contains('_') {
+        // `char` is what it is, not which one.
+        if !one.is_empty() && !one.contains('_') && one != "char" {
             return one;
         }
         match self.f.shape(ty) {

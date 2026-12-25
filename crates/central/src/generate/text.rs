@@ -72,9 +72,15 @@ pub fn escape_char(c: char) -> String {
         '\t' => "\\t".into(),
         '\r' => "\\r".into(),
         '\0' => "\\0".into(),
-        c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+        c if c.is_control() || unseen(c) => format!("\\u{{{:x}}}", c as u32),
         c => c.to_string(),
     }
+}
+
+/// Whether the character looks like a blank, or like nothing at all, and is no blank.
+fn unseen(c: char) -> bool {
+    c != ' ' && c.is_whitespace()
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
 }
 
 fn escape(s: &str) -> String {

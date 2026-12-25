@@ -394,6 +394,8 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// The array that the copy at hand is of, if it is given up right after that.
+    given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
@@ -598,6 +600,7 @@ impl<'a> Gen<'a> {
             worth: None,
             offered: None,
             emptied: Vec::new(),
+            given_up: None,
             parting: HashSet::new(),
         };
         g.name_families();

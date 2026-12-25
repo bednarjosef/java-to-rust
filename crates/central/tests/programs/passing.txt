@@ -9,6 +9,7 @@ features/ArrayBoundsGuards
 features/ArrayClone
 features/ArrayCloneNull
 features/ArrayCopyAfterNullCheck
+features/ArrayCopyNullableRows
 features/ArrayCreationFailuresCaught
 features/ArrayExceptions
 features/ArrayFailuresCaught
@@ -31,6 +32,7 @@ features/ArrayStoreFromMethodCall
 features/ArrayStoreValueFirst
 features/ArrayTypes
 features/ArrayViewsInLoops
+features/ArrayWriteIndexFromCall
 features/Arrays
 features/ArraysAndObjects
 features/ArraysCopyOfReferences
@@ -48,6 +50,7 @@ features/AssignedReceiverMessages
 features/AssignmentInTernaryOr
 features/BegunRightAway
 features/BitsOfConditions
+features/BlankCharacters
 features/BlockArguments
 features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
@@ -169,6 +172,7 @@ features/ForEachSplitNameClash
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
+features/GenericClosures
 features/GenericFailures
 features/GenericInnerClassOfGenericClass
 features/GenericIntersectionBounds
@@ -220,6 +224,7 @@ features/IteratorRemove
 features/LabeledForEachWritingItsArray
 features/Labels
 features/LambdaCaptures
+features/LambdaObjects
 features/LambdasCapturingNullableStrings
 features/LargeArraysSharingBlocks
 features/LentAndMovedInOneCall
@@ -256,6 +261,7 @@ features/NegatedCharCast
 features/NegatedLongLiteral
 features/NegatedPatternChains
 features/NegatedPatternConditionals
+features/NegatedPatternsInDisjunctions
 features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
@@ -424,6 +430,7 @@ features/ValuesOfManyKinds
 features/Varargs
 features/WhileNegatedPattern
 features/WideTextInPlace
+features/WidenedAndNarrowed
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
@@ -512,6 +519,7 @@ whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
 whole-program/FunctionsThatFail
+whole-program/GenericRecordPatterns
 whole-program/GivenBackOrMissing
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
@@ -600,6 +608,7 @@ whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnLists
+whole-program/ParameterNullMessages
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
@@ -633,6 +642,7 @@ whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/ReversedTrees
 whole-program/RowsGivenAlong
+whole-program/RowsHeldTwice
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
 whole-program/RowsOfText

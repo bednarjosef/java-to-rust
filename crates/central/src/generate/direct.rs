@@ -118,6 +118,34 @@ impl Look<'_, '_> {
         }
     }
 
+    /// `for c in text.chars()` for `let chars = text.chars().collect::<Vec<char>>(); for &c in &chars`.
+    fn walked(&mut self, one: &Stmt, next: &Stmt, rest: &[Stmt]) {
+        let (Stmt::Local(l), Stmt::Expr(Expr::ForLoop(walk), _)) = (one, next) else { return };
+        let (Pat::Ident(p), Some(init)) = (&l.pat, &l.init) else { return };
+        let (Pat::Reference(each), Expr::Reference(over)) = (&*walk.pat, &*walk.expr) else { return };
+        let Expr::MethodCall(all) = &*init.expr else { return };
+        let Expr::MethodCall(chars) = &*all.receiver else { return };
+        let Some(text) = (match &*chars.receiver {
+            Expr::Path(text) => text.path.get_ident(),
+            _ => None,
+        }) else {
+            return;
+        };
+        if all.method == "collect"
+            && chars.method == "chars"
+            && over.mutability.is_none()
+            && is_name(&over.expr, &p.ident.to_string())
+            && times(walk.body.to_token_stream(), &p.ident) == 0
+            && times(walk.body.to_token_stream(), text) == 0
+            && rest.iter().all(|s| times(s.to_token_stream(), &p.ident) == 0)
+        {
+            self.edits.put(at(one).start..at(next).start, "");
+            self.edits.put(at(&*walk.pat), &self.text[at(&*each.pat)]);
+            self.edits.put(at(&*walk.expr), &self.text[at(chars)]);
+            self.found = true;
+        }
+    }
+
     /// `Self { rows: vec![0; size] }` for `let rows = vec![0; size]; Self { rows }`.
     fn literal(&mut self, b: &Block) {
         let Some((Stmt::Expr(last, None), before)) = b.stmts.split_last() else { return };
@@ -320,6 +348,7 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         for (i, pair) in b.stmts.windows(2).enumerate() {
             self.leaves(&pair[0], &pair[1]);
             self.passed(&pair[0], &pair[1], &b.stmts[i + 2..]);
+            self.walked(&pair[0], &pair[1], &b.stmts[i + 2..]);
         }
         self.literal(b);
         visit::visit_block(self, b);

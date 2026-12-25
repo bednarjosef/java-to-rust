@@ -2321,12 +2321,6 @@ impl Gen<'_> {
                     ty,
                 );
             }
-            // A float becomes an `int` first, which is then cut.
-            let v = if from.is_float() && matches!(to, Type::I8 | Type::I16) {
-                (format!("{} as i32", tight(&v.0, v.1, AS)), AS)
-            } else {
-                v
-            };
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {

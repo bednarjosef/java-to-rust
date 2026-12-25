@@ -4102,6 +4102,7 @@ impl Gen<'_> {
                 let v = self.container(&args[0], false);
                 let from_ty = self.f.arg(v.ty, 0);
                 let elem = self.f.arg(ty, 0);
+                self.held_twice(&args[0], elem);
                 let b = tight(&v.code, v.prec, ATOM);
                 if !self.f.null(from_ty) && self.f.null(elem) {
                     // What the copy has more than the array is missing.
@@ -4144,6 +4145,9 @@ impl Gen<'_> {
                 let (from, to) =
                     (self.part(&args[0], &args[1], &args[4]), self.part(&args[2], &args[3], &args[4]));
                 let start = |part: &str| part.split("..").next().unwrap_or_default().to_string();
+                if !same {
+                    self.held_twice(&args[0], self.f.arg(t, 0));
+                }
                 let how = if self.is_copy(self.f.arg(t, 0)) { "copy" } else { "clone" };
                 if same {
                     if how == "clone" {
@@ -4169,12 +4173,25 @@ impl Gen<'_> {
                         _ => self.own_val(format!("{{ {lets}{code} }}"), BLOCK, ty),
                     };
                 }
-                let (b, _) = base!(&args[2], true);
+                let (b, into) = base!(&args[2], true);
                 let part = |a: &str, part: &str| match part {
                     ".." => a.to_string(),
                     _ => format!("{a}[{part}]"),
                 };
                 let from = part(&a, &from);
+                let (source, elem) = (self.f.arg(t, 0), self.f.arg(into, 0));
+                let other_form = self.f.null(source) != self.f.null(elem)
+                    || self.is_text(elem) && self.f.dynamic(source) != self.f.dynamic(elem);
+                if other_form && !conflicts(&b, &from) {
+                    let items = Items { mode: Mode::Ref, ..Items::own(format!("{from}.iter()"), source) };
+                    let items = self.owned_items(items, elem);
+                    let (place, item) = (self.free_name("place"), self.free_name("item"));
+                    let code = format!(
+                        "{{ for ({place}, {item}) in {}.iter_mut().zip({items}) {{ *{place} = {item}; }} }}",
+                        part(&b, &to)
+                    );
+                    return self.own_val(code, BLOCK, ty);
+                }
                 if conflicts(&b, &from) {
                     let to = start(&to);
                     return self.own_val(
@@ -5509,6 +5526,15 @@ impl Gen<'_> {
                 out!("is_space({})", self.prim(&args[0]).0)
             }
             "char.is_space" => out!("{}.is_whitespace()", number!(0)),
+            // Rust also counts what ends a line and the like as white space.
+            "char.is_blank" => {
+                let c = number!(0);
+                if c.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    return self.own_val(format!("{c}.is_whitespace() && !{c}.is_control()"), 20, ty);
+                }
+                let code = format!("{{ let c = {c}; c.is_whitespace() && !c.is_control() }}");
+                self.own_val(code, BLOCK, ty)
+            }
             "char.is_upper" => out!("{}.is_uppercase()", number!(0)),
             "char.is_lower" => out!("{}.is_lowercase()", number!(0)),
             "char.upper" | "char.lower" => {
@@ -5556,7 +5582,8 @@ impl Gen<'_> {
                     t => t,
                 });
                 let s = text!(0);
-                let parse = if name == "int.parse_radix" {
+                let tens = args.get(1).is_some_and(|r| matches!(r.kind, ExprKind::Int(10)));
+                let parse = if name == "int.parse_radix" && !tens {
                     let radix = self.radix(&args[1]);
                     format!("{kind}::from_str_radix({}, {radix})", self.text_of(&args[0]))
                 } else if name == "float.parse" {
@@ -5574,8 +5601,10 @@ impl Gen<'_> {
                 let bits = kind.replace('i', "u");
                 let text = self.text_of(&args[0]);
                 let parse = match args.get(1) {
-                    Some(radix) => format!("{bits}::from_str_radix({text}, {})", self.radix(radix)),
-                    None => format!("{}.parse::<{bits}>()", text!(0)),
+                    Some(radix) if !matches!(radix.kind, ExprKind::Int(10)) => {
+                        format!("{bits}::from_str_radix({text}, {})", self.radix(radix))
+                    }
+                    _ => format!("{}.parse::<{bits}>()", text!(0)),
                 };
                 let v = self.parsed(name, parse, &args[0], ty);
                 self.own_val(format!("{} as {kind}", tight(&v.code, v.prec, AS)), AS, ty)

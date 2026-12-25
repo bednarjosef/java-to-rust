@@ -313,6 +313,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.given_up = None;
         self.pre.clear();
         self.top = false;
         self.pair = false;

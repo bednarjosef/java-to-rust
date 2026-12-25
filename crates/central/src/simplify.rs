@@ -868,6 +868,32 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         {
             Some(ExprKind::Cast(Box::new(args.remove(0))))
         }
+        // `ratio.byteValue()` goes through `int`, as `(byte) ratio` does.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "num.to_i8" | "num.to_i16") && bare(&args[0].ty).is_prim() =>
+        {
+            let held = bare(&args[0].ty).clone();
+            let mut of = args.remove(0);
+            while let ExprKind::Cast(boxed) = &mut of.kind
+                && boxed.ty == held
+            {
+                of = take(boxed);
+            }
+            Some(match of.kind {
+                ExprKind::Int(n) if name == "num.to_i8" => ExprKind::Int((n as i8).into()),
+                ExprKind::Int(n) => ExprKind::Int((n as i16).into()),
+                _ if held == of.ty => ExprKind::Cast(Box::new(of)),
+                _ => ExprKind::Cast(Box::new(make(held, e.line, ExprKind::Cast(Box::new(of))))),
+            })
+        }
+        // `double tenth = 0.1f;` is not a tenth, but the `float` next to it.
+        ExprKind::Cast(of) if of.ty == Type::F32 && e.ty == Type::F64 => match &of.kind {
+            ExprKind::Float(n) => {
+                let near = n.parse::<f32>().ok().filter(|n| n.is_finite());
+                near.map(|n| ExprKind::Float(format!("{:?}", f64::from(n))))
+            }
+            _ => None,
+        },
         // `filter(x -> x != null)` lets those through that are there.
         ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
             args.truncate(1);
