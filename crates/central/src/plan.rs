@@ -62,6 +62,8 @@ pub enum Repair {
     Lift(ExprId),
     /// Walk the list by index instead of borrowing it for the loop.
     ByIndex(ExprId),
+    /// Write the loop as a loop, not as a chain of iterators.
+    Loop(ExprId),
     /// Give the caller a value of its own instead of a loan.
     Return(MethodKey),
     Pool(String),

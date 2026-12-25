@@ -3,6 +3,7 @@
 
 mod bindings;
 mod body;
+mod chains;
 mod exceptions;
 mod expr;
 mod items;
@@ -10,6 +11,7 @@ mod library;
 mod moves;
 mod numbers;
 mod ops;
+mod present;
 mod scopes;
 mod streams;
 mod tables;
@@ -25,6 +27,7 @@ use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
 use crate::specialize::{Closed, MethodKey};
+pub use body::diverges;
 pub use expr::same_place;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -286,6 +289,11 @@ pub struct Gen<'a> {
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
+    /// What the loop that is written next is for, and the value that it was written as.
+    goal: Option<chains::Goal>,
+    worth: Option<chains::Worth>,
+    /// The value of a local that gets its name from the test for whether there is one.
+    offered: Option<(String, Val)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -461,6 +469,9 @@ impl<'a> Gen<'a> {
             function: None,
             pair: false,
             cursors: HashMap::new(),
+            goal: None,
+            worth: None,
+            offered: None,
             emptied: Vec::new(),
             parting: HashSet::new(),
         };
@@ -625,6 +636,10 @@ impl<'a> Gen<'a> {
         } else {
             format!("{words}s")
         };
+        // The program's own statics are beside it.
+        if self.p.statics.iter().any(|s| snake(&s.name) == name) {
+            name.insert_str(0, "all_");
+        }
         while self.pools.values().any(|v| *v == name) {
             name.push('_');
         }
