@@ -166,6 +166,22 @@ impl Gen<'_> {
     }
 }
 
+/// The option or the iterator of loans as one of copies.
+pub fn copied(loans: &str) -> String {
+    match loans.strip_suffix(".map(|it| &it.0)") {
+        Some(queued) => format!("{queued}.map(|it| it.0)"),
+        None => format!("{loans}.copied()"),
+    }
+}
+
+/// What the option holds, where the program is sure that it holds something.
+pub fn unwrapped(option: &str) -> String {
+    match option.strip_suffix(".map(|it| it.0)") {
+        Some(queued) => format!("{queued}.unwrap().0"),
+        None => format!("{option}.unwrap()"),
+    }
+}
+
 /// The code of a block without its braces.
 fn bare(code: &str) -> &str {
     code.strip_prefix("{ ").and_then(|c| c.strip_suffix(" }")).unwrap_or(code)

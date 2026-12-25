@@ -705,7 +705,11 @@ impl Gen<'_> {
         match form {
             Form::Struct | Form::Flat => {
                 let boxed = self.field_boxed(class, name);
-                let base = self.object(obj, class, write);
+                let mut base = self.object(obj, class, write);
+                // A field needs no copy of the whole.
+                if !write && let Some(loan) = base.strip_suffix(".copied().unwrap()") {
+                    base = format!("{loan}.unwrap()");
+                }
                 let code = format!("{base}.{}", self.field_name(class, name));
                 Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed }
             }
@@ -867,7 +871,12 @@ impl Gen<'_> {
         self.panics = true;
         let (option, mode) = self.lent_there(&v, write);
         let boxed = v.boxed && mode == Mode::Own;
-        Val { code: format!("{option}.unwrap()"), prec: ATOM, mode, null: false, boxed, ty: v.ty }
+        // What a queue lends is a place in what it is wrapped in.
+        let (code, mode) = match option.strip_suffix(".map(|it| &it.0)") {
+            Some(queued) if !boxed && mode == Mode::Ref => (format!("{queued}.unwrap().0"), Mode::Place),
+            _ => (super::queues::unwrapped(&option), mode),
+        };
+        Val { code, prec: ATOM, mode, null: false, boxed, ty: v.ty }
     }
 
     /// The `Option` that `v` is, of a loan of what it holds unless that can be copied or is its own.
@@ -964,7 +973,7 @@ impl Gen<'_> {
             (false, true) => format!("Some({})", v.code),
             (true, false) => {
                 self.panics = true;
-                format!("{}.unwrap()", tight(&v.code, v.prec, ATOM))
+                super::queues::unwrapped(&tight(&v.code, v.prec, ATOM))
             }
             _ => v.code.clone(),
         }

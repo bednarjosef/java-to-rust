@@ -587,7 +587,7 @@ impl Gen<'_> {
                     let copy = self.is_copy(t);
                     let mode = if copy || new.is_some() { Mode::Own } else { Mode::Ref };
                     let items = Items {
-                        code: if copy && new.is_none() { format!("{items}.copied()") } else { items },
+                        code: if copy && new.is_none() { super::queues::copied(&items) } else { items },
                         elem: t,
                         mode,
                         temp: false,

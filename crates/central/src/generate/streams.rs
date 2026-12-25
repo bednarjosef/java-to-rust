@@ -130,7 +130,7 @@ impl Gen<'_> {
     /// Loans of what can be copied become copies.
     fn copied(&mut self, s: Items) -> Items {
         if s.mode == Mode::Ref && !s.pair && self.is_copy(s.elem) {
-            return Items { code: format!("{}.copied()", s.code), mode: Mode::Own, ..s };
+            return Items { code: super::queues::copied(&s.code), mode: Mode::Own, ..s };
         }
         s
     }
@@ -151,7 +151,7 @@ impl Gen<'_> {
                 self.d.repair(r);
             }
             code = if self.is_copy(s.elem) {
-                format!("{code}.copied()")
+                super::queues::copied(&code)
             } else if s.strs {
                 format!("{code}.map(str::to_string)")
             } else {
@@ -441,7 +441,7 @@ impl Gen<'_> {
             return whole(match s.mode {
                 Mode::Own => s.code,
                 _ if s.strs => s.code,
-                _ if self.is_copy(s.elem) => format!("{}.copied()", s.code),
+                _ if self.is_copy(s.elem) => super::queues::copied(&s.code),
                 _ => format!("{}.map(String::as_str)", s.code),
             });
         }

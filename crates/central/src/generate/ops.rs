@@ -1883,7 +1883,7 @@ impl Gen<'_> {
         }
         if copy {
             return Val {
-                code: format!("{code}.copied()"),
+                code: super::queues::copied(&code),
                 prec: ATOM,
                 mode: Mode::Own,
                 ty: elem,
