@@ -800,7 +800,8 @@ final class ClassLowering {
                     first == null || sized ? "deque.new" : "deque.copy";
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";
-            case "java.util.HashMap", "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.HashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_concurrent" : "map.copy_concurrent";
             case "java.util.IdentityHashMap" -> n.type.getTypeArguments().isEmpty()
                     || !comparesIdentity(n.type.getTypeArguments().head) ? null
                     : first == null || sized ? "map.new_hash" : "map.copy_hash";
@@ -823,7 +824,13 @@ final class ClassLowering {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
-        if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
+        if (sized && operation.endsWith(".new_hash")) {
+            // The size of the table shows in the order of its keys.
+            if (args.size() > 1 && !n.args.get(1).toString().matches("0?\\.75[fFdD]?")) {
+                return unsupported(n, "a load factor other than 0.75");
+            }
+            args = args.subList(0, 1);
+        } else if (operation.equals("sb.new") || operation.endsWith(".new") || operation.contains(".new_") && sized
                 || operation.endsWith("new_tree") || operation.equals("list.sized")) {
             args = operation.equals("heap.new_by") ? args.subList(args.size() - 1, args.size()) : List.of();
             operation = operation.equals("list.sized") ? "list.new" : operation;
