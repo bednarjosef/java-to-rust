@@ -8,6 +8,7 @@ use super::ops::Items;
 use super::*;
 use crate::positions::{Counted, Numbers, counted, letters};
 use crate::spread::Places;
+use crate::touches::fresh;
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -2313,6 +2314,16 @@ impl Gen<'_> {
         element: Option<Element>,
         counter: Option<&str>,
     ) -> String {
+        // A copy that the loop goes over, so that it can change the list meanwhile, says nothing where
+        // nothing does.
+        if let ExprKind::Op(op, args) = &over.kind
+            && matches!(op.as_str(), "list.copy" | "list.frozen_copy" | "deque.copy")
+            && let [of] = &args[..]
+            && self.f.of(of).node != self.f.of(over).node
+            && (fresh(of) || !self.changes(&Then::Body(body), of) && !self.changes_inside(of, body))
+        {
+            return self.each_in(label, name, ty, of, body, element, counter);
+        }
         self.lend_sorted(over, body);
         if let ExprKind::Op(op, args) = &over.kind
             && op == "map.entries"
@@ -2411,7 +2422,19 @@ impl Gen<'_> {
                     self.not_apart(elem);
                     format!("{}.clone()", items.code)
                 }
-                _ => format!("{}.collect::<Vec<_>>()", self.owned_items(items, elem)),
+                _ => {
+                    let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array);
+                    let code = if items.pair { items.code } else { stepped(items.code, items.mode) };
+                    match code.strip_suffix(".iter()").filter(|_| list && !items.pair) {
+                        Some(whole) => {
+                            self.not_apart(elem);
+                            super::queues::to_vec(whole)
+                        }
+                        None => {
+                            format!("{}.collect::<Vec<_>>()", self.owned_items(Items { code, ..items }, elem))
+                        }
+                    }
+                }
             };
             items = Items { temp: true, ..Items::own(code, elem) };
         }
@@ -2551,6 +2574,13 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+
+    /// Whether running `body` can change what is in the container.
+    fn changes_inside(&self, container: &Expr, body: &[Stmt]) -> bool {
+        let looks = ExprKind::Op("len".into(), vec![container.clone()]);
+        let looks = Expr { id: 0, ty: Type::I32, line: container.line, kind: looks };
+        self.plan.touches.changes(self.p, body, &looks)
     }
 
     /// Whether the loop can take the list that it walks out of the field that holds it: running its

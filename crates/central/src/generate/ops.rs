@@ -2740,6 +2740,9 @@ impl Gen<'_> {
                 ),
             };
         }
+        if !null && !v.null && self.is_counted(elem) && self.is_bare_loan(x) {
+            return format!("|it| **it == *{}", tight(&v.code, v.prec, UNARY));
+        }
         let code = if self.is_copy(elem) {
             self.adapt_ref(&v, null)
         } else {
@@ -3276,7 +3279,7 @@ impl Gen<'_> {
                     || name == "list.frozen_copy"
                     || name == "to_array"
                 {
-                    let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if n.starts_with("map.") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
+                    let simple = !matches!(&args[0].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "map.keys" | "map.values" | "map.entries") || n.starts_with("stream") || n == "list.reversed" || n == "str.chars")
                         && matches!(self.f.shape(self.f.of(&args[0])), Shape::List | Shape::Array);
                     let source = self.f.arg(self.f.of(&args[0]), 0);
                     let same = self.f.null(source) == self.f.null(elem)
@@ -3308,7 +3311,7 @@ impl Gen<'_> {
                         let code = if v.mode == Mode::Own {
                             v.code
                         } else {
-                            format!("{}.to_vec()", tight(&v.code, v.prec, ATOM))
+                            super::queues::to_vec(&tight(&v.code, v.prec, ATOM))
                         };
                         return self.made(code, ty);
                     }

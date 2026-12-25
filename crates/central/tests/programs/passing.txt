@@ -474,6 +474,7 @@ whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
 whole-program/LibraryCounters
 whole-program/LinesAndWords
+whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsKeptOpen
