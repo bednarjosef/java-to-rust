@@ -43,7 +43,7 @@ pub fn cases(text: &str, refused: &HashSet<String>) -> Option<String> {
                 || asked.iter().any(|a| other(&a))
                 || times(block.to_token_stream(), name) != asked.len() + 1
                 || times(sig.to_token_stream(), name) > 0
-                || case != name.to_string() && names.contains(&case)
+                || *name != case && names.contains(&case)
             {
                 continue;
             }

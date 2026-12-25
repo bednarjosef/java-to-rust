@@ -704,24 +704,15 @@ impl Gen<'_> {
                     let not = if not { "!" } else { "" };
                     return (format!("{not}Rc::ptr_eq({a}, {b})"), if not.is_empty() { ATOM } else { UNARY });
                 }
-                let (a, b) = (self.object_ref(a, &x), self.object_ref(b, &y));
-                let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
-                let raw = |code: &str, null: bool| match null {
-                    true => format!("{code}.map(ptr::from_ref)"),
-                    false => format!("Some(ptr::from_ref({code}))"),
-                };
-                let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
-                return match x.null || y.null {
-                    false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
-                    false => (format!("ptr::eq({a}, {b})"), ATOM),
-                    true if x.null != y.null && simple(there) => {
-                        let test = if not { "is_none_or" } else { "is_some_and" };
-                        let not = if not { "!" } else { "" };
-                        (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
-                    }
-                    true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
-                };
+                return self.same_place((a, &x), (b, &y), not);
             }
+        }
+        let holds = |t: Ty| {
+            matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+        };
+        // Nor does anything copy a list that is told from another one.
+        if holds(x.ty) && holds(y.ty) && !self.pooled_node(x.ty) && !self.pooled_node(y.ty) {
+            return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;
         if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
@@ -731,6 +722,38 @@ impl Gen<'_> {
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
         (format!("{a} {equals} {b}"), 50)
+    }
+
+    /// Whether two references are to the same object, by where it is.
+    fn same_place(&mut self, (a, x): (&Expr, &Val), (b, y): (&Expr, &Val), not: bool) -> (String, u8) {
+        let equals = if not { "!=" } else { "==" };
+        let (mut a, mut b) = (self.object_ref(a, x), self.object_ref(b, y));
+        // A loan of a list is one of its elements.
+        if matches!(self.f.shape(x.ty), Shape::Array | Shape::List)
+            && a.starts_with('&') != b.starts_with('&')
+        {
+            for code in [&mut a, &mut b] {
+                if code.starts_with('&') {
+                    code.push_str("[..]");
+                }
+            }
+        }
+        let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
+        let raw = |code: &str, null: bool| match null {
+            true => format!("{code}.map(ptr::from_ref)"),
+            false => format!("Some(ptr::from_ref({code}))"),
+        };
+        let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
+        match x.null || y.null {
+            false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
+            false => (format!("ptr::eq({a}, {b})"), ATOM),
+            true if x.null != y.null && simple(there) => {
+                let test = if not { "is_none_or" } else { "is_some_and" };
+                let not = if not { "!" } else { "" };
+                (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
+            }
+            true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
+        }
     }
 
     /// A reference to the object, or an `Option` of one where it may be missing.
