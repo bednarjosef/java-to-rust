@@ -182,176 +182,13 @@ pub fn separator(pattern: &str) -> Option<Separator> {
 }
 
 impl Gen<'_> {
-    /// Whether what containers hold is written as the program would write it: `['a', True]`.
-    fn literal(&self) -> bool {
-        self.p.manner.texts == Texts::Literal
-    }
-
-    /// `e` as the program would write it.
-    pub fn literal_pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
-        let v = self.val(e, false);
-        out.push(self.literal_piece(v, true));
-    }
-
-    /// A value as part of a text, for a language that writes `True` and `None`, and texts inside of
-    /// others in quotes.
-    fn literal_piece(&mut self, v: Val, quoted: bool) -> Piece {
-        let plain = |code: String| Piece::Code(code, String::new());
-        let shape = self.f.shape(v.ty).clone();
-        let text = matches!(shape, Shape::Str | Shape::Builder | Shape::Prim(Type::Char));
-        if !v.null && (matches!(shape, Shape::Prim(Type::I64)) || text && !quoted) {
-            return plain(v.code);
-        }
-        if v.null && text && !quoted {
-            let lent = if self.is_copy(v.ty) { v.code } else { self.adapt_ref(&v, true) };
-            self.helpers.insert("or_none");
-            return plain(format!("or_none({lent})"));
-        }
-        if let Shape::Class(c) = &shape {
-            if self.is_exception(c) {
-                self.helpers.insert("Error");
-                return plain(self.error("the text of an exception inside of another text"));
-            }
-            let own = quoted && self.p.implementation(c, "literal/0").is_some();
-            if !own && !v.null {
-                return self.class_piece(v, c);
-            }
-            if !own || self.pooled(c) {
-                let there = Val {
-                    code: "it".into(),
-                    prec: ATOM,
-                    mode: if self.is_copy(v.ty) { Mode::Own } else { Mode::Ref },
-                    null: false,
-                    boxed: false,
-                    ty: v.ty,
-                };
-                if !v.null {
-                    return plain(
-                        self.error(format!("the text of {c} as part of another, which refers to others")),
-                    );
-                }
-                let lent = self.adapt_ref(&v, true);
-                let inner = self.literal_piece(there, quoted);
-                let code = self.code_of("format!", "", &[inner]);
-                return plain(format!(
-                    "{}.map_or_else(|| \"None\".to_string(), |it| {code})",
-                    tight(&lent, v.prec, ATOM)
-                ));
-            }
-        }
-        let v = if !v.null && !matches!(shape, Shape::Class(_)) && self.pooled_node(v.ty) {
-            let inner = self.container_ty(v.ty);
-            let pool = self.pool(&inner);
-            self.world(1);
-            Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
-        } else {
-            v
-        };
-        if !v.null && self.debugs(v.ty) && !self.has_bools(v.ty) && !matches!(shape, Shape::Deque) {
-            return Piece::Code(v.code, "?".into());
-        }
-        if self.writes(v.ty, 0) {
-            self.helpers.insert("Literal");
-            let code = if self.is_copy(v.ty) || v.null && v.mode == Mode::Own {
-                format!("&{}", tight(&v.code, v.prec, UNARY))
-            } else if v.null {
-                let lent = self.adapt_ref(&v, true);
-                format!("&{}", tight(&lent, ATOM, UNARY))
-            } else {
-                self.adapt_ref(&v, false)
-            };
-            return plain(format!("literal({})", code.strip_prefix("&*").unwrap_or(&code)));
-        }
-        plain(self.literal_parts(&v))
-    }
-
-    fn has_bools(&self, t: Ty) -> bool {
-        let n = self.f.node(t);
-        matches!(n.shape, Shape::Prim(Type::Bool)) || n.args.iter().any(|a| self.has_bools(*a))
-    }
-
-    /// Whether the support's `Literal` can write the value, which is at hand, without the world.
-    fn writes(&mut self, t: Ty, depth: u32) -> bool {
-        if depth > 8 || depth > 0 && self.pooled_node(t) {
-            return false;
-        }
-        let n = self.f.node(t).clone();
-        match &n.shape {
-            Shape::Prim(_) | Shape::Str | Shape::Builder => true,
-            Shape::Class(c) => {
-                if self.is_exception(c) || self.pooled(c) {
-                    return false;
-                }
-                let i = self.family_index(c);
-                let members = self.family(c).members.clone();
-                let own = members.iter().find_map(|m| self.p.implementation(m, "literal/0"));
-                if let Some(owner) = own {
-                    let key = (owner, "literal/0".to_string());
-                    if self.world_of(&key) > 0 {
-                        return false;
-                    }
-                    self.want(Wanted::Method(key));
-                } else if self.own_text(c) == Some(0) {
-                    self.want(Wanted::Display(i));
-                } else {
-                    return false;
-                }
-                self.derives.entry(i).or_default().insert("Literal");
-                self.helpers.insert("Literal");
-                true
-            }
-            Shape::Set => false,
-            Shape::List | Shape::Array | Shape::Deque | Shape::Map | Shape::Opt | Shape::Entry => {
-                n.args.iter().all(|a| self.writes(*a, depth + 1))
-            }
-            _ => false,
-        }
-    }
-
-    /// A container whose elements need the world to say what they are.
-    fn literal_parts(&mut self, v: &Val) -> String {
-        let base = tight(&v.code, v.prec, ATOM);
-        let shape = self.f.shape(v.ty).clone();
-        let part = |g: &mut Self, name: &str, t: Ty| {
-            let copy = g.is_copy(t);
-            let v = Val {
-                code: if copy { format!("*{name}") } else { name.into() },
-                prec: if copy { UNARY } else { ATOM },
-                mode: if copy { Mode::Own } else { Mode::Ref },
-                null: g.f.null(t),
-                boxed: false,
-                ty: t,
-            };
-            g.literal_piece(v, true)
-        };
-        match shape {
-            Shape::List | Shape::Array => {
-                let t = self.f.arg(v.ty, 0);
-                let p = part(self, "it", t);
-                let one = self.code_of("format!", "", &[p]);
-                self.helpers.insert("join");
-                format!("format!(\"[{{}}]\", join({base}.iter().map(|it| {one}), \", \"))")
-            }
-            Shape::Map => {
-                let (kt, vt) = (self.f.arg(v.ty, 0), self.f.arg(v.ty, 1));
-                let (k, v) = (part(self, "k", kt), part(self, "v", vt));
-                let one = self.code_of("format!", "", &[k, Piece::Text(": ".into()), v]);
-                self.helpers.insert("join");
-                format!("format!(\"{{{{{{}}}}}}\", join({base}.iter().map(|(k, v)| {one}), \", \"))")
-            }
-            Shape::Set => self.error("the text of a set, whose order the language leaves open; sort it"),
-            s => self.error(format!("the text of a {s:?} that holds objects")),
-        }
-    }
-
     /// The parts of `e` as text.
     fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
         match &e.kind {
-            ExprKind::Bool(b) if self.literal() => {
-                out.push(Piece::Text(if *b { "True" } else { "False" }.into()));
+            ExprKind::Op(name, args) if name == "literal" => {
+                let v = self.val(&args[0], false);
+                out.extend(self.written(v, true));
             }
-            ExprKind::Null if self.literal() => out.push(Piece::Text("None".into())),
-            ExprKind::Op(name, args) if name == "literal" => self.literal_pieces(&args[0], out),
             ExprKind::Op(name, args) if name == "text.laid_out" => self.laid_out(args, out),
             ExprKind::Str(s) => out.push(Piece::Text(s.clone())),
             ExprKind::Char(c) => match char::from_u32(*c) {
@@ -362,7 +199,7 @@ impl Gen<'_> {
             },
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
-            ExprKind::Null => out.push(Piece::Text("null".into())),
+            ExprKind::Null => out.push(Piece::Text(self.nothing().into())),
             ExprKind::Concat(parts) => self.pieces_in_order(&parts.iter().collect::<Vec<_>>(), out),
             // A name in the text itself is read after all the other parts.
             ExprKind::Local(n) if self.given_later.contains(n) => {
@@ -440,7 +277,11 @@ impl Gen<'_> {
     /// A value as part of a text.
     pub fn piece(&mut self, v: Val) -> Piece {
         if self.literal() {
-            return self.literal_piece(v, false);
+            let mut parts = self.written(v, false);
+            if parts.len() == 1 {
+                return parts.remove(0);
+            }
+            return Piece::Code(self.code_of("format!", "", &parts), String::new());
         }
         let plain = |code: String| Piece::Code(code, String::new());
         let shape = self.f.shape(v.ty).clone();
@@ -516,12 +357,12 @@ impl Gen<'_> {
     }
 
     /// The text of an object that is there.
-    fn class_piece(&mut self, v: Val, c: &str) -> Piece {
+    pub fn class_piece(&mut self, v: Val, c: &str) -> Piece {
         let plain = |code: String| Piece::Code(code, String::new());
         let base = tight(&v.code, v.prec, ATOM);
         match self.own_text(c) {
             Some(level) if level > 0 || self.pooled(c) => {
-                let call = self.text_call(&c, level);
+                let call = self.text_call(c, "toString/0", level);
                 plain(format!("{base}.{call}"))
             }
             Some(_) => {
@@ -545,19 +386,18 @@ impl Gen<'_> {
     }
 
     /// The call that gives the text of an object of the family, as a `String`.
-    fn text_call(&mut self, class: &str, level: u8) -> String {
-        let mut owners: Vec<String> =
-            self.p.targets(class, "toString/0").into_iter().map(|(_, o)| o).collect();
+    pub fn text_call(&mut self, class: &str, method: &str, level: u8) -> String {
+        let mut owners: Vec<String> = self.p.targets(class, method).into_iter().map(|(_, o)| o).collect();
         owners.sort();
         owners.dedup();
         let name = if owners.len() == 1 {
-            let key = (owners[0].clone(), "toString/0".to_string());
+            let key = (owners[0].clone(), method.to_string());
             self.want(Wanted::Method(key.clone()));
             self.method_name(&key)
         } else {
             let family = self.family(class).name.clone();
-            self.want(Wanted::Dispatch(family, "toString/0".into()));
-            self.dispatch_name(class, "toString/0")
+            self.want(Wanted::Dispatch(family, method.into()));
+            self.dispatch_name(class, method)
         };
         if level > 0 {
             self.world(level);

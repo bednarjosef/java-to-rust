@@ -59,12 +59,8 @@ impl Gen<'_> {
         if self.is_text(t) {
             let v = self.val(e, false);
             let v = self.solid(v, false);
-            if self.f.wide(t) && self.p.manner.positions == Positions::Characters {
-                return format!("{}.chars().count()", tight(&v.code, v.prec, ATOM));
-            }
             if self.f.wide(t) {
-                self.helpers.insert("length");
-                return format!("length({})", self.text_ref(&v));
+                return format!("{}.chars().count()", tight(&v.code, v.prec, ATOM));
             }
             return format!("{}.len()", tight(&v.code, v.prec, ATOM));
         }
@@ -459,11 +455,6 @@ impl Gen<'_> {
     }
 
     /// The order of two values, as an `Ordering`.
-    /// Whether numbers with a fraction are in the order of `<` and nothing else.
-    pub fn compared(&self) -> bool {
-        self.p.manner.fractions == Fractions::Compared
-    }
-
     pub fn compare_vals(&mut self, a: Val, b: Val) -> (String, u8) {
         let (mut a, b) = (self.solid(a, false), self.solid(b, false));
         // A method reaches through a loan by itself.
@@ -475,15 +466,6 @@ impl Gen<'_> {
             None => format!("&{}", tight(&b.code, b.prec, UNARY)),
         };
         match self.f.shape(a.ty).clone() {
-            // Where the order of numbers is that of `<`, one that is not a number has none.
-            Shape::Prim(Type::F64) if self.compared() => (
-                format!(
-                    "{}.partial_cmp({}).expect(\"numbers that have an order\")",
-                    tight(&a.code, a.prec, ATOM),
-                    lend(&b)
-                ),
-                ATOM,
-            ),
             Shape::Prim(Type::F32 | Type::F64) => {
                 (format!("{}.total_cmp({})", tight(&a.code, a.prec, ATOM), lend(&b)), ATOM)
             }
@@ -536,7 +518,7 @@ impl Gen<'_> {
                 if self.partly_ordered(a.ty) == Some(true) {
                     return (format!("{a_code}.cmp({lent})"), ATOM);
                 }
-                (format!("{a_code}.partial_cmp({lent}).expect(\"numbers that have an order\")"), ATOM)
+                (format!("{a_code}.partial_cmp({lent}).unwrap()"), ATOM)
             }
             s => (self.error(format!("the order of two {s:?}")), ATOM),
         }
@@ -2958,9 +2940,7 @@ impl Gen<'_> {
         if natural && !self.f.null(elem) {
             match self.f.shape(elem) {
                 Shape::Prim(Type::F32) => return "sort_unstable_by(f32::total_cmp)".into(),
-                Shape::Prim(Type::F64) if !self.compared() => {
-                    return "sort_unstable_by(f64::total_cmp)".into();
-                }
+                Shape::Prim(Type::F64) => return "sort_unstable_by(f64::total_cmp)".into(),
                 Shape::Prim(_) => return "sort_unstable()".into(),
                 Shape::Str => return "sort()".into(),
                 Shape::Entry | Shape::List if self.partly_ordered(elem) == Some(true) => {
@@ -3173,11 +3153,8 @@ impl Gen<'_> {
                 let s = text!(0);
                 let i = self.index(&args[1]);
                 if wide {
-                    self.helpers.insert("char_at");
-                    let v = self.val(&args[0], false);
-                    let v = self.solid(v, false);
-                    let s = self.text_ref(&v);
-                    return out!("char_at({s}, {i})");
+                    self.panics = true;
+                    return out!("{s}.chars().nth({i}).unwrap()");
                 }
                 self.own_val(format!("{s}.as_bytes()[{i}] as char"), AS, ty)
             }
@@ -3209,23 +3186,9 @@ impl Gen<'_> {
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
                 let x = self.needle(&args[1]);
-                if self.f.wide(self.f.of(&args[0])) && self.p.manner.positions == Positions::Characters {
-                    let s = text!(0);
-                    return out!("{s}.{find}({x}).map_or(-1, |i| {s}[..i].chars().count() as i64)");
-                }
                 if self.f.wide(self.f.of(&args[0])) {
-                    self.helpers.insert("position");
-                    let s = self.text_of(&args[0]);
-                    return out!("position({s}, {s}.{find}({x}))").with(|v| {
-                        v.code = v.code.replacen(
-                            &format!("{s}.{find}"),
-                            &format!(
-                                "{}.{find}",
-                                tight(&s, if s.starts_with('&') { UNARY } else { ATOM }, ATOM)
-                            ),
-                            1,
-                        )
-                    });
+                    let (s, to) = (text!(0), super::prim(&e.ty));
+                    return out!("{s}.{find}({x}).map_or(-1, |i| {s}[..i].chars().count() as {to})");
                 }
                 out!("{}.{find}({x}).map_or(-1, |i| i as {})", text!(0), super::prim(&e.ty))
             }
@@ -3620,14 +3583,16 @@ impl Gen<'_> {
                 } else {
                     format!("{s}.parse::<{kind}>()")
                 };
-                match self.seen("Number") {
+                match self.seen(&self.failure_of(name)) {
                     Some(class) => {
                         let shown = self.text_of(&args[0]);
                         let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
-                        let message = if is_name(&shown) {
-                            format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
-                        } else {
-                            format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})")
+                        let message = match self.message_of(name, args.first()) {
+                            Some(message) => message,
+                            None if is_name(&shown) => {
+                                format!("format!(\"For input string: \\\"{{{shown}}}\\\"\")")
+                            }
+                            None => format!("format!(\"For input string: \\\"{{}}\\\"\", {shown})"),
                         };
                         let error = self.library_error(&class, Some(message));
                         let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
@@ -3650,9 +3615,17 @@ impl Gen<'_> {
                     let (a, b) = (self.own(&args[0], ty), self.own(&args[1], ty));
                     return out!("{a}.{which}({b})");
                 }
-                let first = number!(0);
+                if name == "math.max" && matches!(args[1].kind, ExprKind::Int(0)) && self.natural(&args[0]) {
+                    return self.val(&args[0], false);
+                }
+                // A loan has a `min` of its own, which wants another loan.
+                let mut number = |e: &Expr| match self.prim(e) {
+                    (code, UNARY) if code.starts_with('*') => format!("({code})"),
+                    _ => self.operand(e),
+                };
+                let first = number(&args[0]);
                 let (first, second) = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_)) {
-                    (number!(1), first)
+                    (number(&args[1]), first)
                 } else {
                     (first, self.prim(&args[1]).0)
                 };

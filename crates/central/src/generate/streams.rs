@@ -70,7 +70,7 @@ impl Gen<'_> {
                     }
                     return self.copied(of(format!("{base}.{view}()"), elem, Mode::Ref));
                 }
-                "str.words" | "str.split_all" | "str.all_lines" => return self.stream(e),
+                "str.words" | "str.split_all" => return self.stream(e),
                 "map.entries" if super::parts::gives_tuples(&e.ty) => return self.stream(e),
                 "map.entries" => {
                     let m = self.container(&args[0], false);
@@ -179,6 +179,16 @@ impl Gen<'_> {
         out
     }
 
+    /// A step of a stream as a closure. The stream that is made of an element of another one is walked
+    /// when that element is gone, so its closures keep what they use of it.
+    fn step(&self, param: &str, body: &str) -> String {
+        fn used(l: &Local, body: &str) -> bool {
+            mentions(body, &l.rust) || l.parts.iter().any(|(_, l)| used(l, body))
+        }
+        let keeps = self.flattened.iter().filter_map(|n| self.locals.get(n)).any(|l| used(l, body));
+        format!("{}|{param}| {body}", if keeps { "move " } else { "" })
+    }
+
     /// The elements as `f` can take them: tuples that are made on the way only if it takes them apart.
     fn settled(&mut self, s: Items, f: &Expr) -> Items {
         if s.parts.is_empty()
@@ -255,17 +265,19 @@ impl Gen<'_> {
                 let s = self.stream(&args[0]);
                 Items { code: format!("{}.rev()", s.code), ..s }
             }
-            "str.words" | "str.split_all" | "str.all_lines" => {
+            "str.words" | "str.split_all" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
                 let base = tight(&v.code, v.prec, ATOM);
-                let code = match name.as_str() {
-                    "str.words" => format!("{base}.split_whitespace()"),
-                    "str.split_all" => format!("{base}.split({})", self.needle(&args[1])),
-                    _ => {
-                        self.helpers.insert("all_lines");
-                        format!("all_lines({})", self.text_ref(&v))
-                    }
+                let code = match args.get(1).map(|by| self.needle(by)) {
+                    None => format!("{base}.split_whitespace()"),
+                    Some(by) => match args.get(2).map(|most| &most.kind) {
+                        None => format!("{base}.split({by})"),
+                        Some(ExprKind::Int(most)) if *most >= 0 => {
+                            format!("{base}.splitn({}, {by})", most + 1)
+                        }
+                        Some(_) => self.error("a split into a number of parts that is not a constant"),
+                    },
                 };
                 Items { strs: true, ..of(code, elem, Mode::Ref) }
             }
@@ -336,13 +348,13 @@ impl Gen<'_> {
                     "stream.take_while" => "take_while",
                     _ => "skip_while",
                 };
-                Items { code: format!("{}.{how}(|{p}| {})", s.code, test.code), ..s }
+                Items { code: format!("{}.{how}({})", s.code, self.step(&p, &test.code)), ..s }
             }
             "stream.peek" => {
                 let s = self.stream(&args[0]);
                 let s = self.settled(s, &args[1]);
                 let (p, body) = self.over(&args[1], &s, true, Inline::Effect);
-                Items { code: format!("{}.inspect(|{p}| {})", s.code, body.code), ..s }
+                Items { code: format!("{}.inspect({})", s.code, self.step(&p, &body.code)), ..s }
             }
             "stream.map" => {
                 let s = self.stream(&args[0]);
@@ -358,7 +370,7 @@ impl Gen<'_> {
                 let strs = made.mode == Mode::Ref && self.is_text(made.ty);
                 let made_ty = if made.null { elem } else { made.ty };
                 Items {
-                    code: format!("{}.map(|{p}| {})", s.code, made.code),
+                    code: format!("{}.map({})", s.code, self.step(&p, &made.code)),
                     elem: made_ty,
                     mode: made.mode,
                     temp: false,
@@ -370,9 +382,14 @@ impl Gen<'_> {
             "stream.flat_map" => {
                 let s = self.stream(&args[0]);
                 let s = self.settled(s, &args[1]);
+                let around = self.flattened.len();
+                if let ExprKind::Lambda { params, .. } = &args[1].kind {
+                    self.flattened.extend(params.iter().map(|p| p.name.clone()));
+                }
                 let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
+                self.flattened.truncate(around);
                 Items {
-                    code: format!("{}.flat_map(|{p}| {})", s.code, made.code),
+                    code: format!("{}.flat_map({})", s.code, self.step(&p, &made.code)),
                     elem: made.ty,
                     mode: made.mode,
                     temp: false,
@@ -457,15 +474,9 @@ impl Gen<'_> {
             by.is_none() || matches!(by.map(|b| &b.kind), Some(ExprKind::Op(n, _)) if n == "cmp.natural");
         if plain {
             match self.f.shape(elem) {
-                Shape::Prim(Type::F64) if self.compared() => {
-                    let helper = if max { "greatest" } else { "least" };
-                    self.helpers.insert(helper);
-                    return of(format!("{}.reduce({helper})", s.code));
-                }
-                Shape::Prim(Type::F32 | Type::F64) => {
-                    let helper = if max { "fmax" } else { "fmin" };
-                    self.helpers.insert(helper);
-                    return of(format!("{}.reduce({helper})", s.code));
+                Shape::Prim(t @ (Type::F32 | Type::F64)) => {
+                    let (of_type, which) = (super::prim(t), if max { "max" } else { "min" });
+                    return of(format!("{}.reduce({of_type}::{which})", s.code));
                 }
                 Shape::Prim(_) | Shape::Str => {
                     return of(format!("{}.{}()", s.code, if max { "max" } else { "min" }));

@@ -21,14 +21,12 @@ FAILURES = {
     "list.place_of": ("ValueError", "{} is not in list"),
     "str.place_of": ("ValueError", "substring not found"),
     "list.take_out": ("ValueError", "list.remove(x): x not in list"),
-    "int.read": ("ValueError", "invalid literal for int() with base 10: {}"),
-    "float.read": ("ValueError", "could not convert string to float: {}"),
+    "int.parse": ("ValueError", "invalid literal for int() with base 10: {}"),
+    "float.parse": ("ValueError", "could not convert string to float: {}"),
     "int.quotient": ("ZeroDivisionError", "division by zero"),
-    "int.floor_div": ("ZeroDivisionError", "integer division or modulo by zero"),
-    "int.floor_mod": ("ZeroDivisionError", "integer modulo by zero"),
     "float.quotient": ("ZeroDivisionError", "float division by zero"),
-    "float.floor_div": ("ZeroDivisionError", "float floor division by zero"),
-    "float.floor_mod": ("ZeroDivisionError", "float modulo"),
+    "math.floor_div": ("ZeroDivisionError", "integer division or modulo by zero"),
+    "math.floor_mod": ("ZeroDivisionError", "integer modulo by zero"),
     "or_empty": ("ValueError", "{}"),
     "float.in_domain": ("ValueError", "math domain error"),
 }
@@ -63,7 +61,7 @@ class Output(Lowering):
         classes += [self.library_class(d.classes[n]) for n in EXCEPTIONS if n in needed]
         program = {
             "core": 1, "language": "python", "overflow": "Trap",
-            "manner": {"texts": "Literal", "positions": "Characters", "hashed": "Open", "fractions": "Compared"},
+            "manner": {"texts": "Literal"},
             "entry": [MODULE, entry.core],
             "failures": {k: c for k, (c, _) in FAILURES.items()},
             "messages": {k: m for k, (_, m) in FAILURES.items()},

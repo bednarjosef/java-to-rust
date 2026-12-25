@@ -1,4 +1,4 @@
-/// The text from one unit to another, or to the end, or the failure that it has no such part.
+/// The text from one character to another, or to the end, or the failure that it has no such part.
 pub fn part(text: &str, from: i32, to: Option<i32>) -> Result<&str, crate::Error> {
     let length = length(text) as i32;
     let to = to.unwrap_or(length);

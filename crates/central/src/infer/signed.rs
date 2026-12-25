@@ -133,7 +133,7 @@ impl Infer<'_> {
                 r
             }
             "stream.reversed" => self.view(t[0]),
-            "stream.range_by" | "stream.sum_exactly" => plain(self),
+            "stream.range_by" => plain(self),
             "literal" | "text.laid_out" => {
                 self.shown(&args[0]);
                 let r = plain(self);

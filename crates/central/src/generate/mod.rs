@@ -6,6 +6,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod literal;
 mod moves;
 mod numbers;
 mod ops;
@@ -251,6 +252,8 @@ pub struct Gen<'a> {
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
+    /// The elements of which streams around here make streams of their own.
+    flattened: Vec<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -433,6 +436,7 @@ impl<'a> Gen<'a> {
             names_used: HashSet::new(),
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
+            flattened: Vec::new(),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),

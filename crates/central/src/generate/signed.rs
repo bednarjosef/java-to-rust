@@ -2,6 +2,7 @@
 //! the program at the end of their range, and whose texts are made of characters. Core names these
 //! operations apart from those that count from the front only and round towards zero.
 
+use super::exceptions::Fate;
 use super::expr::*;
 use super::ops::{Items, root};
 use super::text::Piece;
@@ -10,7 +11,7 @@ use crate::positions::Numbers;
 
 impl Gen<'_> {
     /// The failure that `op` raises, under Core's name for it.
-    fn failure_of(&self, op: &str) -> String {
+    pub fn failure_of(&self, op: &str) -> String {
         if self.p.failures.contains_key(op) {
             return op.to_string();
         }
@@ -18,30 +19,27 @@ impl Gen<'_> {
     }
 
     /// What the program says when `op` fails for `value`, as Rust code for a text.
-    fn message_of(&mut self, op: &str, value: Option<&Expr>) -> Option<String> {
+    pub fn message_of(&mut self, op: &str, value: Option<&Expr>) -> Option<String> {
         let key = if self.p.messages.contains_key(op) { op.to_string() } else { self.failure_of(op) };
         let text = self.p.messages.get(&key)?.clone();
         let Some((before, after)) = text.split_once("{}") else { return Some(super::text::literal(&text)) };
         let value = value?;
+        if let (ExprKind::Str(says), "or_empty") = (&value.kind, op) {
+            return Some(super::text::literal(says));
+        }
         let mut pieces = vec![Piece::Text(before.to_string())];
-        self.literal_pieces(value, &mut pieces);
+        let v = self.val(value, false);
+        pieces.extend(self.written(v, true));
         pieces.push(Piece::Text(after.to_string()));
         Some(self.code_of("format!", "", &pieces))
     }
 
     /// What `option` holds, or the failure of `op`.
     fn or_stop(&mut self, op: &str, option: &str, value: Option<&Expr>) -> String {
-        let key = self.failure_of(op);
-        let Some(class) = self.seen(&key) else {
-            self.panics = true;
-            return match self.message_of(op, None) {
-                Some(m) if m.starts_with('"') => format!("{option}.expect({m})"),
-                _ => format!("{option}.unwrap()"),
-            };
-        };
-        let message = self.message_of(op, value);
-        let error = self.library_error(&class, message);
-        self.unfold(format!("{option}.ok_or_else(|| {error})")).0
+        let class = self.failure_class(&self.failure_of(op));
+        let fate = self.fate(&class, false);
+        let message = if fate == Fate::End { None } else { self.message_of(op, value) };
+        self.or_failure(option.to_string(), fate, &class, message)
     }
 
     /// Whether something in the program can tell that `op` failed.
@@ -205,7 +203,11 @@ impl Gen<'_> {
             // ---- lists
             "list.with" | "set.with" => {
                 let elem = self.f.arg(ty, 0);
-                let items: Vec<String> = args.iter().map(|a| self.own(a, elem)).collect();
+                let mut items: Vec<String> = args.iter().map(|a| self.own(a, elem)).collect();
+                // Each closure has a type of its own: the first says what they have in common.
+                if *self.f.shape(elem) == Shape::Fn && items.len() > 1 && items[0].starts_with("Rc::new(") {
+                    items[0] = format!("{} as {}", items[0], self.ty(elem));
+                }
                 if name == "list.with" {
                     return Some(self.made(format!("vec![{}]", items.join(", ")), ty));
                 }
@@ -384,7 +386,7 @@ impl Gen<'_> {
             "list.repeated" => {
                 let from = self.stream_of(&args[0]);
                 let elem = self.f.arg(ty, 0);
-                let n = self.times(&args[1]);
+                let n = self.index(&args[1]);
                 if from.mode == Mode::Own && !self.is_copy(from.elem) {
                     let code = self.owned_items(from, elem);
                     return Some(self.made(format!("vec![{code}.collect::<Vec<_>>(); {n}].concat()"), ty));
@@ -660,20 +662,15 @@ impl Gen<'_> {
                 let (base, ..) = self.text_place(&args[0]);
                 out!("{base}.chars().rev().collect::<String>()")
             }
-            "str.repeated" => {
-                let (base, ..) = self.text_place(&args[0]);
-                let n = self.times(&args[1]);
-                out!("{base}.repeat({n})")
-            }
-            "str.strip_start" | "str.strip_end" => {
+            "str.strip_start" | "str.strip_end" if args.len() == 1 => {
                 let (base, ..) = self.text_place(&args[0]);
                 Val { mode: Mode::Ref, ..out!("{base}.trim_{}()", &name[10..]) }
             }
-            "str.strip_of" | "str.strip_start_of" | "str.strip_end_of" => {
+            "str.strip" | "str.strip_start" | "str.strip_end" if args.len() == 2 => {
                 let (base, ..) = self.text_place(&args[0]);
                 let how = match name {
-                    "str.strip_of" => "trim_matches",
-                    "str.strip_start_of" => "trim_start_matches",
+                    "str.strip" => "trim_matches",
+                    "str.strip_start" => "trim_start_matches",
                     _ => "trim_end_matches",
                 };
                 let set = match &args[1].kind {
@@ -696,22 +693,16 @@ impl Gen<'_> {
                 let x = self.needle(&args[1]);
                 self.own_val(format!("{base}.matches({x}).count() as i64"), AS, ty)
             }
-            "str.words" | "str.split_all" | "str.all_lines" => {
+            "str.words" | "str.split_all" | "str.lines" if matches!(e.ty, Type::List(_)) => {
                 let s = self.stream(e);
                 let elem = self.f.arg(ty, 0);
                 let code = self.owned_items(s, elem);
                 self.made(format!("{code}.collect::<Vec<_>>()"), ty)
             }
-            "str.zero_filled" | "str.centered" => {
+            "str.zero_filled" => {
                 let (_, lent, _) = self.text_place(&args[0]);
-                let n = self.prim(&args[1]).0;
-                let helper = &name[4..];
-                self.helpers.insert(if helper == "centered" { "centered" } else { "zero_filled" });
-                match args.get(2) {
-                    Some(fill) => out!("{helper}({lent}, {n}, {})", self.needle(fill)),
-                    None if helper == "centered" => out!("{helper}({lent}, {n}, ' ')"),
-                    None => out!("{helper}({lent}, {n})"),
-                }
+                self.helpers.insert("zero_filled");
+                out!("zero_filled({lent}, {})", self.index(&args[1]))
             }
             "str.title" | "str.capitalized" => {
                 let (_, lent, _) = self.text_place(&args[0]);
@@ -726,88 +717,63 @@ impl Gen<'_> {
                 out!("{code}")
             }
             "literal" => {
-                let mut pieces = Vec::new();
-                self.literal_pieces(&args[0], &mut pieces);
+                let v = self.val(&args[0], false);
+                let pieces = self.written(v, true);
                 let code = self.code_of("format!", "", &pieces);
                 out!("{code}")
             }
             "char.of_code" => {
-                let n = self.prim(&args[0]);
-                self.panics = true;
                 let code = match &args[0].kind {
                     ExprKind::Int(n) if u32::try_from(*n).ok().and_then(char::from_u32).is_some() => {
                         let c = char::from_u32(*n as u32).expect("checked");
                         format!("'{}'", super::text::escape_char(c))
                     }
                     _ => {
-                        self.helpers.insert("character");
-                        format!("char_of({})", n.0)
+                        self.panics = true;
+                        let n = self.prim(&args[0]);
+                        format!("char::from_u32({} as u32).unwrap()", tight(&n.0, n.1, AS))
                     }
                 };
                 if e.ty == Type::Char { out!("{code}") } else { out!("{code}.to_string()") }
             }
             // ---- whole numbers
-            "int.floor_div" | "int.floor_mod" => {
-                let div = name == "int.floor_div";
+            "math.floor_div" | "math.floor_mod" => {
+                let div = name == "math.floor_div";
+                let float = args[0].ty.is_float();
                 let a = self.prim(&args[0]);
                 let (l, a) = (tight(&a.0, a.1, 80), tight(&with_type(&a.0), a.1, ATOM));
                 let b = self.prim(&args[1]);
-                let r = if matches!(args[1].kind, ExprKind::Int(n) if n != 0) {
-                    b
-                } else {
-                    self.divisor(name, b)
-                };
-                let sign = if div { "/" } else { "%" };
-                if self.natural(&args[0]) && self.natural(&args[1]) {
+                let r = self.divisor(name, &args[1], b);
+                if float && div {
+                    return Some(out!("({l} / {}).floor()", tight(&r.0, r.1, 81)));
+                }
+                if !float && self.natural(&args[0]) && self.natural(&args[1]) {
+                    let sign = if div { "/" } else { "%" };
                     return Some(self.own_val(format!("{l} {sign} {}", tight(&r.0, r.1, 81)), 80, ty));
                 }
-                if matches!(args[1].kind, ExprKind::Int(n) if n > 0) || self.natural(&args[1]) {
+                let positive = match &args[1].kind {
+                    ExprKind::Int(n) => *n > 0,
+                    ExprKind::Float(x) => x.parse::<f64>().is_ok_and(|x| x > 0.0),
+                    _ => !float && self.natural(&args[1]),
+                };
+                if positive {
                     return Some(out!("{a}.{}_euclid({})", if div { "div" } else { "rem" }, r.0));
                 }
-                let helper = if div { "div_floor" } else { "mod_floor" };
+                let helper = match (float, div) {
+                    (true, _) => "floor_mod_f64",
+                    (_, true) => "floor_div",
+                    _ => "floor_mod",
+                };
                 self.helpers.insert(helper);
                 out!("{helper}({}, {})", self.prim(&args[0]).0, r.0)
             }
-            "int.quotient" => {
-                let b = self.prim(&args[1]);
-                let r = if matches!(args[1].kind, ExprKind::Int(n) if n != 0) {
-                    b.0
-                } else {
-                    self.divisor(name, b).0
-                };
-                let small = |g: &Self, e: &Expr| {
-                    matches!(e.kind, ExprKind::Int(n) if n.abs() < 1 << 53) || g.short(e)
-                };
-                if small(self, &args[0]) && small(self, &args[1]) {
-                    let part = |g: &mut Self, e: &Expr, code: Option<&str>| match e.kind {
-                        ExprKind::Int(n) => format!("{n}.0"),
-                        _ => {
-                            let v = code.map_or_else(|| g.index_code(e), |c| (c.to_string(), UNARY));
-                            format!("{} as f64", tight(&v.0, v.1, AS))
-                        }
-                    };
-                    let a = part(self, &args[0], None);
-                    let given = (!self.short(&args[1])).then_some(&r[..]);
-                    let b = if self.short(&args[1]) && r.contains("nonzero_f64") {
-                        self.helpers.insert("nonzero_f64");
-                        format!("nonzero_f64({}) as f64", self.prim(&args[1]).0)
-                    } else {
-                        part(self, &args[1], given)
-                    };
-                    return Some(self.own_val(format!("{a} / {b}"), 80, ty));
-                }
-                self.helpers.insert("quotient");
-                out!("quotient({}, {r})", self.prim(&args[0]).0)
-            }
             "int.power" => {
-                if let ExprKind::Int(n) = args[1].kind
-                    && let Ok(n) = u32::try_from(n)
-                {
-                    return Some(out!("{}.pow({n})", number!(0)));
-                }
-                self.helpers.insert("power");
                 self.panics = true;
-                out!("int_power({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
+                let to = match args[1].kind {
+                    ExprKind::Int(n) => n.to_string(),
+                    _ => format!("{} as u32", number!(1)),
+                };
+                out!("{}.pow({to})", number!(0))
             }
             "int.power_mod" => {
                 self.helpers.insert("power_mod");
@@ -815,81 +781,16 @@ impl Gen<'_> {
                 let n: Vec<String> = args.iter().map(|a| self.prim(a).0).collect();
                 out!("power_mod({})", n.join(", "))
             }
-            "int.shl" => {
-                self.helpers.insert("shift_left");
-                self.panics = true;
-                out!("shift_left({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
-            }
-            "int.shr" => {
-                let a = self.prim(&args[0]);
-                let a = tight(&a.0, a.1, 65);
-                let by = match args[1].kind {
-                    ExprKind::Int(n) if (0..64).contains(&n) => n.to_string(),
-                    _ => format!("{}.min(63)", number!(1)),
-                };
-                self.own_val(format!("{a} >> {by}"), 65, ty)
-            }
-            "int.as_float" => {
-                if let ExprKind::Int(n) = args[0].kind {
-                    return Some(out!("{n}.0"));
-                }
-                let v = if self.short(&args[0]) { self.index_code(&args[0]) } else { self.prim(&args[0]) };
-                self.own_val(format!("{} as f64", tight(&v.0, v.1, AS)), AS, ty)
-            }
-            "int.read" | "float.read" => {
-                let helper = if name == "int.read" { "read_int" } else { "read_float" };
-                self.helpers.insert(helper);
-                let (_, lent, _) = self.text_place(&args[0]);
-                let code = self.or_stop(name, &format!("{helper}({lent})"), Some(&args[0]));
-                out!("{code}")
-            }
             "int.root" => out!("{}.isqrt()", number!(0)),
             "int.gcd" => {
                 self.helpers.insert("gcd");
                 out!("common_divisor({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
             }
             // ---- floating point
-            "float.quotient" => {
-                let a = self.prim(&args[0]);
-                let b = self.prim(&args[1]);
-                let known = match &args[1].kind {
-                    ExprKind::Float(s) => s.parse::<f64>().is_ok_and(|x| x != 0.0),
-                    ExprKind::Int(n) => *n != 0,
-                    ExprKind::Op(op, inner) if op == "int.as_float" => {
-                        matches!(inner[0].kind, ExprKind::Int(n) if n != 0)
-                    }
-                    ExprKind::Cast(inner) => matches!(inner.kind, ExprKind::Int(n) if n != 0),
-                    _ => false,
-                };
-                let b = if known { b } else { self.divisor(name, b) };
+            "float.quotient" | "int.quotient" => {
+                let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
+                let b = self.divisor(name, &args[1], b);
                 self.own_val(format!("{} / {}", tight(&a.0, a.1, 80), tight(&b.0, b.1, 81)), 80, ty)
-            }
-            "float.floor_div" | "float.floor_mod" => {
-                let a = self.prim(&args[0]).0;
-                let b = self.prim(&args[1]);
-                let b = self.divisor(name, b).0;
-                let helper = if name == "float.floor_div" { "div_floor_f64" } else { "mod_floor_f64" };
-                self.helpers.insert(helper);
-                out!("{helper}({a}, {b})")
-            }
-            "float.power" => {
-                self.helpers.insert("power_f64");
-                self.panics = true;
-                out!("power_f64({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
-            }
-            "float.truncated" | "float.rounded" => {
-                self.helpers.insert("whole");
-                self.panics = true;
-                let x = number!(0);
-                if name == "float.rounded" {
-                    out!("to_whole({x}.round_ties_even())")
-                } else {
-                    out!("to_whole({})", self.prim(&args[0]).0)
-                }
-            }
-            "float.rounded_to" => {
-                self.helpers.insert("rounded_to");
-                out!("rounded_to({}, {})", self.prim(&args[0]).0, self.prim(&args[1]).0)
             }
             "float.in_domain" => {
                 let ExprKind::Str(function) = &args[0].kind else { return None };
@@ -897,47 +798,23 @@ impl Gen<'_> {
                     "log" => "ln",
                     f => f,
                 };
-                let above = if function == "sqrt" { ">=" } else { ">" };
-                let x = self.prim(&args[1]);
-                if let ExprKind::Float(s) = &args[1].kind
-                    && s.parse::<f64>().is_ok_and(|x| x > 0.0)
-                {
-                    return Some(out!("{}.{how}()", with_type(&x.0)));
-                }
                 if self.told(name) {
-                    let code = self.or_stop(name, &format!("Some({}).filter(|x| *x {above} 0.0)", x.0), None);
+                    let least = if function == "sqrt" { ">=" } else { ">" };
+                    let x = self.prim(&args[1]).0;
+                    let code = self.or_stop(name, &format!("Some({x}).filter(|x| *x {least} 0.0)"), None);
                     return Some(out!("{code}.{how}()"));
                 }
-                self.panics = true;
-                self.helpers.insert(if function == "sqrt" { "not_negative" } else { "positive" });
-                let helper = if function == "sqrt" { "not_negative" } else { "above_zero" };
-                out!("{helper}({}).{how}()", x.0)
+                out!("{}.{how}()", number!(1))
             }
             // ---- streams, and what may be missing
-            "stream.sum_exactly" => {
-                let s = self.stream(&args[0]);
-                self.helpers.insert("sum_exactly");
-                out!("sum_exactly({})", s.code)
-            }
             "or_else" => {
                 let v = self.val(&args[0], false);
                 self.or_else(v, &args[1], ty, write, top)
             }
             "or_empty" => {
                 let v = self.val(&args[0], false);
-                let ExprKind::Str(message) = &args[1].kind else { return None };
-                let message = super::text::literal(message);
-                let key = self.failure_of(name);
-                let code = match self.seen(&key) {
-                    Some(class) => {
-                        let error = self.library_error(&class, Some(message));
-                        self.unfold(format!("{}.ok_or_else(|| {error})", tight(&v.code, v.prec, ATOM))).0
-                    }
-                    None => {
-                        self.panics = true;
-                        format!("{}.expect({message})", tight(&v.code, v.prec, ATOM))
-                    }
-                };
+                let option = tight(&v.code, v.prec, ATOM);
+                let code = self.or_stop(name, &option, Some(&args[1]));
                 Val { code, prec: ATOM, null: false, ..v }
             }
             _ => return None,
@@ -961,34 +838,21 @@ impl Gen<'_> {
         }
     }
 
-    /// How many times something is repeated: none if the number is below 0.
-    fn times(&mut self, n: &Expr) -> String {
-        if self.natural(n) {
-            return self.index(n);
-        }
-        let v = self.prim(n);
-        // `max` would take a loan as it is.
-        let n = if v.0.starts_with('*') { format!("({})", v.0) } else { tight(&v.0, v.1, ATOM) };
-        format!("{n}.max(0) as usize")
-    }
-
-    /// `b` as the divisor of `op`, which fails if it is 0.
-    fn divisor(&mut self, op: &str, b: (String, u8)) -> (String, u8) {
-        if self.told(op) {
-            let zero = if op.starts_with("int") { "0" } else { "0.0" };
-            let code = self.or_stop(op, &format!("Some({}).filter(|n| *n != {zero})", b.0), None);
-            return (code, ATOM);
-        }
-        self.panics = true;
-        // Rust's own division of whole numbers stops at 0 as well.
-        if op.starts_with("int") && op != "int.quotient" {
+    /// `b`, the value of `e`, as the divisor of `op`. Only where something can tell that it is 0 is
+    /// that said: Rust's division of whole numbers stops there by itself.
+    fn divisor(&mut self, op: &str, e: &Expr, b: (String, u8)) -> (String, u8) {
+        let known = match &e.kind {
+            ExprKind::Int(n) => *n != 0,
+            ExprKind::Float(x) => x.parse::<f64>().is_ok_and(|x| x != 0.0),
+            _ => false,
+        };
+        if known || !self.told(op) {
+            self.panics |= !known && !e.ty.is_float();
             return b;
         }
-        if op == "int.quotient" {
-            return b;
-        }
-        self.helpers.insert("nonzero_f64");
-        (format!("nonzero_f64({})", b.0), ATOM)
+        let zero = if e.ty.is_float() { "0.0" } else { "0" };
+        let code = self.or_stop(op, &format!("Some({}).filter(|n| *n != {zero})", b.0), None);
+        (code, ATOM)
     }
 
     /// `f"{x:>10.2f}"` and its kin.
@@ -1012,10 +876,6 @@ impl Gen<'_> {
         };
         let width = size(self, &args[4], "width");
         let places = size(self, &args[5], "places");
-        let count = |g: &mut Self| match &args[5].kind {
-            ExprKind::Null => "6".to_string(),
-            _ => g.index(&args[5]),
-        };
         let mut code = match self.val(&args[0], false) {
             v if self.is_text(v.ty) => {
                 let v = self.solid(v, false);
@@ -1028,15 +888,8 @@ impl Gen<'_> {
         let (plus, zero, commas) = (flags.contains('+'), flags.contains('0'), flags.contains(','));
         let mut letter = String::new();
         match (float, kind.as_str()) {
-            (true, "") => {
-                self.helpers.insert("Literal");
-                code = format!("literal(&{code})");
-            }
-            (true, "e") => {
-                self.helpers.insert("exponent");
-                code = format!("exponent({code}, {})", count(self));
-                spec_places.clear();
-            }
+            (true, "") => letter = "?".into(),
+            (true, "e") => letter = "e".into(),
             (true, _) => {
                 if kind == "%" {
                     let v = tight(&code, if super::ops::is_name(&code) { ATOM } else { 0 }, 80);
@@ -1044,8 +897,8 @@ impl Gen<'_> {
                     after = "%".into();
                 }
                 if commas {
-                    self.helpers.insert("fixed_with_commas");
-                    code = format!("fixed_with_commas({code}, {})", count(self));
+                    self.helpers.insert("grouped");
+                    code = format!("grouped(format!(\"{{:{spec_places}}}\", {code}))");
                     spec_places.clear();
                 }
             }
@@ -1064,7 +917,10 @@ impl Gen<'_> {
             }
             _ if commas => {
                 self.helpers.insert("grouped");
-                code = format!("grouped({code})");
+                code = format!(
+                    "grouped({}.to_string())",
+                    tight(&code, if super::ops::is_name(&code) { ATOM } else { 0 }, ATOM)
+                );
             }
             _ => {}
         }
@@ -1078,7 +934,7 @@ impl Gen<'_> {
         let text = matches!(self.f.shape(self.f.of(&args[0])), Shape::Str);
         if width.is_some() {
             let usual = if text { "<" } else { ">" };
-            let made = code.starts_with("format!") || code.starts_with("literal(");
+            let made = code.starts_with("format!") || code.starts_with("grouped(");
             if fill != " " {
                 spec.push_str(&fill);
                 spec.push_str(&align);

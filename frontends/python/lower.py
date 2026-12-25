@@ -155,8 +155,7 @@ class Lowering(Calls):
         if a == "str" and b == "str":
             types.flags(e["t"], t)
             return self.text_as(e, t)
-        if a == "float" and b == "float":
-            types.flags(e["t"], t)
+        if a == b == "float":
             return e
         if a.startswith("class:") and b.startswith("class:"):
             if not self.class_of(e).extends(self.d.classes[b[6:]]):
@@ -169,7 +168,8 @@ class Lowering(Calls):
                 raise Refused(node, f"{show(e['t'])} where {show(t)} belongs")
             return {**e, "t": e["t"]}
         if a == "int" and b == "float":
-            raise Refused(node, "an int in the place of a float, which Python prints as an int; write it as a float")
+            return self.float(e, node)
+        types.widen(t, e["t"])
         if a != b and {a, b} <= {"int", "float", "bool"}:
             raise Refused(node, f"values of the types {a} and {b} in the same place")
         types.unify(e["t"], t, node)
@@ -243,7 +243,6 @@ class Lowering(Calls):
             return self.str("None")
         if c in ("fn", "stream"):
             raise Refused(node, f"the text of {show(e['t'])}")
-        self.never_whole(e["t"], node)
         cls = self.class_of(e)
         if cls and cls.exception:
             m = cls.method("__str__")
@@ -261,16 +260,7 @@ class Lowering(Calls):
             return self.text(e, node)
         if c in ("fn", "stream"):
             raise Refused(node, f"the text of {show(e['t'])}")
-        self.never_whole(e["t"], node)
         return self.op(t, "literal", e)
-
-    def never_whole(self, t, node):
-        t = self.types.find(t)
-        if t.con == "float" and t.long:
-            raise Refused(node, "the text of a sum of floats, which is the int 0 where there are none; "
-                          "start the sum with 0.0: sum(values, 0.0)")
-        for a in t.args if t.con != "fn" else ():
-            self.never_whole(a, node)
 
     # ---- truth
 
@@ -654,11 +644,13 @@ class Lowering(Calls):
         if kind is ast.Mult and {a, b} & {"str", "list"}:
             x, n = (l, r) if a in ("str", "list") else (r, l)
             n = self.number(n, node)
+            if not self.natural(n):
+                n = self.op(INT, "math.max", n, self.int(0))
             if self.con(x) == "str":
-                return self.op(self.new(node, "text", "str"), "str.repeated", self.long(x), n) if self.mark_long(node) else x
+                return self.op(self.long_type(), "str.repeat", self.long(x), n)
             k = x["k"]
             if isinstance(k, dict) and "Op" in k and k["Op"][0] == "list.with" and len(k["Op"][1]) == 1:
-                return self.op(x["t"], "list.copies", self.op(INT, "math.max", n, self.int(0)) if not self.natural(n) else n, k["Op"][1][0])
+                return self.op(x["t"], "list.copies", n, k["Op"][1][0])
             return self.op(x["t"], "list.repeated", x, n)
         if a == "list" and b == "list" and kind is ast.Add:
             self.types.unify(l["t"], r["t"], node)
@@ -674,34 +666,20 @@ class Lowering(Calls):
             if ints:
                 return self.binary(ARITHMETIC[kind], l, r, INT)
             if kind in (ast.Add, ast.Sub, ast.Mult):
-                whole = all(self.con(x) == "int" or self.types.find(x["t"]).long for x in (l, r))
-                t = self.new(node, "sum", "float") if whole else FLOAT
-                if whole:
-                    self.types.find(t).long = True
-                return self.binary(ARITHMETIC[kind], self.float(l, node), self.float(r, node), t)
+                return self.binary(ARITHMETIC[kind], self.float(l, node), self.float(r, node), FLOAT)
         if kind is ast.Div:
-            if ints:
-                return self.op(FLOAT, "int.quotient", l, r)
-            return self.op(FLOAT, "float.quotient", self.float(l, node), self.float(r, node))
+            name = "int.quotient" if ints else "float.quotient"
+            return self.op(FLOAT, name, self.float(l, node), self.float(r, node))
         if kind in (ast.FloorDiv, ast.Mod):
             name = "floor_div" if kind is ast.FloorDiv else "floor_mod"
-            if ints:
-                return self.op(INT, f"int.{name}", l, r)
-            return self.op(FLOAT, f"float.{name}", self.float(l, node), self.float(r, node))
+            return self.op(INT if ints else FLOAT, f"math.{name}", *((l, r) if ints else (self.float(x, node) for x in (l, r))))
         if kind is ast.Pow:
-            if ints:
-                if isinstance(r["k"], dict) and "Int" in r["k"] and r["k"]["Int"] < 0:
-                    return self.op(FLOAT, "float.power", self.float(l, node), self.float(r, node))
+            if ints and not (isinstance(r["k"], dict) and r["k"].get("Int", 0) < 0):
                 return self.op(INT, "int.power", l, r)
-            return self.op(FLOAT, "float.power", self.float(l, node), self.float(r, node))
+            return self.op(FLOAT, "math.pow", self.float(l, node), self.float(r, node))
         if ints and kind in (ast.LShift, ast.RShift):
-            return self.op(INT, "int.shl" if kind is ast.LShift else "int.shr", l, r)
+            return self.binary("Shl" if kind is ast.LShift else "Shr", l, r, INT)
         raise Refused(node, f"{ast.unparse(node)}, on {show(l['t'])} and {show(r['t'])}")
-
-    def mark_long(self, node):
-        t = self.types.find(self.new(node, "text", "str"))
-        t.long = True
-        return True
 
     @staticmethod
     def natural(e):
@@ -756,11 +734,7 @@ class Lowering(Calls):
                 return self.binary(name, l, r)
             l, r = self.number(l, node), self.number(r, node)
             if self.con(l) != self.con(r):
-                whole = l if self.con(l) == "int" else r
-                if not (isinstance(whole["k"], dict) and "Int" in whole["k"]):
-                    l, r = self.exactly(l, node), self.exactly(r, node)
-                else:
-                    l, r = self.float(l, node), self.float(r, node)
+                l, r = self.float(l, node), self.float(r, node)
             return self.binary(name, l, r)
         if a != b:
             raise Refused(node, f"a comparison of {show(l['t'])} and {show(r['t'])}")
@@ -774,10 +748,6 @@ class Lowering(Calls):
             e = self.op(BOOL, "equals", l, r)
             return self.negate(e) if name == "Ne" else e
         return self.binary(name, self.op(INT, "compare", l, r), self.int(0))
-
-    def exactly(self, e, node):
-        """An int that is compared with a float: all of its digits count."""
-        return self.op(FLOAT, "int.as_float", e) if self.con(e) == "int" else e
 
     def character(self, e):
         k = e["k"]

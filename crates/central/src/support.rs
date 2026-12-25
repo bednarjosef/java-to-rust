@@ -42,7 +42,7 @@ const PARTS: &[Part] = &[
     part("item", &["item"], &["no_element"], file!("item")),
     part("item_mut", &["item_mut"], &["no_element"], file!("item_mut")),
     part("no_element", &[], &[], file!("no_element")),
-    part("unit", &["unit"], &["no_element", "to_char"], file!("unit")),
+    part("unit", &["unit"], &["no_element"], file!("unit")),
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("nonzero", &["nonzero"], &[], file!("nonzero")),
     part("size", &["size"], &[], file!("size")),
@@ -66,10 +66,9 @@ const PARTS: &[Part] = &[
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
     part("offset", &[], &[], file!("offset")),
-    part("char_at", &["char_at"], &["to_char"], file!("char_at")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
-    part("position", &["position"], &["length"], file!("position")),
+    part("position", &[], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
@@ -106,13 +105,11 @@ const PARTS: &[Part] = &[
     part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
-/// Those for the operations of languages whose positions count from either end, whose whole numbers
-/// round down and whose values have texts as the program writes them. Only a program that has these
+/// Those for the operations of languages whose positions count from either end and whose whole numbers
+/// round down. Only a program that has these
 /// operations gives up their names.
 const SIGNED: &[Part] = &[
-    part("Literal", &["literal", "Literal"], &[], file!("literal")),
-    part("literal_linked_map", &[], &["Literal", "LinkedMap"], file!("literal_linked_map")),
-    part("or_none", &["or_none"], &[], file!("or_none")),
+    part("debug_linked_map", &[], &["LinkedMap"], file!("debug_linked_map")),
     part("place", &["place"], &[], file!("place")),
     part("pick", &["pick"], &["place"], file!("pick")),
     part("pick_mut", &["pick_mut"], &["place"], file!("pick_mut")),
@@ -120,34 +117,12 @@ const SIGNED: &[Part] = &[
     part("letter", &["letter"], &[], file!("letter")),
     part("letters", &["letters"], &["span"], file!("letters")),
     part("zero_filled", &["zero_filled"], &[], file!("zero_filled")),
-    part("centered", &["centered"], &[], file!("centered")),
     part("title_case", &["title_case"], &[], file!("title_case")),
     part("capitalized", &["capitalized"], &[], file!("capitalized")),
-    part("all_lines", &["all_lines"], &[], file!("all_lines")),
-    part("character", &["char_of"], &[], file!("character")),
-    part("div_floor", &["div_floor"], &[], file!("div_floor")),
-    part("mod_floor", &["mod_floor"], &[], file!("mod_floor")),
-    part("quotient", &["quotient"], &[], file!("quotient")),
-    part("nonzero_f64", &["nonzero_f64"], &[], file!("nonzero_f64")),
-    part("power", &["int_power"], &[], file!("power")),
+    part("floor_mod_f64", &["floor_mod_f64"], &[], file!("floor_mod_f64")),
     part("power_mod", &["power_mod"], &[], file!("power_mod")),
-    part("shift_left", &["shift_left"], &[], file!("shift_left")),
     part("gcd", &["common_divisor"], &[], file!("gcd")),
-    part("read_int", &["read_int"], &[], file!("read_int")),
-    part("read_float", &["read_float"], &[], file!("read_float")),
-    part("div_floor_f64", &["div_floor_f64"], &["nonzero_f64"], file!("div_floor_f64")),
-    part("mod_floor_f64", &["mod_floor_f64"], &["nonzero_f64"], file!("mod_floor_f64")),
-    part("power_f64", &["power_f64"], &[], file!("power_f64")),
-    part("whole", &["to_whole"], &[], file!("whole")),
-    part("rounded_to", &["rounded_to"], &[], file!("rounded_to")),
-    part("not_negative", &["not_negative"], &[], file!("not_negative")),
-    part("positive", &["above_zero"], &[], file!("positive")),
-    part("sum_exactly", &["sum_exactly"], &[], file!("sum_exactly")),
-    part("exponent", &["exponent"], &[], file!("exponent")),
-    part("fixed_with_commas", &["fixed_with_commas"], &["commas"], file!("fixed_with_commas")),
     part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
-    part("least", &["least"], &[], file!("least")),
-    part("greatest", &["greatest"], &[], file!("greatest")),
     part("stepping", &["stepping"], &[], file!("stepping")),
     part("in_base", &["in_base"], &[], file!("in_base")),
 ];
@@ -201,12 +176,12 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
+    if keys.contains("LinkedMap") && helpers.contains("debug_linked_map") {
+        keys.insert("debug_linked_map");
+    }
     for (shown, of) in
         [("show_linked_map", "LinkedMap"), ("show_linked_set", "LinkedSet"), ("show_heap", "Heap")]
     {
-        if keys.contains("Literal") && of == "LinkedMap" && keys.contains(of) {
-            keys.insert("literal_linked_map");
-        }
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }

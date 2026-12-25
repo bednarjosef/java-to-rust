@@ -5,9 +5,8 @@ program is read; it is read again until nothing about any type changes.
 
 A node also says a little about the values. Of a `str`: whether a single character can be in its
 place (`single`), and whether anything longer or shorter can (`long`); where nothing longer can, it
-becomes Core's character. Of a `float`: whether it can be the int 0 that `sum` gives for nothing,
-which prints as `0` (`long`). Of a dict: which `defaultdict` made it (`default`), and whether a
-plain one did (`plain`).
+becomes Core's character. Of a dict: which `defaultdict` made it (`default`), and whether a plain
+one did (`plain`).
 """
 from scopes import Refused
 
@@ -34,7 +33,8 @@ PRIMS = {"int": "I64", "float": "F64", "bool": "Bool"}
 
 
 class Again(Exception):
-    """A type turned out to be optional where that was not known: the program is read once more."""
+    """A type turned out to be optional, or a float, where that was not known: the program is read
+    once more."""
 
 
 class Types:
@@ -43,6 +43,8 @@ class Types:
         self.memo = {}
         # The places that can hold `None`, by the keys of their types.
         self.optional = set()
+        # The places that get an int first and a float later: they hold floats.
+        self.floats = set()
 
     def start(self):
         self.memo.clear()
@@ -53,6 +55,8 @@ class Types:
             t = T(con, args, key)
             if con is None and key in self.optional:
                 t = T("opt", [T(key=(key, "some"))], key)
+            elif con is None and key in self.floats:
+                t = T("float", key=key)
             self.memo[key] = t
         return self.memo[key]
 
@@ -99,6 +103,7 @@ class Types:
                 if y.con in ("none", "opt") and x.key is not None and self.find(x).con not in ("none", "opt"):
                     self.optional.add(x.key)
                     raise Again()
+                self.widen(x, y)
             raise Refused(node, f"{show(a)} and {show(b)} in the same place")
         self.flags(a, b)
         self.flags(b, a)
@@ -110,6 +115,12 @@ class Types:
             self.unify(x, y, node)
         if a.con not in ("int", "bool", "none", "never") and FLOAT not in (a, b):
             a.up = b
+
+    def widen(self, x, to):
+        """Has the place `x` hold floats if it held ints, and `to` is a float."""
+        if self.con(x) == "int" and self.con(to) == "float" and x.key is not None:
+            self.floats.add(x.key)
+            raise Again()
 
     def inside(self, a, b):
         b = self.find(b)

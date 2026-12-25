@@ -1183,17 +1183,13 @@ impl Gen<'_> {
             let mut by_hand = String::new();
             if derived.contains("PartialEq") || derived.contains("Hash") {
                 let floats = family.members.iter().any(|m| {
-                    self.p.classes[m].fields.iter().any(|f| {
-                        let t = self.f.fields[&(m.clone(), f.name.clone())];
-                        matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64))
-                            || self.compared() && self.fractions_in(t)
-                    })
+                    self.p.classes[m]
+                        .fields
+                        .iter()
+                        .any(|f| self.fractions_in(self.f.fields[&(m.clone(), f.name.clone())]))
                 });
-                if floats && self.compared() {
+                if floats && !derived.contains("Hash") {
                     derives.push("PartialEq");
-                    if derived.contains("Hash") {
-                        self.error("a key with a floating-point number in it");
-                    }
                 } else if floats && family.form == Form::Struct {
                     // Every number is equal to itself, and 0.0 is not -0.0.
                     let fields = self.p.classes[&family.members[0]].fields.clone();
@@ -1329,21 +1325,6 @@ impl Gen<'_> {
         for ((_, _), text) in self.impls.iter().filter(|((j, _), _)| *j == i) {
             out.push_str(text);
             out.push('\n');
-        }
-        if derived.contains("Literal") {
-            let class = family.members[0].clone();
-            let body = match family.members.iter().find_map(|m| self.p.implementation(m, "literal/0")) {
-                Some(owner) => {
-                    let key = (owner, "literal/0".to_string());
-                    self.want(Wanted::Method(key.clone()));
-                    format!("f.write_str(&self.{}())", self.method_name(&key))
-                }
-                None if self.p.implementation(&class, "toString/0").is_some() => {
-                    "fmt::Display::fmt(self, f)".into()
-                }
-                None => "f.write_str(self.name())".into(),
-            };
-            out.push_str(&format!("impl Literal for {name} {{\nfn spell(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{body}\n}}\n}}\n\n"));
         }
         if derived.contains("Show") {
             self.helpers.insert("Show");

@@ -544,17 +544,12 @@ class Calls:
     str_upper, str_lower = _case("upper"), _case("lower")
     str_replace = _text("str.replace", 2)
 
-    def _strip(side):
+    def _strip(name):
         def how(self, e, node, effect):
-            args = self.one(node, 0, 1)
-            if not args:
-                name = {"": "str.strip", "l": "str.strip_start", "r": "str.strip_end"}[side]
-                return self.op(self.long_type(), name, self.long(e))
-            name = {"": "str.strip_of", "l": "str.strip_start_of", "r": "str.strip_end_of"}[side]
-            return self.op(self.long_type(), name, self.long(e), self.string(args[0]))
+            return self.op(self.long_type(), name, self.long(e), *map(self.string, self.one(node, 0, 1)))
         return how
 
-    str_strip, str_lstrip, str_rstrip = _strip(""), _strip("l"), _strip("r")
+    str_strip, str_lstrip, str_rstrip = _strip("str.strip"), _strip("str.strip_start"), _strip("str.strip_end")
 
     def _test(name):
         def how(self, e, node, effect):
@@ -579,21 +574,23 @@ class Calls:
         return self.op(INT, "str.occurrences", self.long(e), self.character(self.solid(self.expr(x))))
 
     def str_split(self, e, node, effect):
-        args = self.one(node, 0, 1)
-        if node.keywords:
-            raise Refused(node, "split with named arguments")
+        args = self.one(node, 0, 2)
+        most = next((k.value for k in node.keywords if k.arg == "maxsplit"), args[1] if len(args) > 1 else None)
+        if len(node.keywords) > (most is not None and len(args) < 2) or most is not None and not args:
+            raise Refused(node, ast.unparse(node))
         t = self.new(node, "words", "list", [self.new(node, "word", "str")])
         self.types.find(self.item({"t": t})).long = True
         if not args:
             return self.op(t, "str.words", self.long(e))
-        return self.op(t, "str.split_all", self.long(e), self.character(self.solid(self.expr(args[0]))))
+        most = [] if most is None else [self.whole(most)]
+        return self.op(t, "str.split_all", self.long(e), self.character(self.solid(self.expr(args[0]))), *most)
 
     def str_splitlines(self, e, node, effect):
         self.one(node, 0)
         self.is_ascii(node)
         t = self.new(node, "lines", "list", [self.new(node, "line", "str")])
         self.types.find(self.item({"t": t})).long = True
-        return self.op(t, "str.all_lines", self.long(e))
+        return self.op(t, "str.lines", self.long(e))
 
     def str_join(self, e, node, effect):
         x, = self.one(node)
@@ -639,15 +636,11 @@ class Calls:
                            self.whole(args[0]), self.null(), self.word(""))
         return how
 
-    str_ljust, str_rjust = _justify("<"), _justify(">")
+    str_ljust, str_rjust, str_center = _justify("<"), _justify(">"), _justify("^")
 
     def str_zfill(self, e, node, effect):
         n, = self.one(node)
         return self.op(self.long_type(), "str.zero_filled", self.long(e), self.whole(n))
-
-    def str_center(self, e, node, effect):
-        n, = self.one(node)
-        return self.op(self.long_type(), "str.centered", self.long(e), self.whole(n))
 
     def str_title(self, e, node, effect):
         self.one(node, 0)
@@ -761,10 +754,12 @@ class Calls:
         e = self.solid(self.expr(x))
         c = self.con(e)
         if c == "str":
-            return self.op(INT, "int.read", self.long(e))
-        if c == "float":
-            return self.op(INT, "float.truncated", e)
-        return self.number(e, node)
+            return self.op(INT, "int.parse", self.op(self.long_type(), "str.strip", self.long(e)))
+        return self.cut(e) if c == "float" else self.number(e, node)
+
+    def cut(self, e):
+        """The float without its fraction, as an int."""
+        return self.core(INT, {"Cast": e})
 
     def b_float(self, node):
         x, = self.one(node)
@@ -775,7 +770,7 @@ class Calls:
                 if v in ("inf", "infinity"):
                     return self.core(FLOAT, {"Float": ("-" if "-" in e["k"]["Str"] else "") + "Infinity"})
                 raise Refused(node, f"float({e['k']['Str']!r})")
-            return self.op(FLOAT, "float.read", self.long(e))
+            return self.op(FLOAT, "float.parse", self.op(self.long_type(), "str.strip", self.long(e)))
         return self.float(e, node)
 
     def b_abs(self, node):
@@ -806,8 +801,13 @@ class Calls:
                 return e
             raise Refused(node, "round of an int to some places")
         if len(args) == 1:
-            return self.op(INT, "float.rounded", e)
-        return self.op(FLOAT, "float.rounded_to", e, self.whole(args[1]))
+            return self.cut(self.op(FLOAT, "math.rint", e))
+        places = self.whole(args[1])["k"]
+        if not (isinstance(places, dict) and 0 <= places.get("Int", -1) < 16):
+            raise Refused(node, "round to a number of places that is not a constant")
+        scale = self.core(FLOAT, {"Float": f"{10 ** places['Int']}.0"})
+        whole = self.op(FLOAT, "math.rint", self.binary("Mul", e, scale, FLOAT))
+        return self.binary("Div", whole, scale, FLOAT)
 
     def b_pow(self, node):
         args = self.one(node, 2, 3)
@@ -820,7 +820,7 @@ class Calls:
         if not (self.simple(l) and self.simple(r)):
             raise Refused(node, "divmod of values that are computed; put them in variables")
         t = self.new(node, "both", "tuple", [INT, INT])
-        return self.op(t, "tuple.new", self.op(INT, "int.floor_div", l, r), self.op(INT, "int.floor_mod", l, r))
+        return self.op(t, "tuple.new", self.op(INT, "math.floor_div", l, r), self.op(INT, "math.floor_mod", l, r))
 
     def b_isinstance(self, node):
         x, c = self.one(node, 2)
@@ -845,9 +845,9 @@ class Calls:
                 values = [self.solid(self.expr(a)) for a in node.args]
                 if all(self.con(v) in ("int", "bool", None) for v in values):
                     values = [self.number(v, node) for v in values]
-                elif {self.con(v) for v in values} == {"int", "float"}:
-                    raise Refused(node, f"the {which} of ints and floats")
-                elif not all(self.con(v) == "float" for v in values):
+                elif {self.con(v) for v in values} <= {"int", "float"}:
+                    values = [self.float(v, node) for v in values]
+                else:
                     raise Refused(node, f"the {which} of these values")
                 out = values[0]
                 for v in values[1:]:
@@ -883,11 +883,7 @@ class Calls:
                 s = self.op(s["t"], "stream.filter", s, self.function_core([(p, BOOL)], self.local(p, BOOL)))
             total = self.op(INT, "stream.count", s)
         elif c in ("int", "float", None):
-            t = FLOAT if c == "float" else INT
-            if t is FLOAT and len(args) == 1:
-                t = self.new(node, "sum", "float")
-                self.types.find(t).long = True
-            total = self.op(t, "stream.sum" if t is INT else "stream.sum_exactly", s)
+            total = self.op(FLOAT if c == "float" else INT, "stream.sum", s)
         else:
             raise Refused(node, f"the sum of {show(self.item(s))}")
         if len(args) == 1:
@@ -1036,8 +1032,7 @@ class Calls:
             e = self.number(self.expr(self.one(node)[0]), node)
             if self.con(e) == "int":
                 return e
-            kind = {"math.floor": "math.floor", "math.ceil": "math.ceil"}.get(name)
-            return self.op(INT, "float.truncated", self.op(FLOAT, kind, e) if kind else e)
+            return self.cut(e if name == "math.trunc" else self.op(FLOAT, name, e))
         if name == "math.isqrt":
             return self.op(INT, "int.root", self.whole(self.one(node)[0]))
         if name == "math.gcd":

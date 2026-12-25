@@ -17,8 +17,9 @@ What Java and Python print is kept in ~/.cache/java-to-rust-checks/central (CENT
 directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
 program from one front end, what rustc says of a text, and that a Rust program did as it should.
 A program counts as ALIKE, and its first line that differs is shown, if its output means the same
-as that of Java or Python: numbers written another way or with another last digit, such as `10000000.0` for `1.0E7`,
-and another order of what comes out of a hash map or set.
+as that of Java or Python: numbers written another way or with another last digit, such as
+`10000000.0` for `1.0E7`, another order of what comes out of a hash map or set, and `["a", true]` for
+Python's `['a', True]`.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
@@ -153,9 +154,13 @@ TOKEN = re.compile(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|Infinity|\binf\b|\w+|\S")
 HASHED = re.compile(r"Hash(Map|Set)|\b(Map|Set)\.(of|copyOf)|groupingBy|toSet|toMap|toUnmodifiable(Set|Map)|identityHashCode")
 
 
-def near(a, b):
+# What Python writes, and Rust for the same.
+WORDS = {"True": "true", "False": "false", "'": '"'}
+
+
+def near(a, b, words):
     """Whether two parts of an output mean the same."""
-    if a == b or {a, b} == {"Infinity", "inf"}:
+    if a == b or {a, b} == {"Infinity", "inf"} or words.get(a) == b:
         return True
     try:
         x, y = float(a), float(b)
@@ -171,17 +176,22 @@ def near(a, b):
     return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 1e-37
 
 
-def alike(expected, got, hashed):
-    """Whether two outputs mean the same; with `hashed`, in any order."""
-    a, b = ([TOKEN.findall(l) for l in t.decode(errors="replace").splitlines()] for t in (expected, got))
-    if len(a) == len(b) and all(len(x) == len(y) and all(map(near, x, y)) for x, y in zip(a, b)):
+def alike(expected, got, hashed, words):
+    """Whether two outputs mean the same; with `hashed`, in any order. `words`: what is written
+    another way."""
+    a, b = (t.decode(errors="replace") for t in (expected, got))
+    if words:
+        # A quote inside of quotes.
+        a, b = (re.sub(r"""\\(["'])""", r"\1", t) for t in (a, b))
+    a, b = ([TOKEN.findall(l) for l in t.splitlines()] for t in (a, b))
+    if len(a) == len(b) and all(len(x) == len(y) and all(near(*z, words) for z in zip(x, y)) for x, y in zip(a, b)):
         return True
 
     def plain(token):
         try:
             return f"{float(token):.9g}"
         except ValueError:
-            return token
+            return words.get(token, token)
 
     a, b = (sorted(sorted(map(plain, l)) for l in t) for t in (a, b))
     return hashed and a == b
@@ -240,7 +250,7 @@ def check(file, central, again):
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
         hashed = unordered(file, core)
-        if code != expected[1] or not alike(expected[0], r.stdout, hashed):
+        if code != expected[1] or not alike(expected[0], r.stdout, hashed, WORDS if language(file) == "Python" else {}):
             return "DIFF", f"exit {r.returncode}, {language(file)} {expected[1]}; {first}\n" + "\n".join(diff)
         shown = [next((l for l in diff if l.startswith(c)), "") for c in "<>"]
         kind, note = "ALIKE", f"{note}  {'  '.join(shown)}"
