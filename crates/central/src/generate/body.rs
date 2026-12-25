@@ -665,6 +665,9 @@ impl Gen<'_> {
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
         }
+        if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
+            return (code, 0);
+        }
         if let Some(code) = self.replaced(core, ty, null, e, rest) {
             return (code, 1);
         }
@@ -1505,6 +1508,9 @@ impl Gen<'_> {
         up: bool,
     ) -> Option<String> {
         let ExprKind::Op(length, args) = &bound.kind else { return None };
+        if self.holds_parts(args.first()?) {
+            return None;
+        }
         if !matches!(start.kind, ExprKind::Int(0)) || by != 1 || !up || length != "str.len" {
             return None;
         }
@@ -1714,7 +1720,9 @@ impl Gen<'_> {
             self.leave(known);
             return code;
         }
-        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        // An object in a pool is changed there: its place in the list is only read.
+        let pooled = matches!(self.f.shape(ty), Shape::Class(c) if self.pooled(c));
+        let write = !pooled && self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
             && matches!(
                 over.kind,
@@ -1882,6 +1890,15 @@ impl Gen<'_> {
             && !self.plan.touches.touched(self.p, body, &place)
             && !leaves(body)
             && self.unseen_failures(body)
+    }
+
+    /// Whether the program catches a failure of the machine anywhere: an index, a division.
+    pub fn catches_machine(&self) -> bool {
+        self.failures.observed.values().any(|around| {
+            ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
+                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))
+            })
+        })
     }
 
     /// Whether no failure that something catches leaves the statements.
