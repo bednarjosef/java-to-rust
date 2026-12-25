@@ -1,6 +1,7 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+mod bindings;
 mod body;
 mod exceptions;
 mod expr;
@@ -10,6 +11,7 @@ mod numbers;
 mod ops;
 mod scopes;
 mod streams;
+mod tables;
 mod text;
 
 pub use body::frozen;
@@ -76,6 +78,8 @@ pub struct Local {
     pub declared: bool,
     /// It is an element that a loop could take out of its list.
     pub item: bool,
+    /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
+    pub strs: bool,
 }
 
 impl Local {
@@ -94,6 +98,7 @@ impl Local {
             natural: false,
             declared: false,
             item: false,
+            strs: false,
         }
     }
 }
@@ -236,6 +241,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The program can print many lines: they are written many at a time.
+    buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
@@ -416,6 +423,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             top: false,
             pre: String::new(),
@@ -664,13 +672,8 @@ impl<'a> Gen<'a> {
                         self.helpers.insert("Fast");
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
-                    kind => {
-                        let name = match (kind, map) {
-                            ("Linked", true) => "LinkedMap",
-                            ("Linked", false) => "LinkedSet",
-                            (_, true) => "ChainedMap",
-                            (_, false) => "ChainedSet",
-                        };
+                    _ => {
+                        let name = if map { "LinkedMap" } else { "LinkedSet" };
                         self.helpers.insert(name);
                         format!("{name}<{args}>")
                     }
@@ -680,7 +683,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Which map a map is: the fastest whose order nobody can tell from the program's own.
+    /// Which map a map is. A hash map promises no order, and has Rust's here, also where the
+    /// program shows it. One in insertion order needs that only where something sees it.
     pub fn map_kind(&mut self, t: Ty) -> &'static str {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
@@ -692,25 +696,7 @@ impl<'a> Gen<'a> {
             }
             return "Tree";
         }
-        if !n.ordered {
-            return "Fast";
-        }
-        if n.made.contains(&Made::Linked) {
-            if n.made.contains(&Made::Hash) && !n.frozen {
-                self.error(
-                    "one variable that holds both a hash map and one in insertion order, and shows its order",
-                );
-            }
-            return "Linked";
-        }
-        if n.made.contains(&Made::Concurrent) {
-            self.error("the order of a ConcurrentHashMap, which the program shows");
-        }
-        // Objects without a hash code of their own come in no order that a program can count on.
-        if n.args.first().is_some_and(|k| self.shape_of(*k).is_some_and(|c| self.pooled(&c))) {
-            return "Fast";
-        }
-        "Chained"
+        if n.ordered && n.made.contains(&Made::Linked) { "Linked" } else { "Fast" }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {

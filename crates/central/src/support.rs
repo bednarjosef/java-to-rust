@@ -49,9 +49,6 @@ const PARTS: &[Part] = &[
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
-    part("ChainedMap", &["ChainedMap"], &["HashCode", "long_chain"], file!("chained_map")),
-    part("ChainedSet", &["ChainedSet"], &["ChainedMap"], file!("chained_set")),
-    part("long_chain", &[], &[], file!("long_chain")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
@@ -63,8 +60,6 @@ const PARTS: &[Part] = &[
     part("Show", &["show", "shown", "Show"], &[], file!("show")),
     part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
     part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
-    part("show_chained_map", &[], &["Show", "ChainedMap"], file!("show_chained_map")),
-    part("show_chained_set", &[], &["Show", "ChainedSet"], file!("show_chained_set")),
     part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
     part("join", &["join"], &[], file!("join")),
     part("or_null", &["or_null"], &[], file!("or_null")),
@@ -102,6 +97,12 @@ const PARTS: &[Part] = &[
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
     part("highest_one", &["highest_one"], &[], file!("highest_one")),
+    part("output", &["Flush"], &[], file!("output")),
+    part("print", &["print!"], &["output"], file!("print")),
+    part("println", &["println!"], &["output"], file!("println")),
+    part("eprint", &["eprint!"], &["output"], file!("eprint")),
+    part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
     part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
@@ -147,13 +148,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("HashCode") && helpers.contains("hash_sets") {
         keys.insert("hash_sets");
     }
-    for (shown, of) in [
-        ("show_linked_map", "LinkedMap"),
-        ("show_linked_set", "LinkedSet"),
-        ("show_chained_map", "ChainedMap"),
-        ("show_chained_set", "ChainedSet"),
-        ("show_heap", "Heap"),
-    ] {
+    for (shown, of) in
+        [("show_linked_map", "LinkedMap"), ("show_linked_set", "LinkedSet"), ("show_heap", "Heap")]
+    {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
@@ -163,13 +160,24 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let mut code = parts.join("\n");
+    // Some lines are only for a program that keeps what it prints for a while.
+    let buffered = keys.contains("output");
+    let mut code = String::new();
+    for line in parts.join("\n").lines() {
+        match line.strip_suffix(" // buffered") {
+            Some(line) if buffered => code.push_str(line),
+            Some(_) => continue,
+            None => code.push_str(line),
+        }
+        code.push('\n');
+    }
     if !crate::generate::mentions(main, "shown") {
         code = code.replace("pub(crate) use shown;\n", "");
     }
     let mut uses = String::new();
     for (word, path) in [
         ("Borrow", "std::borrow::Borrow"),
+        ("RefCell", "std::cell::RefCell"),
         ("Ordering", "std::cmp::Ordering"),
         ("HashMap", "std::collections::HashMap"),
         ("HashSet", "std::collections::HashSet"),

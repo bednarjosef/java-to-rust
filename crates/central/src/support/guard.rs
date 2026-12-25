@@ -38,6 +38,7 @@ pub fn guard<T>(
         }
     }
     if GUARDED.get() == 0 {
+        flush(); // buffered
         eprintln!("{text}");
         std::process::exit(1);
     }
