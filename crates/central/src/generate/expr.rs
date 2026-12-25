@@ -2781,6 +2781,15 @@ impl Gen<'_> {
             let star = if v.mode == Mode::Own { "" } else { "*" };
             return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
+        // The object is of the only class that has the method, whatever interface asks for it.
+        let known = recv.is_some_and(|r| {
+            matches!(self.f.shape(self.f.of(r)), Shape::Class(k)
+                if self.family_index(k) == self.family_index(&first))
+        });
+        let class = match owners.len() {
+            1 if known && self.family_index(class) != self.family_index(&first) => first.as_str(),
+            _ => class,
+        };
         let key = (first.clone(), method.to_string());
         if !self.p.methods.contains_key(&key) {
             let code = self.error(format!("a call of {class}.{method}, which is not there"));

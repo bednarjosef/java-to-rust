@@ -400,6 +400,7 @@ whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
+whole-program/AskedByInterface
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
@@ -469,6 +470,7 @@ whole-program/InferredIntersections
 whole-program/IntStreams
 whole-program/JdkToStrings
 whole-program/KeptByChains
+whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KindsOfTheSameName
@@ -564,6 +566,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
 whole-program/SmallResultsAcrossCrates
+whole-program/SmallWords
 whole-program/SortedCopies
 whole-program/SoughtBySame
 whole-program/SplitParts
