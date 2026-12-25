@@ -49,11 +49,7 @@ impl Library {
             let code = code_of(item);
             let head = &code[..code.find('{').unwrap_or(code.len())];
             let mut put = |text: &str, kind| pieces.push(Piece { text: text.to_string(), kind });
-            if let Some(names) = code.strip_prefix("shown!(").and_then(|c| c.trim_end().strip_suffix(");")) {
-                for name in names.split(", ") {
-                    put(&format!("shown!({name});\n"), Kind::Impl("Show".into(), name.into()));
-                }
-            } else if let Some(rest) = head.strip_prefix("impl") {
+            if let Some(rest) = head.strip_prefix("impl") {
                 let rest = after_generics(rest);
                 if let Some((of, on)) = rest.split_once(" for ") {
                     let of = of.trim().split('<').next().unwrap_or("");
@@ -114,20 +110,8 @@ impl Library {
                 break;
             }
         }
-        let shown = |p: &Piece| matches!(&p.kind, Kind::Impl(..)) && p.text.starts_with("shown!(");
-        let mut out = String::new();
-        let mut names: Vec<&str> = Vec::new();
-        for (i, p) in self.pieces.iter().enumerate().filter(|(i, _)| kept.contains(i)) {
-            if shown(p) {
-                names.push(p.text[7..].trim_end().trim_end_matches(");"));
-                if self.pieces.iter().enumerate().skip(i + 1).any(|(j, p)| kept.contains(&j) && shown(p)) {
-                    continue;
-                }
-                out.push_str(&format!("shown!({});\n\n", names.join(", ")));
-            } else {
-                out.push_str(&p.text);
-            }
-        }
+        let kept = self.pieces.iter().enumerate().filter(|(i, _)| kept.contains(i));
+        let out: String = kept.map(|(_, p)| p.text.as_str()).collect();
         without_empty(out)
     }
 

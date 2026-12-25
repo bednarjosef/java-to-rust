@@ -2274,10 +2274,6 @@ impl Gen<'_> {
         } else {
             self.empty_value(elem, self.f.null(elem))
         };
-        if dims.len() == 1 && !self.is_copy(elem) && self.f.null(elem) && !self.is_value(elem) {
-            self.helpers.insert("nones");
-            return format!("nones({n})");
-        }
         format!("vec![{first}; {n}]")
     }
 

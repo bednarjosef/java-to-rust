@@ -995,26 +995,39 @@ impl Gen<'_> {
         v.code
     }
 
-    /// The parts of a text, as loans of it.
+    /// The parts of a text, as an iterator of loans of it. Empty ones at the end do not count.
     pub fn split(&mut self, args: &[Expr]) -> String {
         let ExprKind::Str(pattern) = &args[1].kind else {
             return self.error("split with a pattern that is not a literal");
         };
-        let s = self.text_of(&args[0]);
-        self.helpers.insert("split");
-        match super::text::separator(pattern) {
-            _ if pattern.is_empty() => self.error("split into single characters"),
-            Some(super::text::Separator::Text(t)) => format!("split({s}, {})", super::text::literal(&t)),
-            Some(super::text::Separator::Class { test, many }) => {
-                self.helpers.insert("split_runs");
-                format!("split_runs({s}, {test}, {many})")
-            }
-            Some(super::text::Separator::Around(t)) => {
-                self.helpers.insert("split_around");
-                format!("split_around({s}, {})", super::text::literal(&t))
-            }
-            None => self.error(format!("the pattern {pattern:?}")),
+        let v = self.val(&args[0], false);
+        let v = self.solid(v, false);
+        let s = tight(&v.code, v.prec, ATOM);
+        let Some(separator) = super::text::separator(pattern) else {
+            return self.error(format!("the pattern {pattern:?}"));
+        };
+        if pattern.is_empty() {
+            return format!("{s}.split(\"\").filter(|part| !part.is_empty())");
         }
+        if separator.is_spaces() {
+            let s = s.strip_suffix(".trim()").unwrap_or(&s);
+            return format!("{s}.split_whitespace()");
+        }
+        let mark = separator.pattern();
+        if matches!(separator, super::text::Separator::Class { many: true, .. }) {
+            return format!("{s}.split({mark}).filter(|part| !part.is_empty())");
+        }
+        let whole = matches!((&args[0].kind, &separator), (ExprKind::Str(s), super::text::Separator::Text(t))
+            if !s.ends_with(t.as_str()));
+        let parts = if whole {
+            format!("{s}.split({mark})")
+        } else {
+            format!("{s}.trim_end_matches({mark}).split({mark})")
+        };
+        if matches!(separator, super::text::Separator::Around(_)) {
+            return format!("{parts}.map(str::trim)");
+        }
+        parts
     }
 
     // ---- what a loop walks over
@@ -1159,10 +1172,7 @@ impl Gen<'_> {
         match (heap, list, front) {
             (true, ..) => format!("{base}.pop()"),
             (_, true, false) => format!("{base}.pop()"),
-            (_, true, true) => {
-                self.helpers.insert("take_first");
-                format!("take_first(&mut {base})")
-            }
+            (_, true, true) => format!("(!{base}.is_empty()).then(|| {base}.remove(0))"),
             (_, _, true) => format!("{base}.pop_front()"),
             _ => format!("{base}.pop_back()"),
         }
@@ -1469,11 +1479,16 @@ impl Gen<'_> {
         if matches!(self.f.shape(t), Shape::Set | Shape::Map) {
             self.helpers.insert("hash_sets");
         }
-        if let Shape::Class(c) = self.f.shape(t).clone()
-            && !self.pooled(&c)
-            && self.names.contains_key(&self.family_index(&c))
-        {
-            self.want(Wanted::HashCode(self.family_index(&c)));
+        if let Shape::Class(c) = self.f.shape(t).clone() {
+            let i = self.family_index(&c);
+            let members = &self.plan.families[i].members;
+            if self.pooled(&c) {
+                if members.iter().any(|m| self.p.implementation(m, "hashCode/0").is_some()) {
+                    self.error(format!("the hash code of an object of {c}, which several places share"));
+                }
+            } else if self.names.contains_key(&i) {
+                self.want(Wanted::HashCode(i));
+            }
         }
         for a in self.f.node(t).args.clone() {
             self.need_code(a);
@@ -2033,7 +2048,8 @@ impl Gen<'_> {
             }
             "list.max" | "list.min" | "list.max_by" | "list.min_by" => {
                 let from = self.stream_of(&args[0]);
-                let v = self.extreme(from, &name[5..], args.get(1));
+                let ordered = self.in_order(&args[0]);
+                let v = self.extreme(from, ordered, &name[5..], args.get(1));
                 let code = self.or_fail(v.code, "Missing", None);
                 Val { code, null: false, ..v }
             }
@@ -2096,7 +2112,6 @@ impl Gen<'_> {
                 out!("{}.iter().{position}({test}).map_or(-1, |i| i as i32)", tight(&v.code, v.prec, ATOM))
             }
             "list.binary_search" | "list.binary_search_by" => {
-                self.helpers.insert("binary_search");
                 let v = self.container(&args[0], false);
                 let elem = self.f.arg(v.ty, 0);
                 let copy = self.is_copy(elem);
@@ -2113,8 +2128,9 @@ impl Gen<'_> {
                     Some(by) => self.order(by, it, key),
                     None => self.compare_vals(it, key),
                 };
-                let list = self.adapt_ref(&v, false);
-                out!("binary_search({list}, |it| {})", test.0)
+                // Where the element is, or `-1 - i` where it belongs at `i`.
+                let base = tight(&v.code, v.prec, ATOM);
+                out!("{base}.binary_search_by(|it| {}).map_or_else(|i| -1 - i as i32, |i| i as i32)", test.0)
             }
             "list.frequency" => {
                 let from = self.stream_of(&args[0]);
@@ -2225,7 +2241,6 @@ impl Gen<'_> {
                 out!("{b}[{}..{}].fill({x})", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36))
             }
             "array.copy_of" | "array.copy_range" => {
-                self.helpers.insert("copy_range");
                 let v = self.container(&args[0], false);
                 let from_ty = self.f.arg(v.ty, 0);
                 let elem = self.f.arg(ty, 0);
@@ -2233,14 +2248,21 @@ impl Gen<'_> {
                     let code = self.error("Arrays.copyOf on an array whose elements are never missing");
                     return self.own_val(code, ATOM, ty);
                 }
-                let b = self.adapt_ref(&v, false);
+                let b = tight(&v.code, v.prec, ATOM);
+                if name == "array.copy_range" {
+                    let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                    let from = if from.0 == "0" { String::new() } else { tight(&from.0, from.1, 36) };
+                    return self.made(format!("{b}[{from}..{}].to_vec()", tight(&to.0, to.1, 36)), ty);
+                }
+                let is_whole = |e: &Expr| matches!(&e.kind, ExprKind::Op(n, of) if n == "array.len" && same_place(&of[0], &args[0]));
+                let whole = if v.mode == Mode::Own { v.code.clone() } else { format!("{b}.to_vec()") };
+                if is_whole(&args[1]) {
+                    return self.made(whole, ty);
+                }
                 let empty = self.empty_value(elem, self.f.null(elem));
-                let (from, to) = if name == "array.copy_of" {
-                    ("0".to_string(), self.index(&args[1]))
-                } else {
-                    (self.index(&args[1]), self.index(&args[2]))
-                };
-                self.made(format!("copy_range({b}, {from}, {to}, {empty})"), ty)
+                let n = self.index(&args[1]);
+                let copy = self.free_name("copy");
+                self.made(format!("{{ let mut {copy} = {whole}; {copy}.resize({n}, {empty}); {copy} }}"), ty)
             }
             "array.copy" => {
                 let same = same_place(&args[0], &args[2]);
@@ -2257,8 +2279,16 @@ impl Gen<'_> {
                 let how = if self.is_copy(self.f.arg(t, 0)) { "copy" } else { "clone" };
                 if same {
                     if how == "clone" {
-                        self.helpers.insert("clone_within");
-                        return out!("clone_within(&mut {a}, {}, {}, {})", from.0, to.0, n.0);
+                        return self.own_val(
+                            format!(
+                                "{{ let part = {a}[{}..{}].to_vec(); {a}[{}..][..part.len()].clone_from_slice(&part); }}",
+                                tight(&from.0, from.1, 36),
+                                end(&from),
+                                tight(&to.0, to.1, 36),
+                            ),
+                            BLOCK,
+                            ty,
+                        );
                     }
                     return out!("{a}.copy_within({}..{}, {})", tight(&from.0, from.1, 36), end(&from), to.0);
                 }
@@ -2530,7 +2560,10 @@ impl Gen<'_> {
                     (String::new(), format!("{b}.merge({k}, {v}, {join})"))
                 } else {
                     let join = format!("|{old}| {{ {bind}*{old} = {old_code}; }}");
-                    (format!("let {new} = {v}; "), format!("{b}.entry({k}).and_modify({join}).or_insert({kept})"))
+                    (
+                        format!("let {new} = {v}; "),
+                        format!("{b}.entry({k}).and_modify({join}).or_insert({kept})"),
+                    )
                 };
                 let last = if e.ty == Type::Void || top {
                     format!("{place};")
@@ -3114,32 +3147,37 @@ impl Gen<'_> {
                 if *n == 0 {
                     return self.op(e, "str.split", args, false);
                 }
-                let separator = super::text::separator(pattern);
-                if let Some(super::text::Separator::Class { test, many: true }) = &separator
-                    && *n > 0
+                let Some(separator) = super::text::separator(pattern).filter(|_| !pattern.is_empty()) else {
+                    let code = self.error(format!("the pattern {pattern:?} with a limit"));
+                    return self.own_val(code, ATOM, ty);
+                };
+                let own = if self.f.dynamic(self.f.arg(ty, 0)) { ".map(String::from)" } else { "" };
+                if let super::text::Separator::Class { test, many: true } = &separator
+                    && *n > 2
                 {
                     self.helpers.insert("splitn_runs");
                     let s = self.text_of(&args[0]);
-                    let own = if self.f.dynamic(self.f.arg(ty, 0)) {
-                        self.helpers.insert("strings");
-                        "strings"
-                    } else {
-                        ""
-                    };
                     let code = format!("splitn_runs({s}, {n}, {test})");
-                    return if own.is_empty() { out!("{code}") } else { out!("strings({code})") };
+                    let code = if own.is_empty() {
+                        code
+                    } else {
+                        format!("{code}.into_iter(){own}.collect::<Vec<_>>()")
+                    };
+                    return out!("{code}");
                 }
-                let sep = match separator {
-                    Some(super::text::Separator::Text(t)) if !t.is_empty() => super::text::literal(&t),
-                    Some(super::text::Separator::Class { test, many: false }) => test,
-                    _ => self.error(format!("the pattern {pattern:?} with a limit")),
+                let mark = separator.pattern();
+                let how = if *n > 0 { format!("splitn({n}, {mark})") } else { format!("split({mark})") };
+                let less = match &separator {
+                    super::text::Separator::Class { many: true, .. } if *n > 0 => {
+                        format!(".map(|part| part.trim_start_matches({mark}))")
+                    }
+                    super::text::Separator::Class { many: true, .. } => {
+                        ".filter(|part| !part.is_empty())".to_string()
+                    }
+                    super::text::Separator::Around(_) => ".map(str::trim)".to_string(),
+                    _ => String::new(),
                 };
-                let own = if self.f.dynamic(self.f.arg(ty, 0)) { ".map(String::from)" } else { "" };
-                if *n > 0 {
-                    out!("{}.splitn({n}, {sep}){own}.collect::<Vec<_>>()", text!(0))
-                } else {
-                    out!("{}.split({sep}){own}.collect::<Vec<_>>()", text!(0))
-                }
+                out!("{}.{how}{less}{own}.collect::<Vec<_>>()", text!(0))
             }
             "str.upper" => out!("{}.to_uppercase()", text!(0)),
             "str.lower" => out!("{}.to_lowercase()", text!(0)),
@@ -3182,25 +3220,27 @@ impl Gen<'_> {
                     let code = self.error(format!("the pattern {pattern:?}"));
                     return self.own_val(code, ATOM, ty);
                 };
-                let s = self.text_of(&args[0]);
-                self.helpers.insert("replace_runs");
-                match sep {
-                    super::text::Separator::Text(t) => {
-                        out!("{}.replace({}, {y})", text!(0), super::text::literal(&t))
-                    }
-                    super::text::Separator::Class { test, many } => {
-                        out!("replace_runs({s}, {test}, {many}, {y})")
-                    }
-                    super::text::Separator::Around(..) => {
-                        let code = self.error(format!("the pattern {pattern:?}"));
-                        self.own_val(code, ATOM, ty)
-                    }
+                let empty = matches!(&args[2].kind, ExprKind::Str(s) if s.is_empty());
+                if matches!(sep, super::text::Separator::Around(_)) {
+                    let code = self.error(format!("the pattern {pattern:?}"));
+                    return self.own_val(code, ATOM, ty);
                 }
+                if sep.is_spaces() && !empty {
+                    return out!("{}.split_whitespace().collect::<Vec<_>>().join({y})", text!(0));
+                }
+                if let super::text::Separator::Class { test, many: true } = &sep
+                    && !empty
+                {
+                    self.helpers.insert("replace_runs");
+                    let s = self.text_of(&args[0]);
+                    return out!("replace_runs({s}, {test}, {y})");
+                }
+                out!("{}.replace({}, {y})", text!(0), sep.pattern())
             }
             "str.split" => {
                 let parts = self.split(args);
-                self.helpers.insert("strings");
-                out!("strings({parts})")
+                let own = if self.f.dynamic(self.f.arg(ty, 0)) { ".map(String::from)" } else { "" };
+                out!("{parts}{own}.collect::<Vec<_>>()")
             }
             "str.chars" => out!("{}.chars().collect::<Vec<char>>()", text!(0)),
             "str.join" => self.join(args, ty),

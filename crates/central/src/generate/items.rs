@@ -1286,13 +1286,6 @@ impl Gen<'_> {
             out.push_str(text);
             out.push('\n');
         }
-        if derived.contains("Show") {
-            self.helpers.insert("Show");
-            if !self.impls.contains_key(&(i, "display")) && family.form == Form::Constants {
-                out.push_str(&format!("impl fmt::Display for {name} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nf.write_str(self.name())\n}}\n}}\n\n"));
-            }
-            out.push_str(&format!("shown!({name});\n\n"));
-        }
         out
     }
 
