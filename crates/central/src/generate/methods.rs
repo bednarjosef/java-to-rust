@@ -240,18 +240,25 @@ fn nouns(pools: &[Pool]) -> Vec<String> {
 
 fn named(functions: &mut [Function], pools: &[Pool]) {
     let nouns = nouns(pools);
+    let own: HashSet<String> = functions
+        .iter()
+        .filter(|f| f.how != How::Alone)
+        .map(|f| f.name.split(MARK).next().unwrap_or_default().to_string())
+        .collect();
     let base = |f: &Function| {
         let name = f.name.split(MARK).next().unwrap_or_default();
         let made = pools.iter().position(|p| f.gives.split(' ').any(|w| w == p.id));
         match (name.strip_prefix("new"), f.how) {
             (Some(rest), How::Alone) if !f.of.is_empty() && (rest.is_empty() || rest.starts_with('_')) => {
-                let verb = if made.is_some() { "add" } else { "new" };
                 let noun = made.map_or_else(|| snake(&f.of), |i| nouns[i].clone());
-                if rest.is_empty() || rest.starts_with("_with_") {
-                    format!("{verb}_{noun}{rest}")
+                let what = if rest.is_empty() || rest.starts_with("_with_") {
+                    format!("_{noun}{rest}")
                 } else {
-                    format!("{verb}{rest}")
-                }
+                    rest.to_string()
+                };
+                // What an object does with another one can be called the same.
+                let verb = if made.is_some() && !own.contains(&format!("add{what}")) { "add" } else { "new" };
+                format!("{verb}{what}")
             }
             _ => name.to_string(),
         }

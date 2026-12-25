@@ -56,6 +56,8 @@ pub struct Walk<'a> {
     /// Closures around that are given what is shared.
     given: usize,
     statements: Vec<&'a syn::Stmt>,
+    /// Locals that are objects of the lists, with their ids.
+    objects: HashMap<String, (&'a Expr, usize)>,
     /// How many places so far change what is shared.
     changes: usize,
     /// Functions that cannot become methods.
@@ -105,6 +107,7 @@ impl<'a> Walk<'a> {
             here: Here { method: None, of: String::new(), words: HashSet::new() },
             given: 0,
             statements: Vec::new(),
+            objects: HashMap::new(),
             changes: 0,
             bad: BTreeSet::new(),
             lost: false,
@@ -143,6 +146,7 @@ impl<'a> Walk<'a> {
         }
         self.here = Here { method, of: of.to_string(), words };
         self.changes = 0;
+        self.objects.clear();
         visit::visit_signature(self, sig);
         self.visit_block(block);
         let Some(f) = method else { return };
@@ -253,6 +257,18 @@ impl<'a> Walk<'a> {
     fn call(&mut self, whole: At, function: usize, parts: &[&'a Expr]) {
         let functions = self.functions;
         let f = &functions[function];
+        let mut head = format!("{}.{}(", self.world(), f.method);
+        // The id of an object that has a name here is where it got it.
+        let named = parts.first().map(|p| at(*p)).filter(|p| p.end <= whole.start);
+        let own = usize::from(f.pool().is_some() && named.is_none());
+        let parts = match named {
+            Some(id) => {
+                head.push_str(&self.rendered(&id));
+                head.push_str(if parts.len() > 1 { ", " } else { "" });
+                &parts[1..]
+            }
+            None => parts,
+        };
         let mut changing = Vec::new();
         for p in parts {
             let before = self.changes;
@@ -266,7 +282,6 @@ impl<'a> Walk<'a> {
                 if !changing[i] && still(p) {
                     continue;
                 }
-                let own = usize::from(f.pool().is_some());
                 let name = match p {
                     Expr::Call(c) if self.makes(c).is_some() => self.makes(c).unwrap_or_default(),
                     _ if i < own => f.id.clone(),
@@ -294,12 +309,11 @@ impl<'a> Walk<'a> {
         if f.changes {
             self.changes += 1;
         }
-        let head = format!("{}.{}(", self.world(), f.method);
         let (Some(start), Some(end)) = (parts.first(), parts.last()) else {
             return self.edit(whole, head + ")");
         };
         self.edit(whole.start..at(*start).start, head);
-        if f.pool().is_some() && parts.len() > 1 {
+        if own == 1 && parts.len() > 1 {
             self.edit(at(parts[0]).end..at(parts[1]).start, ", ".into());
         }
         self.edit(at(*end).end..whole.end, ")".into());
@@ -344,6 +358,10 @@ impl<'a> Walk<'a> {
 
     /// The id by which an object of a list is found: `x` of `world.units[x.0]`.
     fn id_of(&self, e: &'a Expr, pool: usize) -> Option<&'a Expr> {
+        if let Expr::Path(p) = bare(e) {
+            let (id, of) = self.objects.get(&p.path.get_ident()?.to_string())?;
+            return (*of == pool).then_some(*id);
+        }
         let Expr::Index(i) = bare(e) else { return None };
         let Expr::Field(list) = &*i.expr else { return None };
         let syn::Member::Named(name) = &list.member else { return None };
@@ -358,6 +376,20 @@ impl<'a> Walk<'a> {
 }
 
 impl<'a> Visit<'a> for Walk<'a> {
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        visit::visit_local(self, l);
+        let syn::Pat::Ident(name) = &l.pat else { return };
+        let name = name.ident.to_string();
+        self.objects.remove(&name);
+        if let Some(init) = &l.init
+            && let Expr::Reference(r) = &*init.expr
+            && let Some((id, pool)) =
+                (0..self.pools.len()).find_map(|i| Some((self.id_of(&r.expr, i)?, i))).filter(|(id, _)| still(id))
+        {
+            self.objects.insert(name, (id, pool));
+        }
+    }
+
     fn visit_stmt(&mut self, s: &'a syn::Stmt) {
         self.statements.push(s);
         visit::visit_stmt(self, s);
