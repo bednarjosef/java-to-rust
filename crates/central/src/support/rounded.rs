@@ -19,3 +19,14 @@ fn rounded(size: f64, places: i32) -> (String, i32) {
     let longer = text.len() as i32 - keep;
     (text, exponent + longer.max(0))
 }
+
+/// Writes the number: `text` with its sign, or what stands for a number without digits.
+fn write_number(f: &mut fmt::Formatter, x: f64, text: impl FnOnce(f64) -> String) -> fmt::Result {
+    if x.is_finite() {
+        return f.pad_integral(x.is_sign_positive(), "", &text(x.abs()));
+    }
+    let sign = if x < 0.0 { "-" } else if x > 0.0 && f.sign_plus() { "+" } else { "" };
+    let name = format!("{sign}{}", if x.is_nan() { "NaN" } else { "Infinity" });
+    let width = f.width().unwrap_or(0);
+    if f.align() == Some(fmt::Alignment::Left) { write!(f, "{name:<width$}") } else { write!(f, "{name:>width$}") }
+}

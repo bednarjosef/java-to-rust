@@ -125,9 +125,20 @@ impl Oracle<'_> {
             // Two complaints about one place want one remedy: each is led to what this text can move.
             repairs = draft.repairs.clone();
             let mut moved = false;
-            for e in &checked.errors {
+            let mut found: Vec<(&Complaint, Option<Repair>)> = checked
+                .errors
+                .iter()
+                .map(|e| (e, remedy(&draft.written, e, &draft.repairs, banned)))
+                .collect();
+            // One cause can bring several complaints. Objects go to a pool only for those that are
+            // left once what is cheaper has been tried.
+            let light = |r: &Option<Repair>| r.as_ref().is_some_and(|r| cost(r) < POOL);
+            if found.iter().any(|(_, r)| light(r)) {
+                found.retain(|(_, r)| r.is_none() || light(r));
+            }
+            for (e, r) in found {
                 let first = e.message.lines().next().unwrap_or("");
-                match remedy(&draft.written, e, &draft.repairs, banned) {
+                match r {
                     Some(r) => {
                         self.say(|| format!("  {first} -> {r:?}"));
                         moved |= repairs.insert(r);
@@ -481,10 +492,14 @@ fn collect(d: &Value, out: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// What the forms that share objects through a pool cost, at the least.
+const POOL: u32 = 7;
+
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) => 0,
+        Repair::Lend(..) => 1,
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,

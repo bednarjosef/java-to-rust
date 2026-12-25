@@ -57,6 +57,8 @@ pub enum Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Made {
     Hash,
+    /// A hash map for several threads, which has an order of its own.
+    Concurrent,
     Linked,
     Tree,
     Heap,
@@ -681,7 +683,9 @@ impl Infer<'_> {
                     inside = narrows(c, true);
                 }
                 self.scope(body, &inside);
-                self.stmts(update);
+                // The steps run where the test held and the body has not changed what it showed.
+                inside.retain(|n| !crate::specialize::assigns(body, n));
+                self.scope(update, &inside);
                 cond.is_none() && !breaks(body)
             }
             StmtKind::Each { name, ty, over, body, .. } => {
@@ -1216,6 +1220,7 @@ impl Infer<'_> {
         let out = |s: &mut Self| s.fresh(&e.ty);
         let kind = |n: &str| match n.rsplit('_').next() {
             Some("hash") => Made::Hash,
+            Some("concurrent") => Made::Concurrent,
             Some("linked") => Made::Linked,
             _ => Made::Tree,
         };
@@ -1282,7 +1287,7 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)
@@ -1344,6 +1349,7 @@ impl Infer<'_> {
                 r
             }
             "list.push"
+            | "array.push"
             | "list.push_first"
             | "deque.push_front"
             | "deque.push_back"
@@ -1468,8 +1474,8 @@ impl Infer<'_> {
                 out(self)
             }
             // ---- maps
-            "map.new_hash" | "map.new_linked" | "map.new_tree" | "set.new_hash" | "set.new_linked"
-            | "set.new_tree" => {
+            "map.new_hash" | "map.new_concurrent" | "map.new_linked" | "map.new_tree" | "set.new_hash"
+            | "set.new_linked" | "set.new_tree" => {
                 let r = out(self);
                 self.made(r, kind(name))
             }
@@ -1480,8 +1486,14 @@ impl Infer<'_> {
                 self.node(r).by = true;
                 self.made(r, Made::Tree)
             }
-            "map.copy_hash" | "map.copy_linked" | "map.copy_tree" | "set.copy_hash" | "set.copy_linked"
-            | "set.copy_tree" | "map.frozen_copy" => {
+            "map.copy_hash"
+            | "map.copy_concurrent"
+            | "map.copy_linked"
+            | "map.copy_tree"
+            | "set.copy_hash"
+            | "set.copy_linked"
+            | "set.copy_tree"
+            | "map.frozen_copy" => {
                 let r = out(self);
                 for i in 0..self.node(r).args.len() {
                     let (from, to) = (self.arg(t[0], i), self.arg(r, i));
