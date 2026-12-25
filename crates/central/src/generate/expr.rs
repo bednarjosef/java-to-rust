@@ -1940,8 +1940,39 @@ impl Gen<'_> {
             && (self.family(class).form == Form::Enum || self.varied(class, VALUE))
     }
 
+    /// The name of a class among those of its family, without the word that they all end or begin
+    /// with: `Node::Add`, not `Node::AddNode`.
     pub fn variant(&self, class: &str) -> String {
-        camel(&self.p.classes[class].short)
+        let name = |c: &str| camel(&self.p.classes[c].short);
+        let family = &self.family(class).members;
+        let names: Vec<String> = family.iter().map(|c| name(c)).collect();
+        let mine = name(class);
+        let starts = |n: &str| -> Vec<usize> {
+            let inside = n.char_indices().skip(1);
+            inside.filter(|(_, c)| c.is_ascii_uppercase()).map(|(i, _)| i).collect()
+        };
+        let fine = |short: &[&str]| {
+            let first = |s: &&str| s.starts_with(|c: char| c.is_ascii_uppercase()) && **s != *"Self";
+            short.iter().all(first) && short.iter().collect::<HashSet<_>>().len() == short.len()
+        };
+        if names.len() < 2 {
+            return mine;
+        }
+        if let Some(at) = starts(&names[0]).pop() {
+            let word = names[0][at..].to_string();
+            let short: Vec<&str> = names.iter().filter_map(|n| n.strip_suffix(&*word)).collect();
+            if short.len() == names.len() && fine(&short) {
+                return mine.strip_suffix(&*word).unwrap_or(&mine).to_string();
+            }
+        }
+        if let Some(at) = starts(&names[0]).first() {
+            let word = names[0][..*at].to_string();
+            let short: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix(&*word)).collect();
+            if short.len() == names.len() && fine(&short) {
+                return mine.strip_prefix(&*word).unwrap_or(&mine).to_string();
+            }
+        }
+        mine
     }
 
     fn is(&mut self, e: &Expr, class: &Type) -> (String, u8) {

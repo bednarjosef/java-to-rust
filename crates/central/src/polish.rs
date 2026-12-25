@@ -31,23 +31,36 @@ const MORE: &[&str] = &[
 /// What it proposes against what the program needs, or what is a matter of taste.
 const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 
+/// What clippy proposes without being sure of it, and what the build settles.
+const MAYBE: &[&str] = &["ptr_arg"];
+
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
+    let mut maybe = Vec::new();
     for _ in 0..6 {
-        let Some((true, changes)) = look(directory, &texts, externs) else { break };
-        let changes = apart(changes);
+        let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
+        maybe = seen.maybe;
+        let changes = apart(seen.changes);
         if changes.is_empty() {
             break;
         }
-        let Some(better) = tried(directory, &texts, externs, &changes) else { break };
+        let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
         texts = better;
     }
-    texts
+    let maybe = apart(maybe);
+    if maybe.is_empty() { None } else { tried(directory, &texts, externs, &maybe) }.unwrap_or(texts)
+}
+
+/// What clippy says of a program.
+struct Seen {
+    builds: bool,
+    changes: Vec<Change>,
+    maybe: Vec<Change>,
 }
 
 /// The texts with the changes that they still build with.
 fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
     let better = changed(texts, changes);
-    if look(directory, &better, externs)?.0 {
+    if look(directory, &better, externs)?.builds {
         return Some(better);
     }
     if changes.len() == 1 {
@@ -93,8 +106,8 @@ fn apart(mut changes: Vec<Change>) -> Vec<Change> {
     changes
 }
 
-/// Whether the program builds, and what clippy would change in it; `None` without clippy.
-fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<(bool, Vec<Change>)> {
+/// `None` where there is no clippy.
+fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     let directory = directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
     std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
@@ -129,18 +142,22 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<(bool, Ve
             report
         }
     };
-    let mut changes = Vec::new();
+    let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
         if d["level"] == "error" {
-            return Some((false, Vec::new()));
+            return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
         }
+        let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
         for child in d["children"].as_array().into_iter().flatten() {
             let spans: Vec<&Value> = child["spans"].as_array().into_iter().flatten().collect();
             let sure = |s: &&Value| s["suggestion_applicability"] == "MachineApplicable";
-            if spans.is_empty() || !spans.iter().all(sure) {
-                continue;
-            }
+            let changes = match spans.iter().all(sure) {
+                _ if spans.is_empty() => continue,
+                true => &mut out.changes,
+                false if MAYBE.contains(&lint) => &mut out.maybe,
+                false => continue,
+            };
             let part = |s: &Value| {
                 let file = s["file_name"].as_str()?;
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
@@ -155,5 +172,5 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<(bool, Ve
             }
         }
     }
-    Some((true, changes))
+    Some(out)
 }

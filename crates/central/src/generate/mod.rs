@@ -821,9 +821,10 @@ impl<'a> Gen<'a> {
             }
             Shape::Builder if !exclusive => "&str".to_string(),
             Shape::Fn => format!("&{}", self.function_ty(t)),
-            Shape::Array | Shape::List if !exclusive => {
+            // An array keeps its length.
+            shape if *shape == Shape::Array || *shape == Shape::List && !exclusive => {
                 let a = self.f.arg(t, 0);
-                format!("&[{}]", self.ty(a))
+                format!("&{exclusive_}[{}]", self.ty(a))
             }
             _ => format!("&{exclusive_}{}", self.ty_there(t)),
         };

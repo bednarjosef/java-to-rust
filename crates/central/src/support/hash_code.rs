@@ -1,12 +1,6 @@
-/// The hash that the program's first language gives a value, which it can show, and by which its
-/// hash tables order their keys.
+/// A number that is the same for equal values, for programs that show or store it.
 pub trait HashCode {
     fn hash_code(&self) -> i32;
-
-    /// The order of two keys with the same hash in a long chain, if they have one.
-    fn order(&self, _other: &Self) -> Ordering {
-        Ordering::Equal
-    }
 }
 
 impl HashCode for bool {
@@ -42,10 +36,6 @@ impl HashCode for i64 {
     fn hash_code(&self) -> i32 {
         (*self ^ (*self as u64 >> 32) as i64) as i32
     }
-
-    fn order(&self, other: &i64) -> Ordering {
-        self.cmp(other)
-    }
 }
 
 impl HashCode for char {
@@ -74,10 +64,6 @@ impl HashCode for str {
     fn hash_code(&self) -> i32 {
         self.encode_utf16().fold(0, |h: i32, c| h.wrapping_mul(31).wrapping_add(c as i32))
     }
-
-    fn order(&self, other: &str) -> Ordering {
-        self.encode_utf16().cmp(other.encode_utf16())
-    }
 }
 
 impl HashCode for String {
@@ -85,19 +71,11 @@ impl HashCode for String {
     fn hash_code(&self) -> i32 {
         self.as_str().hash_code()
     }
-
-    fn order(&self, other: &String) -> Ordering {
-        self.as_str().order(other)
-    }
 }
 
 impl<T: HashCode + ?Sized> HashCode for &T {
     fn hash_code(&self) -> i32 {
         (**self).hash_code()
-    }
-
-    fn order(&self, other: &Self) -> Ordering {
-        (**self).order(other)
     }
 }
 
