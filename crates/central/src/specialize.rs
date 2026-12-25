@@ -581,7 +581,10 @@ impl<'a> Specializer<'a> {
                                 | ExprKind::Null
                                 | ExprKind::Enum { .. }
                         );
-                        if simple && !assigned {
+                        let view = matches!(&a.kind, ExprKind::Op(name, args)
+                            if name == "list.view" && matches!(args[0].kind, ExprKind::Local(_)));
+                        let once = crate::infer::pure(&a) && kept_once(&body, &p.name);
+                        if (simple || view || once) && !assigned {
                             renames.insert(p.name.clone(), a.kind);
                         } else {
                             let name = format!("{}#s{names}", p.name.split('#').next().unwrap_or(""));
@@ -1332,4 +1335,16 @@ pub fn rename(body: &mut Vec<Stmt>, names: &HashMap<String, ExprKind>) {
         }
         _ => {}
     });
+}
+
+/// Whether all that the constructor does with the parameter is to keep it in a field.
+fn kept_once(body: &[Stmt], name: &str) -> bool {
+    let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let kept = body.iter().any(|s| {
+        matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+            if is(value) && matches!(target.kind, ExprKind::Field { .. }))
+    });
+    let mut reads = 0;
+    walk(body, &mut |e| reads += usize::from(is(e)), &mut |_| {});
+    kept && reads == 1
 }

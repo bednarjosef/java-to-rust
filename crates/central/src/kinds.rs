@@ -64,7 +64,7 @@ fn built(crates: &[(&str, &str)]) -> Result<Vec<String>, String> {
         std::fs::write(&file, manifest).map_err(fail)?;
     }
     let run = Command::new("cargo")
-        .args(["check", "--quiet", "--message-format=json"])
+        .args(["build", "--quiet", "--message-format=json"])
         .current_dir(&directory)
         .output()
         .map_err(|e| format!("cargo, which builds the crates that the program uses: {e}"))?;
@@ -79,7 +79,7 @@ fn built(crates: &[(&str, &str)]) -> Result<Vec<String>, String> {
             continue;
         }
         let files = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str());
-        for file in files.filter(|f| f.ends_with(".rmeta")) {
+        for file in files.filter(|f| f.ends_with(".rlib")) {
             let kept = PathBuf::from(file);
             out.extend(["--extern".to_string(), format!("{name}={file}")]);
             if let Some(parent) = kept.parent() {

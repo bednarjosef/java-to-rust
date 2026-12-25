@@ -107,6 +107,7 @@ final class JavaOps {
         types("Lib:Path", "java.nio.file.Path", "java.io.File");
         types("Lib:Json", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
                 "com.fasterxml.jackson.databind.node.ObjectNode", "com.fasterxml.jackson.databind.node.ArrayNode");
+        types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
         // Options that the operations do without, and what only leads to an operation.
         types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
                 "java.nio.file.CopyOption", "java.nio.charset.Charset");
@@ -309,6 +310,7 @@ final class JavaOps {
             asText/0=json.text asText/1=json.text_or asInt/0=json.i32 asInt/1=json.i32_or intValue/0=json.i32
             asLong/0=json.i64 asLong/1=json.i64_or longValue/0=json.i64 asDouble/0=json.f64 asDouble/1=json.f64_or
             doubleValue/0=json.f64 asBoolean/0=json.bool asBoolean/1=json.bool_or booleanValue/0=json.bool
+            canConvertToInt/0=json.fits_i32 getNodeType/0=json.kind
             deepCopy/0=json.copy toPrettyString/0=json.pretty fields/0=iter<map.entries<json.object
             properties/0=map.entries<json.object fieldNames/0=iter<map.keys<json.object
             elements/0=iter<json.array iterator/0=iter<json.array""");

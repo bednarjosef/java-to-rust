@@ -99,6 +99,14 @@ fn changes(value: &Expr, index: &Expr) -> bool {
     found
 }
 
+/// Whether working out `value` changes a local that `at` reads.
+fn changes_local_of(value: &Expr, at: &Expr) -> bool {
+    let given = crate::touches::assigned(value);
+    let mut found = false;
+    walk_expr(at, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if given.contains(n)), &mut |_| {});
+    found
+}
+
 impl Gen<'_> {
     pub fn own_val(&self, code: impl Into<String>, prec: u8, ty: Ty) -> Val {
         Val { code: code.into(), prec, mode: Mode::Own, ty, null: false, boxed: false }
@@ -237,6 +245,13 @@ impl Gen<'_> {
                 }
                 _ => {
                     let v = self.prim(inner);
+                    if *op == UnOp::Neg && self.d.has(&Repair::Wrap(inner.id)) {
+                        return self.own_val(format!("{}.wrapping_neg()", tight(&v.0, v.1, ATOM)), ATOM, ty);
+                    }
+                    if *op == UnOp::Neg && inner.ty.is_int() {
+                        let code = self.operation(format!("-{}", tight(&v.0, v.1, UNARY)), inner);
+                        return self.own_val(code, UNARY, ty);
+                    }
                     let sign = if *op == UnOp::Neg { "-" } else { "!" };
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
@@ -1078,6 +1093,16 @@ impl Gen<'_> {
         {
             return self.wrap_null(v.code, v.prec, (v.null, v.boxed), (null, boxed), v.ty);
         }
+        // A view of a container is the container.
+        let e = e.map(|e| {
+            let mut e = e;
+            while let ExprKind::Op(name, args) = &e.kind
+                && matches!(name.as_str(), "same_value" | "non_null" | "list.view")
+            {
+                e = &args[0];
+            }
+            e
+        });
         let base = tight(&v.code, v.prec, ATOM);
         let inner = self.inner(v.ty);
         let opt = self.is_opt(&v);
@@ -1433,6 +1458,7 @@ impl Gen<'_> {
         l: &Expr,
         ty: Ty,
     ) -> Val {
+        let b = distance(op, at, r).unwrap_or(b);
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1461,6 +1487,23 @@ impl Gen<'_> {
         };
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
+        if at.is_int()
+            && !self.p.traps
+            && self.d.has(&Repair::Wrap(r.id))
+            && let Some(name) = wrapping(op)
+        {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) {
+                let n = format!("{} as u32", tight(&b.0, b.1, AS));
+                if op == BinOp::UShr {
+                    let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
+                    let code = format!("({} as {unsigned}).{name}({n}) as {signed}", tight(&a.0, a.1, AS));
+                    return self.own_val(code, AS, ty);
+                }
+                let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
+                return self.own_val(format!("{a}.{name}({n})"), ATOM, ty);
+            }
+            return self.own_val(method(name), ATOM, ty);
+        }
         if at.is_int() && !self.p.traps {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
@@ -1488,9 +1531,9 @@ impl Gen<'_> {
         }
         if op == BinOp::UShr {
             let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let code =
-                format!("({} as {unsigned} >> {}) as {signed}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
-            return self.own_val(code, AS, ty);
+            let code = format!("{} as {unsigned} >> {}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
+            let code = self.operation(code, r);
+            return self.own_val(format!("({code}) as {signed}"), AS, ty);
         }
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
@@ -1499,11 +1542,19 @@ impl Gen<'_> {
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
         let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
-        self.own_val(
-            format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1)),
-            level,
-            ty,
-        )
+        let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
+        let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
+        self.own_val(code, level, ty)
+    }
+
+    /// Marks where the operation, whose last operand is `r`, starts and ends, if rustc has said of
+    /// one that it overflows.
+    fn operation(&mut self, code: String, r: &Expr) -> String {
+        if r.id == 0 || !self.d.has(&Repair::Wrap(0)) {
+            return code;
+        }
+        let mark = self.mark(Repair::Wrap(r.id));
+        format!("{mark}{code}{mark}")
     }
 
     /// `!e`, without the `!` where there is a way.
@@ -1611,8 +1662,12 @@ impl Gen<'_> {
                     ty,
                 );
             }
-            let same = matches!((&from, &to), (Type::I32, Type::I64)) && self.is_literal_like(inner);
-            let _ = same;
+            // A float becomes an `int` first, which is then cut.
+            let v = if from.is_float() && matches!(to, Type::I8 | Type::I16) {
+                (format!("{} as i32", tight(&v.0, v.1, AS)), AS)
+            } else {
+                v
+            };
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
@@ -1653,10 +1708,6 @@ impl Gen<'_> {
             }
         }
         self.val(inner, write)
-    }
-
-    fn is_literal_like(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Int(_))
     }
 
     /// A number as a character. `'a' + n` where the sum stays a byte is common enough to have a
@@ -2653,44 +2704,34 @@ impl Gen<'_> {
             self.narrow.remove(n);
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.clone()));
         }
+        // `x += e` reads `x` after `e` in Rust, and before it here.
+        let impure = !crate::infer::pure(value);
+        let first = impure && self.plan.touches.ordered(self.p, target, value);
         if let ExprKind::Local(n) = &target.kind
             && let Some(l) = self.locals.get(n).filter(|l| l.size)
         {
             let name = l.rust.clone();
-            if self.plan.touches.overtakes(self.p, value, target) {
-                return format!("{name} = {name} {} {}", sign(op), tight(&self.index(value), 0, ATOM));
+            let by = self.index_code(value);
+            if first {
+                let level = level(op);
+                return format!("{name} = {name} {} {}", sign(op), tight(&by.0, by.1, level + 1));
             }
-            return format!("{name} {}= {}", sign(op), self.index(value));
+            return format!("{name} {}= {}", sign(op), by.0);
+        }
+        if first
+            && let ExprKind::Field { obj: of, .. } | ExprKind::Index { array: of, .. } = &target.kind
+            && (changes_local_of(value, of) || self.plan.touches.replaces(self.p, value, of))
+        {
+            return self.error("an operation on a part of an object that its right side replaces");
         }
         // Java looks for the place before it works the value out, and Rust after.
         if !crate::infer::pure(value) && ty.is_prim() && crate::failures::reaches(self.p, self.f, target) {
             let v = self.val_as_is(target, true);
             if !v.null && (v.code.contains("attempt!(") || v.code.contains('?')) {
                 let place = self.free_name("place");
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None, first);
                 return format!("{{ let {place} = &mut {}; {rest}; }}", v.code);
             }
-        }
-        // Java has the old value before it works the other one out, and Rust after.
-        if self.plan.touches.overtakes(self.p, value, target) {
-            let (first, v) = match &target.kind {
-                ExprKind::Index { array, index } if !matches!(index.kind, ExprKind::Int(_)) => {
-                    let (name, i) = (self.free_name("at"), self.index(index));
-                    let a = self.container(array, true);
-                    let elem = self.f.arg(a.ty, 0);
-                    let code = format!("{}[{name}]", tight(&a.code, a.prec, ATOM));
-                    let v = self.own_val(code, ATOM, elem);
-                    (format!("let {name} = {i}; "), Val { null: self.f.null(elem), ..v })
-                }
-                _ => (String::new(), self.val_as_is(target, true)),
-            };
-            if v.null || !ty.is_prim() {
-                return self.error("an object changed by a value that changes it while it is worked out");
-            }
-            let before = self.free_name("before");
-            let r = self.prim(value);
-            let code = self.combined(&before, op, r, value, at, &ty);
-            return format!("{{ {first}let {before} = {0}; {0} = {code}; }}", v.code);
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
@@ -2701,7 +2742,7 @@ impl Gen<'_> {
                     let v = Val { code: format!("*{place}"), ..v.clone() };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old, impure);
                 let code = if v.mode == Mode::Mut { v.code } else { v.code.replacen('*', "", 1) };
                 if rest.matches(&place).count() == 1 && crate::infer::pure(value) {
                     return rest.replacen(&place, &code, 1);
@@ -2711,7 +2752,10 @@ impl Gen<'_> {
             let a = self.container(array, true);
             let place = tight(&a.code, a.prec, ATOM);
             let i = self.index(index);
-            if conflicts(&format!("{place}["), &i) || !crate::infer::pure(index) {
+            if conflicts(&format!("{place}["), &i)
+                || !crate::infer::pure(index)
+                || first && self.plan.touches.ordered(self.p, index, value)
+            {
                 let name = self.free_name("at");
                 let elem = self.f.arg(a.ty, 0);
                 let place = format!("{place}[{name}]");
@@ -2719,9 +2763,9 @@ impl Gen<'_> {
                     let v = Val { null: true, mode: Mode::Place, ..self.own_val(&place, ATOM, elem) };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&place, op, value, at, &ty, old);
+                let rest = self.update_place(&place, op, value, at, &ty, old, first);
                 let once = rest.matches(&format!("[{name}]")).count() == 1;
-                let moves = self.plan.touches.overtakes(self.p, index, value);
+                let moves = self.plan.touches.ordered(self.p, index, value);
                 if once && !moves && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
                     return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
                 }
@@ -2730,7 +2774,9 @@ impl Gen<'_> {
         }
         let v = self.val_as_is(target, true);
         let old = v.null.then(|| self.old_value(v.clone(), target));
-        self.update_place(&v.code, op, value, at, &ty, old)
+        // The object is looked for before the right side is worked out.
+        let first = first || impure && v.code.contains('?');
+        self.update_place(&v.code, op, value, at, &ty, old, first)
     }
 
     /// What is in the place `v` before a step that needs it to hold something.
@@ -2739,6 +2785,8 @@ impl Gen<'_> {
         self.solid(v, false).code
     }
 
+    /// `first`: the old value is read before `value` is worked out, which changes it.
+    #[allow(clippy::too_many_arguments)]
     fn update_place(
         &mut self,
         place: &str,
@@ -2747,8 +2795,11 @@ impl Gen<'_> {
         at: &Type,
         ty: &Type,
         old: Option<String>,
+        first: bool,
     ) -> String {
         let r = self.prim(value);
+        let r = distance(op, ty, value).unwrap_or(r);
+        let first = first || at.is_int() && self.d.has(&Repair::Wrap(value.id));
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
             && !matches!(uncast(value).kind, ExprKind::Int(n) if n != 0 && n != -1);
@@ -2758,7 +2809,7 @@ impl Gen<'_> {
             let v = self.arithmetic(op, (before, ATOM), r, at, value, &old, t);
             return format!("{place} = Some({})", v.code);
         }
-        if at == ty && op != BinOp::UShr && !divides {
+        if at == ty && op != BinOp::UShr && !divides && !first {
             let big = matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20)
                 && op == BinOp::Mul
                 && !self.p.traps;
@@ -2767,7 +2818,8 @@ impl Gen<'_> {
                 return format!("{place} = {old}.wrapping_mul({})", r.0);
             }
             if *ty == Type::Bool && matches!(op, BinOp::And | BinOp::Or) || *ty != Type::Char {
-                return format!("{place} {}= {}", sign(op), r.0);
+                let code = format!("{place} {}= {}", sign(op), r.0);
+                return if ty.is_int() { self.operation(code, value) } else { code };
             }
         }
         let code = self.combined(place, op, r, value, at, ty);
@@ -2801,6 +2853,8 @@ impl Gen<'_> {
         } else if *ty == Type::Char {
             self.helpers.insert("to_char");
             format!("to_char({})", v.code)
+        } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
+            format!("{} as i32 as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         }
@@ -2810,6 +2864,30 @@ impl Gen<'_> {
 /// Whether the expression lists the items of an array or a list.
 pub fn is_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
+}
+
+/// The method that does the operation and wraps around.
+fn wrapping(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => "wrapping_add",
+        BinOp::Sub => "wrapping_sub",
+        BinOp::Mul => "wrapping_mul",
+        BinOp::Div => "wrapping_div",
+        BinOp::Rem => "wrapping_rem",
+        BinOp::Shl => "wrapping_shl",
+        BinOp::Shr | BinOp::UShr => "wrapping_shr",
+        _ => return None,
+    })
+}
+
+/// How far a shift by the literal `r` goes: the program counts by its low bits only.
+fn distance(op: BinOp, at: &Type, r: &Expr) -> Option<(String, u8)> {
+    match r.kind {
+        ExprKind::Int(n) if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) => {
+            Some(((n & if *at == Type::I64 { 63 } else { 31 }).to_string(), ATOM))
+        }
+        _ => None,
+    }
 }
 
 /// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.

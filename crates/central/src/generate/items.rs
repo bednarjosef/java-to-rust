@@ -1397,6 +1397,8 @@ impl Gen<'_> {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
+        // The code that runs before the static at hand has its value.
+        let mut earlier: Vec<Stmt> = Vec::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
             if !self.statics_used.contains(&key) && s.ty != Type::Void {
@@ -1407,13 +1409,18 @@ impl Gen<'_> {
             self.start(&method);
             self.group = method.clone();
             if s.ty == Type::Void {
-                let run = StmtKind::Expr(s.init.clone().expect("code has a value"));
-                after.push_str(&self.stmts(&[Stmt { line: 0, kind: run }], &Tail::None));
+                let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
+                after.push_str(&self.stmts(std::slice::from_ref(&run), &Tail::None));
+                earlier.push(run);
                 continue;
             }
+            let touched = !earlier.is_empty() && self.plan.touches.touched(self.p, &earlier, &key);
             let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
+                if touched && !s.is_final {
+                    self.error("a static that is read before it has its value");
+                }
                 let name = shout(&name);
                 if array {
                     let ExprKind::Items(items) = &init.kind else { unreachable!("checked") };
@@ -1443,9 +1450,13 @@ impl Gen<'_> {
             let code = self.own(init, ty);
             self.top = false;
             let pre = std::mem::take(&mut self.pre);
-            if pre.is_empty() && self.d.world.get(&method).is_none_or(|l| *l == 0) {
+            let plain = pre.is_empty() && self.d.world.get(&method).is_none_or(|l| *l == 0);
+            if plain && !touched {
                 fields.push((name, shown, code));
             } else {
+                if !plain {
+                    earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
+                }
                 after.push_str(&format!("{pre}world.{name} = {code};\n"));
                 fields.push((name, shown, empty));
             }

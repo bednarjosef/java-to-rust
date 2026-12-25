@@ -67,6 +67,7 @@ const PARTS: &[Part] = &[
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
     part("json_text", &["json_text"], &[], file!("json_text")),
+    part("json_kind", &["json_kind"], &[], file!("json_kind")),
     part("json_len", &["json_len"], &[], file!("json_len")),
     part("position", &[], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
