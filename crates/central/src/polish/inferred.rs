@@ -1,5 +1,5 @@
-//! Types that the compiler finds out by itself are left out: the program says them only where it
-//! has to.
+//! What the compiler finds out by itself is left out, and said only where it has to be: types, and
+//! the star before a lent number that something is added to.
 
 use super::{Change, Texts, changed, report};
 use crate::generate::closing;
@@ -90,9 +90,39 @@ fn found(main: &str) -> Vec<Range<usize>> {
             out.push(start..start + ": ".len() + ty.len());
         }
     }
+    out.extend(stars(main));
     out.sort_by_key(|r| r.start);
     out
 }
+
+/// The star in `*level * 10` and `sum + *amount`: numbers are worked with through a loan as well.
+fn stars(main: &str) -> Vec<Range<usize>> {
+    const WORKS: [&str; 10] = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (at, _) in main.match_indices('*') {
+        let after = &main[at + 1..];
+        let end = after.find(|c| !is_name(c)).unwrap_or(after.len());
+        let (name, rest) = after.split_at(end);
+        if !name.starts_with(|c: char| c.is_lowercase()) || rest.starts_with(['.', '(', '[', '?', '!', ':']) {
+            continue;
+        }
+        let next = rest.strip_prefix(' ').and_then(|r| r.split_whitespace().next()).unwrap_or_default();
+        let before = main[..at].strip_suffix(' ').and_then(|b| b.split_whitespace().next_back());
+        let works = before.is_some_and(|b| WORKS.contains(&b)) && next != "as" || WORKS.contains(&next);
+        // One that is written to is lent to change it, and that is no number.
+        let around = main.floor_char_boundary(at.saturating_sub(NEAR))..main.ceil_char_boundary(at + NEAR);
+        let written = [" = ", " += ", " -= ", " *= ", " /= "];
+        let written = written.iter().any(|w| main[around.clone()].contains(&format!("*{name}{w}")));
+        if works && !written && !main[..at].ends_with(is_name) {
+            out.push(at..at + 1);
+        }
+    }
+    out
+}
+
+/// How far from where a number is used it is looked for what changes it.
+const NEAR: usize = 3000;
 
 /// Where the angle bracket that the text starts with is closed.
 fn angle(text: &str) -> Option<usize> {
