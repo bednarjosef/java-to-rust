@@ -1578,6 +1578,16 @@ impl Gen<'_> {
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
+        if code.contains("fs::") {
+            out.push_str("use std::fs;\n");
+        }
+        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Path") && !paths.is_empty() {
+            out.push_str(&format!("use std::path::{};\n", list(&paths)));
+        }
+        if self.f.uses_library("Json") && mentions(code, "Value") {
+            out = format!("use serde_json::Value;\n{out}");
+        }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()
             .filter(|n| used(code, n))

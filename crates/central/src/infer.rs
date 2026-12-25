@@ -37,6 +37,8 @@ pub enum Shape {
     Prim(Type),
     Str,
     Class(String),
+    /// A library's value: a document, a path.
+    Lib(String),
     Array,
     List,
     Deque,
@@ -177,6 +179,13 @@ pub fn infer(p: &Closed) -> Facts {
         i.f.returns.insert(k.clone(), ret);
     }
     i.overrides();
+    // The program's arguments are texts that are made when it starts.
+    for param in &p.methods[&p.entry].params {
+        let list = i.f.locals[&(p.entry.clone(), param.name.clone())];
+        if let Some(text) = i.f.node(list).args.first().copied() {
+            i.mark(text.dynamic);
+        }
+    }
     for s in &p.statics {
         if let Some(init) = &s.init {
             i.method = (s.class.clone(), format!("static {}", s.name));
@@ -238,6 +247,11 @@ impl Facts {
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()
+    }
+
+    /// Whether the program has values of the library's type.
+    pub fn uses_library(&self, name: &str) -> bool {
+        self.nodes.iter().any(|n| matches!(&n.shape, Shape::Lib(of) if of == name))
     }
 
     pub fn shape(&self, t: Ty) -> &Shape {
@@ -395,6 +409,7 @@ impl Infer<'_> {
             }
             Type::Random => self.new(Shape::Random, vec![]),
             Type::Input => self.new(Shape::Input, vec![]),
+            Type::Lib(name) => self.new(Shape::Lib(name.clone()), vec![]),
             Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
             Type::Boxed(t) => self.fresh(t),
             Type::Array(t) => one(self, Shape::Array, t),
@@ -1122,7 +1137,7 @@ impl Infer<'_> {
         let n = self.node(t).clone();
         match &n.shape {
             Shape::Prim(Type::Char) | Shape::Str => out.push(t.wide),
-            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input => {}
+            Shape::Prim(_) | Shape::Void | Shape::Random | Shape::Input | Shape::Lib(_) => {}
             Shape::Class(c) if objects => {
                 // Its text.
                 for (_, owner) in self.p.targets(c, "toString/0") {
@@ -1650,6 +1665,12 @@ impl Infer<'_> {
                 }
                 r
             }
+            "map.remove_if" => {
+                self.write(t[0]);
+                let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
+                self.call(t[1], &[k, v]);
+                out(self)
+            }
             "map.for_each" => {
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
                 self.call(t[1], &[k, v]);
@@ -1987,6 +2008,15 @@ impl Infer<'_> {
                     }
                 }
                 r
+            }
+            "json.get" | "json.get_at" | "path.parent" => {
+                let r = out(self);
+                self.missing(r)
+            }
+            "json.str" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.missing(r)
             }
             "exc.cause" => {
                 let r = out(self);

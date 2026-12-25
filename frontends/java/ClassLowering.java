@@ -145,8 +145,42 @@ final class ClassLowering {
             case "IntStream" -> Json.tuple("Stream", "\"I32\"");
             case "LongStream" -> Json.tuple("Stream", "\"I64\"");
             case "DoubleStream" -> Json.tuple("Stream", "\"F64\"");
-            default -> "\"" + core + "\"";
+            default -> core.startsWith("Lib:") ? Json.tuple("Lib", Json.string(core.substring(4))) : "\"" + core + "\"";
         };
+    }
+
+    private static final String DOCUMENT = Json.tuple("Lib", "\"Json\"");
+
+    /** A chain of operations, as {@code JavaOps} has it: {@code iter<map.keys<json.object}. */
+    private String chain(Type result, JCTree at, String operations, List<String> args) {
+        String[] names = operations.split("<");
+        for (int i = names.length - 1; i > 0; i--) {
+            String type = switch (names[i]) {
+                case "json.object" -> Json.tuple("Map", "\"Str\"", DOCUMENT);
+                case "json.array" -> Json.tuple("List", DOCUMENT);
+                case "map.keys" -> Json.tuple("Set", "\"Str\"");
+                case "map.entries" -> Json.tuple("Set", Json.tuple("Entry", "\"Str\"", DOCUMENT));
+                case "path.name" -> Json.tuple("Lib", "\"Path\"");
+                default -> throw new IllegalStateException(names[i]);
+            };
+            args = List.of(op(type, at, names[i], args));
+        }
+        return op(result, at, names[0], args);
+    }
+
+    /** A call of what only reads and writes documents, without the object that it is called on. */
+    private String tool(JCMethodInvocation m, MethodSymbol sym, JCExpression site) {
+        if (JavaOps.isTool(m.type)) {
+            return expr("\"Any\"", m, "\"Null\"");
+        }
+        String operation = JavaOps.toolOperation(sym);
+        if (operation == null) {
+            return unsupported(m, sym.owner.getQualifiedName() + "." + sym.name + " of " + sym.type.getParameterTypes());
+        }
+        if (operation.equals("text") && site.toString().contains("PrettyPrinter")) {
+            operation = "json.pretty";
+        }
+        return op(m.type, m, operation, arguments(m.args, m.meth.type, m.varargsElement, m));
     }
 
     Type descriptor(Type t) {
@@ -827,6 +861,9 @@ final class ClassLowering {
             String things = op(Json.tuple("Stream", type(m.type)), m, "stream", List.of(needed(value(of.selected), of.selected)));
             return op(m.type, m, "opt.need", List.of(op(Json.tuple("Opt", type(m.type)), m, "stream.first", List.of(things))));
         }
+        if (site != null && JavaOps.isTool(site.type)) {
+            return tool(m, sym, site);
+        }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
@@ -913,7 +950,7 @@ final class ClassLowering {
             with.add(receiver);
         }
         with.addAll(demanded(operation, args, given, with.size()));
-        return op(result, at, operation, with);
+        return chain(result, at, operation, with);
     }
 
     /** {@code Map.entry(key, value)}. */
@@ -1006,7 +1043,11 @@ final class ClassLowering {
         Type first = n.args.isEmpty() ? null : n.args.head.type;
         boolean sized = first != null && first.isPrimitive();
         boolean compared = first != null && JavaOps.functional(first) != null;
+        if (JavaOps.isTool(n.type)) {
+            return expr("\"Any\"", n, "\"Null\"");
+        }
         String operation = switch (name) {
+            case "java.io.File" -> args.size() == 1 ? "path.of" : null;
             case "java.util.ArrayList" -> first == null ? "list.new" : sized ? "list.sized" : "list.copy";
             case "java.util.LinkedList", "java.util.ArrayDeque", "java.util.Stack", "java.util.Vector" ->
                     first == null || sized ? "deque.new" : "deque.copy";
@@ -1485,6 +1526,9 @@ final class ClassLowering {
             });
         }
         String over = needed(value(f.expr), f.expr);
+        if ("Lib:Json".equals(JavaOps.type(t.tsym.getQualifiedName().toString()))) {
+            over = op(Json.tuple("List", DOCUMENT), f.expr, "json.array", List.of(over));
+        }
         Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
         String name = declare(f.var.sym);
         List<String> body = loopBody(f, f.body);
@@ -1507,12 +1551,18 @@ final class ClassLowering {
 
     String attempt(JCTry t) {
         List<String> resources = new ArrayList<>();
+        List<String> walked = new ArrayList<>();
         for (JCTree r : t.resources) {
             JCVariableDecl v = r instanceof JCVariableDecl d ? d : null;
             JCExpression made = v == null ? (JCExpression) r : v.init;
             Type type = v == null ? made.type : v.type;
             String init = value(made, type);
             String name = v == null ? fresh("resource") : declare(v.sym);
+            if (JavaOps.type(type.tsym.getQualifiedName().toString()) instanceof String core && core.endsWith("Stream")) {
+                // A stream over what is there already has nothing to close.
+                walked.add(stmt(r, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", init)));
+                continue;
+            }
             String local = expr(type(type), r, Json.tuple("Local", Json.string(name)));
             MethodSymbol close = null;
             for (Type at : JavaFrontend.types.closure(type)) {
@@ -1531,7 +1581,8 @@ final class ClassLowering {
             }
             resources.add(Json.object("name", Json.string(name), "ty", type(type), "init", init, "close", closing));
         }
-        List<String> body = statements(t.body.stats);
+        List<String> body = walked;
+        body.addAll(statements(t.body.stats));
         List<String> catches = new ArrayList<>();
         for (JCCatch c : t.catchers) {
             List<JCExpression> alternatives = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);

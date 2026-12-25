@@ -117,6 +117,15 @@ impl Gen<'_> {
         matches!(self.f.shape(t), Shape::Str | Shape::Builder)
     }
 
+    /// Whether a loan of a value of the type is of something else than what holds it: `&str` of a
+    /// `String`, `&Path` of a `PathBuf`.
+    pub fn is_lent_as(&self, t: Ty) -> bool {
+        match self.f.shape(t) {
+            Shape::Lib(name) => crate::kinds::kind(name).is_some_and(|k| k.owned != k.lent),
+            _ => self.is_text(t),
+        }
+    }
+
     // ---- values
 
     pub fn val(&mut self, e: &Expr, write: bool) -> Val {
@@ -849,7 +858,7 @@ impl Gen<'_> {
             Mode::Place if write => {
                 (format!("{base}.{}()", if v.boxed { "as_deref_mut" } else { "as_mut" }), Mode::Mut)
             }
-            Mode::Place if v.boxed || self.is_text(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
+            Mode::Place if v.boxed || self.is_lent_as(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
             Mode::Place => (format!("{base}.as_ref()"), Mode::Ref),
             Mode::Ref => (base, Mode::Ref),
             Mode::Mut if fresh(&v.code) => (base, Mode::Mut),
@@ -883,6 +892,7 @@ impl Gen<'_> {
                     v.code.clone()
                 } else if texts
                     || v.boxed
+                    || matches!(self.f.shape(inner), Shape::Lib(_)) && self.is_lent_as(inner)
                     || matches!(self.f.shape(inner), Shape::List | Shape::Array) && !self.pooled_node(inner)
                 {
                     format!("{base}.as_deref()")
@@ -1155,6 +1165,18 @@ impl Gen<'_> {
                     let stars = if boxed { "*" } else { "**" };
                     let code = format!("({stars}{base}).clone()");
                     return self.wrap_null(code, ATOM, (false, boxed), (null, boxed), v.ty);
+                }
+                if let Shape::Lib(name) = self.f.shape(inner)
+                    && let Some(kind) = crate::kinds::kind(name)
+                    && kind.to_owned != "clone"
+                {
+                    let how = kind.to_owned;
+                    let code = if opt {
+                        format!("{base}.map({}::{how})", kind.lent)
+                    } else {
+                        format!("{base}.{how}()")
+                    };
+                    return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
                 }
                 let how = match (opt, texts, slice) {
                     (true, true, _) => ".map(str::to_string)",

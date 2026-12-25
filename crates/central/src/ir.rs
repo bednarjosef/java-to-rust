@@ -168,6 +168,8 @@ pub enum Type {
     Random,
     Input,
     Class(String, Vec<Type>),
+    /// A value of a library's own type, by the name that `kinds` has for it.
+    Lib(String),
     Var(String),
     /// A number, a truth value or a character that may also be missing.
     Boxed(Box<Type>),

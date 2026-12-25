@@ -702,6 +702,7 @@ pub fn resizes(op: &str) -> bool {
             | "remove_all"
             | "retain_all"
             | "remove_if"
+            | "map.remove_if"
             | "list.push"
             | "array.push"
             | "list.push_first"

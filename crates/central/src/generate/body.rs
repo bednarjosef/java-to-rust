@@ -2253,7 +2253,10 @@ impl Gen<'_> {
             return None;
         }
         let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
-        let m = self.container(map, write);
+        let mut m = self.container(map, write);
+        if let Some(fields) = self.document_items(over) {
+            m.code = fields.code;
+        }
         let base = tight(&m.code, m.prec, ATOM);
         let [kt, vt] = [self.f.arg(m.ty, 0), self.f.arg(m.ty, 1)];
         let part = |g: &mut Self, i: usize, t: Ty, base: &str| -> Local {

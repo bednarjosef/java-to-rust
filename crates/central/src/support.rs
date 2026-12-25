@@ -67,6 +67,8 @@ const PARTS: &[Part] = &[
     part("char_at", &["char_at"], &["to_char"], file!("char_at")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["offset"], file!("substring")),
+    part("json_text", &["json_text"], &[], file!("json_text")),
+    part("json_len", &["json_len"], &[], file!("json_len")),
     part("position", &["position"], &["length"], file!("position")),
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
@@ -171,6 +173,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {
             uses.push_str(&format!("use {path};\n"));
         }
+    }
+    if code.contains("json_") {
+        uses.insert_str(0, "use serde_json::Value;\n");
     }
     Some(format!("//! What this program uses beyond Rust's own library.\n\n{uses}\n{code}"))
 }

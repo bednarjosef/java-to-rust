@@ -38,6 +38,9 @@ impl Gen<'_> {
 
     /// The same of a container, as an iterator.
     pub fn source(&mut self, e: &Expr) -> Items {
+        if let Some(items) = self.document_items(e) {
+            return items;
+        }
         let ty = self.f.of(e);
         let of = |code: String, elem: Ty, mode: Mode| Items {
             code,
@@ -183,6 +186,12 @@ impl Gen<'_> {
         let elem = if self.f.node(ty).args.is_empty() { ty } else { self.f.arg(ty, 0) };
         match name.as_str() {
             "stream" | "array.stream" => self.source(&args[0]),
+            "fs.list" => {
+                self.doing.push(e.id);
+                let listed = self.path(e, name, args);
+                self.doing.pop();
+                of(listed.code, elem, Mode::Own)
+            }
             "stream.same" | "same_value" => self.stream(&args[0]),
             "stream.range" | "stream.range_closed" => {
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));

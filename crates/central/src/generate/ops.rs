@@ -344,6 +344,9 @@ impl Gen<'_> {
             }
             return;
         }
+        if !self.library_has(&n.shape, what) && what != "PartialEq" {
+            self.error(format!("{what} of a {:?}", n.shape));
+        }
         if what == "Ord" && !self.pooled_node(t) && matches!(n.shape, Shape::Prim(Type::F64 | Type::F32)) {
             self.error("a sorted container of floating-point numbers");
         }
@@ -462,6 +465,11 @@ impl Gen<'_> {
                 let name = self.method_name(&key);
                 let b = self.adapt_ref(&b, false);
                 (format!("{}.{name}({b}, world).cmp(&0)", tight(&a.code, a.prec, ATOM)), ATOM)
+            }
+            Shape::Lib(_) => {
+                self.need(a.ty, "Ord", 0);
+                let b = self.adapt_ref(&b, false);
+                (format!("{}.cmp({b})", tight(&a.code, a.prec, ATOM)), ATOM)
             }
             s => (self.error(format!("the order of two {s:?}")), ATOM),
         }
@@ -1050,6 +1058,9 @@ impl Gen<'_> {
     // ---- what a loop walks over
 
     pub fn items(&mut self, e: &Expr, write: bool) -> Items {
+        if let Some(items) = self.document_items(e) {
+            return items;
+        }
         let ty = self.f.of(e);
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
@@ -1210,7 +1221,7 @@ impl Gen<'_> {
     // ---- failing operations
 
     /// Whether something that catches it could see a failure raised here.
-    fn seen(&self, kind: &str) -> Option<String> {
+    pub fn seen(&self, kind: &str) -> Option<String> {
         let class = self.p.failures.get(kind)?;
         (self.fate(class, false) != Fate::End).then(|| class.clone())
     }
@@ -1786,7 +1797,7 @@ impl Gen<'_> {
     fn lent(&mut self, code: String, elem: Ty, write: bool) -> Val {
         let copy = self.is_copy(elem);
         if self.f.null(elem) {
-            let how = match (copy, self.in_box(elem, true) || self.is_text(elem), write) {
+            let how = match (copy, self.in_box(elem, true) || self.is_lent_as(elem), write) {
                 (true, _, _) => ".copied().flatten()",
                 (_, true, false) => ".and_then(|it| it.as_deref())",
                 (_, false, false) => ".and_then(|it| it.as_ref())",
@@ -1958,6 +1969,15 @@ impl Gen<'_> {
                 }
                 let changed = self.free_name("before");
                 self.own_val(format!("{{ let {changed} = {b}.len(); {b}.retain(|it| {not}{o}.contains(it)); {b}.len() != {changed} }}"), BLOCK, ty)
+            }
+            "map.remove_if" => {
+                let (b, t) = base!(&args[0], true);
+                let (k, v) = (self.f.arg(t, 0), self.f.arg(t, 1));
+                let (p, test) = self.inline(&args[1], &[(k, Mode::Ref), (v, Mode::Ref)], false, Inline::Own);
+                let p = p.trim_start_matches('(').trim_end_matches(')');
+                // `retain` lends the values for change.
+                let p = p.replacen(", &", ", &mut ", 1);
+                out!("{b}.retain(|{p}| !{})", tight(&test.code, test.prec, UNARY))
             }
             "remove_if" => {
                 let values = matches!(&args[0].kind, ExprKind::Op(view, _) if view == "map.values" || view == "map.keys" || view == "map.entries");
@@ -3031,7 +3051,7 @@ impl Gen<'_> {
                 Shape::Prim(Type::F32) => return "sort_unstable_by(f32::total_cmp)".into(),
                 Shape::Prim(Type::F64) => return "sort_unstable_by(f64::total_cmp)".into(),
                 Shape::Prim(_) => return "sort_unstable()".into(),
-                Shape::Str => return "sort()".into(),
+                Shape::Str | Shape::Lib(_) => return "sort()".into(),
                 _ => {}
             }
         }
@@ -4114,6 +4134,8 @@ impl Gen<'_> {
             }
             // ---- exceptions
             _ if name.starts_with("exc.") => self.exception_op(name, args, ty),
+            _ if name.starts_with("json.") => self.json(e, name, args),
+            _ if name.starts_with("path.") || name.starts_with("fs.") => self.path(e, name, args),
             _ if name.starts_with("stream") || name.starts_with("array.stream") => {
                 self.stream_op(e, name, args, ty)
             }

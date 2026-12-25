@@ -53,6 +53,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "float.parse" => "Number",
         "enum.value_of" => "Argument",
+        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
+        | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",

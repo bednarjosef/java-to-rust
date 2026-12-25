@@ -385,6 +385,10 @@ impl Gen<'_> {
         match &shape {
             Shape::Prim(Type::F64 | Type::F32) => Piece::Code(v.code, "?".into()),
             Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
+            Shape::Lib(name) if name == "Path" => {
+                plain(format!("{}.display()", tight(&v.code, v.prec, ATOM)))
+            }
+            Shape::Lib(_) => plain(v.code),
             Shape::Class(c) => {
                 let c = c.clone();
                 if self.is_exception(&c) {

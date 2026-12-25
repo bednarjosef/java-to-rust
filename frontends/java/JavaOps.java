@@ -26,6 +26,7 @@ final class JavaOps {
             Map.entry("Argument", "java.lang.IllegalArgumentException"),
             Map.entry("State", "java.lang.IllegalStateException"),
             Map.entry("Missing", "java.util.NoSuchElementException"),
+            Map.entry("Io", "java.io.IOException"),
             Map.entry("Mismatch", "java.util.InputMismatchException"),
             Map.entry("Unsupported", "java.lang.UnsupportedOperationException")));
 
@@ -47,6 +48,14 @@ final class JavaOps {
         NAMES.putAll(Map.of("Opt", "java.util.Optional", "Opt(I32)", "java.util.OptionalInt", "Opt(I64)", "java.util.OptionalLong",
                 "Opt(F64)", "java.util.OptionalDouble"));
     }
+
+    /**
+     * Classes whose objects hold nothing that the program asks for: they only have the methods that
+     * read and write documents.
+     */
+    static final Set<String> TOOLS = Set.of("com.fasterxml.jackson.databind.ObjectMapper",
+            "com.fasterxml.jackson.databind.json.JsonMapper", "com.fasterxml.jackson.databind.ObjectWriter",
+            "com.fasterxml.jackson.databind.ObjectReader");
 
     private static final Map<String, String> TYPES = new HashMap<>();
     private static final Map<String, String> OPS = new HashMap<>();
@@ -92,6 +101,13 @@ final class JavaOps {
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random");
+        types("Lib:Path", "java.nio.file.Path", "java.io.File");
+        types("Lib:Json", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
+                "com.fasterxml.jackson.databind.node.ObjectNode", "com.fasterxml.jackson.databind.node.ArrayNode");
+        // Options that the operations do without, and what only leads to an operation.
+        types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
+                "java.nio.file.CopyOption", "java.nio.charset.Charset");
+        TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         types("OptInt", "java.util.OptionalInt");
         types("OptDouble", "java.util.OptionalDouble");
@@ -257,6 +273,34 @@ final class JavaOps {
         ops("java.util.function.Predicate java.util.function.IntPredicate java.util.function.LongPredicate java.util.function.DoublePredicate java.util.function.BiPredicate",
                 "negate/0=fn.not and/1=fn.and or/1=fn.or not/1=fn.not isEqual/1=fn.is_equal");
         ops("java.util.concurrent.TimeUnit", "sleep/1=time.sleep");
+        // `a<b<c` is the operation a on what b gives for what c gives.
+        ops("com.fasterxml.jackson.databind.JsonNode com.fasterxml.jackson.core.TreeNode", """
+            get/1=json.get get/1i=json.get_at path/1=json.path path/1i=json.path_at has/1=json.has has/1i=json.has_at
+            hasNonNull/1=json.has_value hasNonNull/1i=json.has_value_at isMissingNode/0=json.is_missing
+            isTextual/0=json.is_text isObject/0=json.is_object isArray/0=json.is_array isNumber/0=json.is_number
+            isInt/0=json.is_int isLong/0=json.is_int isIntegralNumber/0=json.is_int isDouble/0=json.is_float
+            isFloatingPointNumber/0=json.is_float isBoolean/0=json.is_bool isNull/0=json.is_null
+            isContainerNode/0=json.is_container size/0=json.len isEmpty/0=json.is_empty textValue/0=json.str
+            asText/0=json.text asText/1=json.text_or asInt/0=json.i32 asInt/1=json.i32_or intValue/0=json.i32
+            asLong/0=json.i64 asLong/1=json.i64_or longValue/0=json.i64 asDouble/0=json.f64 asDouble/1=json.f64_or
+            doubleValue/0=json.f64 asBoolean/0=json.bool asBoolean/1=json.bool_or booleanValue/0=json.bool
+            deepCopy/0=json.copy toPrettyString/0=json.pretty fields/0=iter<map.entries<json.object
+            properties/0=map.entries<json.object fieldNames/0=iter<map.keys<json.object
+            elements/0=iter<json.array iterator/0=iter<json.array""");
+        ops("com.fasterxml.jackson.databind.ObjectMapper", """
+            readTree/String=json.parse readTree/File=json.read writeValueAsString/Object=text""");
+        ops("java.nio.file.Path", """
+            of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
+            getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
+            endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare""");
+        ops("java.nio.file.Paths", "get/v=path.of");
+        ops("java.io.File", """
+            toPath/0=same_value getName/0=path.text<path.name getPath/0=path.text toString/0=path.text exists/0=fs.exists
+            isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent""");
+        ops("java.nio.file.Files", """
+            exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
+            readAllLines/1=fs.read_lines list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
+            createDirectories/v=fs.create_dirs delete/1=fs.remove""");
     }
 
     /** The operation that a library method is, or null. */
@@ -264,8 +308,7 @@ final class JavaOps {
         String owner = ((ClassSymbol) m.owner).getQualifiedName().toString();
         int n = m.type.getParameterTypes().size();
         String key = owner + "." + m.name + "/";
-        if (n == 1 && m.name.contentEquals("remove") && m.type.getParameterTypes().head.isPrimitive()
-                && OPS.containsKey(key + "1i")) {
+        if (n == 1 && m.type.getParameterTypes().head.isPrimitive() && OPS.containsKey(key + "1i")) {
             return OPS.get(key + "1i");
         }
         // The character with that number, not the text of the number.
@@ -281,6 +324,17 @@ final class JavaOps {
         }
         boolean open = m.isVarArgs() || m.isStatic() && m.name.contentEquals("of");
         return open ? OPS.get(key + "v") : exact;
+    }
+
+    /** The operation that a method of one of the tools is, by the class of what it reads, or null. */
+    static String toolOperation(MethodSymbol m) {
+        return m.type.getParameterTypes().size() != 1 ? null
+                : OPS.get("com.fasterxml.jackson.databind.ObjectMapper." + m.name + "/"
+                        + m.type.getParameterTypes().head.tsym.name);
+    }
+
+    static boolean isTool(Type t) {
+        return t != null && t.tsym instanceof ClassSymbol c && TOOLS.contains(c.getQualifiedName().toString());
     }
 
     /** The interface of a library's function type, or null. */

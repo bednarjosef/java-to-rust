@@ -8,6 +8,7 @@ use crate::unions::VALUE;
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
+    crate::walks::walks(p);
     crate::grown::grown(p);
     let caught = caught(p, "Cast");
     let strict = strict(p);

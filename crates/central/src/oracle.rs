@@ -354,6 +354,7 @@ impl Checker {
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let run = Command::new("rustc")
+                .args(crate::kinds::externs(&draft.written.main)?)
                 .args(["--edition", "2024", "--emit=metadata", "--error-format=json"])
                 .args(["-C", "overflow-checks=off", "--out-dir"])
                 .arg(&directory)

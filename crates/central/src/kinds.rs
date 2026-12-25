@@ -1,0 +1,91 @@
+//! Values of a library's own types: a JSON document, a path. Core names the type by a word that is
+//! no language's (`{"Lib": "Json"}`), and this table says which of Rust's types that is. Such a
+//! value never changes where another name can see it, so that it can be lent, and copied where
+//! something else keeps it.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::OnceLock;
+
+pub struct Kind {
+    /// Core's word for it.
+    name: &'static str,
+    /// A value of its own.
+    pub owned: &'static str,
+    /// What a loan leads to: `&Path`.
+    pub lent: &'static str,
+    /// How a loan becomes a value of its own.
+    pub to_owned: &'static str,
+    /// What the values have besides being equal or not.
+    pub traits: &'static [&'static str],
+}
+
+const KINDS: [Kind; 2] = [
+    Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
+    Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
+];
+
+pub fn kind(name: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.name == name)
+}
+
+/// The crates that the text of a program names, as its `Cargo.toml` asks for them.
+pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if text.contains("serde_json::") {
+        // Objects keep the order of their names, as they do where most programs come from.
+        out.push(("serde_json", "{ version = \"1\", features = [\"preserve_order\"] }"));
+    }
+    out
+}
+
+/// What rustc needs to know about the crates that the text names, which are built once and kept.
+pub fn externs(text: &str) -> Result<Vec<String>, String> {
+    static BUILT: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
+    let used = crates(text);
+    if used.is_empty() {
+        return Ok(Vec::new());
+    }
+    BUILT.get_or_init(|| built(&used)).clone()
+}
+
+fn built(crates: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let directory = home.join(".cache/java-to-rust/crates");
+    let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+    std::fs::create_dir_all(directory.join("src")).map_err(fail)?;
+    let lines: String = crates.iter().map(|(name, version)| format!("{name} = {version}\n")).collect();
+    let manifest = format!(
+        "[package]\nname = \"crates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\n{lines}\n[workspace]\n"
+    );
+    let file = directory.join("Cargo.toml");
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(&manifest) {
+        std::fs::write(directory.join("src/lib.rs"), "").map_err(fail)?;
+        std::fs::write(&file, manifest).map_err(fail)?;
+    }
+    let run = Command::new("cargo")
+        .args(["check", "--quiet", "--message-format=json"])
+        .current_dir(&directory)
+        .output()
+        .map_err(|e| format!("cargo, which builds the crates that the program uses: {e}"))?;
+    if !run.status.success() {
+        return Err(format!("cargo failed: {}", String::from_utf8_lossy(&run.stderr)));
+    }
+    let mut out = Vec::new();
+    for line in String::from_utf8_lossy(&run.stdout).lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let name = message["target"]["name"].as_str().unwrap_or_default();
+        if !crates.iter().any(|c| c.0 == name) {
+            continue;
+        }
+        let files = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str());
+        for file in files.filter(|f| f.ends_with(".rmeta")) {
+            let kept = PathBuf::from(file);
+            out.extend(["--extern".to_string(), format!("{name}={file}")]);
+            if let Some(parent) = kept.parent() {
+                out.extend(["-L".to_string(), format!("dependency={}", parent.display())]);
+            }
+        }
+    }
+    Ok(out)
+}

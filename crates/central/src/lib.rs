@@ -17,6 +17,7 @@ mod generate;
 mod grown;
 mod infer;
 pub mod ir;
+mod kinds;
 pub mod java;
 mod layout;
 mod oracle;
@@ -32,6 +33,7 @@ mod tidy;
 mod touches;
 mod trim;
 mod unions;
+mod walks;
 
 use std::path::{Path, PathBuf};
 
@@ -117,10 +119,11 @@ impl Output {
         let checks = self.overflow_checks;
         let text = format!(
             "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             # Whole numbers {} at the end of their range, in every build, as in {MARK}.\n\
+             {}# Whole numbers {} at the end of their range, in every build, as in {MARK}.\n\
              [profile.dev]\noverflow-checks = {checks}\n\n\
              [profile.release]\noverflow-checks = {checks}\nlto = true\ncodegen-units = 1\n\n[workspace]\n",
             self.name,
+            dependencies(&self.main),
             if checks { "stop the program" } else { "wrap around" },
         );
         std::fs::write(manifest, text).map_err(fail)
@@ -134,6 +137,16 @@ pub fn cache() -> PathBuf {
         .or_else(|| set("HOME").map(|h| h.join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
         .join("java-to-rust")
+}
+
+/// The crates that the program uses, as `Cargo.toml` names them.
+fn dependencies(text: &str) -> String {
+    let crates = kinds::crates(text);
+    if crates.is_empty() {
+        return String::new();
+    }
+    let lines: String = crates.iter().map(|(name, version)| format!("{name} = {version}\n")).collect();
+    format!("[dependencies]\n{lines}\n")
 }
 
 /// Translates a program in Core's JSON form.
