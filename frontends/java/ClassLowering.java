@@ -240,7 +240,157 @@ final class ClassLowering {
             }
             return cast(e, Json.tuple("Boxed", type(from)), at);
         }
+        if (JavaOps.functional(to) != null && !all.ours(to.tsym) && all.ours(from.tsym)
+                && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
+            return asFunction(e, from, to, at);
+        }
         return e;
+    }
+
+    /** An object of the program, {@code e}, where the library's function type {@code to} is wanted: a lambda that calls it. */
+    String asFunction(String e, Type from, Type to, JCTree at) {
+        MethodSymbol wanted = (MethodSymbol) JavaFrontend.types.findDescriptorSymbol(to.tsym);
+        MethodSymbol does = wanted.implementation(from.tsym, JavaFrontend.types, true);
+        String object = at instanceof JCMemberReference || e.equals(self(at)) ? e : once(e, (JCExpression) at, from);
+        List<Type> given = descriptor(to).getParameterTypes();
+        List<String> params = new ArrayList<>();
+        List<String> args = new ArrayList<>();
+        parameters(given, params, args, at);
+        Type produced;
+        String body;
+        if (does == null || !all.ours(does.owner)) {
+            produced = descriptor(to).getReturnType();
+            body = left(at, wanted, from, object, args, produced);
+        } else {
+            Type here = JavaFrontend.types.memberType(from, does);
+            produced = here.getReturnType();
+            body = invoke(at, does, JavaFrontend.types.erasure(does.type), object, from, null,
+                    converted(args, given, here.getParameterTypes(), at), null, produced, false);
+        }
+        Type result = descriptor(to).getReturnType();
+        return function(at, to, params, List.of(stmt(at, result.hasTag(TypeTag.VOID) ? Json.tuple("Expr", body)
+                : Json.tuple("Return", convert(body, produced, result, at)))));
+    }
+
+    /** A call of the method of a library's function type that a class or an interface of the program leaves to those below it. */
+    String left(JCTree at, MethodSymbol wanted, Type from, String object, List<String> args, Type result) {
+        return expr(type(result), at, Json.node("Call", "class", Json.string(all.name((ClassSymbol) from.tsym)), "on", type(from), "method",
+                Json.string(wanted.name + "/" + args.size()), "recv", object, "args", Json.list(args), "direct", "false", "targs", "[]"));
+    }
+
+    /** Names for the parameters of a function that the program does not write itself. */
+    private void parameters(List<Type> given, List<String> params, List<String> args, JCTree at) {
+        for (Type p : given) {
+            String name = fresh(given.size() == 1 ? "it" : "abcdefgh".substring(args.size(), args.size() + 1));
+            params.add(Json.object("name", Json.string(name), "ty", type(p)));
+            args.add(expr(type(p), at, Json.tuple("Local", Json.string(name))));
+        }
+    }
+
+    /** {@code value}, that of {@code e}, for a function that is made here: worked out now, and not at each call. */
+    String once(String value, JCExpression e, Type type) {
+        JCExpression bare = TreeInfo.skipParens(e);
+        Symbol named = TreeInfo.symbol(bare);
+        boolean stays = bare.type.constValue() != null || TreeInfo.name(bare) != null && TreeInfo.name(bare).contentEquals("this")
+                || (bare instanceof JCIdent || bare instanceof JCFieldAccess f && (named.isStatic() || TreeInfo.name(f.selected) != null
+                        && TreeInfo.name(f.selected).contentEquals("this")))
+                && named instanceof VarSymbol v && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0;
+        if (stays) {
+            return value;
+        }
+        if (!first(here, bare)) {
+            return unsupported(e, "a function of an object that is worked out in the middle of a statement");
+        }
+        String name = fresh("object");
+        before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value)));
+        return expr(type(type), e, Json.tuple("Local", Json.string(name)));
+    }
+
+    /** Whether the statement always runs {@code e}, once, and code of the program's own before it only in {@code e}. */
+    private boolean first(JCTree statement, JCTree e) {
+        boolean[] found = new boolean[2];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private boolean effects;
+            private int sometimes;
+
+            @Override
+            public void scan(JCTree t) {
+                if (t == e) {
+                    found[0] = true;
+                    found[1] = sometimes == 0 && !effects;
+                } else if (!found[0]) {
+                    super.scan(t);
+                    effects |= !found[0] && (t instanceof JCMethodInvocation m && all.ours(TreeInfo.symbol(m.meth).owner)
+                            || t instanceof JCNewClass n && all.ours(n.constructor.owner) || t instanceof JCAssign
+                            || t instanceof JCAssignOp || t instanceof JCUnary u && u.getTag().isIncOrDecUnaryOp());
+                }
+            }
+
+            private void maybe(JCTree... parts) {
+                sometimes++;
+                for (JCTree t : parts) {
+                    scan(t);
+                }
+                sometimes--;
+            }
+
+            @Override
+            public void visitConditional(JCConditional c) {
+                scan(c.cond);
+                maybe(c.truepart, c.falsepart);
+            }
+
+            @Override
+            public void visitBinary(JCBinary b) {
+                scan(b.lhs);
+                if (b.hasTag(JCTree.Tag.AND) || b.hasTag(JCTree.Tag.OR)) {
+                    maybe(b.rhs);
+                } else {
+                    scan(b.rhs);
+                }
+            }
+
+            @Override
+            public void visitWhileLoop(JCWhileLoop l) {
+                maybe(l.cond, l.body);
+            }
+
+            @Override
+            public void visitDoLoop(JCDoWhileLoop l) {
+                maybe(l.body, l.cond);
+            }
+
+            @Override
+            public void visitForLoop(JCForLoop l) {
+                scan(l.init);
+                sometimes++;
+                scan(l.cond);
+                scan(l.step);
+                scan(l.body);
+                sometimes--;
+            }
+
+            @Override
+            public void visitSwitchExpression(JCSwitchExpression s) {
+                scan(s.selector);
+                sometimes++;
+                scan(s.cases);
+                sometimes--;
+            }
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                // The body of a lambda that is one expression takes the place of the statement.
+                boolean outer = effects;
+                int around = sometimes;
+                effects = false;
+                sometimes = 0;
+                super.visitLambda(l);
+                effects = outer;
+                sometimes = around;
+            }
+        }.scan(statement);
+        return found[1];
     }
 
     String value(JCExpression e, Type to) {
@@ -293,9 +443,14 @@ final class ClassLowering {
 
     /** The instance of {@code owner} that a member named without a receiver belongs to. */
     String receiver(ClassSymbol owner, JCTree at) {
+        return around(owner, at, false);
+    }
+
+    /** The innermost instance around the code that is an {@code owner}; {@code exact}: whose own code is around, not a subclass's. */
+    String around(ClassSymbol owner, JCTree at, boolean exact) {
         String e = self(at);
         ClassSymbol c = self;
-        while (!c.isSubClass(owner, JavaFrontend.types)) {
+        while (exact ? c != owner : !c.isSubClass(owner, JavaFrontend.types)) {
             Symbol around = Lowering.enclosingClass(c);
             if (!(around instanceof ClassSymbol k)) {
                 return unsupported(at, "a member of " + owner + " used where no instance of it is around");
@@ -350,7 +505,7 @@ final class ClassLowering {
             case JCFieldAccess s -> select(s);
             case JCBinary b -> binary(b);
             case JCUnary u -> unary(u);
-            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", value(a.lhs), "value", value(a.rhs, a.lhs.type)));
+            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", target(a.lhs), "value", value(a.rhs, a.lhs.type)));
             case JCAssignOp a -> compound(a);
             case JCConditional c -> expr(type(c.type), c, Json.node("Cond", "c", value(c.cond), "t", value(c.truepart, c.type),
                     "e", value(c.falsepart, c.type)));
@@ -382,7 +537,7 @@ final class ClassLowering {
 
     String select(JCFieldAccess s) {
         if (s.name.contentEquals("this")) {
-            return receiver((ClassSymbol) s.selected.type.tsym, s);
+            return around((ClassSymbol) s.selected.type.tsym, s, true);
         }
         if (s.name.contentEquals("length") && s.selected.type.hasTag(TypeTag.ARRAY)) {
             return op(s.type, s, "array.len", List.of(needed(value(s.selected), s.selected)));
@@ -411,6 +566,9 @@ final class ClassLowering {
         Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
         if (v.getKind() == javax.lang.model.element.ElementKind.ENUM_CONSTANT) {
             return expr(type(owner.type), at, Json.node("Enum", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
+        }
+        if (v.isStatic() && v.getConstValue() == null && owner != self && all.statics.late(owner)) {
+            return added(owner, "<get " + v.name + ">", type(type), List.of(), at);
         }
         if (v.isStatic()) {
             return expr(type(type), at, Json.node("Static", "class", Json.string(all.name(owner)), "name", Json.string(v.name.toString())));
@@ -466,6 +624,15 @@ final class ClassLowering {
                 value(b.lhs, operands.get(0)), "r", value(b.rhs, operands.get(1))));
     }
 
+    /** The place that an assignment writes to. */
+    String target(JCExpression e) {
+        if (TreeInfo.symbol(e) instanceof VarSymbol v && v.isStatic() && v.owner instanceof ClassSymbol c && c != self
+                && all.statics.late(c)) {
+            return unsupported(e, "a change of " + c.name + "." + v.name + ", whose class has static code that can be seen");
+        }
+        return value(e);
+    }
+
     String unary(JCUnary u) {
         return switch (u.getTag()) {
             case NEG -> expr(type(u.type), u, Json.node("Unary", "op", "\"Neg\"", "e", value(u.arg, u.type)));
@@ -478,7 +645,7 @@ final class ClassLowering {
                 at = at.hasTag(TypeTag.CHAR) ? JavaFrontend.symbols.intType : at;
                 boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
                 boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
-                yield expr(type(u.type), u, Json.node("Update", "target", value(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
+                yield expr(type(u.type), u, Json.node("Update", "target", target(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
                         "value", literal(1, at, u), "at", type(at), "post", post ? "true" : "false"));
             }
             default -> unsupported(u, "the operator " + u.getTag());
@@ -489,11 +656,11 @@ final class ClassLowering {
         if (isString(a.lhs.type)) {
             List<String> parts = new ArrayList<>(List.of(value(a.lhs)));
             parts(a.rhs, parts);
-            return expr("\"Str\"", a, Json.node("Assign", "target", value(a.lhs), "value",
+            return expr("\"Str\"", a, Json.node("Assign", "target", target(a.lhs), "value",
                     expr("\"Str\"", a, Json.tuple("Concat", Json.list(parts)))));
         }
         List<Type> operands = a.operator.type.getParameterTypes();
-        return expr(type(a.type), a, Json.node("Update", "target", value(a.lhs), "op",
+        return expr(type(a.type), a, Json.node("Update", "target", target(a.lhs), "op",
                 Json.string(OPERATORS.get(a.getTag().noAssignOp())), "value", value(a.rhs, operands.get(1)), "at",
                 type(operands.get(0)), "post", "false"));
     }
@@ -654,6 +821,12 @@ final class ClassLowering {
             }
         }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
+        if (sym.name.contentEquals("next") && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
+                && walk.meth instanceof JCFieldAccess of && "iter".equals(JavaOps.operation((MethodSymbol) of.sym))) {
+            // `things.iterator().next()`: the first, which has to be there.
+            String things = op(Json.tuple("Stream", type(m.type)), m, "stream", List.of(needed(value(of.selected), of.selected)));
+            return op(m.type, m, "opt.need", List.of(op(Json.tuple("Opt", type(m.type)), m, "stream.first", List.of(things))));
+        }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
@@ -665,6 +838,14 @@ final class ClassLowering {
             List<String> args, List<JCExpression> given, Type result, boolean direct) {
         ClassSymbol owner = (ClassSymbol) sym.owner;
         String name = sym.name.toString();
+        if (receiver != null && siteType != null && all.ours(siteType.tsym) && !all.ours(owner) && JavaOps.functional(owner.type) != null) {
+            Type function = JavaFrontend.types.asSuper(siteType, owner);
+            if (sym == JavaFrontend.types.findDescriptorSymbol(owner)) {
+                return left(at, sym, siteType, receiver, args, result);
+            }
+            receiver = asFunction(receiver, siteType, function, site == null ? at : site);
+            siteType = function;
+        }
         if (receiver != null && name.equals("getClass") && args.isEmpty()) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
         }
@@ -782,10 +963,11 @@ final class ClassLowering {
         if (n.def != null) {
             c = n.def.sym;
             Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
-            if (JavaOps.functional(base) != null && !all.library.contains(base.tsym)) {
-                return anonymousFunction(n, base);
+            JCMethodDecl only = onlyFunction(n);
+            if (only != null) {
+                return anonymousFunction(n, base, only);
             }
-            if (!all.ours(base.tsym) && !base.tsym.getQualifiedName().contentEquals("java.lang.Object")) {
+            if (!all.ours(base.tsym) && JavaOps.functional(base) == null && !base.tsym.getQualifiedName().contentEquals("java.lang.Object")) {
                 return unsupported(n, "an anonymous subclass of " + base.tsym.getQualifiedName());
             }
         }
@@ -795,6 +977,12 @@ final class ClassLowering {
             List<String> args = hidden(c, n.def == null ? n.encl : null, n);
             args.addAll(arguments(n.args, n.constructorType, varargs, n));
             Type type = n.def != null ? c.type : n.type;
+            if (c != self && all.statics.late(c)) {
+                if (n.args.stream().anyMatch(a -> all.statics.seen((ClassSymbol) type.tsym, a) != null)) {
+                    return unsupported(n, "arguments of new " + c.name + " that can be seen to run before its static code");
+                }
+                return added(c, "<make>" + all.methodName(ctor), type(type), args, n);
+            }
             return expr(type(type), n, Json.node("New", "ctor", Json.string(all.methodName(ctor)), "args", Json.list(args)));
         }
         if (Lowering.isException(n.type)) {
@@ -808,6 +996,10 @@ final class ClassLowering {
         }
         String name = c.getQualifiedName().toString();
         if (name.equals("java.util.Scanner") && n.args.head.toString().equals("System.in")) {
+            return op(n.type, n, "input.new", List.of());
+        }
+        if (name.equals("java.io.BufferedReader") && n.args.head instanceof JCNewClass r && r.args.head.toString().equals("System.in")
+                && r.clazz.type.tsym.getQualifiedName().contentEquals("java.io.InputStreamReader") && r.args.size() == 1) {
             return op(n.type, n, "input.new", List.of());
         }
         List<String> args = arguments(n.args, n.constructorType, varargs, n);
@@ -858,19 +1050,31 @@ final class ClassLowering {
         return op(n.type, n, operation, args);
     }
 
-    /** An anonymous class of a library's function type is a lambda, where its one method is all it has. */
-    String anonymousFunction(JCNewClass n, Type base) {
-        JCMethodDecl only = null;
-        for (JCTree def : n.def.defs) {
-            if (def instanceof JCMethodDecl m && !m.sym.isConstructor()) {
-                if (only != null) {
-                    return unsupported(n, "an anonymous " + base.tsym.name + " with more than one method");
-                }
-                only = m;
-            } else if (!(def instanceof JCMethodDecl)) {
-                return unsupported(n, "an anonymous " + base.tsym.name + " with fields");
-            }
+    /** The one method of an anonymous class of a library's function type, where that is all it has and uses. */
+    JCMethodDecl onlyFunction(JCNewClass n) {
+        if (n.def == null) {
+            return null;
         }
+        ClassSymbol c = n.def.sym;
+        Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
+        List<JCTree> own = n.def.defs.stream().filter(d -> !(d instanceof JCMethodDecl m && m.sym.isConstructor())).toList();
+        if (JavaOps.functional(base) == null || all.library.contains(base.tsym) || own.size() != 1
+                || !(own.get(0) instanceof JCMethodDecl only)) {
+            return null;
+        }
+        boolean[] usesOwn = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitIdent(JCIdent id) {
+                usesOwn[0] |= id.sym != null && !id.sym.isStatic() && (id.sym.kind == Kind.MTH || id.sym.kind == Kind.VAR)
+                        && id.sym.owner instanceof ClassSymbol of && c.isSubClass(of, JavaFrontend.types);
+            }
+        }.scan(only.body);
+        return usesOwn[0] ? null : only;
+    }
+
+    /** An anonymous class of a library's function type is a lambda, where its one method is all it has. */
+    String anonymousFunction(JCNewClass n, Type base, JCMethodDecl only) {
         List<String> params = new ArrayList<>();
         for (JCVariableDecl p : only.params) {
             params.add(Json.object("name", Json.string(declare(p.sym)), "ty", type(p.type)));
@@ -938,13 +1142,7 @@ final class ClassLowering {
         List<String> params = new ArrayList<>();
         List<String> args = new ArrayList<>();
         List<Type> given = descriptor.getParameterTypes();
-        List<String> names = new ArrayList<>();
-        for (Type p : given) {
-            String name = fresh(given.size() == 1 ? "it" : "abcdefgh".substring(names.size(), names.size() + 1));
-            names.add(name);
-            params.add(Json.object("name", Json.string(name), "ty", type(p)));
-            args.add(expr(type(p), r, Json.tuple("Local", Json.string(name))));
-        }
+        parameters(given, params, args, r);
         Type result = descriptor.getReturnType();
         MethodSymbol sym = (MethodSymbol) r.sym;
         String body;
@@ -956,7 +1154,9 @@ final class ClassLowering {
             } else {
                 ClassSymbol c = (ClassSymbol) sym.owner;
                 produced = r.expr.type;
-                if (all.classes.containsKey(c)) {
+                if (c != self && all.statics.late(c)) {
+                    body = unsupported(r, "a reference to a constructor of " + c.name + ", whose static code can be seen");
+                } else if (all.classes.containsKey(c)) {
                     List<String> with = hidden(c, null, r);
                     with.addAll(converted(args, given, sym.type.getParameterTypes(), r));
                     Type made = c.type.getTypeArguments().isEmpty() ? c.type : r.expr.type.isParameterized() ? r.expr.type : result;
@@ -1000,7 +1200,8 @@ final class ClassLowering {
                         site = given.get(0);
                     }
                 } else {
-                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : needed(value(r.expr), r.expr);
+                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r)
+                            : once(needed(value(r.expr), r.expr), r.expr, r.expr.type);
                 }
                 formals = JavaFrontend.types.memberType(site, sym).getParameterTypes();
             }
@@ -1420,6 +1621,7 @@ final class ClassLowering {
             yields.add(type);
         }
         List<String> arms = new ArrayList<>();
+        String rest = null;
         List<String> patterns = new ArrayList<>();
         for (int i = 0; i < cases.size(); i++) {
             JCCase c = cases.get(i);
@@ -1450,11 +1652,20 @@ final class ClassLowering {
                     }
                 }
             }
-            arms.add(Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body))));
+            String arm = Json.object("pats", Json.list(patterns), "guard", guard, "body", Json.list(statements(body)));
+            // The default is for what no case has, those after it too.
+            if (patterns.contains("\"Default\"")) {
+                rest = arm;
+            } else {
+                arms.add(arm);
+            }
             patterns.clear();
         }
         if (!patterns.isEmpty()) {
             arms.add(Json.object("pats", Json.list(patterns), "guard", "null", "body", "[]"));
+        }
+        if (rest != null) {
+            arms.add(rest);
         }
         if (type != null) {
             yields.removeLast();
@@ -1527,18 +1738,19 @@ final class ClassLowering {
      */
     void statics(List<String> fields, List<String> methods) {
         boolean runs = all.reached.initialized.contains(self);
-        if (runs && self != all.start && all.start != null && all.statics.seen(self) != null) {
+        boolean late = all.statics.late(self);
+        if (runs && !late && self != all.start && all.start != null && all.statics.seen(self) != null) {
             unsupported(tree, "the static code of " + self + ", which " + all.statics.seen(self) + ": when it runs can be seen");
         }
         // The statics that have no value yet, and those among them that some code has named.
         Map<VarSymbol, JCVariableDecl> open = new LinkedHashMap<>();
         List<JCTree> passed = new ArrayList<>();
         // From the first code of the main class on that can be seen, all runs in its order.
-        List<String> code = null;
+        List<String> code = late ? new ArrayList<>() : null;
         for (JCTree def : tree.defs) {
             here = def;
             if (def instanceof JCVariableDecl v && v.sym.isStatic() && (v.sym.flags() & Flags.ENUM) == 0) {
-                boolean seen = v.init != null && self == all.start && all.statics.seen(self, v) != null;
+                boolean seen = v.init != null && (late || self == all.start) && all.statics.seen(self, v) != null;
                 if (!seen && !all.reached.uses(v.sym) || broken(v)) {
                     continue;
                 }
@@ -1602,8 +1814,61 @@ final class ClassLowering {
             }
         }
         fields.addAll(0, takeOpen(open));
-        if (code != null) {
+        if (late) {
+            starts(code, fields, methods);
+        } else if (code != null) {
             fields.add(codeField(prepared(tree, "\"Void\"", code, methods)));
+        }
+    }
+
+    /** The call of a static method that the front end adds to a class, such as {@code <start>}. */
+    String added(ClassSymbol c, String name, String type, List<String> args, JCTree at) {
+        return expr(type, at, Json.node("Call", "class", Json.string(all.name(c)), "on", "null", "method", Json.string(name), "recv",
+                "null", "args", Json.list(args), "direct", "false", "targs", "[]"));
+    }
+
+    /**
+     * The methods of a class whose static code runs at its first use: one that runs it once, and one
+     * for each constructor and static field, which outside code uses in their place.
+     */
+    void starts(List<String> code, List<String> fields, List<String> methods) {
+        here = tree;
+        String started = expr("\"Bool\"", tree, Json.node("Static", "class", Json.string(all.name(self)), "name", "\"<started>\""));
+        fields.add(Json.object("name", "\"<started>\"", "ty", "\"Bool\"", "static", "true", "final", "false", "init",
+                expr("\"Bool\"", tree, Json.tuple("Bool", "false"))));
+        List<String> body = new ArrayList<>();
+        body.add(stmt(tree, Json.node("If", "c", started, "t", Json.list(List.of(stmt(tree, Json.tuple("Return", "null")))), "e", "[]")));
+        body.add(stmt(tree, Json.tuple("Expr", expr("\"Bool\"", tree, Json.node("Assign", "target", started, "value",
+                expr("\"Bool\"", tree, Json.tuple("Bool", "true")))))));
+        if (JavaFrontend.types.supertype(self.type).tsym instanceof ClassSymbol s && all.statics.late(s)) {
+            body.add(stmt(tree, Json.tuple("Expr", added(s, "<start>", "\"Void\"", List.of(), tree))));
+        }
+        body.addAll(code);
+        methods.add(method("<start>", "start", "Static", List.of(), "\"Void\"", body, List.of(), line(tree)));
+        String start = stmt(tree, Json.tuple("Expr", added(self, "<start>", "\"Void\"", List.of(), tree)));
+        for (JCTree def : tree.defs) {
+            if (def instanceof JCVariableDecl v && v.sym.isStatic() && v.sym.getConstValue() == null && all.reached.uses(v.sym)) {
+                String value = expr(type(v.type), v, Json.node("Static", "class", Json.string(all.name(self)), "name", Json.string(v.name.toString())));
+                methods.add(method("<get " + v.name + ">", "get_" + v.name, "Static", List.of(), type(v.type),
+                        List.of(start, stmt(v, Json.tuple("Return", value))), List.of(), line(v)));
+            } else if (def instanceof JCMethodDecl m && m.sym.isConstructor() && all.reached.runs(m.sym)) {
+                reset();
+                List<String> params = new ArrayList<>();
+                List<String> args = new ArrayList<>();
+                for (String h : hiddenNames()) {
+                    used.merge(h, 1, Integer::sum);
+                    params.add(param(h, hiddenType(h)));
+                    args.add(expr(hiddenType(h), m, Json.tuple("Local", Json.string(h))));
+                }
+                for (JCVariableDecl p : m.params) {
+                    String name = declare(p.sym);
+                    params.add(param(name, type(p.type)));
+                    args.add(expr(type(p.type), m, Json.tuple("Local", Json.string(name))));
+                }
+                String made = expr(type(self.type), m, Json.node("New", "ctor", Json.string(all.methodName(m.sym)), "args", Json.list(args)));
+                methods.add(method("<make>" + all.methodName(m.sym), "make", "Static", params, type(self.type),
+                        List.of(start, stmt(m, Json.tuple("Return", made))), List.of(), line(m)));
+            }
         }
     }
 
@@ -1741,6 +2006,9 @@ final class ClassLowering {
             } else if (m.body != null) {
                 // A version of the method that no object has is only its declaration.
                 body = all.reached.runs(m.sym) ? statements(m.body.stats) : null;
+                if (m.sym.isStatic() && all.statics.late(self)) {
+                    body.add(0, stmt(m, Json.tuple("Expr", added(self, "<start>", "\"Void\"", List.of(), m))));
+                }
             }
             String kind = m.sym.isConstructor() ? "Ctor" : m.sym.isStatic() ? "Static" : "Instance";
             List<String> tparams = m.typarams.stream().map(p -> variable(p.type)).toList();
@@ -1751,9 +2019,48 @@ final class ClassLowering {
             methods.add(method(all.methodName(m.sym), m.name.toString(), kind, params,
                     m.sym.isConstructor() ? type(self.type) : type(result), m.body == null ? null : body, tparams, line(m)));
         }
+        if (self.isRecord()) {
+            // An accessor that javac makes up is a read of the field, except for who asks a supertype.
+            for (RecordComponent c : self.getRecordComponents()) {
+                if (c.accessor != null && isSynthetic(self, c.accessor) && all.reached.named(c.accessor)
+                        && JavaFrontend.types.closure(self.type).stream().filter(t -> t.tsym != self).anyMatch(t ->
+                        StreamSupport.stream(t.tsym.members().getSymbolsByName(c.name).spliterator(), false).anyMatch(
+                                m -> m instanceof MethodSymbol o && c.accessor.overrides(o, self, JavaFrontend.types, false)))) {
+                    String read = expr(type(c.type), tree, Json.node("Field", "obj", expr(type(self.type), tree, "\"This\""), "class",
+                            Json.string(all.name(self)), "name", Json.string(c.name.toString())));
+                    methods.add(method(all.methodName(c.accessor), c.name.toString(), "Instance", List.of(), type(c.accessor.getReturnType()),
+                            List.of(stmt(tree, Json.tuple("Return", read))), List.of(), line(tree)));
+                }
+            }
+        }
         if (self.isRecord() && methods.stream().noneMatch(m -> m.startsWith("{\"name\":\"toString/0\""))) {
             reset();
             methods.add(method("toString/0", "toString", "Instance", List.of(), "\"Str\"", List.of(recordText()), List.of(), line(tree)));
+        }
+        if (isEnum && !self.isAnonymous()) {
+            for (String name : List.of("name", "ordinal")) {
+                MethodSymbol asked = askedThroughInterface(name);
+                if (asked != null) {
+                    reset();
+                    Type result = asked.type.getReturnType();
+                    String value = op(result, tree, "enum." + name, List.of(self(tree)));
+                    methods.add(method(all.methodName(asked), name, "Instance", List.of(), type(result),
+                            List.of(stmt(tree, Json.tuple("Return", value))), List.of(), line(tree)));
+                }
+            }
+        }
+        for (Type i : JavaFrontend.types.interfaces(self.type)) {
+            if (JavaOps.functional(i) == null || all.ours(i.tsym)) {
+                continue;
+            }
+            MethodSymbol wanted = (MethodSymbol) JavaFrontend.types.findDescriptorSymbol(i.tsym);
+            MethodSymbol does = wanted.implementation(self, JavaFrontend.types, true);
+            if (does == null || !all.ours(does.owner)) {
+                List<String> params = new ArrayList<>();
+                parameters(descriptor(i).getParameterTypes(), params, new ArrayList<>(), tree);
+                methods.add(method(wanted.name + "/" + params.size(), wanted.name.toString(), "Instance", params,
+                        type(descriptor(i).getReturnType()), null, List.of(), line(tree)));
+            }
         }
         if (!instanceCode.isEmpty()) {
             methods.add(method("<fields>", "<fields>", "Instance", List.of(), "\"Void\"", instanceCode, List.of(), line(tree)));
@@ -1777,7 +2084,8 @@ final class ClassLowering {
             } else if (!i.tsym.getQualifiedName().contentEquals("java.lang.Comparable")
                     && !i.tsym.getQualifiedName().contentEquals("java.io.Serializable")
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
-                    && !(self.isAnonymous() && JavaOps.functional(i) != null) && all.reached.created.contains(self)) {
+                    && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
+                    && JavaOps.functional(i) == null && all.reached.created.contains(self)) {
                 unsupported(tree, "a class that implements " + i.tsym.getQualifiedName());
             }
         }
@@ -1788,6 +2096,21 @@ final class ClassLowering {
                 (self.flags() & (Flags.ABSTRACT | Flags.INTERFACE)) != 0 ? "true" : "false", "supers", Json.list(supers), "fields",
                 Json.list(fields), "methods", Json.list(methods), "constants", Json.list(constants), "file",
                 Json.string(all.unitOf.get(self).sourcefile.getName()));
+    }
+
+    /** The method without parameters that an interface of the enum declares and {@code Enum} itself has, if it is called. */
+    MethodSymbol askedThroughInterface(String name) {
+        for (Type t : JavaFrontend.types.closure(self.type)) {
+            if (!all.ours(t.tsym) || !t.tsym.isInterface()) {
+                continue;
+            }
+            for (Symbol s : t.tsym.members().getSymbolsByName(self.name.table.fromString(name))) {
+                if (s instanceof MethodSymbol m && m.params().isEmpty() && !m.isStatic() && all.reached.named(m)) {
+                    return m;
+                }
+            }
+        }
+        return null;
     }
 
     /** What a record says of itself: {@code return "Point[x=" + x + ", y=" + y + "]"}. */

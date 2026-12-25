@@ -157,6 +157,7 @@ pub fn infer(p: &Closed) -> Facts {
     for s in &p.statics {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
+        // A number or a truth value without a first value is zero or false.
         if s.init.is_none() && !s.ty.is_prim() {
             i.mark(ty.null);
         }
@@ -1673,7 +1674,7 @@ impl Infer<'_> {
                 self.flow(from, to);
                 r
             }
-            "opt.get" | "opt.or_else_throw" => {
+            "opt.get" | "opt.need" | "opt.or_else_throw" => {
                 if t.len() > 1 {
                     self.call(t[1], &[]);
                 }
@@ -1930,6 +1931,12 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
+            "input.line" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                self.missing(r)
+            }
             "exc.message" => {
                 let r = out(self);
                 self.mark(r.dynamic);
