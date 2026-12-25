@@ -764,7 +764,7 @@ fn apply(text: &str, mut fixes: Vec<Fix>) -> String {
     out
 }
 
-fn without_marks(text: &str) -> String {
+pub fn without_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (start, end, ..) in marks(text) {

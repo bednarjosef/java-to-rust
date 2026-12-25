@@ -1026,7 +1026,7 @@ impl Gen<'_> {
             }
         }
         if let [(p, code)] = &shared[..]
-            && !p.contains('{')
+            && !p.replace("{ .. }", "").contains('{')
         {
             let code = code.trim_end_matches(',');
             return code
@@ -1038,8 +1038,8 @@ impl Gen<'_> {
         }
         self.this = this;
         let subject = self.kind_of_this(i, loan, &bound);
-        let arms: String = shared.iter().map(|(p, c)| format!("{p} => {c}\n")).collect();
-        format!("match {subject} {{\n{arms}}}")
+        let nothing = matches!(self.ret, Ret::Nothing) && !self.failures.fails.contains(&self.group);
+        super::matches::matched(&subject, shared, nothing)
     }
 
     /// The body of a trait's method, from the program's `method` for each class of the family.

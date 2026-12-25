@@ -7,8 +7,8 @@ use crate::ir::*;
 use std::collections::BTreeSet;
 
 pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
-    let mut at = 0;
-    while at < body.len() {
+    // From the last one on, so that two that one statement needs do not go past each other for ever.
+    for at in (0..body.len()).rev() {
         if let StmtKind::Let { name, init, .. } = &body[at].kind
             && idle(init.as_ref(), name, &body[at + 1..])
             && let Some(first) = body[at + 1..].iter().position(|s| mentions(std::slice::from_ref(s), name))
@@ -19,6 +19,11 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
                 *init = None;
             }
             let first = at + first;
+            tried(&mut body[first], &mut kept, &name, names);
+            if matches!(kept.kind, StmtKind::Let { init: Some(_), .. }) {
+                body.insert(at, kept);
+                continue;
+            }
             let only = !mentions(&body[first + 1..], &name);
             if only && enter(&mut body[first], &kept, &name, names) {
                 continue;
@@ -36,21 +41,36 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
             } else {
                 body.insert(first, kept);
             }
-            if first > at {
-                continue;
-            }
         }
-        for inner in lists(&mut body[at]) {
+    }
+    for s in body {
+        for inner in lists(s) {
             sink(inner, names);
         }
-        inner_bodies(&mut body[at], &mut |b| sink(b, names));
-        at += 1;
+        inner_bodies(s, &mut |b| sink(b, names));
     }
 }
 
 /// Whether the value that the local begins with, if there is one, is read by nothing.
 fn idle(init: Option<&Expr>, name: &str, rest: &[Stmt]) -> bool {
-    init.is_none_or(|e| constant(e) && Look(name).block(rest, false).is_some() && assigned(rest, name))
+    // What fails can leave a `try` before the local has its value: Rust wants to see one.
+    let tried = |s: &Stmt| matches!(&s.kind, StmtKind::Try { body, .. } if assigned(body, name));
+    init.is_none_or(|e| {
+        constant(e)
+            && Look(name).block(rest, false).is_some()
+            && assigned(rest, name)
+            && !holds(rest, &mut |s| tried(s))
+    })
+}
+
+fn declares(body: &[Stmt], name: &str) -> bool {
+    holds(body, &mut |s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name))
+}
+
+fn holds(body: &[Stmt], what: &mut dyn FnMut(&Stmt) -> bool) -> bool {
+    let mut found = false;
+    walk(body, &mut |_| {}, &mut |s| found |= what(s));
+    found
 }
 
 fn constant(e: &Expr) -> bool {
@@ -65,6 +85,56 @@ fn constant(e: &Expr) -> bool {
         ExprKind::Cast(e) | ExprKind::Unary { e, .. } => pure(e) && constant(e),
         _ => false,
     }
+}
+
+/// Makes the assignment to the local the last thing that a `try` does, so that the local can be what
+/// the `try` gives; where that cannot be, the local is empty until then.
+fn tried(s: &mut Stmt, declared: &mut Stmt, name: &str, names: &mut BTreeSet<String>) {
+    let StmtKind::Try { body, .. } = &mut s.kind else { return };
+    if !assigned(body, name) {
+        return;
+    }
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let gives = |s: &Stmt| {
+        matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+            if is_it(target) && !names_it(value, name))
+    };
+    let StmtKind::Let { ty, init, .. } = &mut declared.kind else { return };
+    // A `try` gives one local alone.
+    let other = body.last().is_some_and(|s| {
+        !gives(s)
+            && matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. })
+                if matches!(&target.kind, ExprKind::Local(n) if !declares(body, n)))
+    });
+    let Some(at) = body.iter().position(gives).filter(|_| !other) else {
+        if matches!(ty, Type::Class(..)) {
+            *init = Some(Expr { id: 0, ty: Type::Null, line: s.line, kind: ExprKind::Null });
+        }
+        return;
+    };
+    if at + 1 == body.len() || mentions(&body[..at], name) || assigned(&body[at + 1..], name) {
+        return;
+    }
+    let mut n = 2;
+    while !names.insert(format!("{name}#{n}")) {
+        n += 1;
+    }
+    let new = format!("{name}#{n}");
+    let mut last = body[at].clone();
+    let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &mut last.kind else {
+        return;
+    };
+    let held = Expr { id: 0, kind: ExprKind::Local(new.clone()), ..(**target).clone() };
+    let value = std::mem::replace(&mut **value, held);
+    body[at].kind = StmtKind::Let { name: new.clone(), ty: ty.clone(), init: Some(value) };
+    let mut after = body.split_off(at + 1);
+    rewrite_stmts(&mut after, &mut |e| {
+        if matches!(&e.kind, ExprKind::Local(x) if x == name) {
+            e.kind = ExprKind::Local(new.clone());
+        }
+    });
+    body.append(&mut after);
+    body.push(last);
 }
 
 /// Moves the declaration into the blocks of the statement that name the local, if nothing else in it
@@ -89,10 +159,10 @@ fn enter(s: &mut Stmt, declared: &Stmt, name: &str, names: &mut BTreeSet<String>
         let mut declared = declared.clone();
         if i > 0 {
             let mut n = 2;
-            while !names.insert(format!("{name}{n}")) {
+            while !names.insert(format!("{name}#{n}")) {
                 n += 1;
             }
-            let new = format!("{name}{n}");
+            let new = format!("{name}#{n}");
             rewrite_stmts(list, &mut |e| {
                 if matches!(&e.kind, ExprKind::Local(x) if x == name) {
                     e.kind = ExprKind::Local(new.clone());
@@ -272,7 +342,5 @@ impl Look<'_> {
 
 /// Whether a `continue` is somewhere in the body.
 fn goes_on(body: &[Stmt]) -> bool {
-    let mut found = false;
-    walk(body, &mut |_| {}, &mut |s| found |= matches!(s.kind, StmtKind::Continue(_)));
-    found
+    holds(body, &mut |s| matches!(s.kind, StmtKind::Continue(_)))
 }

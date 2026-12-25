@@ -744,9 +744,11 @@ impl Gen<'_> {
                 && assigns_whole(next, core)
                 && !self.reassigned(core, next)
             {
-                self.declare_local(core, ty, null, true);
-                let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0;
-                let l = self.locals[core].rust.clone();
+                // Until the value is there, a local within can have the name.
+                let l = self.declare_local(core, ty, null, true);
+                self.locals.get_mut(core).expect("just declared").rust = "\0".into();
+                let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0.replace('\0', &l);
+                self.locals.get_mut(core).expect("just declared").rust = l.clone();
                 let word = self.mut_word(core);
                 return (format!("let {word}{l} = {code};"), 1);
             }
@@ -3075,7 +3077,15 @@ fn assigns_whole(s: &Stmt, n: &str) -> bool {
         }
         StmtKind::Try { resources, body, catches, last } => {
             resources.is_empty()
-                && last.is_empty()
+                && !last.iter().any(|s| {
+                    let mut found = false;
+                    walk_stmt(
+                        s,
+                        &mut |e| found |= matches!(&e.kind, ExprKind::Local(m) if m == n),
+                        &mut |_| {},
+                    );
+                    found
+                })
                 && matches!(body.last(), Some(Stmt { kind: StmtKind::Expr(_), .. }))
                 && ends(body, n)
                 && super::tries::stays(body)

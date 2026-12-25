@@ -10,6 +10,7 @@ mod items;
 mod lent;
 mod library;
 mod literal;
+mod matches;
 mod moves;
 mod numbers;
 mod ops;

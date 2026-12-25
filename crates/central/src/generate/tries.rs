@@ -520,6 +520,14 @@ impl Gen<'_> {
             let gives = self.leave_with(&name, true);
             return format!("let {name} = {code};\n{after}{gives}");
         }
+        if matches!(tail, Tail::Assign(_)) {
+            let code = self.block(inner, tail);
+            let name = self.free_name("value");
+            self.names_used.insert(name.clone());
+            let after = self.block(last, &Tail::None);
+            self.names_used.remove(&name);
+            return format!("{{\nlet {name} = {};\n{after}{name}\n}}", peel(&code));
+        }
         self.around.push(Around::Finally(last.to_vec()));
         let code = self.block(inner, &Tail::None);
         self.around.pop();
@@ -945,7 +953,8 @@ fn leaves(s: &Stmt) -> bool {
 
 /// Whether the code is what the `Result` of a part of the function is, or became.
 pub fn is_outcome(code: &str) -> bool {
-    code.starts_with("outcome") || code.starts_with("with_closed(")
+    let name = code.trim_end_matches(char::is_numeric);
+    name == "outcome" || code.starts_with("with_closed(")
 }
 
 /// The code whose last line gives its value without the word.
