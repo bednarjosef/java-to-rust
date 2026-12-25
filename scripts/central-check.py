@@ -227,8 +227,11 @@ def main():
     for d in (TEXTS, CORES):
         d.mkdir(parents=True, exist_ok=True)
         for f in d.iterdir():
-            if time.time() - f.stat().st_mtime > 12 * 3600:
-                f.unlink(missing_ok=True)
+            try:
+                if time.time() - f.stat().st_mtime > 12 * 3600:
+                    f.unlink()
+            except FileNotFoundError:
+                pass  # Another check that runs has moved or removed it.
     files = find(o.programs)
     made = run(["cargo", "build", "-q", "-p", "central"], cwd=ROOT)
     if made.returncode:
