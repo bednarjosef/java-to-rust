@@ -42,6 +42,7 @@ CastReceiverMessages
 CastsUnderEveryCreatedClass
 ChainReferenceMessages
 CheckedBoxesInConditions
+ChecksWithMessages
 ClassCastCaught
 ClassNumberTests
 ClosureDefaultMethods
@@ -82,6 +83,7 @@ FieldQualifiedInnerCreation
 FieldReadAndMoveInCall
 FieldReadsInElementUpdates
 FieldReadsInRuns
+FieldsWithOneValue
 FinallyOverrides
 FixedFields
 FloatIncrementValue

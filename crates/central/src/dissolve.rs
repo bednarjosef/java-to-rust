@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
-    let steps = [applied, inline, in_place, literals, parameters, fields, results, receivers];
+    let steps = [applied, inline, in_place, literals, parameters, constants, fields, results, receivers];
     steps.iter().fold(false, |any, step| step(p) | any)
 }
 
@@ -618,7 +618,9 @@ fn in_place(p: &mut Closed) -> bool {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
-        if empty || sites.get(k) == Some(&1) && is_brief(body) {
+        // What it does with a function that it is given is the caller's own business.
+        let runs = m.params.iter().any(|q| matches!(q.ty, Type::Fn(..)) && uses_local(body, &q.name) == 1);
+        if empty || (sites.get(k) == Some(&1) || runs && body.len() == 1) && is_brief(body) {
             few.insert(k.clone(), (m.params.clone(), body.clone()));
         }
     }
@@ -634,9 +636,6 @@ fn in_place(p: &mut Closed) -> bool {
     waiting.iter().for_each(|k| {
         few.remove(k);
     });
-    if few.is_empty() {
-        return false;
-    }
     let mut numbers = Numbers::take(p);
     let mut changed = false;
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
@@ -705,6 +704,12 @@ fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     f(body);
 }
 
+fn is_named(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    found
+}
+
 /// What `s` does with the statements of the method that it calls in the place of the call.
 fn run_here(
     p: &Closed,
@@ -724,9 +729,24 @@ fn run_here(
         _ => return None,
     };
     let to = targets.of(call);
-    let [k] = &to[..] else { return None };
-    let (params, body) = few.get(k)?;
-    let ExprKind::Call { recv, args, .. } = &call.kind else { return None };
+    let (params, body, recv, args) = match (&call.kind, &to[..]) {
+        (ExprKind::Call { recv, args, .. }, [k]) => {
+            let (params, body) = few.get(k)?;
+            (params, body, recv.as_ref().map(|r| (r, k)), &args[..])
+        }
+        // A function that runs where it is written.
+        (ExprKind::Op(name, args), _) if name == "call" => {
+            let ExprKind::Lambda { params, body, method: None } = &args[0].kind else { return None };
+            let mut returns = 0;
+            walk(body, &mut |_| {}, &mut |s| returns += usize::from(matches!(s.kind, StmtKind::Return(_))));
+            let last = matches!(body.last(), Some(Stmt { kind: StmtKind::Return(_), .. }));
+            if returns != usize::from(last) {
+                return None;
+            }
+            (params, body, None, &args[1..])
+        }
+        _ => return None,
+    };
     let mut body = body.clone();
     let result = match body.last() {
         Some(Stmt { kind: StmtKind::Return(_), .. }) => match body.pop()?.kind {
@@ -746,9 +766,34 @@ fn run_here(
     for n in declared(&body) {
         names.insert(n.clone(), ExprKind::Local(numbers.name(&n)));
     }
+    // Arguments that the first statement begins with stay where they are.
+    let given: Vec<(String, Expr)> = params
+        .iter()
+        .map(|q| q.name.clone())
+        .zip(args.iter().cloned())
+        .filter(|(_, a)| !matches!(a.kind, ExprKind::Lambda { .. }))
+        .collect();
+    let head = match body.first().map(|s| &s.kind) {
+        Some(StmtKind::If { c, .. }) => Some(c),
+        Some(StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Throw(e)) => Some(e),
+        Some(_) => None,
+        None => result.as_ref(),
+    };
+    let uses = |n: &str| {
+        let after =
+            result.iter().map(|e| Stmt { line: 0, kind: StmtKind::Expr(e.clone()) }).collect::<Vec<_>>();
+        uses_local(&body, n) + uses_local(&after, n)
+    };
+    let steady = |a: &Expr| {
+        matches!(&a.kind, ExprKind::Local(n) if !again.contains(n)) || matches!(a.kind, ExprKind::This)
+    };
+    let first = head.is_some_and(|head| {
+        given.iter().all(|(n, a)| steady(a) || uses(n) == 1 && is_named(head, n))
+            && can_replace(head, &given, again)
+    });
     let mut out: Vec<Stmt> = Vec::new();
     let mut receiver = None;
-    if let Some(r) = recv {
+    if let Some((r, k)) = recv {
         let there = matches!(r.kind, ExprKind::This)
             || matches!(&r.kind, ExprKind::Local(n) if !again.contains(n))
             || matches!(&r.kind, ExprKind::Static { .. });
@@ -759,21 +804,12 @@ fn run_here(
         receiver = Some((**r).clone());
     }
     for (a, q) in args.iter().zip(params) {
-        let mut uses = uses_local(&body, &q.name);
-        result.iter().for_each(|e| {
-            walk_expr(
-                e,
-                &mut |x| uses += usize::from(matches!(&x.kind, ExprKind::Local(n) if *n == q.name)),
-                &mut |_| {},
-            )
-        });
+        let uses = uses(&q.name);
         if uses == 0 && pure(a) {
             continue;
         }
-        let steady = is_const(a) && uses < 2
-            || matches!(&a.kind, ExprKind::Local(n) if !again.contains(n))
-            || matches!(a.kind, ExprKind::This);
-        if steady && !assigns(&body, &q.name) {
+        let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
+        if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
             continue;
         }
@@ -988,6 +1024,7 @@ fn uses_local(body: &[Stmt], name: &str) -> usize {
 
 fn same_const(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
+        (ExprKind::Null, ExprKind::Null) => true,
         (ExprKind::Bool(a), ExprKind::Bool(b)) => a == b,
         (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
         (ExprKind::Float(a), ExprKind::Float(b)) => a == b,
@@ -1066,15 +1103,18 @@ fn parameters(p: &mut Closed) -> bool {
                 && args.first().is_some_and(|a| same_const(a, a));
             // What a function is called with once is what it is to work on, and no setting of it.
             let setting = args.first().is_some_and(|a| match a.kind {
-                ExprKind::Bool(_) => true,
+                ExprKind::Bool(_) | ExprKind::Null => true,
                 ExprKind::Str(_) => args.len() > 2,
                 _ => args.len() > 1,
             });
+            // One that takes all fields names them where the object is made.
             let constant = same
                 && !moved
+                && first.1 != FIELDS
                 && !zero
                 && setting
-                && g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty);
+                && (matches!(args[0].kind, ExprKind::Null)
+                    || g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty));
             if constant || uses == 0 && args.iter().all(|a| pure(a)) {
                 for k in &g {
                     gone.entry(k.clone()).or_default().insert(i);
@@ -1168,6 +1208,120 @@ fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
 }
 
 // ---- fields
+
+/// Fields that hold the same constant in every object are not part of the objects: what reads one
+/// gets the constant, by a name of the class if it says nothing by itself.
+fn constants(p: &mut Closed) -> bool {
+    let mut given: BTreeMap<(String, String), Vec<Expr>> = BTreeMap::new();
+    let mut kept: HashSet<(String, String)> = HashSet::new();
+    // What the constructors that take all fields are given is what the fields get.
+    let mut passed: HashSet<ExprId> = HashSet::new();
+    for (_, m) in p.methods.iter().filter(|(k, _)| k.1 == FIELDS) {
+        let mut pass = |e: &Expr| {
+            passed.insert(e.id);
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut pass, &mut |_| {});
+    }
+    each_expr(p, &mut |e| {
+        if let ExprKind::New { ctor, args } = &e.kind
+            && ctor == FIELDS
+            && let Type::Class(c, _) = &e.ty
+            && let Some(m) = p.methods.get(&(c.clone(), ctor.clone()))
+        {
+            for (q, a) in m.params.iter().zip(args) {
+                given.entry((c.clone(), q.name.clone())).or_default().push(a.clone());
+            }
+        }
+    });
+    each_expr(p, &mut |e| match &e.kind {
+        _ if passed.contains(&e.id) => {}
+        ExprKind::Field { obj, class, name } if !pure(obj) => {
+            kept.insert((class.clone(), name.clone()));
+        }
+        ExprKind::Assign { target, value } => {
+            if let ExprKind::Field { class, name, .. } = &target.kind {
+                given.entry((class.clone(), name.clone())).or_default().push((**value).clone());
+            }
+        }
+        ExprKind::Update { target, .. } => {
+            if let ExprKind::Field { class, name, .. } = &target.kind {
+                kept.insert((class.clone(), name.clone()));
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            arms.iter().flat_map(|a| &a.pats).for_each(|q| in_pattern(q, &mut kept));
+        }
+        _ => {}
+    });
+    let mut same: BTreeMap<(String, String), Expr> = BTreeMap::new();
+    let classes = p.classes.iter().filter(|(_, c)| c.kind == ClassKind::Class);
+    for (class, field) in classes.flat_map(|(n, c)| c.fields.iter().map(move |f| (n, f))) {
+        let key = &(class.clone(), field.name.clone());
+        if field.is_static || kept.contains(key) {
+            continue;
+        }
+        let first = first_value(&field.ty);
+        let values = given.get(key).map_or(std::slice::from_ref(&first), |v| &v[..]);
+        let value = &values[0];
+        if !values.iter().all(|v| same_const(v, value))
+            || !matches!(value.kind, ExprKind::Null) && value.ty != field.ty
+            || field.init.as_ref().is_some_and(|v| !same_const(v, value))
+        {
+            continue;
+        }
+        // An object holds it from its beginning on if every constructor starts by giving it.
+        let starts = |(k, m): (&MethodKey, &Method)| {
+            let body = m.body.as_deref().unwrap_or_default();
+            k.1 == FIELDS
+                || body.first().and_then(constructs).is_some_and(|k| k.0 == key.0)
+                || crate::construct::plan(body)
+                    .parts
+                    .iter()
+                    .any(|q| matches!(q, crate::construct::Part::Field(n, v) if *n == key.1 && is_const(v)))
+        };
+        let made = p.methods.iter().filter(|(k, m)| k.0 == key.0 && m.kind == MethodKind::Ctor);
+        if same_const(value, &first) || made.clone().count() > 0 && made.clone().all(starts) {
+            same.insert(key.clone(), Expr { id: 0, ..value.clone() });
+        }
+    }
+    let mut changed = false;
+    let mut named: BTreeSet<(String, String)> = BTreeSet::new();
+    for m in p.methods.values_mut() {
+        let mut written = HashSet::new();
+        let body = m.body.get_or_insert_default();
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Assign { target, .. } = &e.kind {
+                    written.insert(target.id);
+                }
+            },
+            &mut |_| {},
+        );
+        rewrite_stmts(body, &mut |e| {
+            let ExprKind::Field { class, name, .. } = &e.kind else { return };
+            let key = (class.clone(), name.clone());
+            let Some(value) = same.get(&key).filter(|_| !written.contains(&e.id)) else { return };
+            changed = true;
+            if matches!(value.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. }) {
+                (e.ty, e.kind) = (value.ty.clone(), value.kind.clone());
+            } else {
+                e.kind = ExprKind::Static { class: key.0.clone(), name: key.1.clone() };
+                named.insert(key);
+            }
+        });
+    }
+    for (class, name) in named {
+        if !p.statics.iter().any(|s| s.class == class && s.name == name) {
+            let mut value = same[&(class.clone(), name.clone())].clone();
+            p.exprs += 1;
+            value.id = p.exprs;
+            let ty = value.ty.clone();
+            p.statics.push(crate::specialize::Static { class, name, ty, init: Some(value), is_final: true });
+        }
+    }
+    changed
+}
 
 /// Takes away the fields that are only ever given values.
 fn fields(p: &mut Closed) -> bool {

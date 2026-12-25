@@ -205,7 +205,8 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
     if op != "iter" || !update.is_empty() || uses(rest, it) > 0 || on(cond, "iter.has_next", it).is_none() {
         return None;
     }
-    let (Stmt { kind: StmtKind::Let { name, ty, init: Some(next) }, .. }, inside) = body.split_first()? else {
+    let (Stmt { kind: StmtKind::Let { name, ty, init: Some(next) }, .. }, inside) = body.split_first()?
+    else {
         return None;
     };
     on(next, "iter.next", it)?;
@@ -254,7 +255,11 @@ fn removal(name: &str, ty: &Type, over: &Expr, body: &[Stmt], it: &str) -> Optio
     };
     let function = make(
         Type::Fn(vec![ty.clone()], Box::new(Type::Bool)),
-        ExprKind::Lambda { params: vec![Param { name: name.to_string(), ty: ty.clone() }], body, method: None },
+        ExprKind::Lambda {
+            params: vec![Param { name: name.to_string(), ty: ty.clone() }],
+            body,
+            method: None,
+        },
     );
     Some(make(Type::Bool, ExprKind::Op("remove_if".into(), vec![over.clone(), function])))
 }

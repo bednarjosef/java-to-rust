@@ -766,6 +766,19 @@ fn strict(p: &Closed) -> BTreeSet<String> {
     out
 }
 
+fn there(k: &ExprKind) -> bool {
+    matches!(
+        k,
+        ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Enum { .. }
+            | ExprKind::This
+            | ExprKind::Lambda { .. }
+    )
+}
+
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -814,6 +827,9 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                     && pure(x)
             };
             let same = match (&l.kind, &r.kind) {
+                (ExprKind::Null, ExprKind::Null) => Some(true),
+                (ExprKind::Null, k) | (k, ExprKind::Null) if there(k) => Some(false),
+                (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
                 (ExprKind::Null, _) if never(r) => Some(true),
                 (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
@@ -833,6 +849,13 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             };
             same.map(|s| ExprKind::Bool(s == (*op == BinOp::Eq)))
         }
+        ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, op) {
+            (ExprKind::Int(a), ExprKind::Int(b), BinOp::Lt) => Some(ExprKind::Bool(a < b)),
+            (ExprKind::Int(a), ExprKind::Int(b), BinOp::Le) => Some(ExprKind::Bool(a <= b)),
+            (ExprKind::Int(a), ExprKind::Int(b), BinOp::Gt) => Some(ExprKind::Bool(a > b)),
+            (ExprKind::Int(a), ExprKind::Int(b), BinOp::Ge) => Some(ExprKind::Bool(a >= b)),
+            _ => None,
+        },
         ExprKind::Unary { op: UnOp::Not, e } => match e.kind {
             ExprKind::Bool(b) => Some(ExprKind::Bool(!b)),
             _ => None,
