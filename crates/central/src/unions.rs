@@ -256,7 +256,8 @@ impl Unions<'_> {
     }
 
     fn error(&mut self, line: u32, what: String) {
-        self.errors.push(format!("line {line}: {what} (in {} {})", self.method.0, self.method.1));
+        let place = self.p.place(&self.method.0, line);
+        self.errors.push(format!("{place}: {what} (in {} {})", self.method.0, self.method.1));
     }
 
     // ---- what goes into the places
