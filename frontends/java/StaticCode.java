@@ -1,6 +1,7 @@
 import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
@@ -173,6 +174,12 @@ final class StaticCode {
         };
     }
 
+    /** Whether a value of the type is as it is for good: a constant of an enum, a text or a number. */
+    private static boolean stays(Type type) {
+        return JavaFrontend.types.unboxedTypeOrType(type).isPrimitive()
+                || type.tsym instanceof ClassSymbol c && (c.isEnum() || c.getQualifiedName().contentEquals("java.lang.String"));
+    }
+
     private Info info(JCTree code) {
         Info known = infos.get(code);
         if (known != null) {
@@ -266,7 +273,7 @@ final class StaticCode {
                         write(on);
                     }
                     args.forEach(a -> {
-                        if (root(a) != null) {
+                        if (root(a) != null && !stays(a.type)) {
                             write(a);
                         }
                     });

@@ -575,6 +575,26 @@ pub struct Resource {
     pub close: Expr,
 }
 
+impl Resource {
+    /// Making it, and the statements with the closing after them, however they end.
+    pub fn around(&self, body: Vec<Stmt>, line: u32) -> [Stmt; 2] {
+        let close = match &self.close.kind {
+            ExprKind::Op(name, _) if name == "close" => self.close.clone(),
+            _ => {
+                let op = ExprKind::Op("close".into(), vec![self.close.clone()]);
+                Expr { id: 0, ty: Type::Void, line, kind: op }
+            }
+        };
+        let last = vec![Stmt { line, kind: StmtKind::Expr(close) }];
+        let init = Some(self.init.clone());
+        let kinds = [
+            StmtKind::Let { name: self.name.clone(), ty: self.ty.clone(), init },
+            StmtKind::Try { resources: Vec::new(), body, catches: Vec::new(), last },
+        ];
+        kinds.map(|kind| Stmt { line, kind })
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Catch {
     pub classes: Vec<String>,

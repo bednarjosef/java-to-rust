@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, certain, direct, first, hashes, holders, maker, methods, named, outright, root, stacks,
-    steady, syntax, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, hashes, holders, maker, methods, named, outright, root,
+    stacks, steady, syntax, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -256,8 +256,9 @@ pub fn settle(
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+    let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
-    let steps = [certain, made, usual, whole, steady, elements, direct];
+    let steps = [certain, made, usual, whole, steady, elements, cases, direct];
     let (main, support) = match oracle.at_once(&main, &support, &steps)? {
         Some(done) => done,
         None => {
@@ -267,6 +268,7 @@ pub fn settle(
             let (main, support) = oracle.accepted(whole(&main, support.clone()), main, support)?;
             let main = oracle.by_function(main, &support, &steady::steady)?;
             let main = oracle.by_function(main, &support, &steady::elements)?;
+            let main = oracle.by_function(main, &support, &cases::cases)?;
             oracle.accepted(direct(&main, support.clone()), main, support)?
         }
     };

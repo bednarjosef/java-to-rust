@@ -2102,11 +2102,15 @@ final class ClassLowering {
     String attempt(JCTry t) {
         List<String> resources = new ArrayList<>();
         List<String> walked = new ArrayList<>();
+        String closed = null;
         for (JCTree r : t.resources) {
             JCVariableDecl v = r instanceof JCVariableDecl d ? d : null;
             JCExpression made = v == null ? (JCExpression) r : v.init;
             Type type = v == null ? made.type : v.type;
             String init = value(made, type);
+            // `try (reader)`: the innermost one is closed under the name that it has.
+            boolean named = r == t.resources.last() && TreeInfo.skipParens(made) instanceof JCIdent i
+                    && i.sym instanceof VarSymbol x && x.owner instanceof MethodSymbol;
             String name = v == null ? fresh("resource") : declare(v.sym);
             if (JavaOps.type(type.tsym.getQualifiedName().toString()) instanceof String core
                     && (core.endsWith("Stream") || core.equals("Str") || core.equals("Lib:Lines"))) {
@@ -2114,7 +2118,7 @@ final class ClassLowering {
                 walked.add(stmt(r, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", init)));
                 continue;
             }
-            String local = expr(type(type), r, Json.tuple("Local", Json.string(name)));
+            String local = named ? init : expr(type(type), r, Json.tuple("Local", Json.string(name)));
             MethodSymbol close = null;
             for (Type at : JavaFrontend.types.closure(type)) {
                 for (Symbol s : at.tsym.members().getSymbols()) {
@@ -2130,10 +2134,18 @@ final class ClassLowering {
                 String there = expr("\"Bool\"", r, Json.node("Binary", "op", "\"Ne\"", "l", local, "r", expr("\"Null\"", r, "\"Null\"")));
                 closing = op("\"Void\"", r, "close", List.of(closing, there));
             }
+            if (named) {
+                closed = stmt(r, Json.tuple("Expr", closing));
+                continue;
+            }
             resources.add(Json.object("name", Json.string(name), "ty", type(type), "init", init, "close", closing));
         }
         List<String> body = walked;
         body.addAll(statements(t.body.stats));
+        if (closed != null) {
+            body = List.of(stmt(t, Json.node("Try", "resources", "[]", "body", Json.list(body), "catches", "[]",
+                    "finally", Json.list(List.of(closed)))));
+        }
         List<String> catches = new ArrayList<>();
         for (JCCatch c : t.catchers) {
             List<JCExpression> alternatives = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);

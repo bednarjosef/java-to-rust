@@ -416,6 +416,7 @@ features/WhileNegatedPattern
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
+features/WrittenInto
 features/YieldThroughFinally
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
@@ -440,6 +441,7 @@ whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CausesAndMessages
 whole-program/ChainsInTables
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
@@ -552,6 +554,7 @@ whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
+whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
@@ -574,6 +577,7 @@ whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PickedOnce
+whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlansInUse
 whole-program/PoolRounds
@@ -631,6 +635,7 @@ whole-program/TablesFilledAtStart
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
+whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsToWalk
@@ -643,6 +648,7 @@ whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere
+whole-program/ValuesThroughFunctions
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalksTwoLists

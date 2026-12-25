@@ -370,7 +370,7 @@ pub struct Plan {
 }
 
 /// The classes of every variable, method and field that the program really uses.
-fn used_types(p: &Closed) -> HashSet<String> {
+pub fn used_types(p: &Closed) -> HashSet<String> {
     fn add(t: &Type, out: &mut HashSet<String>) {
         if let Type::Class(n, _) = t {
             out.insert(n.clone());

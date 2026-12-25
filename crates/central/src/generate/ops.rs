@@ -2128,8 +2128,19 @@ impl Gen<'_> {
     pub fn parsed(&mut self, name: &str, parse: String, from: &Expr, ty: Ty) -> Val {
         match self.seen(&self.failure_of(name)) {
             Some(class) => {
-                let shown = self.text_of(from);
-                let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
+                let text = self.text_of(from);
+                let shown = text.strip_prefix('&').unwrap_or(&text).to_string();
+                // What a call gives is asked for once, for the number and for the message.
+                let mut calls = false;
+                walk_expr(from, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. }), &mut |_| {});
+                if calls && let Some(at) = parse.find(&shown) {
+                    let name = self.free_name("text");
+                    let error = format!("format!(\"For input string: \\\"{{{name}}}\\\"\")");
+                    let error = self.library_error(&class, Some(error));
+                    let parse = format!("{}{name}{}", &parse[..at], &parse[at + shown.len()..]);
+                    let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
+                    return self.own_val(format!("{{ let {name} = {text}; {} }}", code.0), BLOCK, ty);
+                }
                 let message = match self.message_of(name, Some(from)) {
                     Some(message) => message,
                     None if is_name(&shown) => {
@@ -2469,10 +2480,14 @@ impl Gen<'_> {
             "sb.push" => {
                 let mut parts = Vec::new();
                 let root = chain(e, &mut parts);
-                if matches!(root.kind, ExprKind::Op(..)) {
+                let made = matches!(&root.kind, ExprKind::Op(name, _) if name.starts_with("sb."));
+                if made {
                     return self.op(e, name, args, false).code;
                 }
                 let v = self.val(root, true);
+                if matches!(root.kind, ExprKind::Op(..)) && v.mode == Mode::Own && !v.null {
+                    return self.op(e, name, args, false).code;
+                }
                 let v = self.solid(v, true);
                 let mut parts_: Vec<&Expr> = Vec::new();
                 for p in parts {

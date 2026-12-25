@@ -6,6 +6,7 @@ mod arguments;
 pub mod arms;
 mod bindings;
 mod body;
+pub mod cases;
 pub mod certain;
 mod chains;
 pub mod direct;
