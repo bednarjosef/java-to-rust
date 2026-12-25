@@ -2816,8 +2816,11 @@ impl Gen<'_> {
                 let lent = super::chains::marked(&codes[j].1).1.trim_start_matches("&mut ");
                 known.contains(&(group.clone(), j.to_string())) && conflicts(lent, given)
             });
-            if beside && path(given) && args[..i].iter().all(crate::infer::pure) {
-                let name = self.free_name(given.rsplit('.').next().unwrap_or("value"));
+            // Or a number that is asked of it: `reverse(&mut list, 0, list.len())`.
+            let asked = !path(given) && self.is_copy(self.f.of(&args[i])) && crate::infer::pure(&args[i]);
+            if beside && (path(given) || asked) && args[..i].iter().all(crate::infer::pure) {
+                let named = if asked { &codes[i].0 } else { given.rsplit('.').next().unwrap_or("value") };
+                let name = self.free_name(named);
                 self.names_used.insert(name.clone());
                 first.push_str(&format!("let {name} = {};\n", codes[i].1));
                 codes[i].1 = name;
