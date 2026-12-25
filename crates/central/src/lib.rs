@@ -4,6 +4,7 @@
 //! 1. [`specialize`] closes the program over what can run and makes its generics concrete.
 //! 2. [`infer`] finds what each value can be.
 //!    [`unions`] gives the places that hold values of unlike kinds a family of their own.
+//!    [`layout`] finds better homes for some of what the program keeps.
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
@@ -14,6 +15,7 @@ mod fill;
 mod generate;
 mod infer;
 pub mod ir;
+mod layout;
 mod oracle;
 mod plan;
 mod positions;
@@ -88,6 +90,12 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         }
         Err(errors) => facts.errors = errors,
     }
+    if facts.errors.is_empty()
+        && let Some(with) = layout::improve(&closed, &facts)
+    {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     if !facts.errors.is_empty() {
         let mut errors = facts.errors.clone();
         errors.sort();
@@ -95,5 +103,6 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
         return Err(errors.join("\n"));
     }
     facts.positions = positions::find(&closed);
+    facts.fixed = layout::fixed(&closed, &facts);
     oracle::settle(&program, &closed, &facts, options)
 }
