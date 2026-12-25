@@ -5,7 +5,7 @@
 //! the object that has it.
 
 use crate::generate::unwrapped;
-use crate::infer::{Facts, Shape, pure};
+use crate::infer::{Facts, Shape, Ty, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -599,6 +599,39 @@ fn empty(t: &Table, line: u32) -> Expr {
     made(Type::Array(Box::new(t.value.clone())), line, ExprKind::NewArray(vec![n]))
 }
 
+/// Whether an array would be a part of each of its elements.
+fn within_itself(p: &Closed, f: &Facts, fixed: &HashMap<u32, usize>, array: u32) -> bool {
+    // The class that a place of this type has in itself.
+    let class = |mut t: Ty, from: bool| loop {
+        let node = f.root(t.node);
+        match &f.nodes[node as usize].shape {
+            Shape::Class(c) => return (false, Some(c.clone())),
+            Shape::Array if fixed.contains_key(&node) => {
+                if node == array && !from {
+                    return (true, None);
+                }
+                t = f.nodes[node as usize].args[0];
+            }
+            _ => return (false, None),
+        }
+    };
+    let mut work: Vec<String> = class(f.nodes[array as usize].args[0], true).1.into_iter().collect();
+    let mut seen: HashSet<String> = work.iter().cloned().collect();
+    while let Some(k) = work.pop() {
+        for (c, x) in p.classes.iter().filter(|(c, _)| p.extends(c, &k) || p.extends(&k, c)) {
+            for x in &x.fields {
+                let Some(t) = f.fields.get(&(c.clone(), x.name.clone())) else { continue };
+                match class(*t, false) {
+                    (true, _) => return true,
+                    (_, Some(c)) if seen.insert(c.clone()) => work.push(c),
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
 /// The lengths of the arrays that can be Rust's own, `[i32; 4]`, by the group of places that hold
 /// them. Such an array is copied where a `Vec` would be moved, and rustc says nothing: so no name
 /// may ever stand for one that another name has.
@@ -647,6 +680,11 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
     }
     let mut out: HashMap<u32, usize> = known(a.kept).collect();
     out.extend(known(a.lengths));
+    // What holds others of its kind in an array holds them somewhere else, in a `Vec`.
+    let around: Vec<u32> = out.keys().filter(|n| within_itself(p, f, &out, **n)).copied().collect();
+    around.iter().for_each(|n| {
+        out.remove(n);
+    });
     // One of arrays that are no such arrays themselves is a `Vec` like them.
     loop {
         let odd: Vec<u32> = out

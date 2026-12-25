@@ -5075,6 +5075,11 @@ impl Gen<'_> {
         let mut known = 1_i32;
         let mut code = None;
         for i in items {
+            // A number that is made an object for this has the same hash.
+            let i = match &i.kind {
+                ExprKind::Cast(number) if number.ty == Type::I32 => number,
+                _ => i,
+            };
             code = match (code, &i.kind) {
                 (None, ExprKind::Int(n)) if i.ty == Type::I32 => {
                     known = known.wrapping_mul(31).wrapping_add(*n as i32);

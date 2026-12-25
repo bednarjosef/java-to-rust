@@ -39,6 +39,32 @@ impl Function<'_> {
             .or_else(|| self.among(item))
             .or_else(|| self.each_done(item))
             .or_else(|| self.copied_there(item))
+            .or_else(|| self.decided(item))
+    }
+
+    /// `true && test`: the test.
+    fn decided(&self, item: Item) -> Option<String> {
+        let known = |e: &Expr| match bare(e) {
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(b), .. }) => Some(b.value),
+            _ => None,
+        };
+        for e in all(item) {
+            let Expr::Binary(b) = e else { continue };
+            let and = matches!(b.op, syn::BinOp::And(_));
+            if !and && !matches!(b.op, syn::BinOp::Or(_)) {
+                continue;
+            }
+            let rest = match (known(&b.left), known(&b.right)) {
+                (Some(left), _) if left == and => &b.right,
+                (Some(_), _) => &b.left,
+                (None, Some(right)) if right == and => &b.left,
+                _ => continue,
+            };
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(e), self.at(&**rest));
+            return self.edited(&edits);
+        }
+        None
     }
 
     /// `x.peek() == '+' || x.peek() == '-'`: `matches!(x.peek(), '+' | '-')`.

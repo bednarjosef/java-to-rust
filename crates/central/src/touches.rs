@@ -85,8 +85,14 @@ pub struct Touches(HashMap<MethodKey, Deeds>);
 impl Touches {
     pub fn find(p: &Closed) -> Touches {
         let (mut does, mut calls) = (HashMap::new(), HashMap::new());
+        let parts = for_subclasses(p);
         for (k, m) in &p.methods {
-            let found = look(p, m.body.as_deref().unwrap_or_default());
+            let body = m.body.as_deref().unwrap_or_default();
+            let mut found = look(p, body);
+            // Nobody has seen the object before.
+            if m.kind == MethodKind::Ctor && !parts.contains(k) {
+                found.deeds.given = given_to_others(body);
+            }
             does.insert(k.clone(), found.deeds);
             calls.insert(k.clone(), found.calls);
         }
@@ -166,6 +172,39 @@ impl Touches {
         }
         f.deeds
     }
+}
+
+/// The constructors that others begin with: what they assign belongs to an object that is in use.
+pub fn for_subclasses(p: &Closed) -> HashSet<MethodKey> {
+    let mut out = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Construct { on: Type::Class(c, _), ctor, .. } = &s.kind {
+                out.insert((c.clone(), ctor.clone()));
+            }
+        });
+    }
+    out
+}
+
+/// The fields and statics that `body` itself gives another value, but for those of `this`.
+fn given_to_others(body: &[Stmt]) -> Places {
+    let mut out = Places::default();
+    walk(
+        body,
+        &mut |e| {
+            let (ExprKind::Assign { target, .. } | ExprKind::Update { target, .. }) = &e.kind else { return };
+            match &target.kind {
+                ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This) => {}
+                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                    out.insert((class.clone(), name.clone()));
+                }
+                _ => {}
+            }
+        },
+        &mut |_| {},
+    );
+    out
 }
 
 /// The methods that running `body` calls itself, those that the library calls for it included.

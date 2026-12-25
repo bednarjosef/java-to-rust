@@ -669,8 +669,11 @@ impl Plan {
     /// What each method assigns and resizes, itself and through what it calls.
     fn effects(&mut self, p: &Closed, f: &Facts) {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
+        let parts = crate::touches::for_subclasses(p);
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
+            // What a constructor gives its own object, nobody has seen before.
+            let makes = m.kind == MethodKind::Ctor && !parts.contains(k);
             let mut called = HashSet::new();
             let mut does = Does::default();
             let mut targets = HashSet::new();
@@ -710,8 +713,10 @@ impl Plan {
                         if matches!(e.kind, ExprKind::Assign { .. }) {
                             targets.insert(target.id);
                         }
-                        if let ExprKind::Field { class, name, .. } = &target.kind {
-                            does.assigns.insert((class.clone(), name.clone()));
+                        if let ExprKind::Field { obj, class, name } = &target.kind {
+                            if !(makes && matches!(obj.kind, ExprKind::This)) {
+                                does.assigns.insert((class.clone(), name.clone()));
+                            }
                             if !skip.contains(&e.id) {
                                 self.written_fields.insert((class.clone(), name.clone()));
                             }
