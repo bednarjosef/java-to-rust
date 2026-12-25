@@ -709,6 +709,7 @@ impl Gen<'_> {
             i += 1;
         }
         l.rust = name.clone();
+        l.size |= self.is_size_type(l.ty);
         l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name

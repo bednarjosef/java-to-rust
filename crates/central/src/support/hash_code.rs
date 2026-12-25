@@ -37,6 +37,13 @@ impl HashCode for i32 {
     }
 }
 
+impl HashCode for usize {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self as i32
+    }
+}
+
 impl HashCode for i64 {
     #[inline]
     fn hash_code(&self) -> i32 {

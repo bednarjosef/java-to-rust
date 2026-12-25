@@ -240,16 +240,13 @@ impl Gen<'_> {
             } else {
                 Mode::Ref
             };
-            let size = self.f.positions.size(key, &p.name);
-            let shown = if size {
-                "usize".to_string()
-            } else if copy || owned {
+            let shown = if copy || owned {
                 self.ty(ty)
             } else {
                 self.param_ty(ty, exclusive)
             };
             let l = Local {
-                size,
+                size: self.is_size_type(ty),
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -440,7 +437,7 @@ impl Gen<'_> {
                     let (t, null) = self.repr_of_field(&owner, name);
                     let boxed = self.field_boxed(&owner, name);
                     self.top = true;
-                    let mut value = self.own_in(e, null, boxed, self.f.dynamic(t)).0;
+                    let mut value = self.own_there(e, t, null, boxed).0;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     let rust = self.field_name(&owner, name);
@@ -1101,9 +1098,9 @@ impl Gen<'_> {
                 && let Some(i) = m.params.iter().position(|q| q.name == *p)
             {
                 self.method = (class.to_string(), format!("constant {}", k.name));
-                return self.own_as(&k.args[i], null_, self.f.dynamic(ty)).0;
+                return self.own_there(&k.args[i], ty, null_, self.in_box(ty, null_)).0;
             }
-            return self.own_as(e, null_, self.f.dynamic(ty)).0;
+            return self.own_there(e, ty, null_, self.in_box(ty, null_)).0;
         }
         self.empty_value(t, null)
     }

@@ -15,7 +15,7 @@ pub const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareT
 
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone, PartialEq)]
-struct Deeds {
+pub struct Deeds {
     /// The fields and statics that it reads or changes.
     places: HashSet<Place>,
     /// Those that it gives another value.
@@ -44,6 +44,16 @@ impl Deeds {
         self.acts |= other.acts;
         self.prints |= other.prints;
         self.unknown |= other.unknown;
+    }
+
+    /// Whether it can give the field or static another value.
+    pub fn gives(&self, class: &str, name: &str) -> bool {
+        self.unknown || self.given.iter().any(|(c, n)| c == class && n == name)
+    }
+
+    /// Whether it can change what is in a container.
+    pub fn changes_elements(&self) -> bool {
+        self.unknown || self.changes_any || !self.changed.is_empty()
     }
 
     /// Whether `other` can see what this changes. A container is the same one after a change: only
@@ -88,6 +98,11 @@ impl Touches {
                 return Touches(out);
             }
         }
+    }
+
+    /// What the method does.
+    pub fn of(&self, method: &MethodKey) -> Option<&Deeds> {
+        self.0.get(method)
     }
 
     /// Whether the method prints something.
@@ -287,7 +302,7 @@ fn fresh(e: &Expr) -> bool {
 }
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
-fn reads(op: &str) -> bool {
+pub fn reads(op: &str) -> bool {
     const READERS: [&str; 34] = [
         "array.copy",
         "array.len",

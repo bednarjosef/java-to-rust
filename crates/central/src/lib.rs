@@ -12,6 +12,7 @@
 
 mod construct;
 mod dissolve;
+mod facts;
 mod failures;
 mod fill;
 mod generate;
@@ -179,7 +180,8 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    facts.positions = positions::find(&closed);
+    facts.positions = positions::find(&closed, &facts);
+    facts.set_sizes();
     facts.fixed = layout::fixed(&closed, &facts);
     oracle::settle(&program, &closed, &facts, options)
 }

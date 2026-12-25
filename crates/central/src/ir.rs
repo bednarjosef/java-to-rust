@@ -157,6 +157,9 @@ pub enum Type {
     I16,
     I32,
     I64,
+    /// A position or a count, as Rust has them: the program itself says `I32`.
+    #[serde(skip)]
+    Size,
     Char,
     F32,
     F64,
@@ -190,11 +193,11 @@ pub enum Type {
 
 impl Type {
     pub fn is_number(&self) -> bool {
-        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::F32 | Type::F64)
+        self.is_int() || self.is_float()
     }
 
     pub fn is_int(&self) -> bool {
-        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Size)
     }
 
     pub fn is_float(&self) -> bool {
