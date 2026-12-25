@@ -5,7 +5,7 @@
 use crate::failures;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn tidy(p: &mut Closed) {
     let caught = caught(p);
@@ -15,12 +15,68 @@ pub fn tidy(p: &mut Closed) {
         let names = names(&p.methods[&k].params, &body);
         let mut tries = false;
         walk(&body, &mut |_| {}, &mut |s| tries |= matches!(s.kind, StmtKind::Try { .. }));
+        read_as_text(&mut body);
         rewrite_stmts(&mut body, &mut expr);
         turned(&mut body, false);
         crate::endings::endings(&mut body, &p.methods[&k].ret);
         Steps { caught: &caught, names, tries }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
+}
+
+/// `new String(Files.readAllBytes(path))` reads a text, also where the bytes have a name first.
+fn read_as_text(body: &mut Vec<Stmt>) {
+    fn reads(e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Op(name, _) if name == "fs.read_bytes")
+    }
+    fn as_text(e: &mut Expr) {
+        let ExprKind::Op(name, _) = &mut e.kind else { unreachable!("a file is read") };
+        *name = "fs.read_text".into();
+        e.ty = Type::Str;
+    }
+    let mut bytes = BTreeSet::new();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, init: Some(init), .. } = &s.kind
+            && reads(init)
+        {
+            bytes.insert(name.clone());
+        }
+    });
+    let (mut texts, mut all) = (BTreeMap::new(), BTreeMap::new());
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Local(n) => *all.entry(n.clone()).or_insert(0) += 1,
+            ExprKind::Op(name, args) if name == "str.from_bytes" => {
+                if let ExprKind::Local(n) = &args[0].kind {
+                    *texts.entry(n.clone()).or_insert(0) += 1;
+                }
+            }
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    bytes.retain(|n| texts.contains_key(n) && texts.get(n) == all.get(n));
+    rewrite_stmts(body, &mut |e| {
+        let ExprKind::Op(name, args) = &mut e.kind else { return };
+        if name != "str.from_bytes" {
+            return;
+        }
+        match &args[0].kind {
+            ExprKind::Local(n) if bytes.contains(n) => args[0].ty = Type::Str,
+            _ if reads(&args[0]) => as_text(&mut args[0]),
+            _ => return,
+        }
+        *e = args.remove(0);
+    });
+    crate::dissolve::each_stmt(body, &mut |s| {
+        if let StmtKind::Let { name, ty, init: Some(init) } = &mut s.kind
+            && bytes.contains(name)
+        {
+            *ty = Type::Str;
+            as_text(init);
+        }
+    });
 }
 
 /// The names of all that a method gives a name.
@@ -309,7 +365,7 @@ pub fn alike(a: &Expr, b: &Expr) -> bool {
     same && x.into_iter().zip(y).all(|(a, b)| alike(a, b))
 }
 
-fn not(c: &Expr) -> Expr {
+pub fn not(c: &Expr) -> Expr {
     let kind = ExprKind::Unary { op: UnOp::Not, e: Box::new(c.clone()) };
     let mut e = Expr { id: 0, ty: Type::Bool, line: c.line, kind };
     expr(&mut e);

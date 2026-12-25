@@ -4785,6 +4785,7 @@ impl Gen<'_> {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
                 let bytes = tight(&v.code, v.prec, ATOM);
+                let bytes = bytes.strip_suffix(".to_vec()").unwrap_or(&bytes);
                 out!(
                     "String::from_utf8_lossy(&{bytes}.iter().map(|&b| b as u8).collect::<Vec<_>>()).into_owned()"
                 )
@@ -4828,9 +4829,7 @@ impl Gen<'_> {
                 out!("{code}")
             }
             "str.from_range" => {
-                if self.index_fate("TextIndex", false).0 != Fate::End {
-                    self.error("a part of an array of characters, where something sees that there is none");
-                }
+                let fate = self.index_fate("TextIndex", false).0;
                 let v = self.container(&args[0], false);
                 let (from, n) = (self.index_code(&args[1]), self.index_code(&args[2]));
                 let from = tight(&from.0, from.1, 75);
@@ -4839,7 +4838,15 @@ impl Gen<'_> {
                     (ExprKind::Int(from), ExprKind::Int(n)) => format!("{from}..{}", from + n),
                     _ => format!("{from}..{from} + {}", tight(&n.0, n.1, 76)),
                 };
-                out!("{}[{range}].iter().collect::<String>()", tight(&v.code, v.prec, ATOM))
+                let whole = tight(&v.code, v.prec, ATOM);
+                if fate != Fate::End {
+                    let class = self.failure_class("TextIndex");
+                    let whole = whole.trim_start_matches('&');
+                    let message = Some("\"a range out of bounds\"".into());
+                    let part = self.or_failure(format!("{whole}.get({range})"), fate, &class, message);
+                    return out!("{part}.iter().collect::<String>()");
+                }
+                out!("{whole}[{range}].iter().collect::<String>()")
             }
             // ---- builders
             "sb.new" => out!("String::new()"),

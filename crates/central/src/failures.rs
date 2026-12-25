@@ -60,8 +60,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
-        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
-        | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
+        "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
+        | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
@@ -414,7 +414,8 @@ fn seen(p: &Closed) -> BTreeSet<&'static str> {
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
             let StmtKind::Try { resources, body, catches, last } = &s.kind else { return };
             let mut around: Set = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
-            if !last.is_empty() || !resources.is_empty() {
+            // A resource is closed all the same: the program ends.
+            if shows(last) {
                 around.insert(ANY.to_string());
             }
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);

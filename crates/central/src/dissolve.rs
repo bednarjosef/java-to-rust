@@ -1436,7 +1436,7 @@ fn parameters(p: &mut Closed) -> bool {
 }
 
 /// Every statement under `body`, those in functions and matches left out.
-fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
+pub fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
     for s in body {
         f(s);
         match &mut s.kind {

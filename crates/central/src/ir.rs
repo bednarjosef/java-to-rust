@@ -426,6 +426,7 @@ pub enum ExprKind {
     /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
     /// | `into.then` | what a function makes of what was collected |
     /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `fs.read_text`, `fs.read_bytes` | what a file holds |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |

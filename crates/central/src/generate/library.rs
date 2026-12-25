@@ -265,6 +265,14 @@ impl Gen<'_> {
 
     /// The path `e`, or the text that is one, as what takes paths takes it.
     fn path_of(&mut self, e: &Expr) -> String {
+        // The name of a file is a path to those that take one.
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "path.of"
+            && matches!(args[1..].first().map(|a| &a.kind), None | Some(ExprKind::Items(_)))
+            && args[1..].iter().all(|a| matches!(&a.kind, ExprKind::Items(v) if v.is_empty()))
+        {
+            return self.text_of(&args[0]);
+        }
         let v = self.val(e, false);
         self.adapt_ref(&v, false)
     }
@@ -346,6 +354,11 @@ impl Gen<'_> {
             "fs.read_text" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::read_to_string({path})"), ty)
+            }
+            "fs.read_bytes" => {
+                let path = self.path_of(&args[0]);
+                let bytes = self.or_io(format!("fs::read({path})"), ty);
+                own(self, format!("{}.iter().map(|&b| b as i8).collect::<Vec<i8>>()", base(&bytes)))
             }
             "fs.read_lines" => {
                 let path = self.path_of(&args[0]);
