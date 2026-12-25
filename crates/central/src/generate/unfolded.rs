@@ -1,35 +1,42 @@
-//! Numbers that are changed in the middle of an expression, `{ let before = n; n += 1; before }`,
-//! are changed by a statement of their own: behind the one that reads the number where nothing
-//! else in it does, and before it otherwise.
+//! What an expression does on its way is done by statements of its own: `{ let mut all = list();
+//! all.sort(); all }.len()` is three of them. Numbers that are changed in the middle of an
+//! expression, `{ let before = n; n += 1; before }`, are changed behind the statement that reads
+//! them where nothing else in it does, and before it otherwise.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, renamed};
 use quote::ToTokens;
 use std::collections::HashSet;
 use syn::visit::{self, Visit};
 use syn::{Expr, Stmt};
 
-/// The program with those statements, if there are some.
-pub fn unfolded(text: &str) -> Option<String> {
+/// The program with those statements, if there are some, and the functions that they are in. Those
+/// of `refused` stay as they are.
+pub fn unfolded(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
     let mut text = text.to_string();
-    let mut changed = false;
+    let mut changed = HashSet::new();
     // A statement can hold several of them; they come out one after the other.
     for _ in 0..32 {
-        let Some(next) = once(&text) else { break };
-        (text, changed) = (next, true);
+        let Some(next) = once(&text, refused, &mut changed) else { break };
+        text = next;
     }
-    changed.then_some(text)
+    (!changed.is_empty()).then_some((text, changed))
 }
 
-fn once(text: &str) -> Option<String> {
+fn once(text: &str, refused: &HashSet<String>, changed: &mut HashSet<String>) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     let mut edits = Edits::new(text);
     let mut any = false;
-    for (_, _, sig, block) in all_functions(&file) {
-        let mut lists = Lists(Vec::new());
+    for (of, _, sig, block) in all_functions(&file) {
+        let function = format!("{of}::{}", sig.ident);
+        if refused.contains(&function) {
+            continue;
+        }
+        let mut lists = Lists { lists: Vec::new(), alone: Vec::new() };
         lists.visit_block(block);
+        let was = std::mem::take(&mut any);
         let mut words: Option<HashSet<String>> = None;
-        for list in lists.0 {
+        for list in lists.lists {
             for (i, s) in list.iter().enumerate() {
                 let words = &mut words;
                 let free = move |name: &str| {
@@ -39,27 +46,50 @@ fn once(text: &str) -> Option<String> {
                         names_in(block.to_token_stream(), &mut words);
                         words
                     });
-                    let all = std::iter::once(name.to_string())
-                        .chain(std::iter::once("before".to_string()))
-                        .chain((2..).map(|n| format!("{name}{n}")));
-                    let found = all.into_iter().find(|n| !words.contains(n)).expect("there are more");
+                    let mut all =
+                        std::iter::once(name.to_string()).chain((2..).map(|n| format!("{name}{n}")));
+                    let found = all.find(|n| !words.contains(n)).expect("there are more");
                     words.insert(found.clone());
                     found
                 };
-                any |= taken_out(text, s, i + 1 == list.len(), free, &mut edits);
+                any |= taken_out(text, s, &list[i + 1..], free, &mut edits);
             }
         }
+        for e in lists.alone {
+            any |= around(text, e, &mut edits);
+        }
+        if any {
+            changed.insert(function);
+        }
+        any |= was;
     }
     any.then(|| edits.rendered(&(0..text.len())))
 }
 
-/// The lists of statements in a function.
-struct Lists<'a>(Vec<&'a [Stmt]>);
+/// The lists of statements in a function, and the arms and closures that are one expression.
+struct Lists<'a> {
+    lists: Vec<&'a [Stmt]>,
+    alone: Vec<&'a Expr>,
+}
 
 impl<'a> Visit<'a> for Lists<'a> {
     fn visit_block(&mut self, b: &'a syn::Block) {
-        self.0.push(&b.stmts);
+        self.lists.push(&b.stmts);
         visit::visit_block(self, b);
+    }
+
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        if !matches!(&*a.body, Expr::Block(_)) {
+            self.alone.push(&a.body);
+        }
+        visit::visit_arm(self, a);
+    }
+
+    fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+        if !matches!(&*c.body, Expr::Block(_)) {
+            self.alone.push(&c.body);
+        }
+        visit::visit_expr_closure(self, c);
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
@@ -156,10 +186,11 @@ fn fields(place: &Expr) -> Vec<String> {
 fn taken_out(
     text: &str,
     s: &Stmt,
-    last: bool,
+    later: &[Stmt],
     mut free: impl FnMut(&str) -> String,
     edits: &mut Edits,
 ) -> bool {
+    let last = later.is_empty();
     let mut around = Around::default();
     match s {
         Stmt::Local(l) => match &l.init {
@@ -172,6 +203,14 @@ fn taken_out(
             None => return false,
         },
         Stmt::Item(_) => return false,
+    }
+    if let Some(b) = around.block {
+        // Where another one has to stay, this one stays with it.
+        let more = |e: &&Expr| Finds::any(e, |e| matches!(e, Expr::Block(b) if b.block.stmts.len() > 1));
+        if !around.before.iter().all(|e| apart(e, b.1)) || !gives_own(b.1) && around.after.iter().any(more) {
+            return false;
+        }
+        return laid_out(text, s, b, &around, later, free, edits);
     }
     let Some(c) = around.found else { return false };
     let Some(root) = root(c.place) else { return false };
@@ -206,10 +245,231 @@ fn taken_out(
         edits.put(at(s).end..at(s).end, format!("\n{act};"));
         return true;
     }
-    let own = path.last().cloned().unwrap_or_else(|| "before".to_string());
-    let name = free(own.strip_prefix("next_").unwrap_or(&own));
+    let own = match path.last() {
+        Some(field) => field.strip_prefix("next_").unwrap_or(field).to_string(),
+        None => "before".to_string(),
+    };
+    let own = if used(later, &own) || own == root { "before".to_string() } else { own };
+    let name = if used(later, &own) { free(&own) } else { own };
     edits.instead(c.whole, name.clone());
     edits.put(start, format!("let {name} = {};\n{act};\n", &text[at(c.place)]));
+    true
+}
+
+/// Whether what the block gives is made of what it alone knows.
+fn gives_own(block: &syn::Block) -> bool {
+    let (mut own, mut given) = (HashSet::new(), HashSet::new());
+    for s in &block.stmts {
+        if let Stmt::Local(l) = s {
+            names_in(l.pat.to_token_stream(), &mut own);
+        }
+    }
+    names_in(block.stmts.last().to_token_stream(), &mut given);
+    given.is_subset(&own)
+}
+
+/// Whether the expression can be worked out after the block as well: it does nothing, and the block
+/// has no part in it.
+fn apart(e: &Expr, block: &syn::Block) -> bool {
+    const LOOKS: [&str; 12] = [
+        "iter",
+        "into_iter",
+        "take",
+        "skip",
+        "rev",
+        "copied",
+        "cloned",
+        "collect",
+        "len",
+        "clone",
+        "to_string",
+        "as_str",
+    ];
+    let acts = Finds::any(e, |e| match e {
+        Expr::MethodCall(c) => !LOOKS.contains(&c.method.to_string().as_str()),
+        Expr::Path(_)
+        | Expr::Lit(_)
+        | Expr::Reference(_)
+        | Expr::Paren(_)
+        | Expr::Field(_)
+        | Expr::Unary(_)
+        | Expr::Cast(_) => false,
+        _ => true,
+    });
+    let (mut names, mut own) = (HashSet::new(), HashSet::new());
+    names_in(e.to_token_stream(), &mut names);
+    names_in(block.to_token_stream(), &mut own);
+    !acts && names.is_disjoint(&own)
+}
+
+/// Puts the statements of a block before the one that it is a part of.
+fn laid_out(
+    text: &str,
+    s: &Stmt,
+    (whole, block): (&Expr, &syn::Block),
+    around: &Around,
+    later: &[Stmt],
+    mut free: impl FnMut(&str) -> String,
+    edits: &mut Edits,
+) -> bool {
+    let Some((Stmt::Expr(last, None), first)) = block.stmts.split_last() else { return false };
+    let mut locals = Vec::new();
+    for s in first {
+        match s {
+            Stmt::Local(l) => match simple(&l.pat) {
+                Some(name) => locals.push(name),
+                None => return false,
+            },
+            Stmt::Expr(..) | Stmt::Macro(_) => {}
+            Stmt::Item(_) => return false,
+        }
+    }
+    let mut names = HashSet::new();
+    names_in(block.to_token_stream(), &mut names);
+    // What the block calls its own has to be another name than what it stands among.
+    let mut around_it = HashSet::new();
+    for e in around.before.iter().chain(&around.after) {
+        names_in(e.to_token_stream(), &mut around_it);
+    }
+    let whole_let = match s {
+        Stmt::Local(l) => {
+            simple(&l.pat).filter(|_| l.init.as_ref().is_some_and(|i| at(&*i.expr) == at(whole)))
+        }
+        _ => None,
+    };
+    // `let all = { let mut list = Vec::new(); ..; list };`: the list is called `all` at once.
+    let same = whole_let.as_ref().filter(|n| {
+        let once = locals.iter().filter(|l| l.0 == n.0 || is_name(last, &l.0)).count() == 1;
+        let its = locals.iter().any(|l| is_name(last, &l.0));
+        its && once && (is_name(last, &n.0) || !names.contains(&n.0))
+    });
+    // What the statement itself gives a name to is what is meant by it from there on.
+    let named = |name: &str| whole_let.as_ref().is_some_and(|n| n.0 == name);
+    let mut other: Vec<(String, String)> = Vec::new();
+    for (name, _) in &locals {
+        if same.is_some() && is_name(last, name) {
+            continue;
+        }
+        let taken = around_it.contains(name) || used(later, name) && !named(name);
+        if taken && !other.iter().any(|(n, _)| n == name) {
+            other.push((name.clone(), free(name)));
+        }
+    }
+    if let Some((name, _)) = same
+        && !is_name(last, name)
+        && let Expr::Path(p) = last
+        && let Some(was) = p.path.get_ident()
+    {
+        other.push((was.to_string(), name.clone()));
+    }
+    let start = at(&first[0]).start;
+    let end = at(first.last().expect("there is a first")).end;
+    let mut inner = Edits::new(text);
+    for (from, to) in &other {
+        renamed(block.to_token_stream(), from, to, &mut inner);
+    }
+    if let Some((_, true)) = same
+        && let Some(l) = first.iter().find_map(|s| match s {
+            Stmt::Local(l) if simple(&l.pat).is_some_and(|(n, m)| is_name(last, &n) && !m) => Some(l),
+            _ => None,
+        })
+    {
+        inner.put(at(&l.pat).start..at(&l.pat).start, "mut ");
+    }
+    let lines = inner.rendered(&(start..end));
+    if same.is_some() {
+        edits.instead(at(s), lines);
+        return true;
+    }
+    let mut value = inner.rendered(&at(last));
+    let called = text[at(whole).end..].trim_start().starts_with('.');
+    if let Expr::Reference(r) = last
+        && called
+    {
+        value = inner.rendered(&at(&*r.expr));
+    } else if !matches!(
+        last,
+        Expr::Path(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Field(_) | Expr::Lit(_) | Expr::Index(_)
+    ) && at(whole) != at(block)
+    {
+        value = format!("({value})");
+    }
+    edits.instead(at(whole), value);
+    edits.put(at(s).start..at(s).start, format!("{lines}\n"));
+    true
+}
+
+/// Whether one of the statements uses the name for something that is there before them.
+fn used(stmts: &[Stmt], name: &str) -> bool {
+    struct Used<'n>(&'n str, bool);
+    impl Visit<'_> for Used<'_> {
+        fn visit_block(&mut self, b: &syn::Block) {
+            self.1 |= used(&b.stmts, self.0);
+        }
+
+        fn visit_expr(&mut self, e: &Expr) {
+            self.1 |= is_name(e, self.0);
+            visit::visit_expr(self, e);
+        }
+
+        fn visit_macro(&mut self, m: &syn::Macro) {
+            let mut names = HashSet::new();
+            names_in(m.tokens.clone(), &mut names);
+            let text = m.tokens.to_string();
+            self.1 |= names.contains(self.0)
+                || text.contains(&format!("{{{}}}", self.0))
+                || text.contains(&format!("{{{}:", self.0));
+        }
+    }
+    let mut found = Used(name, false);
+    for s in stmts {
+        found.visit_stmt(s);
+        if found.1 {
+            return true;
+        }
+        if matches!(s, Stmt::Local(l) if simple(&l.pat).is_some_and(|(n, _)| n == name)) {
+            return false;
+        }
+    }
+    false
+}
+
+/// The name that a pattern without parts gives, and whether it can change.
+fn simple(pat: &syn::Pat) -> Option<(String, bool)> {
+    match pat {
+        syn::Pat::Ident(p) if p.subpat.is_none() && p.by_ref.is_none() => {
+            Some((p.ident.to_string(), p.mutability.is_some()))
+        }
+        syn::Pat::Type(t) => simple(&t.pat),
+        _ => None,
+    }
+}
+
+/// An arm or a closure that is one expression with a block in it: `x => Some({ .. })`.
+fn around(text: &str, e: &Expr, edits: &mut Edits) -> bool {
+    let mut around = Around::default();
+    around.see(e);
+    let Some((whole, block)) = around.block else { return false };
+    if at(whole) == at(e) || !around.before.iter().all(|b| apart(b, block)) {
+        return false;
+    }
+    let mut inner = Edits::new(text);
+    let Some((last, first)) = block.stmts.split_last() else { return false };
+    let mut locals = HashSet::new();
+    for s in first {
+        if let Stmt::Local(l) = s {
+            names_in(l.pat.to_token_stream(), &mut locals);
+        }
+    }
+    let mut names = HashSet::new();
+    around.before.iter().chain(&around.after).for_each(|e| names_in(e.to_token_stream(), &mut names));
+    if !names.is_disjoint(&locals) {
+        return false;
+    }
+    let lines = &text[at(&first[0]).start..at(first.last().expect("there is a first")).end];
+    inner.instead(at(whole), format!("({})", &text[at(last)]));
+    let rest = inner.rendered(&at(e));
+    edits.instead(at(e), format!("{{\n{lines}\n{rest}\n}}"));
     true
 }
 
@@ -281,6 +541,8 @@ impl<F: Fn(&Expr) -> bool> Visit<'_> for Finds<F> {
 #[derive(Default)]
 struct Around<'a> {
     found: Option<Change<'a>>,
+    /// Another block with statements that comes first instead, with the brackets around it.
+    block: Option<(&'a Expr, &'a syn::Block)>,
     before: Vec<&'a Expr>,
     after: Vec<&'a Expr>,
     /// What the change is a part of.
@@ -288,10 +550,14 @@ struct Around<'a> {
 }
 
 impl<'a> Around<'a> {
+    fn is_found(&self) -> bool {
+        self.found.is_some() || self.block.is_some()
+    }
+
     /// Goes through expressions that are worked out one after the other.
     fn all(&mut self, parts: &[&'a Expr]) {
         for p in parts {
-            if self.found.is_some() {
+            if self.is_found() {
                 self.after.push(p);
                 self.over.push(p);
             } else {
@@ -303,6 +569,20 @@ impl<'a> Around<'a> {
     fn see(&mut self, e: &'a Expr) {
         if let Some(c) = change(e) {
             self.found = Some(c);
+            return;
+        }
+        let mut inner = e;
+        while let Expr::Paren(p) = inner {
+            inner = &p.expr;
+        }
+        if let Expr::Block(b) = inner
+            && b.label.is_none()
+            && b.attrs.is_empty()
+            && b.block.stmts.len() > 1
+            && matches!(b.block.stmts.last(), Some(Stmt::Expr(_, None)))
+            && !b.block.stmts.iter().any(|s| matches!(s, Stmt::Item(_)))
+        {
+            self.block = Some((e, &b.block));
             return;
         }
         match e {
@@ -336,13 +616,13 @@ impl<'a> Around<'a> {
             Expr::Struct(s) => self.all(&s.fields.iter().map(|f| &f.expr).collect::<Vec<_>>()),
             Expr::If(i) if !matches!(&*i.cond, Expr::Let(_)) => {
                 self.see(&i.cond);
-                if self.found.is_none() {
+                if !self.is_found() {
                     self.before.push(e);
                 }
             }
             Expr::Match(m) => {
                 self.see(&m.expr);
-                if self.found.is_none() {
+                if !self.is_found() {
                     self.before.push(e);
                 }
             }
@@ -352,7 +632,7 @@ impl<'a> Around<'a> {
             },
             _ => self.before.push(e),
         }
-        if self.found.is_none() && !self.before.iter().any(|b| std::ptr::eq(*b, e)) {
+        if !self.is_found() && !self.before.iter().any(|b| std::ptr::eq(*b, e)) {
             self.before.push(e);
         }
     }
@@ -360,7 +640,7 @@ impl<'a> Around<'a> {
     /// Goes through one expression, after which others may be worked out.
     fn first(&mut self, e: &'a Expr, maybe: &[&'a Expr]) {
         self.see(e);
-        if self.found.is_some() {
+        if self.is_found() {
             self.after.extend(maybe);
             self.over.extend(maybe);
         } else {

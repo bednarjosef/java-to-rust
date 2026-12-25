@@ -430,15 +430,27 @@ impl Oracle<'_> {
     /// The accepted program with statements of their own for what changes a number in the middle of
     /// others.
     fn unfolded(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
-        let Some(other) = unfolded::unfolded(&main) else { return Ok(main) };
-        let written = Written { main: other, ..Written::default() };
-        let draft = Draft { written, support: support.clone(), ..Draft::default() };
-        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-        if let Some(e) = checked.errors.first() {
-            self.say(|| format!("changed in place: {}", e.rendered));
-            return Ok(main);
+        let mut refused = HashSet::new();
+        for _ in 0..8 {
+            let Some((other, changed)) = unfolded::unfolded(&main, &refused) else { return Ok(main) };
+            let written = Written { main: other, ..Written::default() };
+            let draft = Draft { written, support: support.clone(), ..Draft::default() };
+            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() {
+                return Ok(draft.written.main);
+            }
+            let known = refused.len();
+            for e in &checked.errors {
+                self.say(|| format!("not laid out: {}", e.rendered));
+                let places = e.about.iter().chain(&e.spans);
+                let at = places.filter_map(|p| arms::function_at(&draft.written.main, p.0));
+                refused.extend(at.filter(|f| changed.contains(f)));
+            }
+            if refused.len() == known {
+                break;
+            }
         }
-        Ok(draft.written.main)
+        Ok(main)
     }
 
     /// The accepted program with patterns for its tests of what objects are, in the functions where
