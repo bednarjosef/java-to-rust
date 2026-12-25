@@ -1010,7 +1010,7 @@ final class ClassLowering {
         }
         if (name.equals("valueOf") && owner.getQualifiedName().contentEquals("java.lang.Enum") && given.size() == 2
                 && given.getFirst() instanceof JCFieldAccess of && of.name.contentEquals("class")) {
-            return op(result, at, "enum.value_of", args.subList(1, 2));
+            return op(result, at, "enum.value_of", demanded("enum.value_of", args.subList(1, 2), given.subList(1, 2), 0));
         }
         if (owner.getQualifiedName().contentEquals("java.util.Arrays") && name.equals("stream") && args.size() == 3) {
             Type part = ((ArrayType) given.getFirst().type).elemtype;
@@ -1054,7 +1054,8 @@ final class ClassLowering {
         if (all.classes.containsKey(owner) && owner.isEnum() && sym.isStatic() && (sym.flags() & Flags.ENUM) == 0
                 && (name.equals("values") && args.isEmpty() || name.equals("valueOf") && args.size() == 1)
                 && isSynthetic(owner, sym)) {
-            return op(result, at, name.equals("values") ? "enum.values" : "enum.value_of", args);
+            return name.equals("values") ? op(result, at, "enum.values", args)
+                    : op(result, at, "enum.value_of", demanded("enum.value_of", args, given, 0));
         }
         boolean made = owner.isRecord() && all.classes.containsKey(owner) && isSynthetic(owner, sym)
                 && (name.equals("toString") || name.equals("hashCode") || name.equals("equals"));

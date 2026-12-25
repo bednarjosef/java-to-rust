@@ -29,6 +29,8 @@ pub struct Exits {
     around: Option<String>,
     /// That loop's next round comes after the closure.
     next: bool,
+    /// The locals from outside that get their first value in it, which it gives.
+    first: Vec<String>,
 }
 
 impl Exits {
@@ -38,6 +40,11 @@ impl Exits {
             1 => format!("Some({v})"),
             _ => format!("ControlFlow::Break({v})"),
         }
+    }
+
+    /// Whether all that it says is that nothing failed.
+    fn is_unit(&self) -> bool {
+        !self.value && self.others.len() < 2 && self.first.is_empty()
     }
 
     pub fn gives_value(&self) -> bool {
@@ -488,7 +495,7 @@ impl Gen<'_> {
             result = if self.asks("exc.suppressed") {
                 self.helpers.insert("with_closed");
                 format!("with_closed({name}, {closed})")
-            } else if attempt.exits.ty("") == "()" {
+            } else if attempt.exits.is_unit() {
                 format!("{name}.and({closed})")
             } else {
                 format!("{name}.and_then(|done| {closed}.map(|()| done))")
@@ -562,7 +569,10 @@ impl Gen<'_> {
             return match code.as_str() {
                 "" => format!("{value};"),
                 "value" => value,
-                code if given == "value" => format!("let {given} = {value};\n{code}"),
+                code if given == "value" => match code.strip_suffix(" = value;") {
+                    Some(place) => format!("{place} = {value};"),
+                    None => format!("let {given} = {value};\n{code}"),
+                },
                 code => format!("{value};\n{code}"),
             };
         }
@@ -598,8 +608,15 @@ impl Gen<'_> {
 
     /// The body of a `try` as a call that gives a `Result`: a closure, or the one call that it is.
     fn attempt(&mut self, body: &[Stmt], catches: Classes, panics: &Classes, tail: &Tail) -> Attempt {
-        let exits = self.exits(body, tail);
+        let mut exits = self.exits(body, tail);
+        let started;
+        let mut body = body;
+        if exits.is_unit() && !diverges(body) && stays(body) {
+            (exits.first, started) = self.starts(body);
+            body = &started;
+        }
         let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
+        let mut first = Vec::new();
         let outer = std::mem::take(&mut self.pre);
         let handed = self.handed;
         self.around.push(Around::Closure { catches, exits: exits.clone() });
@@ -637,7 +654,18 @@ impl Gen<'_> {
             _ => {
                 let next = if exits.next { Tail::Next } else { Tail::None };
                 code.push_str(&self.stmts(body, &next));
-                code.push_str(&format!("Ok({})\n", exits.other(&Exit::On)));
+                for core in &exits.first {
+                    let l = self.locals[core].clone();
+                    if l.mode != Mode::Own && !self.is_copy(l.ty) {
+                        self.d.repair(Repair::Own(self.method.clone(), core.clone()));
+                    }
+                    first.push((l.rust, self.ty(l.ty)));
+                }
+                let given = match &first[..] {
+                    [] => exits.other(&Exit::On),
+                    names => one_or_all(names.iter().map(|n| n.0.as_str())),
+                };
+                code.push_str(&format!("Ok({given})\n"));
             }
         }
         self.around.pop();
@@ -657,7 +685,10 @@ impl Gen<'_> {
         let fails =
             !panics.is_empty() || self.handed > handed || code.contains(['?']) || code.contains("Err(");
         let value = if exits.value { self.value_type(&exits, tail) } else { String::new() };
-        let ty = exits.ty(&value);
+        let ty = match &first[..] {
+            [] => exits.ty(&value),
+            types => one_or_all(types.iter().map(|n| n.1.as_str())),
+        };
         let result = if panics.is_empty() {
             format!("(|| -> Result<{ty}, {}> {{\n{code}}})()", self.error_type())
         } else {
@@ -669,6 +700,53 @@ impl Gen<'_> {
             format!("guard(&[{kinds}], || -> Result<{ty}, Error> {{\n{code}}})")
         };
         Attempt { result, option: false, exits, done, fails }
+    }
+
+    /// The locals that have no value yet and get one in the body, each from a statement of its own
+    /// before anything reads it, and the body with locals of its own for them.
+    pub fn starts(&self, body: &[Stmt]) -> (Vec<String>, Vec<Stmt>) {
+        let mut names = Vec::new();
+        let mut out = Vec::with_capacity(body.len());
+        for (i, s) in body.iter().enumerate() {
+            let mut s = s.clone();
+            let mut found = Vec::new();
+            walk_stmt(
+                &s,
+                &mut |e| {
+                    if let ExprKind::Assign { target, .. } = &e.kind
+                        && let ExprKind::Local(n) = &target.kind
+                        && self.locals.get(n).is_some_and(|l| !l.declared && l.mode == Mode::Own)
+                        && !names.contains(n)
+                        && !super::body::uses(&body[..i], n)
+                    {
+                        found.push((n.clone(), target.ty.clone()));
+                    }
+                },
+                &mut |_| {},
+            );
+            for (name, ty) in found {
+                let whole = surely_assigns(&s, &name);
+                let line = s.line;
+                s = match s.kind {
+                    StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                        if matches!(&target.kind, ExprKind::Local(n) if *n == name)
+                            && !super::body::mentions_local(&value, &name) =>
+                    {
+                        names.push(name.clone());
+                        Stmt { line, kind: StmtKind::Let { name, ty, init: Some(*value) } }
+                    }
+                    kind => {
+                        if whole && !names.contains(&name) {
+                            names.push(name.clone());
+                            out.push(Stmt { line, kind: StmtKind::Let { name, ty, init: None } });
+                        }
+                        Stmt { line, kind }
+                    }
+                };
+            }
+            out.push(s);
+        }
+        (names, out)
     }
 
     /// The value of `e`, with what has to come before it in front of the statement.
@@ -747,6 +825,11 @@ impl Gen<'_> {
         }
         let (on, off): (Vec<&Exit>, Vec<&Exit>) = exits.others.iter().partition(|e| **e == Exit::On);
         for exit in off.into_iter().chain(on) {
+            if !exits.first.is_empty() {
+                let names: Vec<String> = exits.first.iter().map(|n| self.locals[n].rust.clone()).collect();
+                let code = format!("{} = value;", one_or_all(names.iter().map(String::as_str)));
+                return vec![("value".to_string(), code)];
+            }
             let code = match exit {
                 Exit::On => String::new(),
                 Exit::Return if matches!(self.ret, Ret::Made) => self.leave_with("this", false),
@@ -926,6 +1009,26 @@ fn peel(code: &str) -> String {
     }
 }
 
+/// Whether every way through the statement that goes on after it gives the local a value.
+fn surely_assigns(s: &Stmt, name: &str) -> bool {
+    let all = |body: &[Stmt]| diverges(body) || body.iter().any(|s| surely_assigns(s, name));
+    match &s.kind {
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) => {
+            matches!(&target.kind, ExprKind::Local(n) if n == name)
+        }
+        StmtKind::If { t, e, .. } => all(t) && all(e),
+        StmtKind::Block(body) => all(body),
+        StmtKind::Try { body, catches, last, .. } => {
+            all(last) && !last.is_empty() || all(body) && catches.iter().all(|c| all(&c.body))
+        }
+        StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => {
+            arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Default)))
+                && arms.iter().all(|a| all(&a.body))
+        }
+        _ => false,
+    }
+}
+
 fn constant(e: &Expr) -> bool {
     matches!(
         e.kind,
@@ -955,6 +1058,12 @@ fn leaves(s: &Stmt) -> bool {
 pub fn is_outcome(code: &str) -> bool {
     let name = code.trim_end_matches(char::is_numeric);
     name == "outcome" || code.starts_with("with_closed(")
+}
+
+/// `a`, or `(a, b)`.
+fn one_or_all<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+    let parts: Vec<&str> = parts.collect();
+    if let [one] = parts[..] { one.to_string() } else { format!("({})", parts.join(", ")) }
 }
 
 /// The code whose last line gives its value without the word.

@@ -302,7 +302,7 @@ impl Gen<'_> {
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }
-                let v = self.val(e, false);
+                let v = self.asked(e);
                 let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
                     let code = self.optional_text(&e.ty, v);
@@ -664,6 +664,12 @@ impl Gen<'_> {
             }
         }
         self.given_later = outer;
+    }
+
+    /// The value whose text is wanted: one that is asked for it itself has to be there.
+    fn asked(&mut self, e: &Expr) -> Val {
+        let v = self.val(e, false);
+        if self.p.needed.contains(&e.id) { self.solid(v, false) } else { v }
     }
 
     /// Whether one of the parts `later` changes what the text of the local `e` shows.

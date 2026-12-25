@@ -34,7 +34,7 @@ final class JavaOps {
     static final Set<String> NEEDED_ARGUMENTS = Set.of("str.concat 1", "str.contains 1", "str.replace 1", "str.replace 2",
             "str.starts_with 1", "str.ends_with 1", "str.split 1", "str.index_of 1", "str.last_index_of 1", "array.copy_of 0",
             "array.copy_range 0", "array.fill 0", "array.fill_range 0", "array.sort 0", "array.sort_by 0", "array.sort_range 0",
-            "array.copy 0", "array.copy 2", "exc.add_suppressed 1");
+            "array.copy 0", "array.copy 2", "exc.add_suppressed 1", "enum.value_of 0");
 
     /** What Java calls the classes of plain values. */
     static final Map<String, String> NAMES = new TreeMap<>(Map.of(

@@ -742,6 +742,7 @@ impl Gen<'_> {
             // `let x = if c { a } else { b };`
             if let Some(next) = rest.first()
                 && assigns_whole(next, core)
+                && !matches!(&next.kind, StmtKind::Try { body, .. } if !self.starts(body).0.is_empty())
                 && !self.reassigned(core, next)
             {
                 // Until the value is there, a local within can have the name.

@@ -255,6 +255,7 @@ def near(a, b, words):
 MISSING, OTHER = "a missing value", "an object of another class"
 WORDED = [
     (re.compile(r"Cannot (?:invoke|read|assign|store|load|throw|enter) .*? because .*? is null"), MISSING),
+    (re.compile(r"\bName is null\b"), MISSING),
     (re.compile(r"class \S+ cannot be cast to class \S+ \([^()]*\)"), OTHER),
 ]
 

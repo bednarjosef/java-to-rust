@@ -3640,7 +3640,7 @@ impl Gen<'_> {
             "text" | "sb.text" => {
                 let v = self.val(&args[0], false);
                 if self.is_text(v.ty) {
-                    if name == "text" && v.null {
+                    if name == "text" && v.null && !self.p.needed.contains(&args[0].id) {
                         let code = self.format_macro("format!", &[&args[0]], "");
                         return out!("{code}");
                     }
@@ -4449,7 +4449,14 @@ impl Gen<'_> {
                 let all = self.enum_all(ty);
                 self.enum_named(ty);
                 let s = self.text_of(&args[0]);
-                let s = s.strip_prefix('&').map_or(s.clone(), str::to_string);
+                let mut s = s.strip_prefix('&').map_or(s.clone(), str::to_string);
+                let mut first = String::new();
+                if !crate::infer::pure(&args[0]) || s.ends_with('?') {
+                    // It is worked out once, and not for each constant.
+                    let name = self.free_name("name");
+                    first = format!("let {name} = {s};\n");
+                    s = name;
+                }
                 let full = self.p.classes[&c].name.clone();
                 let find = format!("{all}.into_iter().find(|it| it.name() == {s})");
                 let message = if is_name(&s) {
@@ -4458,7 +4465,10 @@ impl Gen<'_> {
                     format!("format!(\"No enum constant {full}.{{}}\", {s})")
                 };
                 let code = self.or_fail(find, "Argument", Some(message));
-                out!("{code}")
+                if first.is_empty() {
+                    return out!("{code}");
+                }
+                self.own_val(format!("{{\n{first}{code}\n}}"), BLOCK, ty)
             }
             "class_of" => {
                 let code = self.error("a class used as a value");
