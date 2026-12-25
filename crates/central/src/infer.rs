@@ -1023,7 +1023,11 @@ impl Infer<'_> {
                     at = self.arg(at, 0);
                 }
                 let element = self.arg(at, 0);
-                if !matches!(self.f.shape(element), Shape::Prim(_)) {
+                let mut of = &e.ty;
+                while let Type::Array(inner) = of {
+                    of = inner;
+                }
+                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)) {
                     self.mark(element.null);
                 }
                 out

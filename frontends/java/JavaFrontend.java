@@ -233,9 +233,6 @@ public class JavaFrontend {
             return null;
         }
         Lowering lowering = new Lowering(List.copyOf(units), broken);
-        if (lowering.tellsNull() && processors == null && broken.isEmpty()) {
-            lowering.nullMessages.putAll(NullMessages.read(sources, classpath));
-        }
         String program = lowering.program(mainClass);
         if (problems.isEmpty()) {
             return program;
@@ -316,42 +313,6 @@ final class Lowering {
 
     /** What javac refuses, by the member or class it is in. */
     final Map<JCTree, List<String>> broken;
-
-    /** What the JVM says where a value is missing, if the program can see it: see {@link NullMessages}. */
-    final Map<String, String> nullMessages = new HashMap<>();
-
-    /** Whether the program looks at a NullPointerException that it catches, other than to throw it on. */
-    boolean tellsNull() {
-        Type failure = JavaFrontend.elements.getTypeElement("java.lang.NullPointerException").type;
-        boolean[] found = {false};
-        for (JCCompilationUnit unit : units) {
-            new com.sun.tools.javac.tree.TreeScanner() {
-                final Set<Symbol> caught = new HashSet<>();
-
-                @Override
-                public void visitCatch(JCCatch c) {
-                    List<JCExpression> classes = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);
-                    if (classes.stream().anyMatch(k -> JavaFrontend.types.isSubtype(failure, k.type))) {
-                        caught.add(c.param.sym);
-                    }
-                    super.visitCatch(c);
-                }
-
-                @Override
-                public void visitThrow(JCThrow t) {
-                    if (!(TreeInfo.skipParens(t.expr) instanceof JCIdent)) {
-                        super.visitThrow(t);
-                    }
-                }
-
-                @Override
-                public void visitIdent(JCIdent id) {
-                    found[0] |= caught.contains(id.sym);
-                }
-            }.scan(unit);
-        }
-        return found[0];
-    }
 
     Lowering(List<JCCompilationUnit> units, Map<JCTree, List<String>> broken) {
         this.units = units;
