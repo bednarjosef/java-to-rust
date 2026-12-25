@@ -228,7 +228,7 @@ const MANY: usize = 400;
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
 /// Says, to someone who wants the explanations, how long everything up to here has taken.
-fn passed_step(step: &str) {
+pub(crate) fn passed_step(step: &str) {
     if let Some(start) = CLOCK.get() {
         eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
     }

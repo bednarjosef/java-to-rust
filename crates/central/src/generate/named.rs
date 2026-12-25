@@ -6,6 +6,7 @@ use super::snake;
 use super::syntax::names_in;
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
+use syn::visit::{self, Visit};
 
 const ABOUT: &str = "/// Everything that the functions of the program share.\n";
 
@@ -34,15 +35,13 @@ pub fn named(
     let tokens: TokenStream = text.parse().ok()?;
     let mut words = HashSet::new();
     names_in(tokens.clone(), &mut words);
-    let mut ways: Vec<(String, String)> = Vec::new();
+    let mut ways: Vec<String> = Vec::new();
     if let [nodes] = lists[..]
         && let Some(of) = nodes.of.strip_suffix("Node").filter(|of| !of.is_empty())
     {
-        ways.push((of.to_string(), snake(of)));
+        ways.push(of.to_string());
     }
-    if let Some(whole) = whole.map(short) {
-        ways.push((whole.to_string(), snake(whole)));
-    }
+    ways.extend(whole.map(short).map(str::to_string));
     // The class with most of the variables.
     let mut classes: HashMap<&str, usize> = HashMap::new();
     for (class, name) in statics {
@@ -54,21 +53,25 @@ pub fn named(
     let most = classes.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(c, _)| *c);
     let class = most.unwrap_or_else(|| short(entry));
     if !EMPTY.contains(&class) {
-        let name = snake(class);
-        let name = if name.split('_').count() > 2 { "state".to_string() } else { name };
-        ways.push((class.to_string(), name));
+        ways.push(class.to_string());
     } else if lists.is_empty() {
-        ways.push(("State".to_string(), "state".to_string()));
+        ways.push("State".to_string());
     }
     let free = |name: &str| !words.contains(name);
-    let (of, name) = ways.into_iter().find(|(of, _)| free(of) && of.starts_with(char::is_uppercase))?;
-    let name = [name, "state".to_string()].into_iter().find(|n| free(n) && !is_keyword(n))?;
+    let of = ways.into_iter().find(|of| free(of) && of.starts_with(char::is_uppercase))?;
+    // `battle` for a `Standard1v1Battle`: what it is, without what kind of one.
+    let whole = snake(&of);
+    let noun = whole.rsplit('_').next().unwrap_or(&whole);
+    let mut locals = Locals::default();
+    locals.visit_file(&file);
+    let fits = |n: &&str| !locals.0.contains(*n) && !is_keyword(n);
+    let name = [noun, &whole, "state", "world"].into_iter().find(fits)?;
     let mut new: HashMap<String, String> =
-        HashMap::from([("World".to_string(), of.clone()), ("world".to_string(), name)]);
+        HashMap::from([("World".to_string(), of.clone()), ("world".to_string(), name.to_string())]);
     // `tree.nodes` for `tree.tree_nodes`.
-    let start = format!("{}_", snake(&of));
+    let starts = [format!("{whole}_"), format!("{name}_")];
     for f in &fields {
-        if let Some(rest) = f.strip_prefix(&start)
+        if let Some(rest) = starts.iter().find_map(|start| f.strip_prefix(start))
             && free(rest)
             && !is_keyword(rest)
         {
@@ -85,6 +88,53 @@ pub fn named(
     });
     out.push_str(&text[from..]);
     Some(out.replacen(ABOUT, "", 1))
+}
+
+/// The names that locals and functions have.
+#[derive(Default)]
+struct Locals(HashSet<String>);
+
+impl<'a> Visit<'a> for Locals {
+    fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+        if p.ident != "world" {
+            self.0.insert(p.ident.to_string());
+        }
+        visit::visit_pat_ident(self, p);
+    }
+
+    fn visit_signature(&mut self, s: &'a syn::Signature) {
+        self.0.insert(s.ident.to_string());
+        visit::visit_signature(self, s);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        self.within(m.tokens.clone(), &mut false);
+    }
+}
+
+impl Locals {
+    /// The names among the arguments of a macro, and those that its text names in braces.
+    fn within(&mut self, tokens: TokenStream, field: &mut bool) {
+        for t in tokens {
+            match t {
+                TokenTree::Ident(i) if !*field && i != "world" => _ = self.0.insert(i.to_string()),
+                TokenTree::Group(g) => self.within(g.stream(), &mut false),
+                TokenTree::Literal(l) => {
+                    let text = l.to_string();
+                    let named = text.split('{').skip(1);
+                    let named =
+                        named.filter_map(|n| n.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+                    self.0.extend(named.map(str::to_string));
+                }
+                TokenTree::Punct(p) => {
+                    *field = p.as_char() == '.';
+                    continue;
+                }
+                _ => {}
+            }
+            *field = false;
+        }
+    }
 }
 
 /// The program with the name `World` for its own class of that name, which had to have another for as
@@ -151,6 +201,18 @@ mod tests {
         assert!(out.starts_with("struct Tickets {\ncount: i32,\n}\n\nimpl Tickets {"), "{out}");
         assert!(out.contains("let mut tickets = Tickets { count: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} world\", tickets.next());"), "{out}");
+    }
+
+    #[test]
+    fn a_short_name_that_only_fields_have() {
+        let text = TEXT.replace("count", "tickets").replace("{} world", "{} tickets");
+        let statics = [("app.AllMyTickets".to_string(), "tickets".to_string())];
+        let out = named(&text, &[], &statics, None, "app.Main").expect("it has a name");
+        assert!(out.contains("let mut tickets = AllMyTickets { tickets: 0 };"), "{out}");
+        assert!(out.contains("println!(\"{} tickets\", tickets.next());"), "{out}");
+        let taken = text.replace("fn main() {", "fn main() {\nlet tickets = 1;");
+        let out = named(&taken, &[], &statics, None, "app.Main").expect("it has a name");
+        assert!(out.contains("let mut all_my_tickets = AllMyTickets"), "{out}");
     }
 
     #[test]

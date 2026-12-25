@@ -1522,9 +1522,6 @@ impl Gen<'_> {
     /// The program copies a value of the type: what it leads to must not be copied with it.
     fn note_copy(&mut self, t: Ty) {
         let t = self.inner(t);
-        if self.is_container(t) && self.f.node(t).written && !self.d.changes(self.f, t) {
-            self.d.changed |= self.d.unsettled.insert(self.f.root(t.node));
-        }
         let Shape::Class(c) = self.f.shape(t) else { return };
         if self.is_exception(c) || self.family(c).shared {
             return;

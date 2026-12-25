@@ -16,7 +16,7 @@ use crate::left::{self, Open, Place};
 use crate::plan::{Decisions, Found, Plan, Repair, User};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
-use crate::{Options, Output, Refusal, support, trim};
+use crate::{Options, Output, Refusal, passed_step, support, trim};
 use hashbrown::{HashMap, HashSet};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -182,6 +182,7 @@ pub fn settle(
     };
     oracle.goes_on.set(false);
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
+    passed_step("what the program does without");
     let open = open(&draft);
     let rooted = oracle.rooted(&draft);
     let (mut main, mut support, pools) = oracle.finished(draft, checked, None)?;
@@ -198,11 +199,16 @@ pub fn settle(
         }
     }
     let main = oracle.held(main, &support, &pools)?;
+    passed_step("objects held by what knows of them");
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
+    passed_step("objects found by their ids");
     let main = oracle.unfolded(main, &support)?;
+    passed_step("statements of their own");
     let main = oracle.armed(main, &support)?;
+    passed_step("patterns");
     let main = oracle.narrowed(main, &support, &pools)?;
+    passed_step("functions that take what they need");
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
@@ -211,13 +217,16 @@ pub fn settle(
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let main = oracle.made(main, &support)?;
+    passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
     });
     let texts = Texts { main: support.0, support: support.1 };
+    passed_step("the format");
     let externs = crate::kinds::externs(&texts.main)?;
     let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
+    passed_step("the advice of clippy");
     let support = (format(&texts.main), texts.support.map(|s| format(&s)));
     Ok(Some(output(support.0, support.1, open)))
 }
@@ -752,7 +761,9 @@ impl Oracle<'_> {
         let other = alike::merged(&main).map(|other| (other, support.clone()));
         let (main, support) = self.accepted(other, main, support)?;
         let (main, support) = self.accepted(hashes::quick(&main, support.as_deref()), main, support)?;
+        passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
+        passed_step("methods");
         Ok((main, support, pools))
     }
 

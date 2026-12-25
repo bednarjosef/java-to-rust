@@ -180,9 +180,10 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The container that something is asked of: a local that is one is not given away.
+    /// The container that something is asked of: a local that is one is not given away, but for a
+    /// function that asks later.
     fn on(&mut self, e: &'a Expr, around: Around) {
-        if local(e).is_none() {
+        if around.late || local(e).is_none() {
             self.expr(e, around);
         }
     }

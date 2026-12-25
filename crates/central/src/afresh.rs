@@ -92,9 +92,8 @@ impl Links {
         let mut objects: Vec<&String> = moved(&old.counted, &new.counted).collect();
         objects.extend(moved(&old.shared, &new.shared));
         objects.extend(moved(&old.placed, &new.placed));
-        let mut kinds: Vec<u32> = moved(&old.unsettled, &new.unsettled).copied().collect();
         let functions = new.fn_world.iter().filter(|(k, n)| old.fn_world.get(*k) != Some(n));
-        kinds.extend(functions.map(|(k, _)| k));
+        let mut kinds: Vec<u32> = functions.map(|(k, _)| *k).collect();
         // What only matters where it is, and what those who call it have to know, too.
         let mut here: HashSet<&MethodKey> = HashSet::new();
         let mut around: HashSet<&MethodKey> = HashSet::new();

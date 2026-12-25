@@ -133,9 +133,6 @@ pub struct Decisions {
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
-    /// Containers that were filled before they were given away, but would be copied then: they are
-    /// like those that change.
-    pub unsettled: HashSet<u32>,
     /// Families of objects that never change, are copied, and hold a lot: an `Rc` is what is copied.
     pub shared: HashSet<String>,
     /// Those that the last text copies in fact, and those that have been owned again since no text did.
@@ -193,13 +190,9 @@ pub struct Raised {
 }
 
 impl Decisions {
-    /// Whether something changes the container once more than one place can hold it, or it is not
-    /// to be copied.
+    /// Whether something changes the container once more than one place can hold it.
     pub fn changes(&self, f: &Facts, t: Ty) -> bool {
-        f.node(t).written && {
-            let node = f.root(t.node);
-            !f.settled.contains(&node) || self.unsettled.contains(&node)
-        }
+        f.node(t).written && !f.settled.contains(&f.root(t.node))
     }
 
     /// How much has been decided, by kinds of decisions.
@@ -216,7 +209,7 @@ impl Decisions {
             ("world", self.world.values().map(|n| usize::from(*n)).sum()),
             ("places", self.by_place.len()),
             ("fn world", self.fn_world.values().map(|n| usize::from(*n)).sum()),
-            ("unsettled", self.unsettled.len() + self.counted.len() + self.shared.len()),
+            ("counted", self.counted.len() + self.shared.len()),
         ];
         sets.map(|(what, n)| format!("{n} {what}")).join(", ")
     }
