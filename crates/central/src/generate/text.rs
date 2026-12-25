@@ -214,6 +214,9 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.val(e, false);
+                if v.code.starts_with("world.") && self.is_copy(v.ty) {
+                    self.copied.insert(v.code.clone());
+                }
                 out.push(self.piece(v));
             }
         }
@@ -490,6 +493,12 @@ impl Gen<'_> {
             return format!("{}.to_string()", literal(&whole));
         }
 
+        // The parts are all borrowed at once, also while a later one changes the world.
+        let changes = self.d.world.get(&self.group).is_some_and(|l| *l == 2);
+        let last = args.iter().rposition(|a| a.contains("world)")).filter(|_| changes).unwrap_or(0);
+        for a in args.iter_mut().take(last).filter(|a| self.copied.contains(*a)) {
+            *a = format!("{{ {a} }}");
+        }
         args.extend(named);
         let mut name = name.to_string();
         if matches!(name.as_str(), "print!" | "eprint!")
