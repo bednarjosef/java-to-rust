@@ -14,7 +14,7 @@
 //!    works, since an index borrows nothing.
 
 use crate::failures::Failures;
-use crate::generate::snake;
+use crate::generate::{Wanted, snake};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
@@ -112,7 +112,7 @@ pub struct QueueOrder {
     pub keys: Vec<(String, String)>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Decisions {
     pub repairs: HashSet<Repair>,
     pub owned_params: HashSet<(MethodKey, String)>,
@@ -174,6 +174,8 @@ pub struct Found {
     pub touches: Option<Rc<Touches>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Rc<Failures>)>,
+    /// What the last text of all of the program has.
+    pub wanted: Vec<Wanted>,
 }
 
 impl std::fmt::Debug for Found {
@@ -223,11 +225,13 @@ impl Decisions {
         self.repairs.contains(r)
     }
 
-    /// Whoever calls something that needs the world needs it, too.
-    pub fn spread_world(&mut self) {
-        let calls = self.calls.take();
+    /// Whoever calls something that needs the world needs it, too. `known` has the calls of the last
+    /// text, where this one is only of some functions.
+    pub fn spread_world(&mut self, known: &mut HashSet<(User, User)>) {
+        known.extend(self.calls.take());
+        let calls = &*known;
         let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
-        for (from, to) in &calls {
+        for (from, to) in calls {
             callers.entry(to).or_default().push(from);
         }
         let mut open: Vec<User> = callers.keys().map(|u| (*u).clone()).collect();

@@ -13,6 +13,7 @@
 //!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
 //!    list. Then steps 3 to 5 begin again.
 
+mod afresh;
 mod ahead;
 mod among;
 mod bounds;
@@ -363,8 +364,16 @@ fn accepted(
     }
     let mut closed = first.clone();
     let mut known = HashSet::new();
+    let mut followed = false;
     loop {
         let mut facts = infer::infer(&closed);
+        // What has a new name may be what a method finds by itself then.
+        if std::mem::take(&mut followed)
+            && let Some(with) = passed::improve(&closed, &facts)
+        {
+            closed = with;
+            facts = infer::infer(&closed);
+        }
         facts.positions = positions::find(&closed, &facts);
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
@@ -406,7 +415,7 @@ fn accepted(
         }
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),
-            (_, Some(next)) => closed = next,
+            (_, Some(next)) => (closed, followed) = (next, true),
             // Rust may still take the program as it was.
             (Err(_), None) if tries.give_up() => closed = first.clone(),
             (Err(e), None) => return Err(e),

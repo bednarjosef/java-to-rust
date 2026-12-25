@@ -129,6 +129,28 @@ impl AllDeeds {
         self.of(&look(p, f, body)).given.contains(field)
     }
 
+    /// Whether running the expression does no more than to make an object, if anything: it can run
+    /// before or after another such one.
+    pub fn only_makes(&self, p: &Closed, f: &Facts, e: &Expr) -> bool {
+        let body = [Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }];
+        let mut fine = true;
+        walk(
+            &body,
+            &mut |e| match &e.kind {
+                ExprKind::Assign { .. } | ExprKind::Update { .. } => fine = false,
+                ExprKind::Op(name, _) => fine &= touches::reads(name),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        let deeds = self.of(&look(p, f, &body));
+        let own = |class: &String| matches!(&e.ty, Type::Class(c, _) if p.extends(c, class));
+        fine && !deeds.any
+            && deeds.moved.is_empty()
+            && deeds.grown.is_empty()
+            && !deeds.given.any(|(class, _)| !own(class))
+    }
+
     fn of(&self, x: &Found) -> Deeds {
         let mut all = x.deeds.clone();
         x.calls.iter().filter_map(|k| self.0.get(k)).for_each(|d| _ = all.join(d));

@@ -67,6 +67,25 @@ fn chain<'a>(e: &'a Expr, parts: &mut Vec<&'a Expr>) -> &'a Expr {
     e
 }
 
+/// Whether the code of a function can reach the list `b` of the world: it needs all of the world, or
+/// the part that the list is in.
+fn reaches(code: &str, b: &str) -> bool {
+    let b = b.trim_start_matches(['&', '*', '(']).trim_start_matches("mut ");
+    let Some(part) = b.strip_prefix("world.") else { return false };
+    let part = &part[..part.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(part.len())];
+    let part = format!("world.{part}");
+    code.match_indices("world").any(|(i, _)| {
+        let letter = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        let after = &code[i + "world".len()..];
+        !code[..i].ends_with(letter) && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_') && {
+            !after.starts_with('.')
+                || code[i..]
+                    .strip_prefix(&part)
+                    .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        }
+    })
+}
+
 impl Gen<'_> {
     // ---- lengths and texts
 
@@ -2548,6 +2567,10 @@ impl Gen<'_> {
         if self.is_text(elem) && !null {
             let v = self.solid(v, false);
             let code = self.text_ref(&v);
+            if self.lends_string(x, &v) == Some(true) && code == v.code {
+                let (it, star) = if self.f.dynamic(elem) { ("it", "") } else { ("*it", "*") };
+                return format!("|it| {it} == {star}{code}");
+            }
             let code = code.strip_prefix('&').map_or(code.clone(), str::to_string);
             return format!("|it| *it == {code}");
         }
@@ -2558,6 +2581,22 @@ impl Gen<'_> {
         };
         let star = if v.mode == Mode::Ref && !self.is_copy(elem) { "" } else { "*" };
         format!("|it| {star}it == {code}")
+    }
+
+    /// Whether what `e` has the name of is a loan of a `String`, or of its text, as far as that is known.
+    fn lends_string(&self, e: &Expr, v: &Val) -> Option<bool> {
+        if v.mode != Mode::Ref || !self.f.dynamic(v.ty) {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Local(n) => self.locals.get(n).filter(|l| l.param.is_none())?.string,
+            // The keys of a map are.
+            ExprKind::Op(op, args) if op == "entry.key" => match &args[0].kind {
+                ExprKind::Local(n) => self.locals.get(n)?.entry.as_ref().map(|(k, _)| k.mode == Mode::Ref),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Whether something that can be missing is in a container that has nothing missing in it.
@@ -2584,6 +2623,10 @@ impl Gen<'_> {
         let base = if text { self.adapt_ref(&v, true) } else { v.code.clone() };
         let it = if text && set { "it" } else { "&it" };
         let b = tight(&of.code, of.prec, ATOM);
+        // What can fail does so out here, not in a function.
+        if b.contains('?') {
+            return Some(format!("(if let Some(it) = {base} {{ {b}.{how}({it}) }} else {{ false }})"));
+        }
         Some(format!("{}.is_some_and(|it| {b}.{how}({it}))", tight(&base, v.prec, ATOM)))
     }
 
@@ -2647,6 +2690,12 @@ impl Gen<'_> {
             }
             if v.mode == Mode::Own && self.f.dynamic(v.ty) && !self.f.dynamic(key) {
                 return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
+            }
+            if !self.f.dynamic(key)
+                && matches!(k.kind, ExprKind::Op(..))
+                && self.lends_string(k, &v) == Some(true)
+            {
+                return format!("{}.as_str()", v.code);
             }
             // What a loop or a function value gets is a loan of a `String`.
             if v.mode == Mode::Ref
@@ -2791,6 +2840,17 @@ impl Gen<'_> {
                 if let Some(found) = self.holds_what_may_miss(&v, elem, &args[1]) {
                     return self.own_val(found, ATOM, ty);
                 }
+                let at = self.val(&args[1], false);
+                if matches!(self.f.shape(v.ty), Shape::List | Shape::Array)
+                    && self.is_text(elem)
+                    && self.f.dynamic(elem)
+                    && !self.f.null(elem)
+                    && !at.null
+                    && self.lends_string(&args[1], &at) == Some(true)
+                {
+                    self.need_eq(elem);
+                    return out!("{b}.contains({})", at.code);
+                }
                 match self.f.shape(v.ty) {
                     Shape::Set | Shape::Map => {
                         self.need_key(v.ty);
@@ -2868,12 +2928,15 @@ impl Gen<'_> {
                 if self.is_queue(t) {
                     code = self.all_queued(t, &code);
                 }
-                let code = code.strip_suffix(".into_iter()").map_or(code.clone(), str::to_string);
+                // A list that is there as a whole is no iterator to collect.
+                let whole = code.strip_suffix(".into_iter()").map(str::to_string);
+                let list = whole.clone().unwrap_or_else(|| format!("{code}.collect::<Vec<_>>()"));
+                let code = whole.unwrap_or(code);
                 if top || !mentions(&code, root(&b)) {
                     if conflicts(&b, &code) {
                         let name = self.free_name("more");
                         return self.own_val(
-                            format!("{{ let {name}: Vec<_> = {code}.collect(); {b}.extend({name}); }}"),
+                            format!("{{ let {name} = {list}; {b}.extend({name}); }}"),
                             BLOCK,
                             ty,
                         );
@@ -2955,7 +3018,7 @@ impl Gen<'_> {
                 {
                     test = format!("|{}|{rest}", self.queued_name(t, p));
                 }
-                if (e.ty == Type::Void || top) && b.contains("world.") && mentions(&test, "world") {
+                if (e.ty == Type::Void || top) && reaches(&test, &b) {
                     // The test looks at what the list is a part of: the list is out of it so long.
                     let code = self.retained(&args[0], &b, &test, &args[1]);
                     return self.own_val(code, ATOM, ty);
@@ -3415,8 +3478,39 @@ impl Gen<'_> {
                     "array.sort_range_by" => args.get(3),
                     _ => None,
                 };
-                let code = self.sorting(by, elem);
-                out!("{b}.{code}")
+                // An order that has to be asked for is, before the list is lent to be sorted.
+                let mut first = String::new();
+                let mut held = None;
+                if let Some(order) = by.filter(|by| matches!(by.kind, ExprKind::Call { .. })) {
+                    let t = self.f.of(order);
+                    let code = self.own(order, t);
+                    let core = format!("order#{}", order.id);
+                    let rust = self.declare(&core, Local { declared: true, ..Local::new("", Mode::Own, t) });
+                    first = format!("let {rust} = {code};\n");
+                    held = Some(Expr { kind: ExprKind::Local(core), ..order.clone() });
+                }
+                let code = self.sorting(held.as_ref().or(by), elem);
+                let mut last = String::new();
+                if reaches(&code, &b) && !deque && !name.contains("range") {
+                    // The order looks at what the list is a part of: the list is out of it so long.
+                    let place = self.held_as(&args[0]);
+                    let (take, back) = super::body::taken_out(&b);
+                    first.push_str(&format!("let mut {place} = {take};\n"));
+                    last = format!(";\n{back} = {place}");
+                    b = place;
+                }
+                if top {
+                    self.pre.push_str(&first);
+                    if last.is_empty() {
+                        return out!("{b}.{code}");
+                    }
+                    self.pre.push_str(&format!("{b}.{code}{}", &last[..2]));
+                    return out!("{}", &last[2..]);
+                }
+                if first.is_empty() {
+                    return out!("{b}.{code}");
+                }
+                self.own_val(format!("{{\n{first}{b}.{code}{last}\n}}"), BLOCK, ty)
             }
             "list.rotate" => {
                 let by = self.operand(&args[1]);
@@ -4218,13 +4312,17 @@ impl Gen<'_> {
         format!("sort_by({code})")
     }
 
-    /// The list `b` is out of what the test looks at while the test runs over it.
-    fn retained(&mut self, list: &Expr, b: &str, test: &str, f: &Expr) -> String {
-        let named = match &list.kind {
+    /// A name for a list while it is out of its place.
+    fn held_as(&mut self, list: &Expr) -> String {
+        self.free_name(&match &list.kind {
             ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => snake(name),
             _ => "kept".to_string(),
-        };
-        let name = self.free_name(&named);
+        })
+    }
+
+    /// The list `b` is out of what the test looks at while the test runs over it.
+    fn retained(&mut self, list: &Expr, b: &str, test: &str, f: &Expr) -> String {
+        let name = self.held_as(list);
         let (take, back) = super::body::taken_out(b);
         let place = match &list.kind {
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
@@ -5575,10 +5673,13 @@ impl Gen<'_> {
             );
         }
         let (lets, moved) = self.kept(reads);
+        // What it needs of the world is for whoever calls it to give.
+        let outer = self.function.replace(self.f.root(ty.node));
         let body = match self.composed(e, name, args, &vals) {
             Some((body, _)) => body,
             None => self.error(format!("the operation {name}")),
         };
+        self.function = outer;
         (self.locals, self.narrow) = saved;
         if let Some(level) = self.d.fn_world.get(&self.f.root(ty.node)) {
             let word = if mentions(&body, "world") { "" } else { "_" };

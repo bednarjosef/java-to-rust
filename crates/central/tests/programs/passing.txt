@@ -417,6 +417,7 @@ whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
 whole-program/JdkToStrings
+whole-program/KeptByChains
 whole-program/KeptOrder
 whole-program/KindsOfTheSameName
 whole-program/LambdaInAnonymousField
@@ -445,11 +446,13 @@ whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
+whole-program/OddTexts
 whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
 whole-program/OptionalTexts
 whole-program/OrderInTexts
+whole-program/OrderKept
 whole-program/OrdersOfFields
 whole-program/OutOfField
 whole-program/OverloadsByArrays
@@ -476,6 +479,7 @@ whole-program/RowsMadeOnce
 whole-program/RunningEffects
 whole-program/SameNamedAnonymousClasses
 whole-program/ScannerLooksAhead
+whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SmallResultsAcrossCrates

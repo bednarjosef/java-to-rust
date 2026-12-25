@@ -144,12 +144,16 @@ impl Names<'_> {
         object: &str,
     ) -> Vec<Run> {
         let place = place_of(object);
+        // Where it already has a name, that one starts anew.
+        let ends = [format!("&{object};"), format!("&mut {object};")];
+        let has_name = |s: &str| s.starts_with("let ") && ends.iter().any(|e| s.trim_end().ends_with(&**e));
         let mut out = Vec::new();
         for only in [false, true] {
             // Either nothing changes the world, or nothing but the object is reached in it.
             let fits = |i: usize| {
                 let mine = |m: &Mention| m.object.as_deref() == Some(object);
                 found[i].iter().all(|m| if only { mine(m) } else { !m.changes })
+                    && !has_name(&text[statements[i].clone()])
                     && (place == "self" || !binds(&text[statements[i].clone()], place))
             };
             let mut i = 0;
@@ -218,6 +222,10 @@ impl Names<'_> {
         let mut at = 0;
         while at < text.len() {
             let next = skip(text, at);
+            if let Some(end) = with_own_world(text, at) {
+                at = end;
+                continue;
+            }
             match &text[at..next] {
                 "(" => calls.push(word_before(text, at)),
                 "[" | "{" => calls.push(String::new()),
@@ -287,11 +295,37 @@ fn object_at(code: &str) -> Option<usize> {
     (is_name(pool) && is_name(place)).then_some(pool.len() + place.len() + 4)
 }
 
+/// The end of a function value whose own parameter `world` is the one at `at`: what it finds in it
+/// is not what has a name out here.
+fn with_own_world(text: &str, at: usize) -> Option<usize> {
+    let head = text[at..].strip_prefix("world: &")?;
+    let head = head.strip_prefix("mut ").unwrap_or(head).strip_prefix("World|")?;
+    let mut at = text.len() - head.trim_start().len();
+    if text[at..].starts_with('{') {
+        return Some(closed(text, at));
+    }
+    while at < text.len() {
+        match &text[at..skip(text, at)] {
+            "(" | "[" | "{" => at = closed(text, at),
+            ")" | "]" | "}" | "," | ";" => break,
+            _ => at = skip(text, at),
+        }
+    }
+    Some(at)
+}
+
 /// The code with the name for the object. A loan of the whole object is the name itself.
 fn replaced(code: &str, object: &str, name: &str) -> String {
     let mut out = String::new();
     let mut rest = code;
     while let Some(i) = rest.find(object) {
+        let own = rest.find("world: &").filter(|w| *w < i);
+        if let Some(own) = own {
+            let end = with_own_world(rest, own).unwrap_or(own + 1);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         let after = &rest[i + object.len()..];
         let whole = !after.starts_with(['.', '[']);
         let before = &rest[..i];
@@ -517,6 +551,32 @@ mod tests {
         let text = "let a = A { b: 1 };\nmatch a {\nA { b } => { c(); }\n_ => d(|x| { e(x) }),\n}";
         let found: Vec<&str> = blocks(text).into_iter().map(|s| text[s].trim()).collect();
         assert_eq!(found, ["c();", "e(x)"]);
+    }
+
+    #[test]
+    fn a_name_does_not_reach_into_the_next_one() {
+        let mut changing = Changing::default();
+        changing.add("fn ready(self, world: &World) -> bool {\n}\n");
+        let types = HashMap::from([("units".to_string(), "Unit".to_string())]);
+        let u = "world.units[self.0]";
+        let text = format!(
+            "fn step(self, world: &mut World) {{\nlet a = {u}.x + {u}.y;\n{u}.x -= 1;\nlet b = {u}.x;\n\
+             let c = self.ready(world) && {u}.y > 1 && {u}.x > 2 && {u}.z > 3;\n}}\n"
+        );
+        let named = named(&text, &changing, &types, String::new());
+        assert_eq!(named.matches("= &mut world.units[self.0];").count(), 1, "{named}");
+        assert_eq!(named.matches("= &world.units[self.0];").count(), 1, "{named}");
+    }
+
+    #[test]
+    fn a_function_with_a_world_of_its_own_finds_the_object_there() {
+        let types = HashMap::from([("units".to_string(), "Unit".to_string())]);
+        let text = "fn step(self, world: &mut World) {\nworld.units[self.0].x += world.units[self.0].dx;\n\
+            world.units[self.0].speed = Rc::new(move |world: &World| world.units[self.0].x);\n}\n";
+        let named = named(text, &Changing::default(), &types, String::new());
+        let expected = "fn step(self, world: &mut World) {\nlet unit = &mut world.units[self.0];\n\
+            unit.x += unit.dx;\nunit.speed = Rc::new(move |world: &World| world.units[self.0].x);\n}\n";
+        assert_eq!(named, expected);
     }
 
     #[test]

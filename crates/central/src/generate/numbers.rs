@@ -248,7 +248,9 @@ impl Gen<'_> {
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
                 let (a, b) = (self.in_size(&args[a]), self.in_size(&args[b]));
-                (format!("{}.{}({})", tight(&a.0, a.1, ATOM), &name[5..], b.0), ATOM)
+                // A loan has a `min` of its own, which wants another loan.
+                let first = if a.0.starts_with('*') { format!("({})", a.0) } else { tight(&a.0, a.1, ATOM) };
+                (format!("{first}.{}({})", &name[5..], b.0), ATOM)
             }
             ExprKind::Cond { c, t, e } => {
                 let test = self.cond(c, t);

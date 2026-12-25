@@ -1029,6 +1029,23 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// Writes some of the functions, for what that decides: the text itself is of no use.
+    pub fn some(mut self, groups: &HashSet<MethodKey>) {
+        self.name_pools();
+        let wanted = std::mem::take(&mut self.d.found.borrow_mut().wanted);
+        for w in &wanted {
+            let group = match w {
+                Wanted::Method(k) => self.group_of(k),
+                Wanted::Dispatch(family, method) => (format!("family {family}"), method.clone()),
+                _ => continue,
+            };
+            if groups.contains(&group) {
+                self.write(w.clone());
+            }
+        }
+        self.d.found.borrow_mut().wanted = wanted;
+    }
+
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
@@ -1054,6 +1071,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.gate();
+        self.d.found.borrow_mut().wanted = self.seen.iter().cloned().collect();
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }
@@ -1137,7 +1155,7 @@ impl Written {
     }
 }
 
-fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
+pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
     let instance = p.methods.get(k).is_none_or(|m| m.kind == MethodKind::Instance);
     if instance && plan.family_of.contains_key(&k.0) {
         (format!("family {}", plan.family(&k.0).name), k.1.clone())

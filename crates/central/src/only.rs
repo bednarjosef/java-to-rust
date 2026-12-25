@@ -220,11 +220,17 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
     forget(&mut out);
     dissolved(&mut out);
     // What they handed on is where all can find it now.
-    for improve in [by_name, crate::passed::improve] {
+    // What is run in place then can hand on less again.
+    let (mut idle, mut turn) = (0, 0);
+    while idle < 2 && turn < 6 {
+        let improve = [by_name, crate::passed::improve][turn % 2];
+        idle += 1;
         if let Some(with) = improve(&out, &infer(&out)) {
             out = with;
             dissolved(&mut out);
+            idle = 0;
         }
+        turn += 1;
     }
     Some(out)
 }

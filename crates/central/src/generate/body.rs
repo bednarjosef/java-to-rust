@@ -748,7 +748,8 @@ impl Gen<'_> {
         }
         l.rust = name.clone();
         l.size |= self.is_size_type(l.ty);
-        l.boxed |= l.mode == Mode::Own && self.in_box(l.ty, l.null);
+        // The name of a place is one of the whole `Option` there.
+        l.boxed |= matches!(l.mode, Mode::Own | Mode::Place) && self.in_box(l.ty, l.null);
         self.locals.insert(core.to_string(), l);
         name
     }
@@ -3448,11 +3449,20 @@ fn numbered(
 
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
+    let ended = [
+        ".iter()",
+        ".iter_mut()",
+        ".into_iter()",
+        ".rev()",
+        ".values()",
+        ".values_mut()",
+        ".copied()",
+        ".cloned()",
+    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
-        format!("{list}.iter_mut()")
+        format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
-        format!("{list}.iter()")
+        format!("{}.iter()", list.trim_start_matches('*'))
     } else if ended.iter().any(|e| walked.ends_with(e)) {
         walked
     } else {

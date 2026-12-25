@@ -109,6 +109,9 @@ or a map is named by its position ([`elements.rs`](../crates/central/src/element
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
+One that is given to another object and then used again is found there instead
+([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
+given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)).
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large. The world, the registry and the
@@ -122,8 +125,9 @@ is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back. In a large program, the functions that rustc still refuses after
-a few rounds without progress become `todo!`s.
+out not to be needed are taken back. In a large program, a decision has only those functions written
+again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), and the ones that rustc
+still refuses after a few rounds without progress become `todo!`s.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one

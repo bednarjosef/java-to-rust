@@ -2672,7 +2672,8 @@ impl Gen<'_> {
                 self.own(a, to)
             } else {
                 let exclusive = self.d.mutable_params.contains(&at);
-                self.lend_beside(a, to, exclusive, level == 2)
+                let changing = level == 2 || args[i + 1..].iter().any(|a| self.changes_world(a));
+                self.lend_beside(a, to, exclusive, changing)
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
@@ -2754,6 +2755,8 @@ impl Gen<'_> {
                 // The place of an object in a pool goes by value: it is read before the arguments.
                 let shared = mentions(&place, "world");
                 let changed = shared && (level == 2 || args.iter().any(|a| self.changes_world(a)));
+                // Nor can a method look at an object that its arguments change.
+                let changed = changed || args.iter().any(|a| self.changes_things(a));
                 if !self.pooled(class) && (write || changed) {
                     let parts: Vec<&Expr> = args.iter().collect();
                     prefix = self.ahead(top, &mut place, &mut codes, r, &parts).unwrap_or_default();
@@ -2761,7 +2764,14 @@ impl Gen<'_> {
                 format!("{place}.{name}")
             }
             // A local of the same name hides the function.
-            None if self.locals.values().any(|l| l.rust == name) => format!("self::{name}"),
+            None if self
+                .locals
+                .values()
+                .chain(self.built.values())
+                .any(|l| l.rust.trim_start_matches('*') == name) =>
+            {
+                format!("self::{name}")
+            }
             None => name,
         };
         let mut list: Vec<String> = codes.into_iter().map(|(_, c)| c).collect();

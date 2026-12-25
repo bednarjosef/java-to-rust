@@ -3,6 +3,7 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+use crate::afresh::Links;
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written};
@@ -12,7 +13,7 @@ use crate::generate::{
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
-use crate::plan::{Decisions, Found, Repair};
+use crate::plan::{Decisions, Found, Plan, Repair, User};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
@@ -65,6 +66,10 @@ struct Oracle<'a> {
     found: Rc<RefCell<Found>>,
     /// The decisions of the last draft of a large program, which the next one starts from.
     last: RefCell<Option<Decisions>>,
+    /// Who calls what in it.
+    calls: RefCell<HashSet<(User, User)>>,
+    /// The repairs of a draft that was refused before rustc saw it.
+    refused: RefCell<HashSet<Repair>>,
     goes_on: Cell<bool>,
     large: bool,
 }
@@ -118,9 +123,20 @@ pub fn settle(
     let checker = Checker::new(closed)?;
     let (share, found) = (Cell::new(true), Rc::default());
     let large = closed.methods.len() > crate::MANY;
-    let (explain, last) = (options.explain, RefCell::default());
-    let oracle =
-        Oracle { closed, facts, explain, checker, share, found, last, goes_on: Cell::new(large), large };
+    let (explain, last, calls) = (options.explain, RefCell::default(), RefCell::default());
+    let oracle = Oracle {
+        closed,
+        facts,
+        explain,
+        checker,
+        share,
+        found,
+        last,
+        calls,
+        refused: RefCell::default(),
+        goes_on: Cell::new(large),
+        large,
+    };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         let open = open(&draft);
@@ -130,9 +146,15 @@ pub fn settle(
             open,
         )));
     }
-    let mut repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead)?;
+    let repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead);
+    if repaired.is_err() {
+        *known = oracle.refused.take();
+    }
+    let mut repaired = repaired?;
+    // In a large program, what is refused is left open instead.
     if let Repaired::Refused(draft, _) = &repaired
         && draft.shares
+        && !large
     {
         oracle.say(|| "nothing is shared".to_string());
         oracle.share.set(false);
@@ -216,6 +238,10 @@ impl Oracle<'_> {
     }
 
     /// Writes the program until writing it changes none of the decisions it is written by.
+    fn links(&self, decisions: &Decisions) -> Links {
+        Links::find(self.closed, self.facts, &Plan::new(self.closed, self.facts, decisions))
+    }
+
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let (share, found) = (self.share.get(), self.found.clone());
         // What a repair needs of the other decisions is found again only where few have to be.
@@ -227,19 +253,51 @@ impl Oracle<'_> {
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
         let last = self.last.take().filter(goes_on).unwrap_or_default();
         let mut before = pools(&repairs);
+        let goes_on = !last.repairs.is_empty() && !found.borrow().wanted.is_empty();
+        let mut old = last.clone();
         let mut decisions = Decisions { repairs, share, found, ..last };
+        // From the start, but with the repairs.
+        let again =
+            |d: Decisions| Decisions { repairs: d.repairs, share, found: d.found, ..Decisions::default() };
+        let mut calls = self.calls.take();
+        let mut links: Option<Links> = None;
+        // The functions to write, or `None` for all of them.
+        let mut some = None;
+        if goes_on && self.large {
+            some = links.insert(self.links(&decisions)).affected(&old, &decisions);
+        }
         for _ in 0..ROUNDS {
+            if let Some(groups) = some.take() {
+                old = decisions.clone();
+                Gen::new(self.closed, self.facts, &mut decisions).some(&groups);
+                decisions.spread_world(&mut calls);
+                crate::passed_step(&format!("  {} functions again", groups.len()));
+                if decisions.changed {
+                    let links = links.get_or_insert_with(|| self.links(&decisions));
+                    some = links.affected(&old, &decisions);
+                } else if pools(&decisions.repairs) != before {
+                    before = pools(&decisions.repairs);
+                    decisions = again(decisions);
+                }
+                continue;
+            }
+            if self.large {
+                old = decisions.clone();
+            }
+            calls.clear();
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
-            decisions.spread_world();
+            decisions.spread_world(&mut calls);
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
+                if written.is_err() {
+                    self.refused.replace(decisions.repairs.clone());
+                }
                 let written = written?;
                 if pools(&decisions.repairs) != before {
                     // The text asked for more pools itself: what it decided before that is not what
                     // it needs now.
                     before = pools(&decisions.repairs);
-                    let (repairs, found) = (decisions.repairs, decisions.found);
-                    decisions = Decisions { repairs, share, found, ..Decisions::default() };
+                    decisions = again(decisions);
                     continue;
                 }
                 // A copy that some text asked for can be gone from the last one.
@@ -256,8 +314,12 @@ impl Oracle<'_> {
                 let repairs = decisions.repairs.clone();
                 if self.goes_on.get() {
                     self.last.replace(Some(decisions));
+                    self.calls.replace(calls);
                 }
                 return Ok(Draft { repairs, written, support, shares });
+            }
+            if self.large {
+                some = links.get_or_insert_with(|| self.links(&decisions)).affected(&old, &decisions);
             }
         }
         Err(Refusal::mistake("the decisions about the program do not settle"))
@@ -275,6 +337,8 @@ impl Oracle<'_> {
         let mut blamed: Vec<MethodKey> = Vec::new();
         // The fewest complaints so far, and the round that had them.
         let mut fewest = (usize::MAX, 0);
+        // How many of the last rounds found something wrong with each method.
+        let mut wrong: HashMap<MethodKey, usize> = HashMap::new();
         for round in 0..rounds {
             let before = repairs.clone();
             let draft = self.draft(repairs)?;
@@ -304,6 +368,8 @@ impl Oracle<'_> {
                 let at = e.spans.first().map_or(0, |s| s.0);
                 places.iter().filter(|(place, _)| place.contains(&at)).map(|(_, k)| *k).collect()
             };
+            let again = |k: &MethodKey| (k.clone(), wrong.get(k).copied().unwrap_or(0) + 1);
+            wrong = checked.errors.iter().flat_map(methods_at).map(again).collect();
             blamed = checked.errors.iter().flat_map(methods_at).cloned().collect();
             blamed.dedup();
             // Two complaints about one place want one remedy: each is led to what this text can move.
@@ -362,7 +428,14 @@ impl Oracle<'_> {
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
             if !moved || stuck || round + 1 == rounds {
-                return Ok(Repaired::Refused(draft, checked.errors));
+                // What only came up lately may still find its form without the rest.
+                let old = |e: &Complaint| methods_at(e).iter().any(|k| wrong[*k] >= STUCK);
+                let some = if stuck && moved && checked.errors.iter().any(old) {
+                    checked.errors.iter().filter(|e| old(e)).cloned().collect()
+                } else {
+                    checked.errors.clone()
+                };
+                return Ok(Repaired::Refused(draft, some));
             }
         }
         Err(Refusal::mistake("the decisions about the program do not settle"))
@@ -860,6 +933,7 @@ fn crate_name(entry: &str) -> String {
     crate::generate::snake(short).trim_end_matches('_').to_string()
 }
 
+#[derive(Clone)]
 struct Complaint {
     message: String,
     /// It is about who owns or lends a value, which another form of a place can settle.
