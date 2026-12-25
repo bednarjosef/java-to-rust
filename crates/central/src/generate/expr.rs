@@ -1139,7 +1139,9 @@ impl Gen<'_> {
             }
             _ => {
                 let v = self.collected_as(v.clone());
-                format!("&{}", tight(&v.code, v.prec, UNARY))
+                // Rust does not look through a pointer that `?` gives.
+                let star = if v.code.ends_with('?') && self.is_counted(v.ty) { "*" } else { "" };
+                format!("&{star}{}", tight(&v.code, v.prec, UNARY))
             }
         };
         if null && !v.null {
@@ -1466,7 +1468,11 @@ impl Gen<'_> {
             }
             Mode::Place => {
                 self.note_copy(v.ty);
-                (format!("{base}.clone()"), ATOM)
+                // A constant is an array, whatever is made of it.
+                let constant = matches!(e.map(|e| &e.kind), Some(ExprKind::Static { class, name })
+                    if self.constant(class, name) == Some(true));
+                let how = if constant && self.ty(v.ty).starts_with("Vec<") { "to_vec" } else { "clone" };
+                (format!("{base}.{how}()"), ATOM)
             }
             Mode::Ref | Mode::Mut => {
                 let class = self.shape_of(inner);
@@ -1736,6 +1742,13 @@ impl Gen<'_> {
         }
         if exclusive {
             let v = self.val(e, true);
+            if changing
+                && v.mode != Mode::Own
+                && mentions(&v.code, "world")
+                && let Some(r) = self.sharing(v.ty)
+            {
+                self.d.repair(r);
+            }
             // Lent to be changed while something else reaches it: it has to be shared.
             let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
             return format!("{mark}{}", self.adapt_mut(v, null));
@@ -1839,6 +1852,9 @@ impl Gen<'_> {
             }
         }
         let mut a = self.prim(l);
+        if a.0 == "unreachable!()" {
+            return self.own_val(a.0, ATOM, ty);
+        }
         let mut b = self.prim(r);
         // `s.as_bytes()[i] as char == 'x'` is `s.as_bytes()[i] == b'x'`.
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
@@ -2211,6 +2227,16 @@ impl Gen<'_> {
             }
             return Val { null, ..self.own_val(two_ways(&test.0, &a.0, &b.0), BLOCK, ty) };
         }
+        // What one side has behind an `Rc`, the other has to have there too.
+        if self.is_counted(ty) {
+            for side in [t, other] {
+                if let ExprKind::Local(n) = &side.kind
+                    && self.is_bare_loan(side)
+                {
+                    self.own_param(n);
+                }
+            }
+        }
         let a = self.val(t, write);
         let temp = |g: &Self, v: &Val, e: &Expr| {
             v.mode == Mode::Own && !matches!(e.kind, ExprKind::Null) && !g.is_copy(v.ty)
@@ -2229,8 +2255,12 @@ impl Gen<'_> {
             let b = self.own_as(other, null, dynamic);
             // Each closure is of a type of its own.
             let closures = a.0.starts_with("Rc::new(") && b.0.starts_with("Rc::new(");
-            let a = if closures && matches!(self.f.shape(ty), Shape::Fn) {
+            let function = matches!(self.f.shape(ty), Shape::Fn);
+            let made = a.0.strip_prefix("Some(Rc::new(").and_then(|m| m.strip_suffix("))"));
+            let a = if closures && function {
                 format!("{} as {}", a.0, self.ty_there(ty))
+            } else if let Some(made) = made.filter(|_| function && self.names_functions) {
+                format!("Some(Rc::new({made}) as {})", self.ty_there(ty))
             } else {
                 a.0
             };
@@ -2504,8 +2534,13 @@ impl Gen<'_> {
             }
             let name = self.free_name(name);
             self.names_used.insert(name.clone());
-            lets.push_str(&format!("let {name} = {code};\n"));
-            *code = name;
+            // A copy lives on in the name, and is lent where it is used.
+            let (made, lent) = [".as_deref()", ".as_ref()"]
+                .iter()
+                .find_map(|l| Some((code.strip_suffix(l).filter(|m| m.ends_with(".clone()"))?, *l)))
+                .unwrap_or((code, ""));
+            lets.push_str(&format!("let {name} = {made};\n"));
+            *code = name + lent;
         }
         if top {
             self.pre.push_str(&lets);

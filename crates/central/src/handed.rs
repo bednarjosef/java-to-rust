@@ -10,7 +10,7 @@ use crate::infer::{Facts, infer};
 use crate::ir::*;
 use crate::plan::{Decisions, Plan, Repair};
 use crate::specialize::{Closed, MethodKey, assigns};
-use crate::still::{AllDeeds, mentions, path, used};
+use crate::still::{AllDeeds, holds_elements, mentions, path, used};
 use hashbrown::HashSet;
 use std::cell::RefCell;
 
@@ -143,6 +143,10 @@ impl Follower<'_> {
                 self.changed = true;
                 out.extend(lets);
             }
+            if !self.changed && self.by_place(&s, &mut rest) {
+                self.changed = true;
+                continue;
+            }
             let mut later: Vec<Stmt> = Vec::new();
             let mut homes = Vec::new();
             self.stored(&s, &mut homes);
@@ -183,6 +187,37 @@ impl Follower<'_> {
             out.extend(later);
         }
         out
+    }
+
+    /// `List<String> calls = this.calls;`: the container is used where it is, by the way that leads to
+    /// it. `rest`: what follows, the next last.
+    fn by_place(&mut self, s: &Stmt, rest: &mut Vec<Stmt>) -> bool {
+        let StmtKind::Let { name, ty, init: Some(e) } = &s.kind else { return false };
+        if !(holds_elements(ty) || *ty == Type::Builder)
+            || !matches!(e.kind, ExprKind::Field { .. })
+            || !path(e)
+            || self.captured.contains(name)
+        {
+            return false;
+        }
+        let after: Vec<Stmt> = rest.iter().rev().cloned().collect();
+        let named = used(&after, name);
+        if named.is_empty()
+            || assigns(named, name)
+            || self.is_value(name, ty, named)
+            || !self.known.deeds.same(self.p, self.known.f, named, e)
+        {
+            return false;
+        }
+        rewrite_stmts(rest, &mut |x| {
+            if matches!(&x.kind, ExprKind::Local(n) if n == name) {
+                let id = x.id;
+                *x = e.clone();
+                rewrite(x, &mut |e| self.number(e));
+                x.id = id;
+            }
+        });
+        true
     }
 
     /// `queue.add(task); return task.name;`: what is only read of an object after it was given away

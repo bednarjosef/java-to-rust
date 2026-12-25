@@ -314,6 +314,8 @@ pub struct Gen<'a> {
     compared: Option<(String, String, String)>,
     /// How many failures have been handed on as the `Result` that they were in.
     handed: usize,
+    /// Whether a new function has to say its type, as nothing around it does.
+    names_functions: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -521,6 +523,7 @@ impl<'a> Gen<'a> {
             compared: None,
             like_helpers: BTreeSet::new(),
             handed: 0,
+            names_functions: false,
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             lent_copies: HashSet::new(),

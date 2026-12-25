@@ -453,6 +453,9 @@ impl Gen<'_> {
         let null = x.null || y.null;
         if self.is_text(x.ty) {
             let shape = |g: &mut Self, v: &Val| -> String {
+                if null && !v.null && g.f.dynamic(v.ty) && matches!(v.mode, Mode::Own | Mode::Place) {
+                    return format!("Some({}.as_str())", tight(&v.code, v.prec, ATOM));
+                }
                 if null {
                     return g.adapt_ref(v, true);
                 }
@@ -1389,7 +1392,9 @@ impl Gen<'_> {
             let code = format!("&{}", self.closure(e, false));
             return if null { format!("Some({code})") } else { code };
         }
+        let before = std::mem::replace(&mut self.names_functions, true);
         let mut v = self.val(e, false);
+        self.names_functions = before;
         if changing {
             v = self.apart_from_world(v);
         }
@@ -3661,8 +3666,35 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let k = self.own(&args[1], kt);
                 let (p, made) = self.inline(&args[2], &[(kt, Mode::Ref)], false, Inline::Own);
+                let beside = made.code.contains('?')
+                    || super::expr::mentions(&m.code, "world") && super::expr::mentions(&made.code, "world");
                 let code = if is_empty_new(&made.code) {
                     self.place_of(&m, &k, &made.code)
+                } else if beside {
+                    // What makes the value can fail, or needs what the map is in.
+                    let base = tight(&m.code, m.prec, ATOM);
+                    let lent = if p == "_" { String::new() } else { format!("let {p} = &key;\n") };
+                    if self.is_copy(vt) {
+                        let code = format!(
+                            "{{\nlet key = {k};\nif let Some(&found) = {base}.get(&key) {{\nfound\n}} else \
+                             {{\n{lent}let made = {};\n{base}.insert(key, made);\nmade\n}}\n}}",
+                            made.code
+                        );
+                        return Val { null: self.f.null(vt), ..self.own_val(code, BLOCK, vt) };
+                    }
+                    let code = format!(
+                        "{{\nlet key = {k};\nif !{base}.contains_key(&key) {{\n{lent}let made = {};\n\
+                         {base}.insert(key.clone(), made);\n}}\n{base}.get_mut(&key).unwrap()\n}}",
+                        made.code
+                    );
+                    return Val {
+                        code,
+                        prec: BLOCK,
+                        mode: Mode::Mut,
+                        ty: vt,
+                        null: self.f.null(vt),
+                        boxed: false,
+                    };
                 } else {
                     let base = tight(&m.code, m.prec, ATOM);
                     if p == "_" {
