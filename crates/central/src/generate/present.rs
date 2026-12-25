@@ -229,7 +229,9 @@ impl Gen<'_> {
         };
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         if v.null && !(v.mode == Mode::Mut && !write) && !marked(&v.code).1.starts_with(['{', '*']) {
-            let l = Local { null: true, boxed: v.boxed, declared: true, ..Local::new("", Mode::Own, ty) };
+            // What is only lent stays that: who wants it for good copies it.
+            let mode = if v.mode == Mode::Ref { Mode::Ref } else { Mode::Own };
+            let l = Local { null: true, boxed: v.boxed, declared: true, ..Local::new("", mode, ty) };
             self.declare(name, l);
             self.offered = Some((name.clone(), v));
             let (code, more) = self.stmt(next, after, if after.is_empty() { tail } else { &Tail::None });

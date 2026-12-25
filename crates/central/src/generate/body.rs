@@ -4207,8 +4207,12 @@ fn found_first(code: String) -> String {
     split().unwrap_or(code)
 }
 
-/// `let Some(name) = value else { .. }`. A value that ends with a block is worked out before it.
+/// `let Some(name) = value else { .. }`. A value that ends with a long block is worked out before it.
 fn let_some(name: &str, value: &str, other: &str) -> String {
+    let (marks, choice) = super::chains::marked(value);
+    if choice.starts_with("if ") && choice.len() < 70 && !choice.trim_end().contains('\n') {
+        return format!("{marks}let Some({name}) = ({choice}) else {{\n{other}}};");
+    }
     if value.ends_with('}') {
         let plain = name.trim_start_matches("mut ");
         return format!("let {plain} = {value};\nlet Some({name}) = {plain} else {{\n{other}}};");
