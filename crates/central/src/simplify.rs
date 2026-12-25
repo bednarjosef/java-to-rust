@@ -141,15 +141,10 @@ fn subjects_in(body: &mut Vec<Stmt>, again: &[String]) {
                     }
                     continue;
                 }
-                if let Some((name, from)) = named(c, again)
-                    && let Some(at) = declared(&out, &name)
-                {
-                    out.remove(at);
-                    let local = make(from.ty.clone(), from.line, ExprKind::Local(name.clone()));
-                    first_test(c, &mut |of| *of = local.clone());
-                    let kind = StmtKind::Let { name, ty: from.ty.clone(), init: Some(from) };
-                    out.push(Stmt { line: s.line, kind });
-                }
+                name_first(c, &mut out, again);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Let { init: Some(e), .. } | StmtKind::Expr(e) => {
+                name_first(e, &mut out, again);
             }
             _ => {}
         }
@@ -177,6 +172,19 @@ fn subjects_in(body: &mut Vec<Stmt>, again: &[String]) {
         out.push(s);
     }
     *body = out;
+}
+
+/// Moves the name that the first test of `c` gives to a statement before it, if `out` declares it.
+fn name_first(c: &mut Expr, out: &mut Vec<Stmt>, again: &[String]) {
+    if let Some((name, from)) = named(c, again)
+        && let Some(at) = declared(out, &name)
+    {
+        out.remove(at);
+        let local = make(from.ty.clone(), from.line, ExprKind::Local(name.clone()));
+        first_test(c, &mut |of| *of = local.clone());
+        let kind = StmtKind::Let { name, ty: from.ty.clone(), init: Some(from) };
+        out.push(Stmt { line: c.line, kind });
+    }
 }
 
 fn make(ty: Type, line: u32, kind: ExprKind) -> Expr {
@@ -212,6 +220,7 @@ fn named(c: &Expr, again: &[String]) -> Option<(String, Expr)> {
         match &at.kind {
             ExprKind::Logic { l, .. } => at = l,
             ExprKind::Unary { op: UnOp::Not, e } => at = e,
+            ExprKind::Cond { c, .. } => at = c,
             ExprKind::Is { e, .. } => {
                 let ExprKind::Assign { target, value } = &e.kind else { return None };
                 let ExprKind::Local(n) = &target.kind else { return None };
@@ -227,6 +236,7 @@ fn named(c: &Expr, again: &[String]) -> Option<(String, Expr)> {
 fn first_test(c: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match &mut c.kind {
         ExprKind::Logic { l, .. } => first_test(l, f),
+        ExprKind::Cond { c, .. } => first_test(c, f),
         ExprKind::Unary { op: UnOp::Not, e } => first_test(e, f),
         ExprKind::Is { e, .. } => f(e),
         _ => {}

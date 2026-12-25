@@ -11,6 +11,19 @@ impl<T> Heap<T> {
         Heap { items: Vec::new(), less }
     }
 
+    /// A queue of these items, which are put in order all at once.
+    pub fn of(items: Vec<T>, less: fn(&T, &T) -> bool) -> Heap<T> {
+        let mut heap = Heap { items, less };
+        heap.settle();
+        heap
+    }
+
+    fn settle(&mut self) {
+        for at in (0..self.items.len() / 2).rev() {
+            self.down(at);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -84,9 +97,7 @@ impl<T> Heap<T> {
 
     pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         self.items.retain(keep);
-        for at in (0..self.items.len() / 2).rev() {
-            self.down(at);
-        }
+        self.settle();
     }
 }
 

@@ -1219,7 +1219,10 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        if let Some(code) = self.each_position(label, name, start, r, body, by, up) {
+        // With `<=` there is a round more than there are characters.
+        if test != BinOp::Le
+            && let Some(code) = self.each_position(label, name, start, r, body, by, up)
+        {
             self.locals = locals;
             return Some(code);
         }
