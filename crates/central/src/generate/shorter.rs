@@ -150,8 +150,7 @@ impl Look<'_> {
     fn or(&self, x: &Expr, name: &str, there: &Expr, other: &Expr) -> Option<String> {
         let x = bare(x);
         // What a loan of it gives is a loan.
-        let is_lent = matches!(x, Expr::Path(p) if p.path.get_ident().is_none_or(|n| self.lent.contains(&n.to_string())));
-        if !is_name(there, name) || !is_atom(x) || is_lent {
+        if !is_name(there, name) || !is_atom(x) || self.is_lent(x) {
             return None;
         }
         let x = self.at(x);
@@ -162,6 +161,42 @@ impl Look<'_> {
         } else {
             None
         }
+    }
+
+    /// `let Some(x) = f() else { panic!("no x") };`: `let x = f().expect("no x");`.
+    fn expected(&self, l: &syn::Local) -> Option<Vec<(At, String)>> {
+        let init = l.init.as_ref()?;
+        let (_, other) = init.diverge.as_ref()?;
+        let name = some_name(&l.pat)?;
+        let Expr::Block(b) = &**other else { return None };
+        let failure = match &b.block.stmts[..] {
+            [Stmt::Macro(m)] => &m.mac,
+            [Stmt::Expr(Expr::Macro(m), _)] => &m.mac,
+            _ => return None,
+        };
+        let said = failure.tokens.to_string();
+        let plain = said.starts_with('"') && said.ends_with('"') && !said.contains(['{', '}']);
+        if !failure.path.is_ident("panic") || !plain || syn::parse_str::<syn::LitStr>(&said).is_err() {
+            return None;
+        }
+        let x = match &*init.expr {
+            Expr::Reference(r)
+                if r.mutability.is_none() && matches!(&*r.expr, Expr::Path(_) | Expr::Field(_)) =>
+            {
+                format!("{}.as_ref()", self.at(&*r.expr))
+            }
+            x if is_atom(x) && !self.is_lent(x) => self.at(x).to_string(),
+            _ => return None,
+        };
+        Some(vec![
+            (at(&l.pat), name),
+            (at(&*init.expr).start..at(&**other).end, format!("{x}.expect({said})")),
+        ])
+    }
+
+    /// Whether what is in it can only be lent, as far as its name tells.
+    fn is_lent(&self, x: &Expr) -> bool {
+        matches!(x, Expr::Path(p) if p.path.get_ident().is_none_or(|n| self.lent.contains(&n.to_string())))
     }
 
     /// `let Some(x) = if a { f() } else { None }`, in a condition: `a && let Some(x) = f()`.
@@ -177,6 +212,44 @@ impl Look<'_> {
             c => self.at(c).to_string(),
         };
         Some(format!("{test} && let {} = {}", self.at(&*l.pat), self.at(value)))
+    }
+
+    /// `let x = self.next; self.next = None;`: `let x = self.next.take();`.
+    fn taken(&self, pair: &[Stmt]) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), next] = pair else { return None };
+        let (init, a) = (l.init.as_ref()?, given(next)?);
+        let place = match &*init.expr {
+            Expr::MethodCall(m) if m.method == "clone" => &m.receiver,
+            e => e,
+        };
+        let is = matches!(&l.pat, Pat::Ident(p) if p.by_ref.is_none())
+            && init.diverge.is_none()
+            && is_name(&a.right, "None")
+            && matches!(place, Expr::Path(_) | Expr::Field(_))
+            && self.at(place) == self.at(&*a.left);
+        let from = at(&*init.expr).start;
+        is.then(|| vec![(from..at(next).end, format!("{}.take();", self.at(place)))])
+    }
+
+    /// `let mut x = f(); if x.is_none() { x = g(); }`: `let mut x = f().or_else(|| g());`.
+    fn or_other(&self, pair: &[Stmt]) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), Stmt::Expr(Expr::If(i), _)] = pair else { return None };
+        let (init, Pat::Ident(name)) = (l.init.as_ref()?, &l.pat) else { return None };
+        let ([set], Expr::MethodCall(test), None) = (&i.then_branch.stmts[..], &*i.cond, &i.else_branch)
+        else {
+            return None;
+        };
+        let (a, own) = (given(set)?, name.ident.to_string());
+        let is = init.diverge.is_none()
+            && test.method == "is_none"
+            && is_name(&test.receiver, &own)
+            && is_name(&a.left, &own)
+            && matches!(&*init.expr, Expr::MethodCall(_) | Expr::Call(_))
+            && matches!(&*a.right, Expr::MethodCall(_))
+            && times(a.right.to_token_stream(), &name.ident) == 0
+            && fits_closure(&a.right);
+        let code = || format!(".or_else(|| {});", self.at(&*a.right));
+        is.then(|| vec![(at(&*init.expr).end..at(&pair[1]).end, code())])
     }
 
     /// `if x.is_none() { x = Some(Vec::new()); } x.as_mut().unwrap().push(1);`:
@@ -210,6 +283,31 @@ impl Look<'_> {
         let gone = at(&pair[0]).start..at(&pair[0]).end + line;
         Some(vec![(gone, String::new()), (found.clone(), format!("{place}.get_or_insert_with({made})"))])
     }
+}
+
+/// What a statement gives a place.
+fn given(s: &Stmt) -> Option<&syn::ExprAssign> {
+    match s {
+        Stmt::Expr(Expr::Assign(a), Some(_)) => Some(a),
+        _ => None,
+    }
+}
+
+/// Whether a closure can work out the expression: nothing in it leaves the function.
+fn fits_closure(e: &Expr) -> bool {
+    struct Leaves(bool);
+    impl<'a> Visit<'a> for Leaves {
+        fn visit_expr(&mut self, e: &'a Expr) {
+            self.0 |= matches!(
+                e,
+                Expr::Try(_) | Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) | Expr::Macro(_)
+            );
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut leaves = Leaves(false);
+    leaves.visit_expr(e);
+    !leaves.0
 }
 
 /// The places where what is at `place` is taken out to be changed.
@@ -261,6 +359,13 @@ impl<'a> Visit<'a> for Look<'_> {
         visit::visit_expr(self, e);
     }
 
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        match self.expected(l) {
+            Some(new) => self.found.extend(new),
+            None => visit::visit_local(self, l),
+        }
+    }
+
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         self.unwrapped(&m.receiver);
         visit::visit_expr_method_call(self, m);
@@ -287,10 +392,23 @@ impl<'a> Visit<'a> for Look<'_> {
 
     fn visit_block(&mut self, b: &'a Block) {
         for pair in b.stmts.windows(2) {
-            if let Some(new) = self.first_made(pair) {
+            if let Some(new) =
+                self.first_made(pair).or_else(|| self.taken(pair)).or_else(|| self.or_other(pair))
+            {
                 self.found.extend(new);
                 return;
             }
+        }
+        // `let x = f(); x`
+        if let [.., Stmt::Local(l), Stmt::Expr(last, None)] = &b.stmts[..]
+            && let Pat::Ident(name) = &l.pat
+            && let Some(init) = l.init.as_ref().filter(|i| i.diverge.is_none())
+            && l.attrs.is_empty()
+            && is_name(last, &name.ident.to_string())
+            && is_atom(&init.expr)
+        {
+            self.found.push((at(l).start..at(&*init.expr).start, String::new()));
+            self.found.push((at(&*init.expr).end..at(last).end, String::new()));
         }
         for s in &b.stmts {
             // `found.is_some();`
@@ -329,11 +447,31 @@ mod tests {
 
     #[test]
     fn what_is_missing_has_another_value() {
-        let text = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = if let Some(n) = x { n } else { 0 };\na\n}\n";
-        let new = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = x.unwrap_or(0);\na\n}\n";
+        let text = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = if let Some(n) = x { n } else { 0 };\na + 1\n}\n";
+        let new = "fn f(x: Option<i32>, y: &Option<i32>) -> i32 {\nlet a = x.unwrap_or(0);\na + 1\n}\n";
         assert_eq!(shorter(text).as_deref(), Some(new));
         assert_eq!(shorter(&text.replace("= x ", "= y ")), None);
         assert_eq!(shorter(&text.replace("{ n }", "{ n + 1 }")), None);
+    }
+
+    #[test]
+    fn what_has_to_be_there_is_expected() {
+        let text = "fn f(&self) -> i32 {\nlet Some(x) = self.next() else {\npanic!(\"no more\");\n};\nx\n}\n";
+        let new = "fn f(&self) -> i32 {\nself.next().expect(\"no more\")\n}\n";
+        let whole = |f: &str| format!("impl A {{\n{f}}}\n");
+        assert_eq!(shorter(&whole(text)), Some(whole(new)));
+        assert_eq!(shorter(&whole(&text.replace("no more", "no {y}"))), None);
+    }
+
+    #[test]
+    fn what_is_taken_is_taken_at_once() {
+        let whole = |f: &str| format!("fn f(q: &mut Q) {{\n{f}\ng(x);\n}}\n");
+        let text = whole("let mut x = q.next;\nq.next = None;\nif x.is_none() {\nx = q.more(1);\n}");
+        assert_eq!(shorter(&text), Some(whole("let mut x = q.next.take().or_else(|| q.more(1));")));
+        assert_eq!(
+            shorter(&text.replace("(1)", "(1)?")),
+            Some(whole("let mut x = q.next.take();\nif x.is_none() {\nx = q.more(1)?;\n}"))
+        );
     }
 
     #[test]
