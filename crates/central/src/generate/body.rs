@@ -864,7 +864,10 @@ impl Gen<'_> {
                 let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0.replace('\0', &l);
                 self.locals.get_mut(core).expect("just declared").rust = l.clone();
                 let word = self.mut_word(core);
-                return (format!("let {word}{l} = {code};"), 1);
+                // Each function that it may be has a type of its own.
+                let function = *self.f.shape(ty) == Shape::Fn;
+                let kind = if function { format!(": {}", self.ty_with(ty, null)) } else { String::new() };
+                return (format!("let {word}{l}{kind} = {code};"), 1);
             }
         }
         let Some(e) = init else {

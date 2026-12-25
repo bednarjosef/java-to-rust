@@ -552,6 +552,7 @@ whole-program/RowsOfMaps
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameNamedAnonymousClasses
+whole-program/SameNames
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner

@@ -361,6 +361,8 @@ pub struct Gen<'a> {
     pre: String,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
+    /// The functions that it calls: what a pattern names is not called the same.
+    called: HashSet<String>,
     assignments: HashMap<String, usize>,
     /// The kind of function value whose body is being written.
     function: Option<u32>,
@@ -561,6 +563,7 @@ impl<'a> Gen<'a> {
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
+            called: HashSet::new(),
             assignments: HashMap::new(),
             function: None,
             pair: false,

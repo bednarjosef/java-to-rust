@@ -2680,7 +2680,7 @@ impl Gen<'_> {
         };
         let long = of.map(|of| format!("{of}_{base}")).filter(|n| !self.has_name(n));
         match long {
-            Some(long) if self.has_name(base) => long,
+            Some(long) if self.has_name(base) || self.called.contains(base) => long,
             _ => self.free_name(base),
         }
     }
@@ -2914,11 +2914,11 @@ impl Gen<'_> {
                 format!("{place}.{name}")
             }
             // A local of the same name hides the function.
-            None if self
-                .locals
-                .values()
-                .chain(self.built.values())
-                .any(|l| l.rust.trim_start_matches('*') == name) =>
+            None if [&self.locals, &self.built, &self.narrow]
+                .into_iter()
+                .flat_map(|m| m.values())
+                .chain(self.aliases.iter().map(|(_, l)| l))
+                .any(|l| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == name) =>
             {
                 format!("self::{name}")
             }
