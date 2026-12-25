@@ -46,14 +46,14 @@ struct Oracle<'a> {
 }
 
 ///
-/// `instead` hears of each family that is to go to a pool, and of the methods that ask for it. It
+/// `instead` hears of the methods that ask for a pool, and of the family if it is one of objects. It
 /// says whether it has another way to write the program: then nothing comes of this one.
 pub fn settle(
     program: &Program,
     closed: &Closed,
     facts: &Facts,
     options: &Options,
-    instead: &mut dyn FnMut(&str, &[&MethodKey]) -> bool,
+    instead: &mut dyn FnMut(Option<&str>, &[&MethodKey]) -> bool,
 ) -> Result<Option<Output>, String> {
     let output = |main: String, support: Option<String>| Output {
         name: crate_name(&program.entry.0),
@@ -126,7 +126,7 @@ impl Oracle<'_> {
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
-        instead: &mut dyn FnMut(&str, &[&MethodKey]) -> bool,
+        instead: &mut dyn FnMut(Option<&str>, &[&MethodKey]) -> bool,
     ) -> Result<Repaired, String> {
         // The methods that rustc complained about: other forms of what they do can ask for a pool.
         let mut blamed: Vec<MethodKey> = Vec::new();
@@ -135,7 +135,7 @@ impl Oracle<'_> {
             let draft = self.draft(repairs)?;
             for r in draft.repairs.difference(&before) {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
-                if matches!(r, Repair::Pool(name) if instead(name, &blamed)) {
+                if shares(r).is_some_and(|family| instead(family, &blamed)) {
                     return Ok(Repaired::Instead);
                 }
             }
@@ -164,12 +164,15 @@ impl Oracle<'_> {
             }
             for (e, r) in found {
                 let first = e.message.lines().next().unwrap_or("");
+                let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
+                let family = r.as_ref().and_then(shares).or(moved_away.then_some(None));
+                if family.is_some_and(|family| instead(family, &methods_at(e))) {
+                    self.say(|| format!("  {first} -> another way"));
+                    return Ok(Repaired::Instead);
+                }
                 match r {
                     Some(r) => {
                         self.say(|| format!("  {first} -> {r:?}"));
-                        if matches!(&r, Repair::Pool(name) if instead(name, &methods_at(e))) {
-                            return Ok(Repaired::Instead);
-                        }
                         moved |= repairs.insert(r);
                     }
                     None => self.say(|| format!("  {first}\n    no remedy")),
@@ -530,6 +533,15 @@ fn collect(d: &Value, help: bool, out: &mut Vec<(usize, usize)>) {
         if help || c["level"] != "help" {
             collect(c, help, out);
         }
+    }
+}
+
+/// Whether the form puts something in a pool: the family if that is one of objects.
+fn shares(r: &Repair) -> Option<Option<&str>> {
+    match r {
+        Repair::Pool(family) => Some(Some(family)),
+        Repair::PoolNode(_) => Some(None),
+        _ => None,
     }
 }
 

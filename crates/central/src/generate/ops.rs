@@ -1669,7 +1669,6 @@ impl Gen<'_> {
             self.helpers.insert("hash_sets");
         }
         if let Shape::Class(c) = self.f.shape(t).clone()
-            && !self.pooled(&c)
             && self.names.contains_key(&self.family_index(&c))
         {
             self.want(Wanted::HashCode(self.family_index(&c)));

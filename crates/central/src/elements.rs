@@ -11,67 +11,14 @@
 //! that no pool holds, since each is in one place only: if the class goes to a pool after all, the
 //! program is written without positions.
 
-use crate::infer::{Facts, Shape};
+use crate::infer::Facts;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
-use crate::touches;
+use crate::still::{AllDeeds, mentions, path, root_local, used};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The families whose objects were named by position so far, and in which methods.
-#[derive(Default)]
-pub struct Tries {
-    named: HashSet<String>,
-    /// Those that go to a pool in spite of it.
-    pooled: HashSet<String>,
-    /// How often a method was changed for a family.
-    done: HashMap<(String, MethodKey), u8>,
-}
-
-impl Tries {
-    /// The program written another way, so that the family needs no pool; if there is one.
-    /// `methods` are those that ask for the pool. `first`: the program without any positions.
-    pub fn instead(
-        &mut self,
-        first: &Closed,
-        p: &Closed,
-        f: &Facts,
-        family: &str,
-        methods: &[&MethodKey],
-    ) -> Option<Closed> {
-        if self.pooled.contains(family) {
-            return None;
-        }
-        let classes = relatives(p, family);
-        for m in methods {
-            let done = self.done.entry((family.to_string(), (*m).clone())).or_default();
-            while *done < 2 {
-                *done += 1;
-                if let Some(next) = by_position(p, f, &classes, m, *done == 2) {
-                    self.named.insert(family.to_string());
-                    return Some(next);
-                }
-            }
-        }
-        // In a pool, one object can be in a list twice.
-        self.pooled.insert(family.to_string());
-        self.named.remove(family).then(|| {
-            self.done.clear();
-            first.clone()
-        })
-    }
-
-    /// Whether the program has positions; from now on it has none.
-    pub fn give_up(&mut self) -> bool {
-        self.done.clear();
-        let named = std::mem::take(&mut self.named);
-        let any = !named.is_empty();
-        self.pooled.extend(named);
-        any
-    }
-}
-
 /// The classes that share objects with the class: those above and under it.
-fn relatives(p: &Closed, class: &str) -> HashSet<String> {
+pub fn relatives(p: &Closed, class: &str) -> HashSet<String> {
     let mut out = HashSet::from([class.to_string()]);
     loop {
         let more: Vec<String> = p
@@ -262,128 +209,6 @@ fn parts<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a [Stmt])) {
     }
 }
 
-/// What running a piece of the program does to lists and to the fields that lead to them.
-#[derive(Default, Clone, PartialEq)]
-struct Deeds {
-    /// The kinds of containers whose elements it moves or replaces.
-    moved: HashSet<u32>,
-    /// It does so to some that are not known.
-    any: bool,
-    /// The fields and statics that it gives another value.
-    given: HashSet<(String, String)>,
-}
-
-impl Deeds {
-    fn join(&mut self, other: &Deeds) {
-        self.moved.extend(&other.moved);
-        self.any |= other.any;
-        self.given.extend(other.given.iter().cloned());
-    }
-}
-
-/// What a piece of the program does itself, and what it calls.
-#[derive(Default)]
-struct Found {
-    deeds: Deeds,
-    calls: HashSet<MethodKey>,
-    /// It runs function values, which can be any of the program's.
-    unknown: bool,
-}
-
-struct AllDeeds {
-    methods: HashMap<MethodKey, Deeds>,
-    functions: Deeds,
-}
-
-impl AllDeeds {
-    fn find(p: &Closed, f: &Facts) -> AllDeeds {
-        let found: HashMap<&MethodKey, Found> =
-            p.methods.iter().map(|(k, m)| (k, look(p, f, m.body.as_deref().unwrap_or_default()))).collect();
-        let mut functions = Vec::new();
-        for m in p.methods.values() {
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| {
-                    if let ExprKind::Lambda { body, .. } = &e.kind {
-                        functions.push(look(p, f, body));
-                    }
-                },
-                &mut |_| {},
-            );
-        }
-        let mut out = AllDeeds {
-            methods: found.iter().map(|(k, x)| ((*k).clone(), x.deeds.clone())).collect(),
-            functions: Deeds::default(),
-        };
-        loop {
-            let mut changed = false;
-            for (k, x) in &found {
-                let mine = out.of(x);
-                if mine != out.methods[*k] {
-                    changed = true;
-                    out.methods.insert((*k).clone(), mine);
-                }
-            }
-            let mut all = out.functions.clone();
-            functions.iter().for_each(|x| all.join(&out.of(x)));
-            if all != out.functions {
-                changed = true;
-                out.functions = all;
-            }
-            if !changed {
-                return out;
-            }
-        }
-    }
-
-    fn of(&self, x: &Found) -> Deeds {
-        let mut all = x.deeds.clone();
-        x.calls.iter().filter_map(|k| self.methods.get(k)).for_each(|d| all.join(d));
-        if x.unknown {
-            all.join(&self.functions);
-        }
-        all
-    }
-}
-
-fn look(p: &Closed, f: &Facts, body: &[Stmt]) -> Found {
-    let mut out = Found { calls: touches::calls(p, body), ..Found::default() };
-    let root = |e: &Expr| f.exprs[e.id as usize].map(|t| f.root(t.node));
-    walk(
-        body,
-        &mut |e| match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
-                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
-                    out.deeds.given.insert((class.clone(), name.clone()));
-                }
-                ExprKind::Index { array, .. } => match root(array) {
-                    Some(node) => {
-                        out.deeds.moved.insert(node);
-                    }
-                    None => out.deeds.any = true,
-                },
-                _ => {}
-            },
-            ExprKind::Op(name, args) => {
-                out.unknown |= name == "call"
-                    || args.iter().any(|a| matches!(f.shape(f.of(a)), Shape::Fn | Shape::Unknown));
-                let prints = name.starts_with("out.") || name.starts_with("err.");
-                if !touches::reads(name) && !prints && name != "list.view" {
-                    out.deeds.any |= name.starts_with("iter.");
-                    out.deeds.moved.extend(args.iter().filter(|a| holds_elements(&a.ty)).filter_map(root));
-                }
-            }
-            _ => {}
-        },
-        &mut |_| {},
-    );
-    out
-}
-
-fn holds_elements(t: &Type) -> bool {
-    matches!(t, Type::Array(_) | Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
-}
-
 /// What one value of a local or a result is.
 enum Leaf<'a> {
     /// The element of the list at an index.
@@ -439,7 +264,8 @@ impl<'a> Namer<'a> {
         }
         if let Some((name, (over, body))) = s.eachs.get_key_value(x) {
             let whole = matches!(over.ty, Type::List(_) | Type::Array(_));
-            return (whole && path(over) && self.still(body, over)).then_some(Leaf::Each(over, name));
+            return (whole && path(over) && self.deeds.still(self.p, self.f, body, over))
+                .then_some(Leaf::Each(over, name));
         }
         let (_, init, rest) = s.lets.get(x)?;
         let (list, index) = at(init.as_ref()?)?;
@@ -449,25 +275,8 @@ impl<'a> Namer<'a> {
             ExprKind::Local(i) => !assigns(rest, i),
             _ => false,
         };
-        (steady && path(list) && self.still(rest, list)).then_some(Leaf::At(list, index))
-    }
-
-    /// Whether running the statements leaves the list, and all that leads to it, as it is.
-    fn still(&self, body: &[Stmt], list: &Expr) -> bool {
-        let deeds = self.deeds.of(&look(self.p, self.f, body));
-        let mut place = list;
-        while let ExprKind::Field { obj, class, name } = &place.kind {
-            if deeds.given.contains(&(class.clone(), name.clone())) {
-                return false;
-            }
-            place = obj;
-        }
-        let kept = match &place.kind {
-            ExprKind::Local(n) => !assigns(body, n),
-            ExprKind::Static { class, name } => !deeds.given.contains(&(class.clone(), name.clone())),
-            _ => true,
-        };
-        kept && !deeds.any && !deeds.moved.contains(&self.f.root(self.f.of(list).node))
+        (steady && path(list) && self.deeds.still(self.p, self.f, rest, list))
+            .then_some(Leaf::At(list, index))
     }
 
     /// The method that a call runs, if there is only one that it can.
@@ -585,7 +394,7 @@ impl<'a> Namer<'a> {
                 None => true,
                 Some(n) => self.visible(m, n, rest),
             };
-            if !declared || !self.still(rest, &list) {
+            if !declared || !self.deeds.still(self.p, self.f, rest, &list) {
                 return None;
             }
             let null = nulls.contains(x);
@@ -801,23 +610,6 @@ fn at(e: &Expr) -> Option<(&Expr, &Expr)> {
     }
 }
 
-/// Whether the expression only names a place, step by step.
-fn path(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } => true,
-        ExprKind::Field { obj, .. } => path(obj),
-        _ => false,
-    }
-}
-
-fn root_local(e: &Expr) -> Option<&str> {
-    match &e.kind {
-        ExprKind::Local(n) => Some(n),
-        ExprKind::Field { obj, .. } => root_local(obj),
-        _ => None,
-    }
-}
-
 fn same(list: &mut Option<Expr>, found: Expr) -> Option<()> {
     match list {
         None => *list = Some(found),
@@ -825,19 +617,6 @@ fn same(list: &mut Option<Expr>, found: Expr) -> Option<()> {
         _ => return None,
     }
     Some(())
-}
-
-/// Whether the statements name the local.
-fn mentions(body: &[Stmt], name: &str) -> bool {
-    let mut found = false;
-    walk(body, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
-    found
-}
-
-/// The statements up to the last that names the local.
-fn used<'a>(body: &'a [Stmt], name: &str) -> &'a [Stmt] {
-    let end = body.iter().rposition(|s| mentions(std::slice::from_ref(s), name)).map_or(0, |i| i + 1);
-    &body[..end]
 }
 
 /// Writes positions where the objects were.

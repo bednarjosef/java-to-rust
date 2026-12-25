@@ -75,13 +75,18 @@ impl Gen<'_> {
                 self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nstate.write_i32(self.hash_code());\n}}\n}}\n"));
             }
             Wanted::HashCode(i) => {
-                let name = self.names[&i].clone();
                 self.helpers.insert("HashCode");
                 let owner =
                     self.plan.families[i].members.iter().find_map(|m| self.p.implementation(m, "hashCode/0"));
+                let pooled = self.plan.families[i].storage == Storage::Pooled;
+                let name = self.names[&i].clone();
+                let name = if pooled { self.id_name(&name) } else { name };
                 let text = if owner.is_some() {
                     let ret = self.returned(i, "hashCode/0");
                     self.of_objects(i, "hashCode/0", ret, "", "")
+                } else if pooled {
+                    // An object that is only equal to itself.
+                    "self.0 as i32".into()
                 } else {
                     self.hash_of_fields(i)
                 };

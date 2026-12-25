@@ -9,8 +9,9 @@
 //! 3. [`plan`] chooses how each class and container is held.
 //! 4. [`gen`](generate) writes Rust by the plan, and moves decisions that cannot hold.
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
-//!    Where objects would have to go to a pool, [`elements`] first tries to name them by their
-//!    position in a list, and steps 3 to 5 begin again.
+//!    Where objects would have to go to a pool, [`other`] first looks for another way to write the
+//!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
+//!    list. Then steps 3 to 5 begin again.
 
 mod construct;
 mod elements;
@@ -18,16 +19,19 @@ mod failures;
 mod fill;
 mod generate;
 mod grown;
+mod handed;
 mod infer;
 pub mod ir;
 mod layout;
 mod oracle;
+mod other;
 mod passed;
 mod plan;
 mod positions;
 mod printing;
 mod simplify;
 mod specialize;
+mod still;
 mod support;
 mod there;
 mod tidy;
@@ -88,7 +92,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, String> {
     }
     specialize::open(&mut program);
     let first = improved(specialize::close(&program)?)?;
-    let mut tries = elements::Tries::default();
+    let mut tries = other::Tries::default();
     let mut closed = first.clone();
     loop {
         let mut facts = infer::infer(&closed);
