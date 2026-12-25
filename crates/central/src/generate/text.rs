@@ -200,6 +200,18 @@ impl Gen<'_> {
             ExprKind::Local(n) if self.given_later.contains(n) => {
                 let ty = self.f.of(e);
                 let v = self.val(e, false);
+                // An object that changes is not copied: what it says now is what counts.
+                if matches!(self.f.shape(ty), Shape::Class(_)) && !self.is_value(ty) {
+                    let piece = match self.piece(v) {
+                        Piece::Code(code, spec) if spec.is_empty() && !code.ends_with(".to_string()") => {
+                            let code = code.strip_prefix('&').map_or(code.clone(), |c| format!("({c})"));
+                            Piece::Code(format!("{code}.to_string()"), spec)
+                        }
+                        piece => piece,
+                    };
+                    out.push(piece);
+                    return;
+                }
                 let code = if self.is_copy(ty) {
                     format!("{{ {} }}", v.code)
                 } else {
