@@ -33,6 +33,7 @@ mod early;
 mod elements;
 mod endings;
 mod entries;
+mod enums;
 mod even;
 mod facts;
 mod failures;
@@ -276,6 +277,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     ranges::count(&mut program);
     specialize::open(&mut program);
+    enums::improve(&mut program);
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");

@@ -700,7 +700,13 @@ impl<'a> Specializer<'a> {
                         );
                         let view = matches!(&a.kind, ExprKind::Op(name, args)
                             if name == "list.view" && matches!(args[0].kind, ExprKind::Local(_)));
-                        let once = crate::infer::pure(&a) && kept_once(&body, &p.name);
+                        // An array that nothing else has is as good where its one place is.
+                        let new = match &a.kind {
+                            ExprKind::Items(items) => items.iter().all(crate::infer::pure),
+                            ExprKind::NewArray(dims) => dims.iter().all(crate::infer::pure),
+                            _ => false,
+                        };
+                        let once = (new || crate::infer::pure(&a)) && kept_once(&body, &p.name);
                         if (simple || view || once) && !assigned {
                             renames.insert(p.name.clone(), a.kind);
                         } else {

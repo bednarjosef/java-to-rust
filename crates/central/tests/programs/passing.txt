@@ -115,9 +115,12 @@ features/EnumBodiesOfInterfaceMethods
 features/EnumCallOnTestedObject
 features/EnumConstantBodies
 features/EnumConstantFields
+features/EnumConstructorChainsAndNulls
+features/EnumConstructorCode
 features/EnumFieldsStartingNull
 features/EnumMembers
 features/EnumSwitchOnCastNull
+features/EnumTableBodyMethods
 features/EnumValueOfCaught
 features/EnumValueOfNullName
 features/Enums
@@ -431,6 +434,7 @@ whole-program/Comparators
 whole-program/ComparedByContents
 whole-program/ConcatOfNeverCast
 whole-program/ConstantArguments
+whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
 whole-program/CopiesOfWhatIsShared
@@ -441,6 +445,7 @@ whole-program/DoWhileConditionAfterNarrowing
 whole-program/ElevatorBank
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
+whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn

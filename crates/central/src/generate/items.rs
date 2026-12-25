@@ -1408,18 +1408,14 @@ impl Gen<'_> {
 
     /// Whether the program has a catch that takes what a class fails with while it starts.
     fn catches_errors(&self) -> bool {
-        const TAKES: [&str; 5] = [
-            "java.lang.Throwable",
-            "java.lang.Error",
-            "java.lang.LinkageError",
-            "java.lang.ExceptionInInitializerError",
-            "java.lang.NoClassDefFoundError",
-        ];
         let mut found = false;
         for m in self.p.methods.values() {
             walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
                 if let StmtKind::Try { catches, .. } = &s.kind {
-                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                    found |= catches
+                        .iter()
+                        .flat_map(|c| &c.classes)
+                        .any(|c| crate::enums::STARTING.contains(&c.as_str()));
                 }
             });
         }
