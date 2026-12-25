@@ -95,6 +95,7 @@ impl Gen<'_> {
             Wanted::MutAccessor(class, name) => self.write_mut_accessor(&class, &name),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
+                let text = super::shown::straight(&text).unwrap_or(text);
                 self.put_impl(i, "display", format!("impl fmt::Display for {} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n{text}\n}}\n}}\n", self.names[&i]));
             }
             Wanted::Order(i) => {
@@ -1808,7 +1809,8 @@ impl Gen<'_> {
             out.insert_str(0, &format!("use indexmap::{};\n", list(&linked)));
         }
         let format = code.contains("fmt::");
-        let write = code.split("write!(").skip(1).any(|rest| !rest.starts_with("f,"));
+        let write = code.split("write!(").skip(1).any(|rest| !rest.starts_with("f,"))
+            || code.contains("f.write_char(");
         match (format, write) {
             (true, true) => out.push_str("use std::fmt::{self, Write};\n"),
             (true, false) => out.push_str("use std::fmt;\n"),

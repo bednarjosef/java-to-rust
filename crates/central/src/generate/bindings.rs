@@ -379,7 +379,7 @@ fn skip(text: &str, at: usize) -> usize {
 }
 
 /// Past the bracket that closes the one at `at`.
-fn closed(text: &str, at: usize) -> usize {
+pub fn closed(text: &str, at: usize) -> usize {
     let mut depth = 0;
     let mut at = at;
     while at < text.len() {

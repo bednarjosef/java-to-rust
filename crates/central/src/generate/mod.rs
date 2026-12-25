@@ -10,6 +10,7 @@ mod items;
 mod lent;
 mod library;
 mod literal;
+mod made;
 mod matches;
 mod moves;
 mod numbers;
@@ -18,6 +19,7 @@ pub mod parts;
 mod present;
 mod queues;
 mod scopes;
+mod shown;
 mod signed;
 mod streams;
 mod tables;
@@ -965,14 +967,18 @@ impl<'a> Gen<'a> {
             methods.filter(|(k, _)| self.p.methods.contains_key(k)).collect();
         let entry = main[main.find("\nfn main()").map_or(0, |i| i + 1)..].to_string();
         texts.push((self.p.entry.clone(), entry));
-        Ok(Written {
+        let flat = |(i, f): (usize, &Family)| self.names.get(&i).filter(|_| f.form == Form::Flat).cloned();
+        let kinds: Vec<String> = self.plan.families.iter().enumerate().filter_map(flat).collect();
+        let mut written = Written {
             functions: self.functions,
             main,
             helpers: self.helpers,
             marks: self.marks,
             texts,
             fields,
-        })
+        };
+        written.one_for_all_kinds(&kinds);
+        Ok(written)
     }
 }
 
