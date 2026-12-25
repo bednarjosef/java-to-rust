@@ -330,9 +330,11 @@ final class ClassLowering {
                 && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
             return asFunction(e, from, to, at);
         }
-        if (!all.ours(to.tsym) && "List".equals(JavaOps.type(to.tsym.getQualifiedName().toString())) && type(from).equals(DOCUMENT)) {
+        String documents = Json.tuple("List", DOCUMENT);
+        if (!all.ours(to.tsym) && type(from).equals(DOCUMENT)
+                && ("List".equals(JavaOps.type(to.tsym.getQualifiedName().toString())) || type(to).equals(documents))) {
             // A document that is gone over like a list: its elements.
-            return op(Json.tuple("List", DOCUMENT), at, "json.array", List.of(e));
+            return op(documents, at, "json.array", List.of(e));
         }
         return e;
     }
@@ -1106,6 +1108,9 @@ final class ClassLowering {
         }
         if (operation == null) {
             return unsupported(at, owner.getQualifiedName() + "." + name + "/" + sym.type.getParameterTypes().size());
+        }
+        if (operation.equals("for_each") && siteType != null && type(siteType).equals(DOCUMENT)) {
+            receiver = op(Json.tuple("List", DOCUMENT), at, "json.array", List.of(receiver));
         }
         List<String> with = new ArrayList<>();
         if (receiver != null) {

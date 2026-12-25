@@ -451,12 +451,11 @@ impl Infer<'_> {
             }
             let mut owners: Vec<String> = p.targets(class, method).into_iter().map(|(_, o)| o).collect();
             owners.push(class.clone());
-            for c in p.classes.keys() {
+            for c in p.all_supers(class) {
                 // An interface that has no code of its own still brings its classes together.
                 if c != class
                     && p.declares(c, method)
-                    && p.extends(class, c)
-                    && p.classes[c].kind != ClassKind::Exception
+                    && p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
                 {
                     owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
                 }

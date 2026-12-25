@@ -6,6 +6,7 @@ use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
 use crate::positions::{Counted, Numbers, counted, letters};
+use crate::spread::Places;
 
 /// What the last statement of a body is for.
 #[derive(Clone, Debug)]
@@ -672,7 +673,7 @@ impl Gen<'_> {
 
     /// Whether running `then` can assign the place, or something on the way to it.
     pub fn changes(&self, then: &Then, place: &Expr) -> bool {
-        let mut fields = HashSet::new();
+        let mut fields = Places::default();
         let mut locals = HashSet::new();
         walk_expr(
             place,
@@ -698,8 +699,8 @@ impl Gen<'_> {
                 ExprKind::Concat(args) => crate::plan::opaque(self.p, self.f, "concat", args),
                 _ => false,
             };
-            found |= !fields.is_disjoint(&self.plan.assigned_by(self.p, e))
-                || unseen && !fields.is_disjoint(&self.plan.unseen_assigns);
+            found |= fields.meets(&self.plan.assigned_by(self.p, e))
+                || unseen && fields.meets(&self.plan.unseen_assigns);
         });
         found
     }
@@ -1940,9 +1941,8 @@ impl Gen<'_> {
                     let is_final =
                         self.p.statics.iter().any(|s| s.class == *class && s.name == *name && s.is_final);
                     ok &= is_final
-                        || !self.calls_with(body, &|k| {
-                            self.plan.assigns.get(k).is_some_and(|a| a.contains(&key))
-                        }) && !assigns_static(body, &key);
+                        || !self.calls_with(body, &|k| self.plan.assigns(k, &key))
+                            && !assigns_static(body, &key);
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
@@ -1995,7 +1995,7 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        found || self.calls_with(body, &|k| self.plan.resizes.get(k).is_some_and(|r| r.contains(&node)))
+        found || self.calls_with(body, &|k| self.plan.resizes(k, node))
     }
 
     fn calls_with(&self, body: &[Stmt], test: &dyn Fn(&MethodKey) -> bool) -> bool {

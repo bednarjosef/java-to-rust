@@ -233,9 +233,9 @@ impl Gen<'_> {
         let is_node =
             |x: &Expr| node.is_some() && self.f.exprs[x.id as usize].map(|t| self.f.root(t.node)) == node;
         let runs = |k: &MethodKey| {
-            self.plan.opaque.contains(k)
-                || field.as_ref().is_some_and(|f| self.plan.reads.get(k).is_some_and(|r| r.contains(f)))
-                || node.is_some_and(|n| self.plan.looks.get(k).is_some_and(|r| r.contains(&n)))
+            let does = self.plan.does.get(k);
+            does.is_some_and(|d| d.opaque || field.as_ref().is_some_and(|f| d.reads.contains(f)))
+                || node.is_some_and(|n| self.plan.looks(k, n))
         };
         let other = match &e.kind {
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {

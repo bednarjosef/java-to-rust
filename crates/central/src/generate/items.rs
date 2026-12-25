@@ -860,7 +860,7 @@ impl Gen<'_> {
     fn changed_by_calls(&self, body: &[Stmt], field: &(String, String)) -> bool {
         let mut found = self.plan.unseen_assigns.contains(field);
         let mut see = |e: &Expr| {
-            let assigns = |k: MethodKey| self.plan.assigns.get(&k).is_some_and(|a| a.contains(field));
+            let assigns = |k: MethodKey| self.plan.assigns(&k, field);
             found |= match &e.kind {
                 ExprKind::Call { class, method, direct: true, .. } => {
                     let owner = self.p.implementation(class, method).unwrap_or_else(|| class.clone());

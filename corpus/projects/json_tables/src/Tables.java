@@ -55,6 +55,25 @@ public class Tables {
         return new Table(document.path("table").asText(), document.path("version").asText(), rows);
     }
 
+    /** The words of a document that is a list of them, or one text with commas. */
+    static List<String> words(JsonNode written) {
+        List<String> words = new ArrayList<>();
+        if (written.isArray()) {
+            written.forEach(word -> words.add(word.asText()));
+        } else {
+            words.addAll(List.of(written.asText().split(",")));
+        }
+        return words;
+    }
+
+    static int letters(JsonNode written) {
+        int letters = 0;
+        for (JsonNode word : written.isArray() ? written : List.of(written)) {
+            letters += word.asText().length();
+        }
+        return letters;
+    }
+
     public static void main(String[] args) throws IOException {
         Path folder = Path.of(args.length > 0 ? args[0] : "tables");
         Map<String, Table> tables = new TreeMap<>();
@@ -80,5 +99,9 @@ public class Tables {
         }
         System.out.println(sum + " " + list.get("on").asBoolean() + " " + list.get("name") + " " + list.path("no").asInt(7)
                 + " " + list.path("numbers").size() + " " + list);
+        for (String text : List.of("[\"air\", \"ground\"]", "\"air,ground,water\"")) {
+            JsonNode written = MAPPER.readTree(text);
+            System.out.println(words(written) + " " + letters(written));
+        }
     }
 }

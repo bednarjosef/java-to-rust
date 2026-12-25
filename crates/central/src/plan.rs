@@ -17,6 +17,7 @@ use crate::generate::snake;
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::spread::{Bits, Places, spread};
 use crate::touches::Touches;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -183,19 +184,13 @@ pub struct Plan {
     pub optional: HashSet<(String, String)>,
     /// Fields that only some classes of a flat family have, which the variants of its kind hold.
     pub varied: HashSet<(String, String)>,
-    /// The fields that each method, and what it calls, assigns.
-    pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
+    /// What each method does, with all that it calls.
+    pub does: HashMap<MethodKey, Does>,
     /// The fields that code assigns which runs where no call names it: functions kept as values,
     /// and the methods that printing and comparing an object run.
-    pub unseen_assigns: HashSet<(String, String)>,
-    /// The containers that each method, and what it calls, changes.
-    pub resizes: HashMap<MethodKey, HashSet<u32>>,
-    /// The fields that each method, and what it calls, reads.
-    pub reads: HashMap<MethodKey, HashSet<(String, String)>>,
-    /// The containers whose elements it looks at.
-    pub looks: HashMap<MethodKey, HashSet<u32>>,
-    /// The methods that run code which their calls do not name: a function value, an object's text.
-    pub opaque: HashSet<MethodKey>,
+    pub unseen_assigns: Places,
+    /// A number for each container that some method looks into or changes.
+    containers: HashMap<u32, usize>,
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
     pub touches: Touches,
@@ -284,12 +279,9 @@ impl Plan {
             recursive: HashSet::new(),
             optional: HashSet::new(),
             varied: HashSet::new(),
-            assigns: HashMap::new(),
-            unseen_assigns: HashSet::new(),
-            resizes: HashMap::new(),
-            reads: HashMap::new(),
-            looks: HashMap::new(),
-            opaque: HashSet::new(),
+            does: HashMap::new(),
+            unseen_assigns: Places::default(),
+            containers: HashMap::new(),
             dispatched: HashSet::new(),
             touches: Touches::find(p),
         };
@@ -598,10 +590,9 @@ impl Plan {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
-            let mut assigned = HashSet::new();
-            let mut resized = HashSet::new();
             let mut called = HashSet::new();
-            let mut read = HashSet::new();
+            let mut does = Does::default();
+            let mut resized = HashSet::new();
             let mut looked = HashSet::new();
             let mut targets = HashSet::new();
             let mut eachs = Vec::new();
@@ -627,27 +618,27 @@ impl Plan {
                 &mut |e| match &e.kind {
                     ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
                         if !targets.contains(&e.id) {
-                            read.insert((class.clone(), name.clone()));
+                            does.reads.insert((class.clone(), name.clone()));
                         }
                     }
                     ExprKind::Index { array, .. } => {
                         looked.extend(f.exprs[array.id as usize].map(|t| f.root(t.node)));
                     }
                     ExprKind::Concat(args) if opaque(p, f, "concat", args) => {
-                        self.opaque.insert(k.clone());
+                        does.opaque = true;
                     }
                     ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
                         if matches!(e.kind, ExprKind::Assign { .. }) {
                             targets.insert(target.id);
                         }
                         if let ExprKind::Field { class, name, .. } = &target.kind {
-                            assigned.insert((class.clone(), name.clone()));
+                            does.assigns.insert((class.clone(), name.clone()));
                             if !skip.contains(&e.id) {
                                 self.written_fields.insert((class.clone(), name.clone()));
                             }
                         }
                         if let ExprKind::Static { class, name } = &target.kind {
-                            assigned.insert((class.clone(), name.clone()));
+                            does.assigns.insert((class.clone(), name.clone()));
                         }
                     }
                     ExprKind::Op(name, args) => {
@@ -660,7 +651,7 @@ impl Plan {
                             args.iter().filter_map(|a| f.exprs[a.id as usize]).map(|t| f.root(t.node)),
                         );
                         if opaque(p, f, name, args) {
-                            self.opaque.insert(k.clone());
+                            does.opaque = true;
                         }
                     }
                     ExprKind::Call { class, method, direct, .. } => {
@@ -686,48 +677,23 @@ impl Plan {
                 },
             );
             looked.extend(eachs.into_iter().filter_map(|id| f.exprs[id as usize]).map(|t| f.root(t.node)));
-            self.reads.insert(k.clone(), read);
-            self.looks.insert(k.clone(), looked);
-            self.assigns.insert(k.clone(), assigned);
-            self.resizes.insert(k.clone(), resized);
+            let next = |all: &mut HashMap<u32, usize>, n| {
+                let next = all.len();
+                *all.entry(n).or_insert(next)
+            };
+            looked.into_iter().for_each(|n| does.looks.insert(next(&mut self.containers, n)));
+            resized.into_iter().for_each(|n| does.resizes.insert(next(&mut self.containers, n)));
+            self.does.insert(k.clone(), does);
             calls.insert(k.clone(), called);
         }
-        loop {
-            let mut changed = false;
-            for (k, called) in &calls {
-                let mut a = self.assigns[k].clone();
-                let mut r = self.resizes[k].clone();
-                let mut reads = self.reads[k].clone();
-                let mut looks = self.looks[k].clone();
-                let before = (a.len(), r.len(), reads.len(), looks.len());
-                let mut opaque = false;
-                for c in called {
-                    a.extend(self.assigns.get(c).into_iter().flatten().cloned());
-                    r.extend(self.resizes.get(c).into_iter().flatten().copied());
-                    reads.extend(self.reads.get(c).into_iter().flatten().cloned());
-                    looks.extend(self.looks.get(c).into_iter().flatten().copied());
-                    opaque |= self.opaque.contains(c);
-                }
-                changed |= opaque && self.opaque.insert(k.clone());
-                if (a.len(), r.len(), reads.len(), looks.len()) != before {
-                    changed = true;
-                    self.assigns.insert(k.clone(), a);
-                    self.resizes.insert(k.clone(), r);
-                    self.reads.insert(k.clone(), reads);
-                    self.looks.insert(k.clone(), looks);
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let mut unseen = HashSet::new();
+        spread(&mut self.does, &calls, Does::join);
+        let mut unseen = Places::default();
         for (k, m) in &p.methods {
             if matches!(
                 k.1.split('/').next(),
                 Some("toString" | "equals" | "hashCode" | "compareTo" | "compare")
             ) {
-                unseen.extend(self.assigns.get(k).into_iter().flatten().cloned());
+                self.does.get(k).into_iter().for_each(|d| _ = unseen.join(&d.assigns));
             }
             let mut functions = Vec::new();
             walk(
@@ -740,7 +706,7 @@ impl Plan {
                 &mut |_| {},
             );
             for body in functions {
-                walk(body, &mut |e| unseen.extend(self.assigned_by(p, e)), &mut |_| {});
+                walk(body, &mut |e| _ = unseen.join(&self.assigned_by(p, e)), &mut |_| {});
             }
         }
         self.unseen_assigns = unseen;
@@ -772,31 +738,80 @@ impl Plan {
     }
 
     /// The fields that `e` alone, without what is in it, assigns, itself or through what it calls.
-    pub fn assigned_by(&self, p: &Closed, e: &Expr) -> HashSet<(String, String)> {
-        let of = |k: &MethodKey| {
-            let mut all = self.assigns.get(k).cloned().unwrap_or_default();
-            if self.opaque.contains(k) {
-                all.extend(self.unseen_assigns.iter().cloned());
+    pub fn assigned_by(&self, p: &Closed, e: &Expr) -> Places {
+        let mut out = Places::default();
+        let mut add = |k: MethodKey| {
+            if let Some(does) = self.does.get(&k) {
+                out.join(&does.assigns);
+                if does.opaque {
+                    out.join(&self.unseen_assigns);
+                }
             }
-            all
         };
         match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
-                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
-                    HashSet::from([(class.clone(), name.clone())])
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                if let ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } = &target.kind {
+                    out.insert((class.clone(), name.clone()));
                 }
-                _ => HashSet::new(),
-            },
-            ExprKind::Call { class, method, direct: true, .. } => of(&(class.clone(), method.clone())),
-            ExprKind::Call { class, method, .. } => {
-                p.targets(class, method).into_iter().flat_map(|(_, o)| of(&(o, method.clone()))).collect()
             }
-            ExprKind::New { ctor, .. } => match &e.ty {
-                Type::Class(c, _) => of(&(c.clone(), ctor.clone())),
-                _ => HashSet::new(),
-            },
-            _ => HashSet::new(),
+            ExprKind::Call { class, method, direct: true, .. } => add((class.clone(), method.clone())),
+            ExprKind::Call { class, method, .. } => {
+                p.targets(class, method).into_iter().for_each(|(_, o)| add((o, method.clone())));
+            }
+            ExprKind::New { ctor, .. } => {
+                if let Type::Class(c, _) = &e.ty {
+                    add((c.clone(), ctor.clone()));
+                }
+            }
+            _ => {}
         }
+        out
+    }
+
+    /// Whether the method, or what it calls, assigns the field.
+    pub fn assigns(&self, method: &MethodKey, field: &(String, String)) -> bool {
+        self.does.get(method).is_some_and(|d| d.assigns.contains(field))
+    }
+
+    /// Whether the method, or what it calls, changes how much is in the container.
+    pub fn resizes(&self, method: &MethodKey, container: u32) -> bool {
+        self.in_container(method, container, |d| &d.resizes)
+    }
+
+    /// Whether the method, or what it calls, looks at what is in the container.
+    pub fn looks(&self, method: &MethodKey, container: u32) -> bool {
+        self.in_container(method, container, |d| &d.looks)
+    }
+
+    fn in_container(&self, method: &MethodKey, container: u32, of: fn(&Does) -> &Bits) -> bool {
+        let (does, n) = (self.does.get(method), self.containers.get(&container));
+        does.zip(n).is_some_and(|(d, n)| of(d).has(*n))
+    }
+}
+
+/// What a method does, with all that it calls.
+#[derive(Default)]
+pub struct Does {
+    /// The fields that it assigns.
+    pub assigns: Places,
+    /// Those that it reads.
+    pub reads: Places,
+    /// The containers that it makes longer or shorter.
+    resizes: Bits,
+    /// Those whose elements it looks at.
+    looks: Bits,
+    /// It runs code which no call names: a function value, an object's text.
+    pub opaque: bool,
+}
+
+impl Does {
+    fn join(&mut self, other: &Does) -> bool {
+        let louder = other.opaque && !self.opaque;
+        self.opaque |= other.opaque;
+        let mut new = self.assigns.join(&other.assigns);
+        new |= self.reads.join(&other.reads);
+        new |= self.resizes.join(&other.resizes);
+        self.looks.join(&other.looks) || new || louder
     }
 }
 

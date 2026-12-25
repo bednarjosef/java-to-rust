@@ -235,6 +235,21 @@ impl Closed {
             })
     }
 
+    /// The class and all that it extends.
+    pub fn all_supers<'a>(&'a self, class: &'a str) -> Vec<&'a str> {
+        let mut out = vec![class];
+        let mut i = 0;
+        while let Some(&c) = out.get(i) {
+            for s in self.supers(c) {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// Notes which classes extend which. The classes, and those that are made, stay the same from
     /// here on.
     pub fn settle(&mut self) {

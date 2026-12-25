@@ -891,7 +891,7 @@ impl Gen<'_> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
         let init = s.init.as_ref()?;
         if !s.is_final
-            && self.plan.assigns.values().any(|a| a.contains(&(class.to_string(), name.to_string())))
+            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
         {
             return None;
         }
