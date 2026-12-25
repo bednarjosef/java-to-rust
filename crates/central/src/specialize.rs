@@ -27,9 +27,8 @@ pub struct Closed {
     pub exprs: u32,
     /// The class in the source that each class comes from, and what it holds.
     pub kinds: BTreeMap<String, (String, Vec<Type>)>,
-    /// The values that the program needs where they are, and what the failure says if one is
-    /// missing, if it says anything: an empty text where that is not known.
-    pub needed: HashMap<ExprId, Option<String>>,
+    /// The values that the program needs where they are: it fails if one is missing.
+    pub needed: HashSet<ExprId>,
     /// The casts to a type variable, which test nothing of what the variable stands for.
     pub untested: HashSet<ExprId>,
 }
@@ -747,13 +746,9 @@ impl<'a> Specializer<'a> {
             && name == "needed"
         {
             let out = self.expr(&args[0], subst, class);
-            let text = match args.get(1).map(|a| &a.kind) {
-                Some(ExprKind::Str(text)) => Some(text.clone()),
-                _ => None,
-            };
             let mut at = &out;
             loop {
-                self.out.needed.insert(at.id, text.clone());
+                self.out.needed.insert(at.id);
                 let ExprKind::Cast(inner) = &at.kind else { break };
                 at = inner;
             }

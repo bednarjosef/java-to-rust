@@ -107,7 +107,7 @@ struct Short {
 /// Gives new numbers to a copy of an expression, which keeps what is known of the original.
 struct Numbers {
     next: ExprId,
-    needed: HashMap<ExprId, Option<String>>,
+    needed: HashSet<ExprId>,
     untested: HashSet<ExprId>,
 }
 
@@ -139,8 +139,8 @@ impl Numbers {
     }
 
     fn copy(&mut self, from: ExprId, to: ExprId) {
-        if let Some(text) = self.needed.get(&from).cloned() {
-            self.needed.insert(to, text);
+        if self.needed.contains(&from) {
+            self.needed.insert(to);
         }
         if self.untested.contains(&from) {
             self.untested.insert(to);
