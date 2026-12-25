@@ -576,6 +576,7 @@ whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
 whole-program/NestedNamesThatJoin
 whole-program/NobodyListens
+whole-program/NotesCopied
 whole-program/NullMessagesOfBoundReferences
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAmong

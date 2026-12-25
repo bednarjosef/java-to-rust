@@ -3603,7 +3603,9 @@ impl Gen<'_> {
         if let [Expr { kind: ExprKind::Int(0), .. }] = dims
             && self.f.length(ty).is_none()
         {
-            return "Vec::new()".to_string();
+            // A list of characters is often only written out, which does not say what is in it.
+            let chars = matches!(self.f.shape(self.f.arg(ty, 0)), Shape::Prim(Type::Char));
+            return if chars { "Vec::<char>::new()" } else { "Vec::new()" }.to_string();
         }
         let elem = self.f.arg(ty, 0);
         let n = self.array_size(&dims[0]);
