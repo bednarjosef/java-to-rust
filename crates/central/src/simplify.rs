@@ -10,6 +10,7 @@ use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
+    crate::counts::counts(p);
     crate::walks::walks(p);
     crate::grown::grown(p);
     let caught = caught(p, "Cast");

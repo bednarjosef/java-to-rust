@@ -46,6 +46,16 @@ pub struct Known {
     pub aliases: Vec<(Expr, Local)>,
 }
 
+/// Whether `e` is what is at a place in a list or an array, which are found without doing anything.
+fn is_element(e: &Expr) -> bool {
+    let (of, at) = match &e.kind {
+        ExprKind::Index { array, index } => (&**array, &**index),
+        ExprKind::Op(name, args) if name == "list.get" => (&args[0], &args[1]),
+        _ => return false,
+    };
+    crate::infer::pure(at) && (crate::infer::pure(of) || is_element(of))
+}
+
 pub enum Then<'a> {
     Expr(&'a Expr),
     Body(&'a [Stmt]),
@@ -1831,7 +1841,7 @@ impl Gen<'_> {
     ) -> Option<String> {
         if !matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array)
             || first > 9
-            || !crate::infer::pure(over)
+            || !crate::infer::pure(over) && !is_element(over)
             || self.d.has(&Repair::ByIndex(over.id))
             || self.edited(body, over)
         {
@@ -2039,9 +2049,17 @@ impl Gen<'_> {
 
     /// Whether running `body` leaves the value of `e` as it is.
     pub fn steady(&self, e: &Expr, body: &[Stmt]) -> bool {
-        // A quotient is not pure, since it can fail, but it is the same each time.
+        // A quotient is not pure, since it can fail, but it is the same each time. So is an element.
         fn calm(e: &Expr) -> bool {
-            crate::infer::pure(e) || matches!(&e.kind, ExprKind::Binary { l, r, .. } if calm(l) && calm(r))
+            crate::infer::pure(e)
+                || match &e.kind {
+                    ExprKind::Binary { l, r, .. } => calm(l) && calm(r),
+                    // The length of an element.
+                    ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "array.len") => {
+                        is_element(&args[0])
+                    }
+                    _ => false,
+                }
         }
         if !calm(e) {
             return false;
@@ -2061,6 +2079,12 @@ impl Gen<'_> {
                             && !assigns_static(body, &key);
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
+                    let Some(t) = self.f.exprs[args[0].id as usize] else { return };
+                    ok &= !self.resized(body, self.f.root(t.node));
+                }
+                ExprKind::Op(name, args)
+                    if name == "array.len" && matches!(args[0].kind, ExprKind::Index { .. }) =>
+                {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
                     ok &= !self.resized(body, self.f.root(t.node));
                 }
@@ -2108,6 +2132,7 @@ impl Gen<'_> {
                 {
                     found |= self.f.root(t.node) == node;
                 }
+                found |= crate::plan::exchanged(self.f, e) == Some(node);
             },
             &mut |_| {},
         );

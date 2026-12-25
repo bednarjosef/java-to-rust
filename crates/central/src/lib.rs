@@ -21,6 +21,7 @@ mod bounds;
 mod built;
 mod constants;
 mod construct;
+mod counts;
 mod dissolve;
 mod elements;
 mod endings;

@@ -751,6 +751,7 @@ impl Plan {
                         if matches!(e.kind, ExprKind::Assign { .. }) {
                             targets.insert(target.id);
                         }
+                        does.resizes.extend(exchanged(f, e));
                         if let ExprKind::Field { obj, class, name } = &target.kind {
                             if !(makes && matches!(obj.kind, ExprKind::This)) {
                                 does.assigns.insert((class.clone(), name.clone()));
@@ -764,6 +765,7 @@ impl Plan {
                         }
                     }
                     ExprKind::Op(name, args) => {
+                        does.resizes.extend(exchanged(f, e));
                         if resizes(name)
                             && let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize])
                         {
@@ -964,6 +966,18 @@ pub fn opaque(p: &Closed, f: &Facts, op: &str, args: &[Expr]) -> bool {
         || op.starts_with("opt.")
         || matches!(op, "len" | "array.len" | "is_empty" | "is_null" | "non_null_test" | "same_value");
     !plain && args.iter().any(|a| f.exprs[a.id as usize].is_none_or(|t| runs(p, f, t, 0)))
+}
+
+/// The kind of container of which `e` puts another one in the place of an element.
+pub fn exchanged(f: &Facts, e: &Expr) -> Option<u32> {
+    let to = match &e.kind {
+        ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Index { .. }) => target,
+        ExprKind::Op(name, args) if name == "list.set" => &args[2],
+        _ => return None,
+    };
+    let t = f.exprs[to.id as usize]?;
+    matches!(f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
+        .then(|| f.root(t.node))
 }
 
 /// Whether an operation can change how many elements its first operand has.

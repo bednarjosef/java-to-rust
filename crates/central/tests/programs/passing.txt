@@ -89,6 +89,7 @@ features/ConstructorReturnThroughFinally
 features/ConstructorReturns
 features/ControlFlow
 features/ConversionNamesThatClash
+features/CountedByHand
 features/CountingLoops
 features/CovariantReturns
 features/CubeObjects
