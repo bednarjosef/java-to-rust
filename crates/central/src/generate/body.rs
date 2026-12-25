@@ -1030,10 +1030,10 @@ impl Gen<'_> {
         if needed { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
     }
 
-    /// Whether what is put into an empty place later tells rustc its type. A number does not: with
-    /// nothing said, it is an `i32`.
+    /// Whether what is put into an empty place later tells rustc its type. A number does not, but
+    /// for the one that it is with nothing said: an `i32` or an `f64`.
     fn tells(&self, code: &str, kind: &str) -> bool {
-        let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "dyn"];
+        let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn"];
         (code == "None" || code.ends_with("::new()"))
             && !kind.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| numbers.contains(&w))
     }

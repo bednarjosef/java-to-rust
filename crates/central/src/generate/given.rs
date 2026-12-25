@@ -115,20 +115,39 @@ fn put(code: &str, made: &Made) -> Option<String> {
 pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
     let mut at = 0;
     while at < parts.len() {
-        if let Some(made) = made(&parts[at].1) {
-            let after = parts[at + 1..].iter();
-            let items: Vec<String> = after
-                .map_while(|(pre, code, _)| if pre.is_empty() { put(code, &made) } else { None })
-                .collect();
+        if let Some(this) = made(&parts[at].1) {
+            let (mut items, mut taken) = (Vec::new(), Vec::new());
+            let mut passed: Vec<String> = Vec::new();
+            for (i, (pre, code, _)) in parts.iter().enumerate().skip(at + 1) {
+                if !pre.is_empty() {
+                    break;
+                }
+                if let Some(item) = put(code, &this).filter(|i| !passed.iter().any(|n| mentions(i, n))) {
+                    items.push(item);
+                    taken.push(i);
+                } else if let Some(other) = made(code) {
+                    passed.push(other.name.to_string());
+                } else {
+                    break;
+                }
+            }
             if !items.is_empty() {
-                let (.., open, close) = EMPTY[made.kind];
-                let code = format!("{} = {open}{}{close};", made.head, items.join(", "));
-                parts[at].1 = code;
-                parts.drain(at + 1..at + 1 + items.len());
+                let (.., open, close) = EMPTY[this.kind];
+                parts[at].1 = format!("{} = {open}{}{close};", this.head, items.join(", "));
+                for i in taken.into_iter().rev() {
+                    parts.remove(i);
+                }
             }
         }
         at += 1;
     }
+}
+
+/// The same for statements that are text already, one to a line.
+pub fn given_in(code: &str) -> String {
+    let mut parts: Vec<_> = code.lines().map(|l| (String::new(), l.to_string(), ())).collect();
+    given(&mut parts);
+    parts.into_iter().map(|(_, line, ())| line + "\n").collect()
 }
 
 #[cfg(test)]
@@ -158,6 +177,17 @@ mod tests {
             after(&code),
             ["/*~3~*/let mut m: HashMap<char, i64> = HashMap::from([(')', 1), ('\\'', 2)]);"]
         );
+    }
+
+    #[test]
+    fn several_at_once() {
+        let code = [
+            "let mut a = HashSet::new();",
+            "let mut b = VecDeque::new();",
+            "a.insert(s);",
+            "b.push_back(s);",
+        ];
+        assert_eq!(after(&code), ["let mut a = HashSet::from([s]);", "let mut b = VecDeque::from([s]);"]);
     }
 
     #[test]

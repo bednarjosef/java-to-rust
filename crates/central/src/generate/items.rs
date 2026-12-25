@@ -569,9 +569,17 @@ impl Gen<'_> {
                             } else {
                                 String::new()
                             };
+                            // The field that it goes into has a type.
+                            let typed = Repair::Typed(self.method.clone(), format!("this.{name}"));
+                            let (mark, kind) =
+                                if kind.is_empty() || kind.contains("dyn") || self.d.has(&typed) {
+                                    (String::new(), kind)
+                                } else {
+                                    (self.mark(typed), String::new())
+                                };
                             if value != local || changed || place {
                                 let word = if changed || place { "mut " } else { "" };
-                                code.push_str(&format!("let {word}{local}{kind} = {value};\n"));
+                                code.push_str(&format!("{mark}let {word}{local}{kind} = {value};\n"));
                             }
                         }
                         self.names_used.insert(local.clone());
@@ -589,7 +597,8 @@ impl Gen<'_> {
                 }
             }
         }
-        // Java's own first values for the rest, and nothing for what other classes of the type have.
+        code = super::given::given_in(&code);
+        // The first values of the language for the rest, and nothing for what other classes have.
         let family = self.family(&class).clone();
         let mut owners = vec![class.clone()];
         let mut at = 0;
