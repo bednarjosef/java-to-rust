@@ -62,7 +62,18 @@ fn lent(body: &str, name: &str) -> String {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::new();
     let mut from = 0;
+    // Where the texts of the program begin and end.
+    let (mut quotes, mut escaped) = (Vec::new(), false);
+    for (i, c) in body.char_indices() {
+        if c == '"' && !escaped && !body[..i].ends_with('\'') {
+            quotes.push(i);
+        }
+        escaped = c == '\\' && !escaped;
+    }
     for (i, _) in body.match_indices(name) {
+        if quotes.partition_point(|q| *q < i) % 2 == 1 {
+            continue;
+        }
         let before = body[..i].chars().next_back();
         let after = body[i + name.len()..].chars().next();
         let other =
@@ -101,10 +112,10 @@ mod tests {
 
     #[test]
     fn the_list() {
-        let body = "run(args, args.len());\n";
+        let body = "run(args, args.len(), \"args\");\n";
         assert_eq!(
             arguments(body, "args", ""),
-            "let args: Vec<String> = std::env::args().skip(1).collect();\nrun(&args, args.len());\n"
+            "let args: Vec<String> = std::env::args().skip(1).collect();\nrun(&args, args.len(), \"args\");\n"
         );
     }
 }

@@ -640,6 +640,18 @@ impl Gen<'_> {
                 ),
                 ATOM,
             ),
+            // The greatest first.
+            ExprKind::Op(name, args)
+                if name == "compare"
+                    && args.iter().all(|a| matches!(a.kind, ExprKind::Unary { op: UnOp::Neg, .. })) =>
+            {
+                let turned = args.iter().rev().filter_map(|a| match &a.kind {
+                    ExprKind::Unary { e, .. } => Some((**e).clone()),
+                    _ => None,
+                });
+                let kind = ExprKind::Op(name.clone(), turned.collect());
+                self.ordering(&Expr { kind, ..e.clone() })
+            }
             ExprKind::Op(name, args) if name == "compare" => {
                 if let Some(order) = self.sizes_compared(&args[0], &args[1]) {
                     return order;
