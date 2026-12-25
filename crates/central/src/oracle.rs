@@ -508,7 +508,9 @@ fn read(report: &str) -> Checked {
         let at = |s: &Value, k: &str| s[k].as_u64().unwrap_or(0) as usize;
         if d["level"] == "error" && !message.starts_with("aborting") {
             let mut spans = Vec::new();
-            let vague = message.contains("{integer}") || message.contains("{float}");
+            let vague = message.contains("{integer}")
+                || message.contains("{float}")
+                || message.starts_with("type annotations needed");
             collect(&d, vague, &mut spans);
             let borrows = matches!(code, "E0106" | "E0310" | "E0373" | "E0381" | "E0382")
                 || code.starts_with("E05")
@@ -679,8 +681,10 @@ fn remedy(
             return Some(r.clone());
         }
     }
-    if e.vague {
-        return declared(text, e, &marks, &new).cloned();
+    if e.vague
+        && let Some(r) = declared(text, e, &marks, &new)
+    {
+        return Some(r.clone());
     }
     if e.overflow {
         let all = Repair::Wrap(0);
@@ -770,7 +774,9 @@ fn declared<'a>(
         if e.spans.iter().any(|(s, _)| (*to..=end).contains(s)) {
             return Some(r);
         }
-        if head[length..].starts_with(" = vec![") {
+        if [" = vec![", " = None;"].iter().any(|v| head[length..].starts_with(v))
+            || head[length..].lines().next().is_some_and(|l| l.ends_with("::new();"))
+        {
             lists.push((&head[..length], r));
         }
     }

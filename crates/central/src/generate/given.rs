@@ -1,0 +1,170 @@
+//! Containers that are filled right where they are made: `let v = vec![a, b];` for an empty one and
+//! the two statements that put `a` and `b` into it.
+
+use super::expr::mentions;
+
+/// The empty containers, how each takes an element, and how it is written with some.
+const EMPTY: [(&str, &str, &str, &str); 7] = [
+    ("Vec", "push", "vec![", "]"),
+    ("VecDeque", "push_back", "VecDeque::from([", "])"),
+    ("BinaryHeap", "push", "BinaryHeap::from([", "])"),
+    ("HashSet", "insert", "HashSet::from([", "])"),
+    ("BTreeSet", "insert", "BTreeSet::from([", "])"),
+    ("HashMap", "insert", "HashMap::from([", "])"),
+    ("BTreeMap", "insert", "BTreeMap::from([", "])"),
+];
+
+/// A statement that makes an empty container: its name, and what is before `Kind::new()`.
+struct Made<'a> {
+    name: &'a str,
+    head: &'a str,
+    kind: usize,
+}
+
+/// `code` without the mark that it starts with.
+fn unmarked(code: &str) -> &str {
+    let rest = code.strip_prefix("/*~").and_then(|c| c.split_once("~*/"));
+    rest.map_or(code, |(_, rest)| rest)
+}
+
+fn made(code: &str) -> Option<Made<'_>> {
+    let code = code.trim_end();
+    let (head, value) = code.split_once(" = ")?;
+    let name = unmarked(head).strip_prefix("let ")?;
+    let name = name.strip_prefix("mut ").unwrap_or(name).split(':').next()?;
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let kind = value.strip_suffix("::new();")?;
+    let kind = EMPTY.iter().position(|(k, ..)| *k == kind)?;
+    Some(Made { name, head, kind })
+}
+
+/// The parts of `text` between its commas, but not those within something. Without an answer for
+/// text that ends within something, or closes what it did not open.
+fn split(text: &str) -> Option<Vec<&str>> {
+    let (mut depth, mut from, mut out) = (0, 0, Vec::new());
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            // The parameters of a closure.
+            '|' if depth == 0 => return None,
+            '"' => loop {
+                match chars.next()?.1 {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => break,
+                    _ => {}
+                }
+            },
+            // A character, not a lifetime.
+            '\'' => {
+                let rest = &text[i + 1..];
+                let end = if let Some(escaped) = rest.strip_prefix('\\') {
+                    escaped.get(1..)?.find('\'').map(|n| n + 2)
+                } else {
+                    let one = rest.chars().next()?.len_utf8();
+                    rest[one..].starts_with('\'').then_some(one)
+                };
+                if let Some(end) = end {
+                    while chars.peek().is_some_and(|(at, _)| *at <= i + 1 + end) {
+                        chars.next();
+                    }
+                }
+            }
+            ',' if depth == 0 => {
+                out.push(text[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = text[from..].trim();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    (depth == 0).then_some(out)
+}
+
+/// What the statement `code` puts into the container.
+fn put(code: &str, made: &Made) -> Option<String> {
+    let (_, method, ..) = EMPTY[made.kind];
+    let rest = unmarked(code.trim_end()).strip_prefix(made.name)?.strip_prefix('.')?;
+    let args = rest.strip_prefix(method)?.strip_prefix('(')?.strip_suffix(");")?;
+    if mentions(args, made.name) || args.contains("return") || args.contains('?') {
+        return None;
+    }
+    let parts = split(args)?;
+    match (&parts[..], EMPTY[made.kind].0.ends_with("Map")) {
+        ([item], false) => Some(item.to_string()),
+        ([key, value], true) => Some(format!("({key}, {value})")),
+        _ => None,
+    }
+}
+
+/// Puts what the statements after the one that makes a container put into it where it is made.
+/// Each statement is what comes before it, and itself.
+pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
+    let mut at = 0;
+    while at < parts.len() {
+        if let Some(made) = made(&parts[at].1) {
+            let after = parts[at + 1..].iter();
+            let items: Vec<String> = after
+                .map_while(|(pre, code, _)| if pre.is_empty() { put(code, &made) } else { None })
+                .collect();
+            if !items.is_empty() {
+                let (.., open, close) = EMPTY[made.kind];
+                let code = format!("{} = {open}{}{close};", made.head, items.join(", "));
+                parts[at].1 = code;
+                parts.drain(at + 1..at + 1 + items.len());
+            }
+        }
+        at += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(code: &[&str]) -> Vec<String> {
+        let mut parts: Vec<_> = code.iter().map(|c| (String::new(), c.to_string(), ())).collect();
+        given(&mut parts);
+        parts.into_iter().map(|p| p.1).collect()
+    }
+
+    #[test]
+    fn a_list() {
+        let code = ["let mut v = Vec::new();", "v.push(f(1, 2));", "v.push(\"a, (\".to_string());", "g(&v);"];
+        assert_eq!(after(&code), ["let mut v = vec![f(1, 2), \"a, (\".to_string()];", "g(&v);"]);
+    }
+
+    #[test]
+    fn a_map() {
+        let code = [
+            "/*~3~*/let mut m: HashMap<char, i64> = HashMap::new();",
+            "m.insert(')', 1);",
+            "m.insert('\\'', 2);",
+        ];
+        assert_eq!(
+            after(&code),
+            ["/*~3~*/let mut m: HashMap<char, i64> = HashMap::from([(')', 1), ('\\'', 2)]);"]
+        );
+    }
+
+    #[test]
+    fn what_reads_it_stays() {
+        let code = ["let mut v = Vec::new();", "v.push(1);", "v.push(v.len());"];
+        assert_eq!(after(&code), ["let mut v = vec![1];", "v.push(v.len());"]);
+        let code = ["let mut v = Vec::new();", "v.push(1).unwrap();"];
+        assert_eq!(after(&code), code);
+    }
+}

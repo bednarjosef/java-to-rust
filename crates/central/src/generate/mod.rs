@@ -6,6 +6,7 @@ mod body;
 mod chains;
 mod exceptions;
 mod expr;
+mod given;
 mod items;
 mod lent;
 mod library;

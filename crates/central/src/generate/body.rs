@@ -254,6 +254,7 @@ impl Gen<'_> {
             parts.push((pre, code, around));
             i += 1 + used;
         }
+        super::given::given(&mut parts);
         let mut out = String::new();
         for (pre, code, around) in parts.into_iter().rev() {
             let mut text = pre + &unwrapped(&code, &around, &out).unwrap_or(code);
@@ -863,6 +864,10 @@ impl Gen<'_> {
             (mark, annotate) = self.number_kind(core, ty, e);
         }
         let code = self.to_own(v, Some(e), null, dynamic).0;
+        let typed = Repair::Typed(self.method.clone(), core.to_string());
+        if self.tells(&code, &annotate) && !self.d.has(&typed) {
+            (mark, annotate) = (self.mark(typed), String::new());
+        }
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
@@ -1023,6 +1028,14 @@ impl Gen<'_> {
             _ => false,
         };
         if needed { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
+    }
+
+    /// Whether what is put into an empty place later tells rustc its type. A number does not: with
+    /// nothing said, it is an `i32`.
+    fn tells(&self, code: &str, kind: &str) -> bool {
+        let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "dyn"];
+        (code == "None" || code.ends_with("::new()"))
+            && !kind.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| numbers.contains(&w))
     }
 
     // ---- simple statements
