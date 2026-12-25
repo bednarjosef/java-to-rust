@@ -199,7 +199,12 @@ impl Gen<'_> {
         let write = [name.clone(), format!("{name}?")]
             .into_iter()
             .any(|n| self.d.exclusive_locals.contains(&(self.method.clone(), n)));
-        let v = self.val(init, write);
+        let v = if self.is_size_type(ty) {
+            let code = self.size_or_none(init).0;
+            Val { null: !code.starts_with("Some("), ..self.own_val(code, ATOM, ty) }
+        } else {
+            self.val(init, write)
+        };
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         if v.null && !(v.mode == Mode::Mut && !write) && !marked(&v.code).1.starts_with(['{', '*']) {
             let l = Local { null: true, boxed: v.boxed, declared: true, ..Local::new("", Mode::Own, ty) };

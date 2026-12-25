@@ -182,6 +182,7 @@ impl Wishes<'_, '_> {
         let s = Scope { find: self.find, method: m };
         let works = if index { s.indexes(e) } else { s.fits(e) };
         let parts: Vec<(&Expr, bool)> = match &e.kind {
+            ExprKind::Null => return Kind::Either,
             ExprKind::Int(_) => return if works { Kind::Either } else { Kind::Int },
             ExprKind::Cast(c) if c.ty == Type::Char => {
                 self.value(m, c);
@@ -268,7 +269,7 @@ impl Wishes<'_, '_> {
 
     /// `e` becomes the value of `to`.
     fn flow(&mut self, m: &MethodKey, to: Place, ty: &Type, e: &Expr) {
-        if whole(ty) && whole(&e.ty) {
+        if whole(ty) && (whole(&e.ty) || matches!(e.kind, ExprKind::Null)) {
             let to = self.kind(&to);
             let kind = self.number(m, e, false);
             self.join(kind, to);
@@ -356,6 +357,14 @@ impl Wishes<'_, '_> {
                 if let Some((to, ty)) = self.find.elements(e) {
                     return items.iter().for_each(|i| self.flow(m, to.clone(), &ty, i));
                 }
+            }
+            ExprKind::Binary {
+                op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+                l,
+                r,
+            } if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) => {
+                self.either(m, l);
+                return self.either(m, r);
             }
             ExprKind::Binary {
                 op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,

@@ -576,7 +576,7 @@ impl Gen<'_> {
         if !crate::infer::pure(place) || self.alias(place).is_some() || self.d.has(&unnamed) {
             return None;
         }
-        let v = self.val(place, false);
+        let v = self.val_there(place, false);
         if !v.null {
             return None;
         }
@@ -643,7 +643,7 @@ impl Gen<'_> {
         let write = self.d.exclusive_locals.contains(&name);
         let offered = self.offered.take_if(|(n, _)| matches!(&place.kind, ExprKind::Local(m) if m == n));
         let given = offered.is_some();
-        let v = offered.map_or_else(|| self.val(place, write), |(_, v)| v);
+        let v = offered.map_or_else(|| self.val_there(place, write), |(_, v)| v);
         if self.is_copy(v.ty) || given && v.mode == Mode::Own {
             return (v.code, Mode::Own);
         }
@@ -807,6 +807,17 @@ impl Gen<'_> {
             && diverges(t)
         {
             otherwise = Some(t);
+        }
+        if null && self.is_position(core) && (self.reads.contains(core) || self.assigned(core)) {
+            let code = self.size_or_none(e).0;
+            if let Some(t) = otherwise {
+                let other = self.block(t, &Tail::None);
+                let name = self.declare(core, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+                let word = self.mut_word(core);
+                return (format!("let Some({word}{name}) = {code} else {{\n{other}}};"), 1);
+            }
+            let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Own, ty) });
+            return (format!("let {}{name} = {code};", self.mut_word(core)), 0);
         }
         if self.is_position(core) && (self.reads.contains(core) || self.assigned(core)) {
             let code = self.index(e);

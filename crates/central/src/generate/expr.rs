@@ -608,7 +608,7 @@ impl Gen<'_> {
 
     pub fn local_val(&self, l: &Local) -> Val {
         if l.size {
-            return self.own_val(&l.rust, ATOM, self.f.size(l.ty));
+            return Val { null: l.null, ..self.own_val(&l.rust, ATOM, self.f.size(l.ty)) };
         }
         let mode = if l.mode == Mode::Own { Mode::Place } else { l.mode };
         let prec = if l.rust.starts_with(['*', '&']) { UNARY } else { ATOM };
@@ -1080,9 +1080,42 @@ impl Gen<'_> {
     /// The same for a place of the type `to`, and how tightly the text binds.
     pub fn own_there(&mut self, e: &Expr, to: Ty, null: bool, boxed: bool) -> (String, u8) {
         if self.is_size_type(to) {
-            return self.index_code(e);
+            return if null { self.size_or_none(e) } else { self.index_code(e) };
         }
         self.own_in(e, null, boxed, self.f.dynamic(to))
+    }
+
+    /// The value for a place that holds a `usize` or nothing.
+    pub fn size_or_none(&mut self, e: &Expr) -> (String, u8) {
+        match &e.kind {
+            ExprKind::Null => return ("None".into(), ATOM),
+            ExprKind::Cond { c, t, e: other } => {
+                self.top = false;
+                let c = self.cond(c, t);
+                let a = self.size_or_none(t);
+                self.leave(c.1);
+                let b = self.size_or_none(other);
+                return (format!("if {} {{ {} }} else {{ {} }}", c.0, a.0, b.0), BLOCK);
+            }
+            ExprKind::Cast(inner)
+                if crate::positions::whole(&inner.ty) && matches!(inner.ty, Type::Boxed(_)) =>
+            {
+                return self.size_or_none(inner);
+            }
+            _ => {}
+        }
+        if matches!(e.ty, Type::Boxed(_)) && !matches!(e.kind, ExprKind::Cast(_)) {
+            let v = self.val_there(e, false);
+            if v.null {
+                let code = tight(&v.code, v.prec, ATOM);
+                return if self.is_size_type(v.ty) {
+                    (v.code, v.prec)
+                } else {
+                    (format!("{code}.map(|i| i as usize)"), ATOM)
+                };
+            }
+        }
+        (format!("Some({})", self.index_code(e).0), ATOM)
     }
 
     /// The same, and how tightly the text binds.
@@ -1543,7 +1576,7 @@ impl Gen<'_> {
             let not = op == BinOp::Ne;
             if matches!(r.kind, ExprKind::Null) || matches!(l.kind, ExprKind::Null) {
                 let e = if matches!(r.kind, ExprKind::Null) { l } else { r };
-                let v = self.val(e, false);
+                let v = self.val_there(e, false);
                 if !v.null {
                     return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
                 }
@@ -2945,7 +2978,8 @@ impl Gen<'_> {
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.to_string()));
         }
         if l.size {
-            return format!("{} = {}", l.rust, self.index(value));
+            let code = if l.null { self.size_or_none(value).0 } else { self.index(value) };
+            return format!("{} = {code}", l.rust);
         }
         if l.mode == Mode::Own {
             self.emptied.push(Expr {

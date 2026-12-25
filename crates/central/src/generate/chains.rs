@@ -880,7 +880,7 @@ impl Gen<'_> {
             chain.code += &format!(".find(|{}| {tests})", chain.lent(&tests));
         }
         let mut out = chain.code.clone();
-        let whole = code == elem;
+        let whole = code == elem || code == chain.pattern;
         if whole && chain.pattern.starts_with('&') {
             out += ".copied()";
         } else if code == format!("{elem}.clone()") && chain.pattern == elem && chain.mode == Mode::Ref {

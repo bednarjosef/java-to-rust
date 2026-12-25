@@ -188,7 +188,12 @@ impl Gen<'_> {
     /// Whether `e` is worked out from positions alone, and comes out right in `usize`.
     fn all_size(&self, e: &Expr) -> bool {
         let length = matches!(&e.kind, ExprKind::Op(name, _) if is_length(name));
-        length || is_plain(&unboxed(e).ty) && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
+        let e = unboxed(e);
+        let there = match &e.kind {
+            ExprKind::Local(n) => self.narrow.get(n).or(self.locals.get(n)).is_some_and(|l| !l.null),
+            _ => false,
+        };
+        length || (there || is_plain(&e.ty)) && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
     }
 
     /// Whether the last 32 bits of `e` in `usize` are the number that the program works out.

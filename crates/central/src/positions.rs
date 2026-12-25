@@ -41,9 +41,10 @@ pub trait Numbers {
                 self.is_natural(e)
             }
             ExprKind::Cast(inner) => {
-                let wide = matches!(e.ty, Type::I32 | Type::I64);
-                wide && inner.ty == Type::Char
-                    || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
+                let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
+                let from = plain(&inner.ty);
+                wide && *from == Type::Char
+                    || (from == plain(&e.ty) || wide && *from == Type::I32) && self.natural(inner)
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
             ExprKind::Op(name, args) => match name.as_str() {
@@ -72,9 +73,10 @@ pub trait Numbers {
                 self.is_short(e)
             }
             ExprKind::Cast(inner) => {
-                let wide = matches!(e.ty, Type::I32 | Type::I64);
-                wide && inner.ty == Type::Char
-                    || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.short(inner)
+                let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
+                let from = plain(&inner.ty);
+                wide && *from == Type::Char
+                    || (from == plain(&e.ty) || wide && *from == Type::I32) && self.short(inner)
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
@@ -1286,6 +1288,9 @@ impl<'a> Find<'a> {
     /// Whether `e` is not negative, and the number that the program would get without a limit to
     /// its numbers. With `env`, where it stands.
     fn natural(&self, m: &MethodKey, e: &Expr, env: bool) -> bool {
+        if matches!(e.kind, ExprKind::Null) {
+            return true;
+        }
         if !whole(&e.ty) {
             return false;
         }
@@ -1425,8 +1430,9 @@ impl<'a> Find<'a> {
     fn most(&self, m: &MethodKey, e: &Expr, env: bool) -> i128 {
         let of = |e: &Expr| self.most(m, e, env);
         let by_form = match &e.kind {
+            ExprKind::Null => return 0,
             ExprKind::Int(n) => return i128::from(*n).max(0),
-            ExprKind::Cast(inner) => match inner.ty {
+            ExprKind::Cast(inner) => match plain(&inner.ty) {
                 Type::Char => 0xffff,
                 Type::I32 | Type::I64 => of(inner),
                 _ => ANY,
@@ -1831,9 +1837,7 @@ impl<'a> Find<'a> {
             let kind = self.p.classes.get(class).map(|c| c.kind);
             !matches!(kind, Some(ClassKind::Exception | ClassKind::Enum))
         };
-        let there = |t: Option<&crate::infer::Ty>| t.is_some_and(|t| !self.facts.null(*t));
         !self.fixed.contains(p)
-            && !self.wide.contains(p)
             && match p {
                 Place::Local(m, n) => {
                     let made = self.p.methods.get(m).is_some_and(|x| {
@@ -1841,18 +1845,9 @@ impl<'a> Find<'a> {
                     });
                     !made && !KNOWN.contains(&m.1.as_str())
                 }
-                Place::Return(m) => {
-                    *m != self.p.entry
-                        && plain(&m.0)
-                        && !KNOWN.contains(&m.1.as_str())
-                        && there(self.facts.returns.get(m))
-                }
-                Place::Field(class, name) => {
-                    plain(class) && there(self.facts.fields.get(&(class.clone(), name.clone())))
-                }
-                Place::Static(class, name) => there(self.facts.statics.get(&(class.clone(), name.clone()))),
-                Place::Elements(node) => there(self.facts.nodes[*node as usize].args.first()),
-                Place::Part(node, i) => there(self.facts.nodes[*node as usize].args.get(*i)),
+                Place::Return(m) => *m != self.p.entry && plain(&m.0) && !KNOWN.contains(&m.1.as_str()),
+                Place::Field(class, _) => plain(class),
+                Place::Static(..) | Place::Elements(_) | Place::Part(..) => true,
                 Place::Value(_) => false,
             }
     }
