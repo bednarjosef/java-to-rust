@@ -46,7 +46,6 @@ const PARTS: &[Part] = &[
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("nonzero", &["nonzero"], &[], file!("nonzero")),
     part("size", &["size"], &[], file!("size")),
-    part("Pool", &["Pool", "Id"], &[], file!("pool")),
     part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
     part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
@@ -54,7 +53,6 @@ const PARTS: &[Part] = &[
     part("ChainedSet", &["ChainedSet"], &["ChainedMap"], file!("chained_set")),
     part("long_chain", &[], &[], file!("long_chain")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
-    part("hash_places", &[], &["HashCode", "Pool"], file!("hash_places")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
@@ -159,9 +157,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         if keys.contains("Show") && keys.contains(of) {
             keys.insert(shown);
         }
-    }
-    if keys.contains("ChainedMap") && keys.contains("Pool") {
-        keys.insert("hash_places");
     }
     let parts: Vec<&str> =
         PARTS.iter().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
