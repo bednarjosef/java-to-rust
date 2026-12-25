@@ -195,7 +195,7 @@ impl Gen<'_> {
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
             ExprKind::Null => out.push(Piece::Text("null".into())),
-            ExprKind::Concat(parts) => parts.iter().for_each(|p| self.pieces(p, out)),
+            ExprKind::Concat(parts) => self.pieces_in(&parts.iter().collect::<Vec<_>>(), out),
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -456,18 +456,42 @@ impl Gen<'_> {
     /// `format!("..", ..)` and its kin over the texts of `parts`.
     pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
         let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        self.pieces_in(parts, &mut pieces);
         self.code_of(name, prefix, &pieces)
     }
 
     pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
         let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        self.pieces_in(parts, &mut pieces);
         pieces
+    }
+
+    /// The pieces of several parts. A local that a later part changes is copied where it stands:
+    /// a name in the text itself is read last.
+    fn pieces_in(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
+        let outer = self.later.len();
+        for (i, p) in parts.iter().enumerate() {
+            self.later.truncate(outer);
+            self.later.extend(parts[i + 1..].iter().flat_map(|p| given_locals(p)));
+            let from = out.len();
+            self.pieces(p, out);
+            let later = self.later.clone();
+            self.copied_first(p, &later, &mut out[from..]);
+        }
+        self.later.truncate(outer);
+    }
+
+    /// Copies the local `e`, whose pieces these are, where one of the locals `later` is the same.
+    fn copied_first(&self, e: &Expr, later: &[String], pieces: &mut [Piece]) {
+        if !matches!(&e.kind, ExprKind::Local(n) if later.contains(n)) {
+            return;
+        }
+        let copy = self.is_copy(self.f.of(e));
+        for piece in pieces {
+            if let Piece::Code(code, _) = piece {
+                *code = if copy { format!("{{ {code} }}") } else { format!("{code}.clone()") };
+            }
+        }
     }
 
     pub fn code_of(&mut self, name: &str, prefix: &str, pieces: &[Piece]) -> String {
@@ -551,6 +575,7 @@ impl Gen<'_> {
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
+        let mut starts: Vec<(usize, &Expr)> = Vec::new();
         let mut chars = letters.into_iter().peekable();
         fn next_char<'e>(
             chars: &mut std::iter::Peekable<impl Iterator<Item = Letter<'e>>>,
@@ -611,6 +636,7 @@ impl Gen<'_> {
             }
             let arg = *list.get(next)?;
             next += 1;
+            starts.push((out.len(), arg));
             if !text.is_empty() {
                 out.push(Piece::Text(std::mem::take(&mut text)));
             }
@@ -729,6 +755,11 @@ impl Gen<'_> {
         }
         if !text.is_empty() {
             out.push(Piece::Text(text));
+        }
+        for (i, (from, arg)) in starts.iter().enumerate() {
+            let to = starts.get(i + 1).map_or(out.len(), |next| next.0);
+            let later: Vec<String> = starts[i + 1..].iter().flat_map(|(_, arg)| given_locals(arg)).collect();
+            self.copied_first(arg, &later, &mut out[*from..to]);
         }
         Some(out)
     }

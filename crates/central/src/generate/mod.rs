@@ -208,6 +208,8 @@ pub struct Gen<'a> {
     pub panics: bool,
     /// Whether something catches what the machine raises.
     pub guards: bool,
+    /// The locals that later parts of the text being written change.
+    pub later: Vec<String>,
 
     // the function being written
     method: MethodKey,
@@ -389,6 +391,7 @@ impl<'a> Gen<'a> {
             told: exceptions::told(p),
             panics: false,
             guards: false,
+            later: Vec::new(),
             method: MethodKey::default(),
             group: MethodKey::default(),
             locals: HashMap::new(),

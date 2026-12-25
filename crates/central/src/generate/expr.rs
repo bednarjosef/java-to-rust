@@ -99,6 +99,31 @@ fn changes(value: &Expr, index: &Expr) -> bool {
     found
 }
 
+/// The locals that working out `e` gives another value.
+pub fn given_locals(e: &Expr) -> Vec<String> {
+    let mut out = Vec::new();
+    walk_expr(
+        e,
+        &mut |e| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Local(n) = &target.kind
+            {
+                out.push(n.clone());
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
+/// Whether working out `value` changes a local that `at` reads.
+fn changes_local_of(value: &Expr, at: &Expr) -> bool {
+    let given = given_locals(value);
+    let mut found = false;
+    walk_expr(at, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if given.contains(n)), &mut |_| {});
+    found
+}
+
 impl Gen<'_> {
     pub fn own_val(&self, code: impl Into<String>, prec: u8, ty: Ty) -> Val {
         Val { code: code.into(), prec, mode: Mode::Own, ty, null: false, boxed: false }
@@ -193,11 +218,7 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
-                let text = if *post
-                    && matches!(op, BinOp::Add | BinOp::Sub)
-                    && matches!(value.kind, ExprKind::Int(1))
-                {
-                    // The value before is one step back from the value after, whatever it wraps to.
+                let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
                     format!("{{ let {name} = {}; {code}; {name} }}", v.code)
@@ -1494,8 +1515,12 @@ impl Gen<'_> {
                     ty,
                 );
             }
-            let same = matches!((&from, &to), (Type::I32, Type::I64)) && self.is_literal_like(inner);
-            let _ = same;
+            // A float becomes an `int` first, which is then cut.
+            let v = if from.is_float() && matches!(to, Type::I8 | Type::I16) {
+                (format!("{} as i32", tight(&v.0, v.1, AS)), AS)
+            } else {
+                v
+            };
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
@@ -2400,11 +2425,24 @@ impl Gen<'_> {
             self.narrow.remove(n);
             self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), n.clone()));
         }
+        // `x += e` reads `x` after `e` in Rust, and before it here.
+        let first = !crate::infer::pure(value) && self.plan.touches.ordered(self.p, target, value);
         if let ExprKind::Local(n) = &target.kind
             && let Some(l) = self.locals.get(n).filter(|l| l.size)
         {
             let name = l.rust.clone();
-            return format!("{name} {}= {}", sign(op), self.index(value));
+            let by = self.index_code(value);
+            if first {
+                let level = level(op);
+                return format!("{name} = {name} {} {}", sign(op), tight(&by.0, by.1, level + 1));
+            }
+            return format!("{name} {}= {}", sign(op), by.0);
+        }
+        if let ExprKind::Field { obj, .. } = &target.kind
+            && first
+            && changes_local_of(value, obj)
+        {
+            return self.error("an operation on a field of an object that its right side replaces");
         }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
@@ -2415,7 +2453,7 @@ impl Gen<'_> {
                     let v = Val { code: format!("*{place}"), ..v.clone() };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old);
+                let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, old, first);
                 let code = if v.mode == Mode::Mut { v.code } else { v.code.replacen('*', "", 1) };
                 if rest.matches(&place).count() == 1 && crate::infer::pure(value) {
                     return rest.replacen(&place, &code, 1);
@@ -2425,7 +2463,10 @@ impl Gen<'_> {
             let a = self.container(array, true);
             let place = tight(&a.code, a.prec, ATOM);
             let i = self.index(index);
-            if conflicts(&format!("{place}["), &i) || !crate::infer::pure(index) {
+            if conflicts(&format!("{place}["), &i)
+                || !crate::infer::pure(index)
+                || first && changes_local_of(value, index)
+            {
                 let name = self.free_name("at");
                 let elem = self.f.arg(a.ty, 0);
                 let place = format!("{place}[{name}]");
@@ -2433,13 +2474,13 @@ impl Gen<'_> {
                     let v = Val { null: true, mode: Mode::Place, ..self.own_val(&place, ATOM, elem) };
                     self.old_value(v, target)
                 });
-                let rest = self.update_place(&place, op, value, at, &ty, old);
+                let rest = self.update_place(&place, op, value, at, &ty, old, first);
                 return format!("{{ let {name} = {i}; {rest}; }}");
             }
         }
         let v = self.val_as_is(target, true);
         let old = v.null.then(|| self.old_value(v.clone(), target));
-        self.update_place(&v.code, op, value, at, &ty, old)
+        self.update_place(&v.code, op, value, at, &ty, old, first)
     }
 
     /// What is in the place `v` before a step that needs it to hold something.
@@ -2448,6 +2489,8 @@ impl Gen<'_> {
         self.solid(v, false).code
     }
 
+    /// `first`: the old value is read before `value` is worked out, which changes it.
+    #[allow(clippy::too_many_arguments)]
     fn update_place(
         &mut self,
         place: &str,
@@ -2456,6 +2499,7 @@ impl Gen<'_> {
         at: &Type,
         ty: &Type,
         old: Option<String>,
+        first: bool,
     ) -> String {
         let r = self.prim(value);
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
@@ -2467,7 +2511,7 @@ impl Gen<'_> {
             let v = self.arithmetic(op, (before, ATOM), r, at, value, &old, t);
             return format!("{place} = Some({})", v.code);
         }
-        if at == ty && op != BinOp::UShr && !divides {
+        if at == ty && op != BinOp::UShr && !divides && !first {
             let big =
                 matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20) && op == BinOp::Mul;
             if big {
@@ -2495,6 +2539,8 @@ impl Gen<'_> {
         } else if *ty == Type::Char {
             self.helpers.insert("to_char");
             format!("to_char({})", v.code)
+        } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
+            format!("{} as i32 as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         };
