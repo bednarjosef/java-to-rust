@@ -15,7 +15,8 @@ use crate::left::Place;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::Touches;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 pub type Q = u32;
 

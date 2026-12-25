@@ -4,8 +4,8 @@
 use super::ids::Pool;
 use super::snake;
 use super::syntax::names_in;
+use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
-use std::collections::{HashMap, HashSet};
 
 const ABOUT: &str = "/// Everything that the functions of the program share.\n";
 
@@ -53,7 +53,8 @@ pub fn named(text: &str, pools: &[Pool], statics: &[(String, String)], entry: &s
     let free = |name: &str| !words.contains(name);
     let (of, name) = ways.into_iter().find(|(of, _)| free(of) && of.starts_with(char::is_uppercase))?;
     let name = [name, "state".to_string()].into_iter().find(|n| free(n) && !is_keyword(n))?;
-    let mut new = HashMap::from([("World".to_string(), of.clone()), ("world".to_string(), name)]);
+    let mut new: HashMap<String, String> =
+        HashMap::from([("World".to_string(), of.clone()), ("world".to_string(), name)]);
     // `tree.nodes` for `tree.tree_nodes`.
     let start = format!("{}_", snake(&of));
     for f in &fields {

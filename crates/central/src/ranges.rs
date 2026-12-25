@@ -4,7 +4,7 @@
 
 use crate::ir::*;
 use crate::specialize::assigns;
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 /// Rewrites the loops of the program whose range stays the same while they run.
 pub fn count(program: &mut Program) {

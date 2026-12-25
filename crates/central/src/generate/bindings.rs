@@ -4,7 +4,7 @@
 
 use super::expr::mentions;
 use super::snake;
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 use std::ops::Range;
 
 /// How often an object is named before it gets a name of its own.

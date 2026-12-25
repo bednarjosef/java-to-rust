@@ -5,7 +5,8 @@ use crate::generate::{same_value, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use hashbrown::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of another argument that has the value: the place of that argument, or `None` for the
 /// receiver, and the field's class and name.

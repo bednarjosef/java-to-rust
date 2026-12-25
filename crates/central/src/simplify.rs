@@ -5,7 +5,8 @@
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::unions::VALUE;
-use std::collections::{BTreeSet, HashMap};
+use hashbrown::HashMap;
+use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
     crate::walks::walks(p);

@@ -7,7 +7,8 @@ use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::left::Place;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, HashMap};
+use hashbrown::HashMap;
+use std::collections::BTreeMap;
 
 /// The field of a member that holds its value.
 pub const VALUE: &str = "value";

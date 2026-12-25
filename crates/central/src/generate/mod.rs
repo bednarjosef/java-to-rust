@@ -63,9 +63,10 @@ use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage, User};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
+use hashbrown::{HashMap, HashSet};
 pub use items::lineage;
 use parts::Part;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 

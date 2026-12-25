@@ -8,7 +8,8 @@ use crate::infer::pure;
 use crate::ir::*;
 use crate::positions::{self, Numbers, Positions};
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Where a number stays.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

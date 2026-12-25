@@ -4,7 +4,8 @@
 //! variable, and every call of a method knows the implementations it can reach.
 
 use crate::ir::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The program, closed: classes and methods under names of their own, `Box<I32>` and `max/2<I32>`.
 #[derive(Clone, Debug, Default)]
@@ -1267,10 +1268,12 @@ impl<'a> Specializer<'a> {
                 order.push(*i);
             }
         }
-        let (mut seen, mut order) = (HashSet::new(), Vec::new());
+        let mut order = Vec::new();
+        let mut seen = HashSet::new();
         for s in &p.statics {
             visit(&s.class, &of, &needs, &mut seen, &mut order);
         }
+        drop(seen);
         self.out.statics = order.iter().map(|i| p.statics[*i].clone()).collect();
     }
 

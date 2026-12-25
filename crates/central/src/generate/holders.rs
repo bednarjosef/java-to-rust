@@ -12,7 +12,7 @@ use super::edits::at;
 use super::ids::Pool;
 use super::syntax::{all_fields, all_functions, arguments, is_name, takes_world, type_name};
 use super::types::{Scope, Types, bare_type, has_name};
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 use syn::Expr;
 use syn::visit::{self, Visit};
 

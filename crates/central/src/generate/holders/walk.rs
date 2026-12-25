@@ -4,7 +4,7 @@ use super::{Function, Plan, is_world};
 use crate::generate::edits::{Edits, at};
 use crate::generate::syntax::{Brackets, arguments, bare, is_name, type_name};
 use crate::generate::types::{Scope, has_name, inside};
-use std::collections::HashMap;
+use hashbrown::HashMap;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Token};

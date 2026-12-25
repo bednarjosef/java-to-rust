@@ -5,10 +5,10 @@ use super::walk::{Part, walk};
 use super::{Function, Item, bound_in};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::syntax::{arguments, goes_first, is_name, names_in, renamed};
+use hashbrown::HashSet;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use std::cell::Cell;
-use std::collections::HashSet;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 

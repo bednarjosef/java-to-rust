@@ -2,9 +2,10 @@
 //! large program next to nothing to have one for each method.
 
 use crate::specialize::MethodKey;
+use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::BinaryHeap;
 use std::hash::Hash;
 use std::marker::PhantomData;
 use std::thread::LocalKey;

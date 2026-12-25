@@ -7,8 +7,8 @@
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
+use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 
 /// All that matters is whether a number is negative, 0, 1 or more than that; and -1, which a test
 /// compares with or one is added to.

@@ -8,7 +8,8 @@ use crate::generate::unwrapped;
 use crate::infer::{Facts, Shape, Ty, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 /// A field or a static of a class, or a local of a method.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

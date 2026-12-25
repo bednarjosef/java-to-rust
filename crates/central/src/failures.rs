@@ -11,7 +11,8 @@
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 /// A `finally` or a resource: it has to run whatever is raised.
 pub const ANY: &str = "*";

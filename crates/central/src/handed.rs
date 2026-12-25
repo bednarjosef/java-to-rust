@@ -11,7 +11,7 @@ use crate::ir::*;
 use crate::plan::{Decisions, Plan, Repair};
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::still::{AllDeeds, mentions, path, used};
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 /// The program with new names for what `method` gives away and uses again, if there is any.
 /// `pooled`: the families whose objects are in pools, which any number of names can share.

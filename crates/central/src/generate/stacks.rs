@@ -3,8 +3,8 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_fields, all_functions, arguments, bare, is_name, times, type_name};
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use std::collections::{HashMap, HashSet};
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 

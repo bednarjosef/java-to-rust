@@ -7,7 +7,8 @@ use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns, declared, rename};
 use crate::touches::UNSAID;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
@@ -1145,7 +1146,6 @@ fn parameters(p: &mut Closed) -> bool {
             continue;
         }
         let first = g.first().expect("a group has a method");
-        #[expect(clippy::needless_range_loop, reason = "it is one of the parameters of several methods")]
         for i in 0..p.methods[first].params.len() {
             let args: Vec<&Expr> = g.iter().flat_map(|k| &given[k][i]).collect();
             let uses: usize = g

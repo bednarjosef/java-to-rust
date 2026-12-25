@@ -20,8 +20,9 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
+use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,8 +205,8 @@ impl Decisions {
 
     /// Whoever calls something that needs the world needs it, too.
     pub fn spread_world(&mut self) {
-        let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
         let calls = self.calls.take();
+        let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
         for (from, to) in &calls {
             callers.entry(to).or_default().push(from);
         }

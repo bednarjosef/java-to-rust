@@ -58,10 +58,10 @@ mod trim;
 mod unions;
 mod walks;
 
+use hashbrown::HashSet;
 use left::Place;
 use oracle::{Answer, Ask};
 use serde::Deserialize;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;

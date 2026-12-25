@@ -4,7 +4,7 @@
 
 use crate::ir::{Expr, ExprKind, Type, rewrite, rewrite_stmts, walk, walk_expr};
 use crate::specialize::Closed;
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 /// How many values such a list has at most.
 const FEW: usize = 24;

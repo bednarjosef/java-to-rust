@@ -4,7 +4,7 @@
 use crate::infer::Facts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{elements, handed, keyed};
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 /// What was tried so far.
 #[derive(Default)]
