@@ -234,7 +234,7 @@ impl Function<'_> {
         None
     }
 
-    /// `_ => { panic!(..); }`
+    /// `_ => { panic!(..); }`, and `Some(n) => { total += n; }`
     fn one_failure(&self, item: Item) -> Option<String> {
         struct Arms<'a>(Vec<&'a syn::Arm>);
         impl<'a> Visit<'a> for Arms<'a> {
@@ -247,16 +247,39 @@ impl Function<'_> {
         arms.visit_block(&item.block);
         for a in arms.0 {
             let Expr::Block(b) = &*a.body else { continue };
-            let [Stmt::Macro(m)] = &b.block.stmts[..] else { continue };
-            if b.label.is_some() || !super::fails(&m.mac) {
+            let [only] = &b.block.stmts[..] else { continue };
+            let code = match only {
+                Stmt::Macro(m) if super::fails(&m.mac) || prints(&m.mac) => self.at(&m.mac),
+                Stmt::Expr(e, Some(_)) if gives_nothing(e) => self.at(e),
+                _ => continue,
+            };
+            if b.label.is_some() || !b.attrs.is_empty() {
                 continue;
             }
             let mut edits = Edits::new(&self.text);
             let comma = if a.comma.is_some() { "" } else { "," };
-            edits.instead(at(b), format!("{}{comma}", self.at(&m.mac)));
+            edits.instead(at(b), format!("{code}{comma}"));
             return self.edited(&edits);
         }
         None
+    }
+}
+
+fn prints(m: &syn::Macro) -> bool {
+    m.path
+        .get_ident()
+        .is_some_and(|i| ["println", "print", "eprintln", "eprint"].iter().any(|name| i == name))
+}
+
+/// Whether the expression is one that has no value.
+fn gives_nothing(e: &Expr) -> bool {
+    match e {
+        Expr::Assign(_) => true,
+        Expr::Binary(b) => crate::generate::syntax::is_assignment(&b.op),
+        Expr::MethodCall(m) => ["push", "push_str", "push_back", "push_front", "clear", "sort"]
+            .iter()
+            .any(|name| m.method == name),
+        _ => false,
     }
 }
 

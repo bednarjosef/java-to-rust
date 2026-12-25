@@ -49,6 +49,11 @@ impl Deeds {
         new || flags(self) != before
     }
 
+    /// Whether it does something that others can tell.
+    pub fn acts(&self) -> bool {
+        self.acts || self.unknown
+    }
+
     /// Whether it can give the field or static another value.
     pub fn gives(&self, class: &str, name: &str) -> bool {
         self.unknown || self.given.contains(&(class.to_string(), name.to_string()))
@@ -115,6 +120,13 @@ impl Touches {
             return true;
         }
         a.unknown || b.unknown || a.acts && b.acts || a.shows_in(&b) || b.shows_in(&a)
+    }
+
+    /// Whether running `body` can change what working out `e` gives.
+    pub fn changes(&self, p: &Closed, body: &[Stmt], e: &Expr) -> bool {
+        let deeds = self.deeds(p, body);
+        let of = self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
+        deeds.unknown || of.unknown || deeds.shows_in(&of)
     }
 
     /// Whether working out `value` gives another container to the field that `at` says.
@@ -248,8 +260,11 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
                 deeds.unknown |= name == "call" || args.iter().any(function);
                 deeds.looks = true;
-                deeds.prints |= name.starts_with("out.") || name.starts_with("err.");
-                if !reads(name) {
+                let prints = name.starts_with("out.") || name.starts_with("err.");
+                deeds.prints |= prints;
+                // What it prints stays as it is.
+                deeds.acts |= prints;
+                if !reads(name) && !prints {
                     match args.first() {
                         Some(a) if !a.ty.is_prim() => change(a, &own, deeds),
                         _ => deeds.acts = true,

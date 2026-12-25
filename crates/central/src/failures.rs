@@ -19,6 +19,10 @@ pub const ANY: &str = "*";
 /// How many places that can fail a handler sees at most for each of them to test for it.
 const FEW: usize = 12;
 
+/// How many methods a handler for all kinds of failures reaches at most to be there for those of the
+/// machine too. One around more of the program is there for what the program raises itself.
+const NEAR: usize = 40;
+
 type Set = BTreeSet<String>;
 
 #[derive(Default)]
@@ -31,6 +35,8 @@ pub struct Failures {
     pub thrown: HashMap<MethodKey, Set>,
     /// The methods that test for the failures of the machine that something around them sees.
     pub tested: HashSet<MethodKey>,
+    /// The methods that a handler for all kinds of failures is near.
+    pub near: HashSet<MethodKey>,
     /// What can leave each method as a panic, of what something around it catches.
     pub panics: HashMap<MethodKey, Set>,
     /// The failures of the machine that something sees and that stay as they are.
@@ -218,12 +224,12 @@ pub fn find(it: &Program) -> Failures {
             break;
         }
     }
-    out.tested = tested(it, &sites, &calls, &handlers);
+    (out.tested, out.near) = tested(it, &sites, &calls, &handlers);
     for s in sites.iter().filter(|s| s.machine) {
         let from = (it.group)(&s.method);
         let mut around = s.around.clone();
         around.extend(out.observed.get(&from).into_iter().flatten().cloned());
-        if !out.tested.contains(&from) && observes(p, &s.class, &around) {
+        if !out.tested.contains(&from) && out.sees(p, &from, &s.class, &around) {
             out.bare.insert(s.class.clone());
         }
     }
@@ -239,8 +245,12 @@ pub fn find(it: &Program) -> Failures {
         let mut found: Vec<(bool, MethodKey, String)> = Vec::new();
         for s in &sites {
             let from = (it.group)(&s.method);
-            if !caught(p, &s.class, &s.around) {
-                let value = (!s.machine || out.tested.contains(&from)) && !s.function && !rigid(&from);
+            let tested = !s.machine || out.tested.contains(&from);
+            let around = out.observed.get(&from);
+            // One that nobody is there for ends the program where it happens.
+            let lost = !tested && !around.is_some_and(|o| out.sees(p, &from, &s.class, o));
+            if !lost && !caught(p, &s.class, &s.around) {
+                let value = tested && !s.function && !rigid(&from);
                 found.push((value, from, s.class.clone()));
             }
         }
@@ -271,8 +281,13 @@ pub fn find(it: &Program) -> Failures {
 }
 
 /// The methods whose failures of the machine become values: those that a handler sees where it
-/// sees few of them.
-fn tested(it: &Program, sites: &[Site], calls: &[Call], handlers: &[Handler]) -> HashSet<MethodKey> {
+/// sees few of them. And those that a handler is near.
+fn tested(
+    it: &Program,
+    sites: &[Site],
+    calls: &[Call],
+    handlers: &[Handler],
+) -> (HashSet<MethodKey>, HashSet<MethodKey>) {
     let mut own: HashMap<MethodKey, Vec<&Site>> = HashMap::new();
     for s in sites.iter().filter(|s| s.machine) {
         own.entry((it.group)(&s.method)).or_default().push(s);
@@ -281,7 +296,7 @@ fn tested(it: &Program, sites: &[Site], calls: &[Call], handlers: &[Handler]) ->
     for c in calls {
         next.entry((it.group)(&c.from)).or_default().push(&c.to);
     }
-    let mut out = HashSet::new();
+    let (mut out, mut near) = (HashSet::new(), HashSet::new());
     for h in handlers {
         let sees = |class: &str| observes(it.p, class, &h.catches);
         let mut stuck = h.sites.iter().any(|(c, function)| *function && sees(c));
@@ -302,28 +317,42 @@ fn tested(it: &Program, sites: &[Site], calls: &[Call], handlers: &[Handler]) ->
             }
             work.extend(next.get(m).into_iter().flatten().filter(|m| seen.insert(m)));
         }
+        if seen.len() <= NEAR {
+            near.extend(with.iter().cloned());
+        }
         if !stuck && count <= FEW {
             out.extend(with);
         }
     }
-    out
+    (out, near)
 }
 
-/// The failures that leave `body` as values, and those that leave it as panics. A failure raised in
-/// it is one if it is `seen` from there.
+impl Failures {
+    /// Whether something around the method takes a failure of the machine that stays a panic.
+    pub fn sees(&self, p: &Closed, method: &MethodKey, class: &str, around: &Set) -> bool {
+        if self.near.contains(method) { observes(p, class, around) } else { meant(p, class, around) }
+    }
+}
+
+/// The failures that leave `body` as values, and those that leave it as panics, of those that
+/// something `around` it sees.
 pub fn leaving(
     it: &Program,
     known: &Failures,
     method: &MethodKey,
     body: &[Stmt],
-    seen: &dyn Fn(&str) -> bool,
+    around: &Set,
 ) -> (Set, Set) {
     let mut v = Visit::new(it, method.clone());
     v.stmts(body);
     let tested = known.tested.contains(&(it.group)(method));
     let (mut values, mut panics) = (Set::new(), Set::new());
     for s in v.sites.iter().filter(|s| s.method == *method && !caught(it.p, &s.class, &s.around)) {
-        if !seen(&s.class) {
+        let sees = match s.machine && !tested {
+            true => known.sees(it.p, &(it.group)(method), &s.class, around),
+            false => observes(it.p, &s.class, around),
+        };
+        if !sees {
             continue;
         }
         let value = (!s.machine || tested) && !s.function;

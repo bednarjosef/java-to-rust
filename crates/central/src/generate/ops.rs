@@ -1340,6 +1340,9 @@ impl Gen<'_> {
         if let Some(items) = self.document_items(e) {
             return items;
         }
+        if !write && let Some(items) = self.sorted_items(e) {
+            return items;
+        }
         let ty = self.f.of(e);
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {

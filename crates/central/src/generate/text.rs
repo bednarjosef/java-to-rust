@@ -229,7 +229,31 @@ pub fn separator(pattern: &str) -> Option<Separator> {
     Some(Separator::Class { test: format!("|c: char| {test}"), many })
 }
 
+/// What sorts the entries of a map and the elements of a set for a moment.
+const SORTED: [&str; 2] = [".collect::<BTreeMap<_, _>>()", ".collect::<BTreeSet<_>>()"];
+
 impl Gen<'_> {
+    /// The entries of the map, or the elements of the set, that `e` copies, sorted as loans.
+    fn sorted_loan(&mut self, e: &Expr) -> Val {
+        let ExprKind::Op(name, args) = &e.kind else { unreachable!("asked with a copy") };
+        self.need_key(self.f.of(e));
+        let v = self.container(&args[0], false);
+        let sorted = SORTED[usize::from(name.starts_with("set"))];
+        let code = format!("{}.iter(){sorted}", tight(&v.code, v.prec, ATOM));
+        Val { code, prec: ATOM, mode: Mode::Ref, ..v }
+    }
+
+    /// The same for a map that a loop goes over, if loans are enough for that.
+    pub fn sorted_loans(&mut self, e: &Expr) -> Option<Val> {
+        let ExprKind::Op(name, args) = &e.kind else { return None };
+        let from = self.f.of(&args[0]);
+        (name == "map.copy_tree"
+            && self.lent_copies.contains(&e.id)
+            && *self.f.shape(from) == Shape::Map
+            && self.map_kind(from) != MapKind::Tree)
+            .then(|| self.sorted_loan(e))
+    }
+
     /// The parts of `e` as text.
     fn pieces(&mut self, e: &Expr, out: &mut Vec<Piece>) {
         match &e.kind {
@@ -286,6 +310,18 @@ impl Gen<'_> {
                 self.pieces(&args[0], out)
             }
             ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
+            // The text of a copy is that of the original, but for its order.
+            ExprKind::Op(name, args)
+                if (name.starts_with("map.copy_") || name.starts_with("set.copy_"))
+                    && self.f.shape(self.f.of(&args[0])) == self.f.shape(self.f.of(e)) =>
+            {
+                let (from, to) = (self.f.of(&args[0]), self.f.of(e));
+                if self.map_kind(to) != MapKind::Tree || self.map_kind(from) == MapKind::Tree {
+                    return self.pieces(&args[0], out);
+                }
+                let v = self.sorted_loan(e);
+                out.extend(self.parts_of(&v));
+            }
             ExprKind::Op(name, args) if matches!(name.as_str(), "int.hex" | "int.binary" | "int.octal") => {
                 let spec = if name == "int.hex" { "x" } else { &name[4..5] };
                 out.push(Piece::Code(self.prim(&args[0]).0, spec.into()));
@@ -565,11 +601,14 @@ impl Gen<'_> {
 
     /// The text of a container: `[a, b]`, `{k=v}`, `k=v`.
     fn parts_of(&mut self, v: &Val) -> Vec<Piece> {
-        // What was only just collected is written as it comes.
-        let new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own);
+        // What was only just collected is written as it comes, unless that is what sorts it.
+        let sorts =
+            matches!(self.f.shape(v.ty), Shape::Map | Shape::Set) && self.map_kind(v.ty) == MapKind::Tree;
+        let new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own && !sorts);
         let base = tight(&v.code, v.prec, ATOM);
         let items = match new {
             Some(items) => items.to_string(),
+            None if SORTED.iter().any(|s| v.code.ends_with(s)) => format!("{base}.into_iter()"),
             None if self.is_queue(v.ty) => self.queue_iter(v.ty, &base),
             None => format!("{base}.iter()"),
         };

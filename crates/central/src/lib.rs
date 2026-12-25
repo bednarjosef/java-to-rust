@@ -13,6 +13,7 @@
 //!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
 //!    list. Then steps 3 to 5 begin again.
 
+mod ahead;
 mod among;
 mod bounds;
 mod constants;
@@ -334,6 +335,7 @@ fn accepted(
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     constants::improve(&mut closed);
+    ahead::improve(&mut closed);
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}

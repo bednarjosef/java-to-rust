@@ -844,8 +844,17 @@ impl Gen<'_> {
         }
         // What one kind of object holds, among the fields of all: by what it is.
         let holds = self.p.classes[class].source.is_some() && name == VALUE;
-        let base = snake(if holds { &self.p.classes[class].short } else { name });
+        let mut base = snake(if holds { &self.p.classes[class].short } else { name });
         let ty = self.f.fields[&(class.to_string(), name.to_string())];
+        if base == "kind" {
+            // The struct says by that name which kind of object it is.
+            base = match self.f.shape(ty) {
+                Shape::Prim(_) => "kind_id",
+                Shape::Str => "kind_name",
+                _ => "its_kind",
+            }
+            .to_string();
+        }
         let classes = family.classes.clone();
         // The same name with the same type is one field; no object has both.
         let mut with: Vec<String> =
@@ -862,7 +871,7 @@ impl Gen<'_> {
         });
         match same {
             Some(0) | None => base,
-            Some(i) => format!("{}_{base}", snake(&self.variant(&with[i]))),
+            Some(i) => format!("{}_{base}", snake(&self.variant(&with[i])).trim_end_matches('_')),
         }
     }
 
@@ -2680,6 +2689,7 @@ impl Gen<'_> {
             }
             _ => snake(&class.short),
         };
+        let class_short = class_short.trim_end_matches('_').to_string();
         let key = format!("{}.{}", k.0, k.1);
         let several = kind == MethodKind::Instance && {
             let family = self.family(&k.0);

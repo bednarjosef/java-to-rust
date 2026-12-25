@@ -43,6 +43,26 @@ impl Gen<'_> {
         }
     }
 
+    /// What a loop goes over that needs no more than sorted loans of what it copies to sort it.
+    pub fn sorted_items(&mut self, e: &Expr) -> Option<Items> {
+        let ExprKind::Op(name, args) = &e.kind else { return None };
+        let s = if name == "set.copy_tree" && self.lent_copies.contains(&e.id) {
+            self.need_key(self.f.of(e));
+            self.stream_of(&args[0])
+        } else if name == "map.keys"
+            && let Some(m) = self.sorted_loans(&args[0])
+        {
+            let elem = self.f.arg(m.ty, 0);
+            let code = m.code.replace(".iter().collect::<BTreeMap<_, _>>()", ".keys()");
+            let parts = Vec::new();
+            self.copied(Items { code, elem, mode: Mode::Ref, temp: true, pair: false, strs: false, parts })
+        } else {
+            return None;
+        };
+        let plain = !s.pair && s.parts.is_empty() && !s.strs;
+        plain.then(|| Items { code: format!("{}.collect::<BTreeSet<_>>()", s.code), temp: true, ..s })
+    }
+
     /// The same of a container, as an iterator.
     pub fn source(&mut self, e: &Expr) -> Items {
         if let Some(items) = self.document_items(e) {

@@ -2074,6 +2074,7 @@ impl Gen<'_> {
         element: Option<Element>,
         counter: Option<&str>,
     ) -> String {
+        self.lend_sorted(over, body);
         if let ExprKind::Op(op, args) = &over.kind
             && op == "map.entries"
             && let Some(code) = self.each_entry(label, name, &args[0], over, body)
@@ -2347,6 +2348,20 @@ impl Gen<'_> {
     }
 
     /// A loop over a map's entries, which has names for their keys and values.
+    /// Finds out whether the loop can go over sorted loans of what it copies to sort it.
+    fn lend_sorted(&mut self, over: &Expr, body: &[Stmt]) {
+        let copy = match &over.kind {
+            ExprKind::Op(op, args) if matches!(op.as_str(), "map.entries" | "map.keys") => &args[0],
+            _ => over,
+        };
+        if let ExprKind::Op(op, _) = &copy.kind
+            && matches!(op.as_str(), "map.copy_tree" | "set.copy_tree")
+            && !self.plan.touches.changes(self.p, body, copy)
+        {
+            self.lent_copies.insert(copy.id);
+        }
+    }
+
     fn each_entry(
         &mut self,
         label: Option<&str>,
@@ -2394,7 +2409,8 @@ impl Gen<'_> {
             used = [true, true];
         }
         let write = sets || self.d.exclusive_locals.contains(&(self.method.clone(), format!("{name}.value")));
-        let mut m = self.container(map, write);
+        let sorted = if write { None } else { self.sorted_loans(map) };
+        let mut m = sorted.unwrap_or_else(|| self.container(map, write));
         if let Some(fields) = self.document_items(over) {
             m.code = fields.code;
         }

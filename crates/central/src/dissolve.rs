@@ -120,7 +120,7 @@ struct Short {
 }
 
 /// Gives new numbers to a copy of an expression, which keeps what is known of the original.
-struct Numbers {
+pub struct Numbers {
     next: ExprId,
     needed: HashSet<ExprId>,
     untested: HashSet<ExprId>,
@@ -129,7 +129,7 @@ struct Numbers {
 }
 
 impl Numbers {
-    fn take(p: &mut Closed) -> Numbers {
+    pub fn take(p: &mut Closed) -> Numbers {
         Numbers {
             next: p.exprs,
             wanted: wanted(p),
@@ -138,17 +138,22 @@ impl Numbers {
         }
     }
 
-    fn give_back(self, p: &mut Closed) {
+    pub fn give_back(self, p: &mut Closed) {
         (p.exprs, p.needed, p.untested) = (self.next, self.needed, self.untested);
     }
 
+    pub fn id(&mut self) -> ExprId {
+        self.next += 1;
+        self.next
+    }
+
     /// A name for a copy of the local `n` that no other local has.
-    fn name(&mut self, n: &str) -> String {
+    pub fn name(&mut self, n: &str) -> String {
         self.next += 1;
         format!("{}#{}", n.split('#').next().unwrap_or(n), self.next)
     }
 
-    fn renew(&mut self, e: &mut Expr) {
+    pub fn renew(&mut self, e: &mut Expr) {
         rewrite(e, &mut |e| {
             self.next += 1;
             self.copy(e.id, self.next);

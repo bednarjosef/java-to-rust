@@ -87,7 +87,7 @@ impl Gen<'_> {
         if !crate::failures::observes(self.p, class, &all) {
             Fate::End
         } else if machine && !self.failures.tested.contains(&self.group) {
-            Fate::Bare
+            if self.failures.sees(self.p, &self.group, class, &all) { Fate::Bare } else { Fate::End }
         } else if function {
             if crate::failures::observes(self.p, class, &near) { Fate::Value } else { Fate::Carried }
         } else if handler || self.fails_here() {

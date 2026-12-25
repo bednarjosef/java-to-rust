@@ -298,6 +298,8 @@ pub struct Gen<'a> {
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
+    /// The sorted copies that need no more than loans of what they sort.
+    lent_copies: HashSet<ExprId>,
     /// The types that wrap the elements of queues, by the element and the order.
     queued: BTreeMap<(String, String), String>,
     /// The elements of which streams around here make streams of their own.
@@ -483,6 +485,7 @@ impl<'a> Gen<'a> {
             handed: 0,
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
+            lent_copies: HashSet::new(),
             queued: BTreeMap::new(),
             flattened: Vec::new(),
             top: false,
