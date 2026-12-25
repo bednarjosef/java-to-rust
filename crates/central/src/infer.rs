@@ -1018,12 +1018,13 @@ impl Infer<'_> {
                 }
                 let out = self.fresh(&e.ty);
                 // The elements of the innermost array made are missing until they are set.
-                let mut at = out;
-                for _ in 1..dims.len() {
-                    at = self.arg(at, 0);
+                let (mut at, mut ty) = (out, &e.ty);
+                for i in 0..dims.len() {
+                    at = if i == 0 { at } else { self.arg(at, 0) };
+                    ty = if let Type::Array(of) = ty { of } else { ty };
                 }
                 let element = self.arg(at, 0);
-                if !matches!(self.f.shape(element), Shape::Prim(_)) {
+                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(ty, Type::Boxed(_)) {
                     self.mark(element.null);
                 }
                 out

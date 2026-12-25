@@ -549,7 +549,7 @@ impl Gen<'_> {
                 Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
-                    if is_name(code) || code == "self" {
+                    if is_name(code) && !matches!(code.as_str(), "true" | "false") || code == "self" {
                         text.push_str(&format!("{{{code}{spec}}}"));
                     } else {
                         text.push_str(&format!("{{{spec}}}"));
@@ -642,6 +642,17 @@ impl Gen<'_> {
             while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
                 digits.push(c);
             }
+            let mut numbered = None;
+            if next_char(&mut chars, |c| c == '$').is_some() {
+                // `%2$s`: the second value, whatever came before.
+                numbered = Some(std::mem::take(&mut digits).parse::<usize>().ok()?.checked_sub(1)?);
+                while let Some(c) = next_char(&mut chars, |c| "-+ 0,#(".contains(c)) {
+                    flags.push(c);
+                }
+                while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
+                    digits.push(c);
+                }
+            }
             if digits.is_empty()
                 && let Some(Letter::Number(n)) = chars.next_if(|l| matches!(l, Letter::Number(_)))
             {
@@ -673,8 +684,8 @@ impl Gen<'_> {
                 }
                 _ => {}
             }
-            let arg = *list.get(next)?;
-            next += 1;
+            let arg = *list.get(numbered.unwrap_or(next))?;
+            next += usize::from(numbered.is_none());
             let given: HashSet<String> =
                 list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
             // A name in the text itself is read after all the other parts.

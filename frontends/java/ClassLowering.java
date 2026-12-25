@@ -785,7 +785,7 @@ final class ClassLowering {
             String name = sym.name.toString();
             List<String> args = new ArrayList<>();
             if (name.equals("printf") || name.equals("format")) {
-                m.args.forEach(a -> args.add(value(a)));
+                m.args.stream().filter(a -> !understood(a)).forEach(a -> args.add(value(a)));
                 return op("\"Void\"", m, stream + ".printf", args);
             }
             m.args.forEach(a -> args.add(value(a)));

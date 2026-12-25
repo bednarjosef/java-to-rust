@@ -3817,6 +3817,8 @@ impl Gen<'_> {
             }
             // ---- hashes
             "hash" | "hash_all" => self.hash(name, args, ty),
+            // Any number does that is the object's own for as long as it is there.
+            "identity" => self.hash("hash", args, ty),
             // ---- enums and classes
             "enum.ordinal" => {
                 let v = self.val(&args[0], false);
@@ -4131,7 +4133,8 @@ impl Gen<'_> {
         for i in items {
             let h = one(self, i);
             code = if code == "1" {
-                format!("31 + {h}")
+                let typed = if h.parse::<i32>().is_ok() { "_i32" } else { "" };
+                format!("31{typed} + {h}")
             } else {
                 format!("({code}).wrapping_mul(31).wrapping_add({h})")
             };

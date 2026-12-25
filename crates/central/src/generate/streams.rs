@@ -26,7 +26,9 @@ impl Gen<'_> {
     pub fn stream_of(&mut self, e: &Expr) -> Items {
         match &e.kind {
             ExprKind::Op(name, _)
-                if name.starts_with("stream") || name == "array.stream" || name.starts_with("str.") =>
+                if name.starts_with("stream")
+                    || name == "array.stream"
+                    || name.starts_with("str.") && name != "str.split" =>
             {
                 self.stream(e)
             }
