@@ -1,7 +1,8 @@
 //! Walks a program, and collects what changes in it when functions become methods of what the
 //! program shares.
 
-use super::{At, Function, How, MARK, at, type_name};
+use super::{Function, How, MARK, type_name};
+use crate::generate::edits::{At, Edits, at};
 use crate::generate::ids::Pool;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::punctuated::Punctuated;
@@ -28,11 +29,6 @@ const CHANGING: [&str; 16] = [
     "truncate",
 ];
 
-struct Edit {
-    at: At,
-    text: String,
-}
-
 /// The function that the walk is in.
 struct Here<'a> {
     /// It is one that becomes a method.
@@ -43,7 +39,6 @@ struct Here<'a> {
 }
 
 pub struct Walk<'a> {
-    text: &'a str,
     pools: &'a [Pool],
     functions: &'a [Function],
     /// The functions by their names: those that are methods already, and the others by their type.
@@ -51,7 +46,7 @@ pub struct Walk<'a> {
     alone: HashMap<(&'a str, &'a str), usize>,
     /// Functions that stay as they are, and only look at what is shared.
     looking: HashSet<String>,
-    edits: Vec<Edit>,
+    edits: Edits<'a>,
     here: Here<'a>,
     /// Closures around that are given what is shared.
     given: usize,
@@ -97,13 +92,12 @@ impl<'a> Walk<'a> {
         }
         looking.retain(|n| !changing.contains(n));
         Walk {
-            text,
             pools,
             functions,
             methods,
             alone,
             looking,
-            edits: Vec::new(),
+            edits: Edits::new(text),
             here: Here { method: None, of: String::new(), words: HashSet::new() },
             given: 0,
             statements: Vec::new(),
@@ -150,46 +144,18 @@ impl<'a> Walk<'a> {
         visit::visit_signature(self, sig);
         self.visit_block(block);
         let Some(f) = method else { return };
-        self.edit(f.ident.clone(), f.method.clone());
+        self.edits.put(f.ident.clone(), f.method.clone());
         let mut params = vec![f.receiver.clone()];
         if let Some(pool) = f.pool() {
             params.push(format!("{}: {}", f.id, self.pools[pool].id));
         }
-        params.extend(f.rest.iter().map(|(_, p)| self.rendered(p)));
-        self.edits.retain(|e| e.at.start < f.params.start || e.at.end > f.params.end);
-        self.edit(f.params.clone(), params.join(", "));
+        params.extend(f.rest.iter().map(|(_, p)| self.edits.rendered(p)));
+        self.edits.instead(f.params.clone(), params.join(", "));
         if let How::Object(pool) = f.how {
             let name = &self.pools[pool].name;
             let first = f.body.start + 1..f.body.start + 1;
-            self.edit(first, format!("\nlet {} = &self.{name}[{}.0];", f.object, f.id));
+            self.edits.put(first, format!("\nlet {} = &self.{name}[{}.0];", f.object, f.id));
         }
-    }
-
-    fn edit(&mut self, at: At, text: String) {
-        self.edits.push(Edit { at, text });
-    }
-
-    /// The part of the text with the changes in it.
-    fn rendered(&self, part: &At) -> String {
-        let inside = |e: &&Edit| part.start <= e.at.start && e.at.end <= part.end;
-        let mut edits: Vec<&Edit> = self.edits.iter().filter(inside).collect();
-        // What is put in at a place comes before what is there; of what is replaced, the widest
-        // counts.
-        edits.sort_by_key(|e| {
-            let new = e.at.is_empty();
-            (e.at.start, !new, if new { 0 } else { usize::MAX - e.at.end })
-        });
-        let (mut out, mut from) = (String::new(), part.start);
-        for e in edits {
-            if e.at.start < from {
-                continue;
-            }
-            out.push_str(&self.text[from..e.at.start]);
-            out.push_str(&e.text);
-            from = e.at.end;
-        }
-        out.push_str(&self.text[from..part.end]);
-        out
     }
 
     /// The whole program, with the methods where the functions were.
@@ -205,7 +171,7 @@ impl<'a> Walk<'a> {
         };
         let is_method = |ident: &syn::Ident| self.functions.iter().any(|f| f.ident == at(ident));
         for item in &file.items {
-            let mut whole = self.rendered(&at(item));
+            let mut whole = self.edits.rendered(&at(item));
             match item {
                 syn::Item::Fn(f) if is_method(&f.sig.ident) => {
                     methods.push(whole);
@@ -219,7 +185,7 @@ impl<'a> Walk<'a> {
                             syn::ImplItem::Fn(f) if is_method(&f.sig.ident) => &mut moved,
                             _ => &mut left,
                         };
-                        to.push(self.rendered(&at(f)));
+                        to.push(self.edits.rendered(&at(f)));
                     }
                     if !moved.is_empty() {
                         if !left.is_empty() {
@@ -263,7 +229,7 @@ impl<'a> Walk<'a> {
         let own = usize::from(f.pool().is_some() && named.is_none());
         let parts = match named {
             Some(id) => {
-                head.push_str(&self.rendered(&id));
+                head.push_str(&self.edits.rendered(&id));
                 head.push_str(if parts.len() > 1 { ", " } else { "" });
                 &parts[1..]
             }
@@ -289,20 +255,19 @@ impl<'a> Walk<'a> {
                 };
                 let name = self.fresh(name.trim_end_matches('_'));
                 let part = at(*p);
-                first.push_str(&format!("let {name} = {};\n", self.rendered(&part)));
-                self.edits.retain(|e| e.at.start < part.start || e.at.end > part.end);
-                self.edit(part, name);
+                first.push_str(&format!("let {name} = {};\n", self.edits.rendered(&part)));
+                self.edits.instead(part, name);
             }
         }
         if !first.is_empty() {
             match self.statements.last() {
                 Some(s) if goes_first(s, &whole) => {
                     let start = at(*s).start;
-                    self.edit(start..start, first);
+                    self.edits.put(start..start, first);
                 }
                 _ => {
-                    self.edit(whole.start..whole.start, format!("{{\n{first}"));
-                    self.edit(whole.end..whole.end, "\n}".into());
+                    self.edits.put(whole.start..whole.start, format!("{{\n{first}"));
+                    self.edits.put(whole.end..whole.end, "\n}");
                 }
             }
         }
@@ -310,13 +275,13 @@ impl<'a> Walk<'a> {
             self.changes += 1;
         }
         let (Some(start), Some(end)) = (parts.first(), parts.last()) else {
-            return self.edit(whole, head + ")");
+            return self.edits.put(whole, head + ")");
         };
-        self.edit(whole.start..at(*start).start, head);
+        self.edits.put(whole.start..at(*start).start, head);
         if own == 1 && parts.len() > 1 {
-            self.edit(at(parts[0]).end..at(parts[1]).start, ", ".into());
+            self.edits.put(at(parts[0]).end..at(parts[1]).start, ", ");
         }
-        self.edit(at(*end).end..whole.end, ")".into());
+        self.edits.put(at(*end).end..whole.end, ")");
     }
 
     /// What the object is called that a call makes.
@@ -383,8 +348,9 @@ impl<'a> Visit<'a> for Walk<'a> {
         self.objects.remove(&name);
         if let Some(init) = &l.init
             && let Expr::Reference(r) = &*init.expr
-            && let Some((id, pool)) =
-                (0..self.pools.len()).find_map(|i| Some((self.id_of(&r.expr, i)?, i))).filter(|(id, _)| still(id))
+            && let Some((id, pool)) = (0..self.pools.len())
+                .find_map(|i| Some((self.id_of(&r.expr, i)?, i)))
+                .filter(|(id, _)| still(id))
         {
             self.objects.insert(name, (id, pool));
         }
@@ -454,14 +420,14 @@ impl<'a> Visit<'a> for Walk<'a> {
             if name == "world" {
                 self.changes += 1;
                 if self.world() == "self" {
-                    self.edit(at(name), "self".into());
+                    self.edits.put(at(name), "self");
                 }
                 return;
             }
             if name == "self" {
                 match self.here.method {
-                    Some(f) if matches!(f.how, How::Id(_)) => self.edit(at(name), f.id.clone()),
-                    Some(f) => self.edit(at(name), f.object.clone()),
+                    Some(f) if matches!(f.how, How::Id(_)) => self.edits.put(at(name), f.id.clone()),
+                    Some(f) => self.edits.put(at(name), f.object.clone()),
                     None => {}
                 }
                 return;
@@ -478,7 +444,7 @@ impl<'a> Visit<'a> for Walk<'a> {
             && let Some(first) = p.segments.first()
             && first.ident == "Self"
         {
-            self.edit(at(&first.ident), self.here.of.clone());
+            self.edits.put(at(&first.ident), self.here.of.clone());
         }
         visit::visit_path(self, p);
     }
@@ -508,7 +474,7 @@ impl<'a> Visit<'a> for Walk<'a> {
 }
 
 /// The expressions that a macro is given. They stay in memory, as the program does.
-fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
+pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
     let keep = |e: Expr| -> &'static Expr { Box::leak(Box::new(e)) };
     if m.path.is_ident("matches") {
         let first = |input: syn::parse::ParseStream| {
@@ -534,14 +500,14 @@ fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
     Some(m.parse_body_with(repeated).ok()?.into_iter().map(keep).collect())
 }
 
-fn bare(e: &Expr) -> &Expr {
+pub fn bare(e: &Expr) -> &Expr {
     match e {
         Expr::Paren(p) => bare(&p.expr),
         _ => e,
     }
 }
 
-fn is_name(e: &Expr, name: &str) -> bool {
+pub fn is_name(e: &Expr, name: &str) -> bool {
     matches!(e, Expr::Path(p) if p.path.is_ident(name))
 }
 

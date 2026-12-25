@@ -5,7 +5,7 @@
 
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, hashes, methods};
+use crate::generate::{alike, hashes, methods, root};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -123,13 +123,21 @@ pub fn settle(
     };
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
     let open = open(&draft);
-    let pools = draft.written.pools.clone();
-    let (main, support) = oracle.trimmed(draft, checked)?;
-    let main = without_marks(&main);
-    let other = alike::merged(&main).map(|other| (other, support.clone()));
-    let (main, support) = oracle.accepted(other, main, support)?;
-    let (main, support) = oracle.accepted(hashes::quick(&main, support.as_deref()), main, support)?;
-    let main = oracle.methods(main, &support, &pools)?;
+    let rooted = oracle.rooted(&draft);
+    let (mut main, mut support, pools) = oracle.finished(draft, checked, None)?;
+    if let Some((draft, checked, class)) = rooted {
+        let (other, with, pools) = oracle.finished(draft, checked, Some(&class))?;
+        let flat = pools.iter().find(|p| p.of == class).and_then(|p| root::flattened(&other, p, &pools));
+        let (flat, with) = match flat {
+            Some(flat) => oracle.accepted(Some((flat, with)), String::new(), None)?,
+            None => (String::new(), None),
+        };
+        if flat.is_empty() {
+            oracle.say(|| format!("{class} does not hold what is shared"));
+        } else {
+            (main, support) = (flat, with);
+        }
+    }
     let (main, support) = oracle.indexed(main, support, &pools)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -339,12 +347,55 @@ impl Oracle<'_> {
         Ok((draft.written.main, draft.support))
     }
 
+    /// The program with the one object that all the others belong to among what it shares, if it has
+    /// one and rustc accepts that, and the object's class.
+    fn rooted(&self, draft: &Draft) -> Option<(Draft, Checked, String)> {
+        if !draft.written.main.contains("struct World {") {
+            return None;
+        }
+        let class = root::class_of(self.closed)?;
+        let mut repairs = draft.repairs.clone();
+        repairs.insert(Repair::Pool(class.clone()));
+        self.say(|| format!("with {class} for what is shared"));
+        match self.repaired(repairs, &HashSet::new(), 8, &mut |_| false).ok()? {
+            Repaired::Fine(draft, checked) => {
+                let short = self.closed.classes[&class].short.clone();
+                Some((draft, checked, short))
+            }
+            _ => None,
+        }
+    }
+
+    /// The accepted program as it is written: without what it does not need, and with what works on
+    /// what is shared as methods of that. A method called like one of `root`'s has another name.
+    fn finished(
+        &self,
+        draft: Draft,
+        checked: Checked,
+        root: Option<&str>,
+    ) -> Result<(String, Option<String>, Vec<Pool>), Refusal> {
+        let pools = draft.written.pools.clone();
+        let (main, support) = self.trimmed(draft, checked)?;
+        let main = without_marks(&main);
+        let other = alike::merged(&main).map(|other| (other, support.clone()));
+        let (main, support) = self.accepted(other, main, support)?;
+        let (main, support) = self.accepted(hashes::quick(&main, support.as_deref()), main, support)?;
+        let main = self.methods(main, &support, &pools, root)?;
+        Ok((main, support, pools))
+    }
+
     /// The accepted program with the functions that work on what it shares as methods of that, but
     /// for those that rustc has something against.
-    fn methods(&self, main: String, support: &Option<String>, pools: &[Pool]) -> Result<String, Refusal> {
+    fn methods(
+        &self,
+        main: String,
+        support: &Option<String>,
+        pools: &[Pool],
+        root: Option<&str>,
+    ) -> Result<String, Refusal> {
         let mut stay = HashSet::new();
         for _ in 0..12 {
-            let Some((text, keys)) = methods::of_world(&main, pools, &stay) else { break };
+            let Some((text, keys)) = methods::of_world(&main, pools, &stay, root) else { break };
             let written = Written { main: text, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");

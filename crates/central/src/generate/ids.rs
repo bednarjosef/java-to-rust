@@ -10,44 +10,21 @@ const IMPORT: &str = "use std::ops::{Index, IndexMut};\n";
 
 /// The code with `world.pool[id]` for `world.pool[id.0]`, and how many there are.
 pub fn by_id(code: &str, pool: &str) -> (String, usize) {
-    // In the methods of what is shared, that is `self`.
-    const METHODS: &str = "\nimpl World {\n";
-    let (mut out, mut rest, mut times) = (String::new(), code, 0);
-    while let Some(open) = rest.find(METHODS).map(|n| n + METHODS.len() - 2) {
-        let Some(end) = closing(&rest[open..]).map(|n| open + n) else { break };
-        let (before, more) = found_in(&rest[..open], "world", pool);
-        let (inside, others) = found_in(&rest[open..end], "self", pool);
-        out.push_str(&before);
-        out.push_str(&inside);
-        times += more + others;
-        rest = &rest[end..];
-    }
-    let (last, more) = found_in(rest, "world", pool);
-    (out + &last, times + more)
-}
-
-fn found_in(code: &str, world: &str, pool: &str) -> (String, usize) {
-    let start = format!("{world}.{pool}[");
+    let start = format!(".{pool}[");
     let (mut out, mut rest, mut times) = (String::new(), code, 0);
     while let Some(at) = rest.find(&start) {
         let open = at + start.len() - 1;
         let Some(end) = closing(&rest[open..]) else { break };
         // The index can hold others: only its end is looked at here.
         let inside = &rest[open + 1..open + end];
+        // What all is found in has a name, and is no field.
+        let name = |c: char| c.is_alphanumeric() || c == '_';
+        let named = rest[..at].ends_with(name) && !rest[..at].trim_end_matches(name).ends_with('.');
         out.push_str(&rest[..=open]);
-        match inside.strip_suffix(".0") {
-            Some(id) if !id.is_empty() => {
-                times += 1;
-                let (id, more) = found_in(id, world, pool);
-                times += more;
-                out.push_str(&id);
-            }
-            _ => {
-                let (inside, more) = found_in(inside, world, pool);
-                times += more;
-                out.push_str(&inside);
-            }
-        }
+        let id = inside.strip_suffix(".0").filter(|id| named && !id.is_empty());
+        let (inside, more) = by_id(id.unwrap_or(inside), pool);
+        times += more + usize::from(id.is_some());
+        out.push_str(&inside);
         rest = &rest[open + end..];
     }
     out.push_str(rest);

@@ -3,14 +3,14 @@
 
 mod walk;
 
+use super::edits::{At, at};
 use super::ids::Pool;
 use super::snake;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
-use syn::spanned::Spanned;
 use walk::Walk;
+pub use walk::{arguments, bare, is_name};
 
 /// Between the name of a method that objects have by their ids, and the type of the ids: it tells
 /// which method a call is for until the program is done.
@@ -25,12 +25,6 @@ pub fn unmarked(text: &str) -> String {
         out.push_str(&part[end..]);
     }
     out
-}
-
-type At = Range<usize>;
-
-fn at(node: &impl Spanned) -> At {
-    node.span().byte_range()
 }
 
 /// What a function has the object from that it is a method of.
@@ -89,6 +83,7 @@ pub fn of_world(
     text: &str,
     pools: &[Pool],
     stay: &HashSet<String>,
+    root: Option<&str>,
 ) -> Option<(String, HashMap<String, String>)> {
     if !text.contains("struct World {") {
         return None;
@@ -100,7 +95,7 @@ pub fn of_world(
         if functions.is_empty() {
             return None;
         }
-        named(&mut functions, pools);
+        named(&mut functions, pools, root.map_or_else(HashSet::new, |r| methods_of(&file, r)));
         let mut walk = Walk::new(text, &file, &functions, pools);
         walk.file(&file);
         if walk.lost {
@@ -115,7 +110,7 @@ pub fn of_world(
     }
 }
 
-fn type_name(ty: &syn::Type) -> Option<String> {
+pub fn type_name(ty: &syn::Type) -> Option<String> {
     match ty {
         syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,
@@ -123,7 +118,7 @@ fn type_name(ty: &syn::Type) -> Option<String> {
 }
 
 /// How a function takes all that is shared: whether it changes it, and the borrow as `self`'s.
-fn takes_world(input: Option<&syn::FnArg>) -> Option<(bool, String)> {
+pub fn takes_world(input: Option<&syn::FnArg>) -> Option<(bool, String)> {
     let Some(syn::FnArg::Typed(p)) = input else { return None };
     let syn::Pat::Ident(name) = &*p.pat else { return None };
     let syn::Type::Reference(r) = &*p.ty else { return None };
@@ -204,7 +199,7 @@ fn found(file: &syn::File, pools: &[Pool], stay: &HashSet<String>) -> Vec<Functi
 }
 
 /// The names that the code has on their own: those of fields and methods are something else's.
-fn names_in(code: TokenStream, out: &mut HashSet<String>) {
+pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
     let mut part = false;
     for t in code {
         let before = part;
@@ -238,7 +233,22 @@ fn nouns(pools: &[Pool]) -> Vec<String> {
     whole.iter().map(one).collect()
 }
 
-fn named(functions: &mut [Function], pools: &[Pool]) {
+/// What the methods of a type are called.
+fn methods_of(file: &syn::File, of: &str) -> HashSet<String> {
+    let own = file.items.iter().filter_map(|i| match i {
+        syn::Item::Impl(i) if type_name(&i.self_ty).is_some_and(|n| n == of) => Some(&i.items),
+        _ => None,
+    });
+    own.flatten()
+        .filter_map(|f| match f {
+            syn::ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Names the methods, but not like one that is `taken` already.
+fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>) {
     let nouns = nouns(pools);
     let own: HashSet<String> = functions
         .iter()
@@ -264,10 +274,9 @@ fn named(functions: &mut [Function], pools: &[Pool]) {
         }
     };
     let bases: Vec<String> = functions.iter().map(base).collect();
-    let mut taken = HashSet::new();
     for (i, f) in functions.iter_mut().enumerate() {
         let noun = f.pool().map_or_else(|| snake(&f.of), |i| nouns[i].clone());
-        let several = bases.iter().filter(|b| **b == bases[i]).count() > 1;
+        let several = bases.iter().filter(|b| **b == bases[i]).count() > 1 || taken.contains(&bases[i]);
         let whole = if several && !noun.is_empty() && !bases[i].ends_with(&noun) {
             format!("{}_{noun}", bases[i].trim_end_matches('_'))
         } else {
