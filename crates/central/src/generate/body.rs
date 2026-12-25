@@ -185,18 +185,17 @@ pub fn diverges(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether all that the operation does is to make something.
+fn makes(op: &str) -> bool {
+    matches!(op, "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of")
+        || op.ends_with(".new") && !op.starts_with("input")
+        || op.contains(".new_hash")
+}
+
 /// Whether working the value out does nothing that anything else sees.
 fn idle(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, args) => {
-            let made = matches!(
-                name.as_str(),
-                "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of"
-            );
-            (made || name.ends_with(".new") && !name.starts_with("input") || name.contains(".new_hash"))
-                && args.iter().all(idle)
-                || crate::infer::pure(e)
-        }
+        ExprKind::Op(name, args) => makes(name) && args.iter().all(idle) || crate::infer::pure(e),
         ExprKind::Items(items) => items.iter().all(idle),
         _ => crate::infer::pure(e),
     }
@@ -1249,7 +1248,7 @@ impl Gen<'_> {
                 String::new()
             }
             // Nothing has what is made.
-            _ if idle(e) => String::new(),
+            ExprKind::Op(name, args) if makes(name) && args.iter().all(idle) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
                 // Nothing looks at what is taken out of a queue.
@@ -1274,6 +1273,7 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
+            _ if crate::infer::pure(e) => String::new(),
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
