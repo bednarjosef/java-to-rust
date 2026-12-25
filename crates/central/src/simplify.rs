@@ -868,6 +868,36 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 let fits = |n: &i64| bits(&e.ty).is_some_and(|b| *n == n << (64 - b) >> (64 - b));
                 n.filter(fits).map(ExprKind::Int)
             }
+            // What changes nothing, where a constant took the place of a parameter.
+            (_, ExprKind::Int(0), BinOp::Add | BinOp::Sub) | (_, ExprKind::Int(1), BinOp::Mul | BinOp::Div)
+                if e.ty.is_int() && l.ty == e.ty =>
+            {
+                Some(take(l).kind)
+            }
+            (ExprKind::Int(0), _, BinOp::Add) | (ExprKind::Int(1), _, BinOp::Mul)
+                if e.ty.is_int() && r.ty == e.ty =>
+            {
+                Some(take(r).kind)
+            }
+            // `i + 1 + 1`
+            (ExprKind::Binary { op: first @ (BinOp::Add | BinOp::Sub), l: x, r: a }, ExprKind::Int(b), op)
+                if matches!(op, BinOp::Add | BinOp::Sub) && x.ty == e.ty && l.ty == e.ty =>
+            {
+                let signed = |op: BinOp, n: i64| if op == BinOp::Add { n } else { -n };
+                let small = |n: i64| (-1 << 16..1 << 16).contains(&n);
+                match a.kind {
+                    ExprKind::Int(a) if small(a) && small(*b) => {
+                        let sum = signed(*first, a) + signed(*op, *b);
+                        let by = make(e.ty.clone(), e.line, ExprKind::Int(sum.abs()));
+                        let op = if sum < 0 { BinOp::Sub } else { BinOp::Add };
+                        Some(match sum {
+                            0 => x.kind.clone(),
+                            _ => ExprKind::Binary { op, l: x.clone(), r: Box::new(by) },
+                        })
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         },
         ExprKind::Unary { op: UnOp::Not, e } => match e.kind {

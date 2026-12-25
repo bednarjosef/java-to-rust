@@ -24,11 +24,27 @@ pub struct Parameter {
 impl Parameter {
     /// A name that `body` does not use starts with `_`.
     pub fn shown(&self, body: &str) -> String {
-        if mentions(body, &self.name) {
+        if self.name.starts_with('(') {
+            format!("{}: {}", self.name, self.ty)
+        } else if mentions(body, &self.name) {
             format!("{}{}: {}", self.word, self.name, self.ty)
         } else {
             format!("_{}: {}", self.name, self.ty)
         }
+    }
+}
+
+/// `fn around((r, c): (i64, i64))` for a function that begins with `let (r, c) = cell;` and asks for
+/// nothing else of its parameter.
+fn taken_apart(params: &mut [Parameter], body: &mut String) {
+    while let Some((first, rest)) = body.split_once('\n')
+        && let Some((pattern, of)) = first.strip_prefix("let (").and_then(|l| l.split_once(") = "))
+        && let Some(of) = of.strip_suffix(';')
+        && let Some(p) = params.iter_mut().find(|p| p.name == of && p.ty.starts_with('('))
+        && !mentions(rest, of)
+    {
+        p.name = format!("({pattern})");
+        *body = rest.to_string();
     }
 }
 
@@ -430,7 +446,7 @@ impl Gen<'_> {
             return self.write_main(key);
         }
         let name = self.method_name(key);
-        let params = self.parameters(key);
+        let mut params = self.parameters(key);
         let mut list = Vec::new();
         if m.kind == MethodKind::Instance {
             list.push(self.receiver(key).to_string());
@@ -448,6 +464,7 @@ impl Gen<'_> {
             let object = self.kind_of_this(self.family_index(&key.0), loan, &lent(&parts));
             body = format!("let {pattern} = {object} else {{\nunreachable!()\n}};\n{body}");
         }
+        taken_apart(&mut params, &mut body);
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();

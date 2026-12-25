@@ -791,6 +791,9 @@ impl Gen<'_> {
         if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
             return (code, 0);
         }
+        if let Some(done) = self.let_tuple(core, e, ty, rest).or_else(|| self.let_parts(core, e, rest)) {
+            return done;
+        }
         if let Some(code) = self.replaced(core, ty, null, e, rest) {
             return (code, 1);
         }

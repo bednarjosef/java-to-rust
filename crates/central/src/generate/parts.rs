@@ -179,6 +179,104 @@ impl Gen<'_> {
         of.parts.iter().find(|(j, _)| *j == i).map(|(_, l)| l.clone())
     }
 
+    /// `let (top, left) = corner(..);` for `let c = corner(..); let top = c.0; let left = c.1;`, and
+    /// how many statements of `rest` that took in.
+    pub fn let_tuple(&mut self, name: &str, init: &Expr, ty: Ty, rest: &[Stmt]) -> Option<(String, usize)> {
+        if *self.f.shape(ty) != Shape::Entry
+            || self.f.null(ty)
+            || self.assigned(name)
+            || !matches!(init.kind, ExprKind::Call { .. } | ExprKind::Op(..))
+        {
+            return None;
+        }
+        let mut want = wanted(rest, name)?;
+        let lets = self.name_parts(&mut want, name, rest);
+        // Each part that is used has a name.
+        if lets == 0 || want.parts.values().any(|w| w.uses > 0 && w.local.is_none()) {
+            return None;
+        }
+        let v = self.val(init, false);
+        if v.mode != Mode::Own || v.null {
+            return None;
+        }
+        let part = Part { ty: v.ty, mode: Mode::Own, parts: Vec::new() };
+        let mut found = Vec::new();
+        let pattern = self.unpack(&part, Some(&want), 0, &[], &mut found);
+        self.keep_parts(&want, &found);
+        if want.parts.values().any(|w| w.uses > 1) {
+            self.locals.insert(name.to_string(), tree(found, ty));
+        }
+        Some((format!("let {pattern} = {};", v.code), lets))
+    }
+
+    /// `let (r, c) = cell;` for `let r = cell.0; let c = cell.1;`.
+    pub fn let_parts(&mut self, name: &str, init: &Expr, rest: &[Stmt]) -> Option<(String, usize)> {
+        let ExprKind::Op(op, args) = &init.kind else { return None };
+        let ExprKind::Local(of) = &args.first()?.kind else { return None };
+        if op != "tuple.get" || path(init, of)?.len() != 1 || !self.locals.get(of)?.parts.is_empty() {
+            return None;
+        }
+        let ty = self.f.of(&args[0]);
+        if !self.is_copy(ty) || self.f.null(ty) {
+            return None;
+        }
+        let mut want = Taken::default();
+        let mut lets = 0;
+        let first = std::iter::once((name, init));
+        let others = rest.iter().map_while(|s| match &s.kind {
+            StmtKind::Let { name, init: Some(e), .. } => Some((&**name, e)),
+            _ => None,
+        });
+        for (local, e) in first.chain(others) {
+            let Some(way) = path(e, of).filter(|way| way.len() == 1) else { break };
+            let w = want.at(&way);
+            if w.local.is_some() {
+                break;
+            }
+            w.uses = 1;
+            w.local = Some(local.to_string());
+            lets += 1;
+        }
+        want.uses = lets;
+        if lets < 2 {
+            return None;
+        }
+        let v = self.val(&args[0], false);
+        let part = Part { ty: v.ty, mode: Mode::Own, parts: Vec::new() };
+        let mut found = Vec::new();
+        let pattern = self.unpack(&part, Some(&want), 0, &[], &mut found);
+        self.keep_parts(&want, &found);
+        Some((format!("let {pattern} = {};", v.code), lets - 1))
+    }
+
+    /// Notes the locals at the start of `body` that are parts of the tuple `name`, and says how many
+    /// there are.
+    fn name_parts(&self, want: &mut Taken, name: &str, body: &[Stmt]) -> usize {
+        let mut lets = 0;
+        for s in body {
+            let StmtKind::Let { name: local, init: Some(e), .. } = &s.kind else { break };
+            let Some(way) = path(e, name) else { break };
+            let w = want.at(&way);
+            if w.local.is_some() || way.is_empty() {
+                break;
+            }
+            w.local = Some(local.clone());
+            lets += 1;
+        }
+        lets
+    }
+
+    /// The locals that a pattern named, as what they are from here on.
+    fn keep_parts(&mut self, want: &Taken, found: &[(Vec<usize>, Local)]) {
+        for (way, l) in found {
+            self.names_used.remove(l.rust.trim_start_matches('*'));
+            let w = way.iter().fold(want, |w, i| &w.parts[i]);
+            if let Some(local) = &w.local {
+                self.locals.insert(local.clone(), l.clone());
+            }
+        }
+    }
+
     /// `for i, x in enumerate(xs)`, and the other loops over tuples of which the body reads parts.
     pub fn each_tuple(
         &mut self,
@@ -193,17 +291,7 @@ impl Gen<'_> {
         }
         let mut want = wanted(body, name)?;
         // `i = pair[0]` at the start names the parts.
-        let mut lets = 0;
-        for s in body {
-            let StmtKind::Let { name: local, init: Some(e), .. } = &s.kind else { break };
-            let Some(way) = path(e, name) else { break };
-            let w = want.at(&way);
-            if w.local.is_some() || way.is_empty() {
-                break;
-            }
-            w.local = Some(local.clone());
-            lets += 1;
-        }
+        let lets = self.name_parts(&mut want, name, body);
         let rest = &body[lets..];
         let write = |g: &Self, w: &Taken| {
             w.local.as_ref().is_some_and(|n| g.d.exclusive_locals.contains(&(g.method.clone(), n.clone())))
