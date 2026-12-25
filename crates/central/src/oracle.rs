@@ -3,6 +3,7 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+use crate::generate::alike;
 use crate::generate::ids::{self, Pool};
 use crate::generate::{Gen, Written};
 use crate::infer::Facts;
@@ -105,7 +106,9 @@ pub fn settle(
     let open = open(&draft);
     let pools = draft.written.pools.clone();
     let (main, support) = oracle.trimmed(draft, checked)?;
+    let main = without_marks(&main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
+    let (main, support) = oracle.accepted(alike::merged(&main), main, support)?;
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
@@ -293,6 +296,24 @@ impl Oracle<'_> {
             }
         }
         Ok((best, accepted))
+    }
+
+    /// The program written another way, if there is one and rustc accepts it.
+    fn accepted(
+        &self,
+        other: Option<String>,
+        main: String,
+        support: Option<String>,
+    ) -> Result<(String, Option<String>), Refusal> {
+        let Some(other) = other else { return Ok((main, support)) };
+        let written = Written { main: other, ..Written::default() };
+        let draft = Draft { repairs: HashSet::new(), written, support };
+        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+        if let Some(error) = checked.errors.first() {
+            self.say(|| format!("not another way: {}", error.rendered));
+            return Ok((main, draft.support));
+        }
+        Ok((draft.written.main, draft.support))
     }
 
     /// The accepted program with its objects found by their ids, `world.units[id]`, if rustc agrees.

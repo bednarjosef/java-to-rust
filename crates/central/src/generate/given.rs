@@ -94,7 +94,7 @@ pub fn closing(text: &str) -> Option<usize> {
 
 /// The parts of `text` between its commas, but not those within something. Without an answer for
 /// text that ends within something, or closes what it did not open.
-fn split(text: &str) -> Option<Vec<&str>> {
+pub fn split(text: &str) -> Option<Vec<&str>> {
     let (mut from, mut out, mut fine) = (0, Vec::new(), true);
     let depth = scan(text, &mut |i, c, depth| {
         // The parameters of a closure have commas, too.
