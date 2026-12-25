@@ -438,11 +438,9 @@ impl Infer<'_> {
             }
             (_, Shape::Unknown) => {}
             (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
-            (Shape::Class(x), Shape::Class(y)) if x != y => {
-                // The wider of the two, where one extends the other.
-                if self.p.extends(x, y) {
-                    into.shape = from.shape.clone();
-                }
+            // The wider of the two, where one extends the other.
+            (Shape::Class(x), Shape::Class(y)) if x != y && self.p.extends(x, y) => {
+                into.shape = from.shape.clone();
             }
             _ => {}
         }
@@ -2002,8 +2000,8 @@ impl Infer<'_> {
                 }
             }
             "into.map" => {
-                for i in 0..2 {
-                    let made = self.call(t[i], &[a]);
+                for (i, f) in t.iter().take(2).enumerate() {
+                    let made = self.call(*f, &[a]);
                     let to = self.arg(result, i);
                     self.flow(made, to);
                 }

@@ -16,7 +16,7 @@ directory), and so is, for half a day, what else depends on nothing but its inpu
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
 Everything written for a program is in target/central-check/NAME.
 """
-import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys, threading
+import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, json, os, pathlib, re, shutil, subprocess, sys, threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -207,6 +207,8 @@ def main():
     parser.add_argument("-v", action="store_true", help="also list the programs that pass")
     parser.add_argument("-l", type=int, default=3, help="lines to show of each failure")
     parser.add_argument("--again", action="store_true", help="build and run also what passed before as it is")
+    parser.add_argument("--central", type=pathlib.Path, help="the command to check, instead of building it")
+    parser.add_argument("--report", type=pathlib.Path, help="write the kind of each result and its reason here, as JSON")
     o = parser.parse_args()
     for d in (TEXTS, CORES):
         d.mkdir(parents=True, exist_ok=True)
@@ -214,15 +216,20 @@ def main():
             if time.time() - f.stat().st_mtime > 12 * 3600:
                 f.unlink(missing_ok=True)
     files = find(o.programs)
-    made = run(["cargo", "build", "-q", "-p", "central"], cwd=ROOT)
-    if made.returncode:
-        sys.exit(made.stderr.decode())
+    central = o.central or ROOT / "target/debug/central"
+    if not o.central:
+        made = run(["cargo", "build", "-q", "-p", "central"], cwd=ROOT)
+        if made.returncode:
+            sys.exit(made.stderr.decode())
     front = OUT / "front-end"
     front.mkdir(parents=True, exist_ok=True)
-    made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
-    if made.returncode:
-        sys.exit(made.stderr.decode())
     version = digest(*sorted((ROOT / "frontends/java").rglob("*.java")))
+    compiled = front / "version"
+    if not compiled.exists() or compiled.read_text() != version:
+        made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
+        if made.returncode:
+            sys.exit(made.stderr.decode())
+        compiled.write_text(version)
     core = OUT / "core"
     core.mkdir(exist_ok=True)
     for f in files:
@@ -231,7 +238,10 @@ def main():
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         list(pool.map(lambda part: lower(part, core, front, version), [files[i::workers] for i in range(workers)]))
-        results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central", o.again), files)))
+        results = list(zip(files, pool.map(lambda f: check(f, central, o.again), files)))
+    if o.report:
+        o.report.write_text(json.dumps({f.stem: [kind, "" if kind == "PASS" else reason(text)]
+                                        for f, (kind, text) in results}))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()
     for f, (kind, text) in results:

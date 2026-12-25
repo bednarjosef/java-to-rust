@@ -1751,7 +1751,7 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
+        let last = args.iter().rposition(|(_, a)| conflicts(place, a))?;
         let mut lets = String::new();
         if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
             let name = self.free_name("place");
@@ -2533,7 +2533,7 @@ pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('_');
         }
         out.push(c);

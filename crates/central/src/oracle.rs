@@ -37,7 +37,6 @@ impl Draft {
 }
 
 struct Oracle<'a> {
-    program: &'a Program,
     closed: &'a Closed,
     facts: &'a Facts,
     explain: bool,
@@ -56,7 +55,7 @@ pub fn settle(
         support,
         overflow_checks: program.overflow == Overflow::Trap,
     };
-    let oracle = Oracle { program, closed, facts, explain: options.explain, checker: Checker::new()? };
+    let oracle = Oracle { closed, facts, explain: options.explain, checker: Checker::new()? };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         return Ok(output(format(&without_marks(&draft.written.main)), draft.support));
@@ -95,7 +94,7 @@ impl Oracle<'_> {
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let mut decisions = Decisions { repairs, ..Decisions::default() };
         for _ in 0..ROUNDS {
-            let written = Gen::new(self.closed, self.facts, &mut decisions, &self.program.language).finish();
+            let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             if !decisions.changed {
                 let written = written?;
                 let support = support::text(&written.helpers, &written.main);
@@ -498,8 +497,6 @@ fn cost(r: &Repair) -> u32 {
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) => 4,
-        Repair::Hoist(_) => 5,
-        Repair::Reload(_) => 6,
         Repair::PoolNode(_) => 7,
         Repair::Pool(_) => 8,
     }

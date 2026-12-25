@@ -396,7 +396,7 @@ impl<'a> Find<'a> {
                     self.flow(to, &target.ty, Flow::Value(m.clone(), value));
                 }
             }
-            ExprKind::Update { target, op, value, .. } => {
+            ExprKind::Update { target, value, .. } => {
                 if let Some(to) = place(m, target) {
                     let guard = self.guards.get(&e.id).copied();
                     let flow = match (&value.kind, guard) {

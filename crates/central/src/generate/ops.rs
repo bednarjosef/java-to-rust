@@ -1,6 +1,5 @@
 //! The operations of Core on texts, numbers, containers and optional values.
 
-use super::body::Then;
 use super::exceptions::Fate;
 use super::expr::*;
 use super::text::Piece;
@@ -499,14 +498,7 @@ impl Gen<'_> {
                     let plain = matches!(&args[0].kind, ExprKind::Op(n, _) if n == "cmp.natural");
                     let (x, y) = (self.adapt_ref(&a, true), self.adapt_ref(&b, true));
                     if plain && first {
-                        return (
-                            format!(
-                                "{}.cmp({})",
-                                tight(&x, UNARY, ATOM),
-                                if self.is_copy(b.ty) { format!("&{y}") } else { format!("&{y}") }
-                            ),
-                            ATOM,
-                        );
+                        return (format!("{}.cmp(&{y})", tight(&x, UNARY, ATOM)), ATOM);
                     }
                     let there = |g: &Self, n: &str, v: &Val| Val {
                         code: n.into(),
@@ -751,7 +743,7 @@ impl Gen<'_> {
             names.push(format!("{}{rust}: {kind}", if used { "" } else { "_" }));
         }
         let ret = *types.last().expect("a function has a result");
-        let outer = std::mem::replace(&mut self.function, Some(node));
+        let outer = self.function.replace(node);
         let nothing = *self.f.shape(ret) == Shape::Void;
         let ret_kind = if nothing { super::body::Ret::Nothing } else { super::body::Ret::Value(ret) };
         let ret_ = std::mem::replace(&mut self.ret, ret_kind);
@@ -1144,8 +1136,7 @@ impl Gen<'_> {
 
     /// The index `at` into the list `base`, if it is one, else the failure that it is not.
     fn within(&mut self, base: &str, at: &str, or_end: &str, fate: Fate, class: &str, says: &str) -> String {
-        let shown = says.replacen("{}", "{}", 1);
-        let message = format!("format!(\"{shown}\", at as i32, {base}.len())");
+        let message = format!("format!(\"{says}\", at as i32, {base}.len())");
         let found = format!("Some({at}).filter(|at| *at <{or_end} {base}.len())");
         let message = message.replace("at as i32", &format!("({at}) as i32"));
         self.or_failure(found, fate, class, Some(message))
@@ -1765,10 +1756,10 @@ impl Gen<'_> {
                     let same = self.f.null(source) == self.f.null(elem)
                         && (!self.is_text(elem) || self.f.dynamic(source) == self.f.dynamic(elem));
                     if simple && same {
-                        if !self.is_value(elem) {
-                            if let Some(r) = self.sharing(elem) {
-                                self.d.repair(r);
-                            }
+                        if !self.is_value(elem)
+                            && let Some(r) = self.sharing(elem)
+                        {
+                            self.d.repair(r);
                         }
                         let v = self.container(&args[0], false);
                         let code = if v.mode == Mode::Own {
@@ -3890,7 +3881,7 @@ impl Gen<'_> {
 
     fn function_op(&mut self, e: &Expr, name: &str, args: &[Expr], ty: Ty) -> Val {
         let types = self.f.node(ty).args.clone();
-        let (ret, params) = types.split_last().expect("a function has a result");
+        let (_, params) = types.split_last().expect("a function has a result");
         let names: Vec<String> =
             ["a", "b", "c", "d"][..params.len().min(4)].iter().map(|n| self.free_name(n)).collect();
         let vals: Vec<Val> = names
@@ -4101,9 +4092,4 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
         })
     }
     text(a).is_some_and(|a| Some(a) == text(b))
-}
-
-/// Used by callers that only test a condition's parts.
-pub fn then_nothing<'a>() -> Then<'a> {
-    Then::Body(&[])
 }

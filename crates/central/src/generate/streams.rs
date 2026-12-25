@@ -9,9 +9,11 @@ use super::*;
 /// What a collector makes: the code that makes it empty, and the code that adds one element.
 struct Sink {
     empty: String,
-    /// Adds `it` to `place`.
-    add: Box<dyn Fn(&str, &str) -> String>,
+    add: Add,
 }
+
+/// The code that adds `it` to `place`.
+type Add = Box<dyn Fn(&str, &str) -> String>;
 
 impl Gen<'_> {
     /// Whether a function value written out here changes its `i`th parameter.
@@ -400,11 +402,11 @@ impl Gen<'_> {
     pub fn joined(&mut self, s: Items, sep: &str) -> String {
         self.helpers.insert("join");
         let direct = !self.f.null(s.elem)
-            && match self.f.shape(s.elem) {
+            && matches!(
+                self.f.shape(s.elem),
                 Shape::Str
-                | Shape::Prim(Type::Char | Type::I32 | Type::I64 | Type::Bool | Type::I16 | Type::I8) => true,
-                _ => false,
-            };
+                    | Shape::Prim(Type::Char | Type::I32 | Type::I64 | Type::Bool | Type::I16 | Type::I8)
+            );
         if direct {
             return format!("join({}, {sep})", s.code);
         }
@@ -654,7 +656,7 @@ impl Gen<'_> {
                 let code = if copy {
                     super::ops::replace_word(
                         &made.code.replace(&format!("{old}."), &format!("(*{old}).")),
-                        &format!("{old}"),
+                        &old,
                         &format!("*{old}"),
                     )
                     .replace("(**", "(*")
