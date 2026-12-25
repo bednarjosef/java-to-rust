@@ -1011,7 +1011,9 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
-            (_, ExprKind::Bool(b)) if b != and && pure(l) => Some(ExprKind::Bool(*b)),
+            (_, ExprKind::Bool(b)) if b != and && (pure(l) || crate::infer::pure(l)) => {
+                Some(ExprKind::Bool(*b))
+            }
             (_, ExprKind::Bool(b)) if b == and => Some(std::mem::replace(&mut l.kind, ExprKind::Null)),
             _ => None,
         },
@@ -1114,6 +1116,17 @@ pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
 }
 
 /// Takes the branches whose condition is known, and drops what follows an end.
+/// The local that is tested for `null`.
+fn lacks(c: &Expr) -> Option<&str> {
+    match &c.kind {
+        ExprKind::Binary { op: BinOp::Eq, l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(n), ExprKind::Null) => Some(n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut left = std::mem::take(body).into_iter();
@@ -1127,6 +1140,21 @@ fn stmts(body: &mut Vec<Stmt>) {
                     if out.last().is_some_and(ends) {
                         break;
                     }
+                    continue;
+                }
+                // `if (x == null) { x = f(); if (x == null) return; }`: what is after it has the value.
+                if e.is_empty()
+                    && let Some(Stmt { kind: StmtKind::If { c: again, t: gone, e: other }, .. }) = t.last()
+                    && let (Some(a), Some(b)) = (lacks(c), lacks(again))
+                    && a == b
+                    && other.is_empty()
+                    && leaves(gone)
+                {
+                    let again = t.pop();
+                    if !t.is_empty() {
+                        out.push(s);
+                    }
+                    out.extend(again);
                     continue;
                 }
                 // `if (x) { return; } else { a(); } b();`: no `else` is needed.

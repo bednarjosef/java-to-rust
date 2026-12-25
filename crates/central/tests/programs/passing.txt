@@ -521,6 +521,7 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
 whole-program/LibraryCounters
+whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits

@@ -1838,10 +1838,25 @@ fn constants(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
-        rewrite_stmts(body, &mut |e| {
-            let ExprKind::Field { class, name, .. } = &e.kind else { return };
+        let constant = |e: &Expr| -> Option<((String, String), &Expr)> {
+            let ExprKind::Field { class, name, .. } = &e.kind else { return None };
             let key = (class.clone(), name.clone());
-            let Some(value) = same.get(&key).filter(|_| !written.contains(&e.id)) else { return };
+            let value = same.get(&key).filter(|_| !written.contains(&e.id))?;
+            Some((key, value))
+        };
+        // `limit > 0`, where it is always 0.
+        rewrite_stmts(body, &mut |e| {
+            if let ExprKind::Binary { op, l, r } = &e.kind
+                && let (Some((_, Expr { kind: ExprKind::Int(a), .. })), ExprKind::Int(b)) =
+                    (constant(l), &r.kind)
+                && let Some(is) = op.of(*a, *b)
+            {
+                changed = true;
+                e.kind = ExprKind::Bool(is);
+            }
+        });
+        rewrite_stmts(body, &mut |e| {
+            let Some((key, value)) = constant(e) else { return };
             changed = true;
             if matches!(value.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. }) {
                 (e.ty, e.kind) = (value.ty.clone(), value.kind.clone());

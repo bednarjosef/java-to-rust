@@ -311,6 +311,19 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// What a comparison of two numbers finds.
+    pub fn of(self, a: i64, b: i64) -> Option<bool> {
+        Some(match self {
+            BinOp::Lt => a < b,
+            BinOp::Le => a <= b,
+            BinOp::Gt => a > b,
+            BinOp::Ge => a >= b,
+            BinOp::Eq => a == b,
+            BinOp::Ne => a != b,
+            _ => return None,
+        })
+    }
+
     /// The comparison with its sides the other way round.
     pub fn turned(self) -> Option<BinOp> {
         Some(match self {
