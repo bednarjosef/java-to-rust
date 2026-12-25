@@ -14,7 +14,8 @@ Prints a line for each program that does not pass, and then the reasons, the mos
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
 directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
-Everything written for a program is in target/central-check/NAME.
+Everything written for a program is in target/central-check/NAME, or in SET-NAME where several sets
+have a program of that name.
 """
 import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys, threading
 import time
@@ -49,6 +50,16 @@ def find(patterns):
             if fnmatch.fnmatch(f.stem, name):
                 found.append(f)
     return found
+
+
+def of_set(file):
+    return next(name for name, d in SETS.items() if d == file.parent)
+
+
+def place(file):
+    """The directory for what is written for the program."""
+    same = [d for d in SETS.values() if (d / file.name).exists()]
+    return OUT / (file.stem if len(same) < 2 else f"{of_set(file)}-{file.stem}")
 
 
 def sources(file):
@@ -126,10 +137,10 @@ def reason(text):
 
 
 def check(file, central, again):
-    work = OUT / file.stem
-    core = OUT / "core" / f"{file.stem}.json"
+    work = place(file)
+    core = OUT / "core" / of_set(file) / f"{file.stem}.json"
     if not core.exists():
-        return "FRONT", (OUT / "core" / f"{file.stem}.err").read_text()
+        return "FRONT", core.with_suffix(".err").read_text()
     shutil.rmtree(work / "src", ignore_errors=True)
     try:
         r = run([central, core, "--crate", work], timeout=120, env={**os.environ, "CENTRAL_CHECKED": str(TEXTS)})
@@ -170,8 +181,8 @@ def check(file, central, again):
 
 
 def lower(files, core, front, version):
-    """The Core of each program, or why there is none, in the directory `core`."""
-    keys = {f: CORES / digest(version, f.stem, *sources(f)) for f in files}
+    """The Core of each program of one set, or why there is none, in the directory `core`."""
+    keys = {f: CORES / digest(version, of_set(f), f.stem, *sources(f)) for f in files}
     left = []
     for f, key in keys.items():
         if (before := kept(key)) is None:
@@ -224,13 +235,14 @@ def main():
         sys.exit(made.stderr.decode())
     version = digest(*sorted((ROOT / "frontends/java").rglob("*.java")))
     core = OUT / "core"
-    core.mkdir(exist_ok=True)
     for f in files:
-        core.joinpath(f"{f.stem}.json").unlink(missing_ok=True)
-        core.joinpath(f"{f.stem}.err").unlink(missing_ok=True)
+        core.joinpath(of_set(f)).mkdir(parents=True, exist_ok=True)
+        core.joinpath(of_set(f), f"{f.stem}.json").unlink(missing_ok=True)
+        core.joinpath(of_set(f), f"{f.stem}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        list(pool.map(lambda part: lower(part, core, front, version), [files[i::workers] for i in range(workers)]))
+        parts = [(name, [f for f in files if of_set(f) == name][i::workers]) for name in SETS for i in range(workers)]
+        list(pool.map(lambda part: lower(part[1], core / part[0], front, version), [p for p in parts if p[1]]))
         results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central", o.again), files)))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()
