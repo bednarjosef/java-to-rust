@@ -515,7 +515,11 @@ impl Gen<'_> {
         };
         if one || family.form == Form::Constants {
             let class = &self.p.classes[family.members.first().unwrap_or(&c)];
-            let name = if full { crate::simplify::binary(&class.name) } else { class.short.clone() };
+            let name = if full {
+                crate::simplify::binary(&class.name)
+            } else {
+                crate::simplify::simple(&class.name).to_string()
+            };
             return self.own_val(super::text::literal(&name), ATOM, ty);
         }
         let i = self.family_index(&c);

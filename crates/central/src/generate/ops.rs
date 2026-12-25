@@ -176,7 +176,13 @@ impl Gen<'_> {
     /// operation that Rust has for missing values too.
     fn insisted(&mut self, e: &Expr) -> Val {
         let v = self.val(e, false);
-        if v.code != "None" && crate::failures::absent(self.p, self.f, e) { self.solid(v, false) } else { v }
+        // The test before it in the same condition has said that it is there.
+        let shown = self.there.iter().any(|t| same_spot(t, e));
+        if v.code != "None" && !shown && crate::failures::absent(self.p, self.f, e) {
+            self.solid(v, false)
+        } else {
+            v
+        }
     }
 
     pub fn equal_vals(&mut self, x: Val, y: Val) -> (String, String) {
@@ -209,21 +215,48 @@ impl Gen<'_> {
         (self.adapt_ref(&x, null), self.adapt_ref(&y, null))
     }
 
-    /// `==` on objects: which object it is, or where that cannot be told, what is in it.
-    pub fn same_object(&mut self, a: &Expr, b: &Expr) -> (String, String) {
+    /// `==` on objects: whether they are the same one. The code, and how strongly it binds.
+    pub fn same_object(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
         let (x, y) = (self.val(a, false), self.val(b, false));
+        let equals = if not { "!=" } else { "==" };
         if let Shape::Class(c) = self.f.shape(x.ty).clone() {
             let family = self.family(&c);
             if family.form == Form::Constants {
                 self.need_eq(x.ty);
             } else if family.storage != Storage::Pooled && !self.is_exception(&c) {
-                self.d.repair(Repair::Pool(family.name.clone()));
+                // Objects that nothing copies are the same where their addresses are.
+                let (a, b) = (self.object_ref(&x), self.object_ref(&y));
+                let simple = |code: &str| code.chars().all(|c| c.is_alphanumeric() || "_.&*".contains(c));
+                let raw = |code: &str, null: bool| match null {
+                    true => format!("{code}.map(ptr::from_ref)"),
+                    false => format!("Some(ptr::from_ref({code}))"),
+                };
+                let (may, there) = if x.null { (&a, &b) } else { (&b, &a) };
+                return match x.null || y.null {
+                    false if not => (format!("!ptr::eq({a}, {b})"), UNARY),
+                    false => (format!("ptr::eq({a}, {b})"), ATOM),
+                    true if x.null != y.null && simple(there) => {
+                        let test = if not { "is_none_or" } else { "is_some_and" };
+                        let not = if not { "!" } else { "" };
+                        (format!("{may}.{test}(|it| {not}ptr::eq(it, {there}))"), ATOM)
+                    }
+                    true => (format!("{} {equals} {}", raw(&a, x.null), raw(&b, y.null)), 50),
+                };
             }
         }
         let null = x.null || y.null;
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
-        (a, b)
+        (format!("{a} {equals} {b}"), 50)
+    }
+
+    /// A reference to the object, or an `Option` of one where it may be missing.
+    fn object_ref(&mut self, v: &Val) -> String {
+        let code = self.adapt_ref(v, v.null);
+        match code.strip_prefix('&') {
+            Some(boxed) if v.boxed && !v.null => format!("&*{boxed}"),
+            _ => code,
+        }
     }
 
     /// The type is compared with `==`.
@@ -2379,10 +2412,9 @@ impl Gen<'_> {
                 if conflicts(&b, &from) {
                     return self.own_val(
                         format!(
-                            "{{ let part = {}.to_vec(); {b}[{}..{}].{how}_from_slice(&part); }}",
+                            "{{ let part = {}.to_vec(); {b}[{}..][..part.len()].{how}_from_slice(&part); }}",
                             &from[1..],
                             tight(&to.0, to.1, 36),
-                            end(&to)
                         ),
                         BLOCK,
                         ty,
@@ -3011,10 +3043,9 @@ impl Gen<'_> {
             ($($code:tt)*) => {{ let code = format!($($code)*); self.own_val(code, ATOM, ty) }};
         }
         macro_rules! number {
-            ($i:expr) => {{
-                let v = self.prim(&args[$i]);
-                tight(&v.0, v.1, ATOM)
-            }};
+            ($i:expr) => {
+                self.operand(&args[$i])
+            };
         }
         macro_rules! text {
             ($i:expr) => {{
@@ -3647,17 +3678,25 @@ impl Gen<'_> {
                 };
                 out!("{first}.{which}({second})")
             }
-            "math.abs" if float || !matches!(args[0].kind, ExprKind::Int(_)) => out!("{}.abs()", number!(0)),
-            "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.asin"
-            | "math.acos" | "math.atan" | "math.exp" | "math.cbrt" | "math.log10" | "math.to_radians"
-            | "math.to_degrees" => {
+            "math.abs" => out!("{}.abs()", number!(0)),
+            // The C library that Rust uses rounds these another way than Java does.
+            "math.asin" | "math.acos" | "math.atan" | "math.cbrt" | "math.log10" | "math.atan2"
+            | "math.hypot" => {
+                let helper = &name[5..];
+                self.helpers.insert(match helper {
+                    "acos" | "asin" => "asin",
+                    "atan" => "atan",
+                    "atan2" => "atan2",
+                    "cbrt" => "cbrt",
+                    "hypot" => "hypot",
+                    _ => "log10",
+                });
+                let args: Vec<String> = args.iter().map(|a| self.prim(a).0).collect();
+                out!("{helper}({})", args.join(", "))
+            }
+            "math.sqrt" | "math.floor" | "math.ceil" | "math.sin" | "math.cos" | "math.tan" | "math.exp"
+            | "math.to_radians" | "math.to_degrees" => {
                 let x = number!(0);
-                let x = if x.ends_with(".0") && matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_))
-                {
-                    format!("{x}_f64")
-                } else {
-                    x
-                };
                 out!("{x}.{}()", &name[5..])
             }
             "math.log" => out!("{}.ln()", number!(0)),
@@ -3674,16 +3713,8 @@ impl Gen<'_> {
                     return out!("{}.powi(2)", tight(&x.0, x.1, ATOM));
                 }
                 let x = number!(0);
-                let x = if matches!(args[0].kind, ExprKind::Int(_) | ExprKind::Float(_))
-                    || matches!(&args[0].kind, ExprKind::Cast(c) if matches!(c.kind, ExprKind::Int(_)))
-                {
-                    format!("{x}_f64")
-                } else {
-                    x
-                };
                 out!("{x}.powf({})", self.prim(&args[1]).0)
             }
-            "math.atan2" | "math.hypot" => out!("{}.{}({})", number!(0), &name[5..], self.prim(&args[1]).0),
             "math.round" => {
                 if e.ty == Type::I32 {
                     self.helpers.insert("round_f32");
@@ -4298,6 +4329,17 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
 /// Used by callers that only test a condition's parts.
 pub fn then_nothing<'a>() -> Then<'a> {
     Then::Body(&[])
+}
+
+/// Whether both are the same place, elements of arrays included.
+fn same_spot(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
+        (ExprKind::Index { array: a, index: i }, ExprKind::Index { array: b, index: j }) => {
+            same_spot(a, b) && same_spot(i, j)
+        }
+        _ => same_place(a, b),
+    }
 }
 
 /// Whether an expression names a place, so that it can be written twice.

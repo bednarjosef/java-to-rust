@@ -180,8 +180,6 @@ pub struct Gen<'a> {
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     pub helpers: BTreeSet<&'static str>,
-    /// Places of the world whose value a text copies when a later part changes the world.
-    pub copied: HashSet<String>,
     names: HashMap<usize, String>,
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
@@ -205,6 +203,8 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// Places that the condition at hand has shown to be there.
+    there: Vec<Expr>,
     /// Whether the operation at hand has been tested for a part that is not there.
     pub ranged: bool,
     /// Exceptions whose message the program can see: the classes that it asks for theirs.
@@ -377,7 +377,6 @@ impl<'a> Gen<'a> {
             deeper: Vec::new(),
             marks: Vec::new(),
             helpers: BTreeSet::new(),
-            copied: HashSet::new(),
             names: HashMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
@@ -393,6 +392,7 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            there: Vec::new(),
             ranged: false,
             told: exceptions::told(p),
             panics: false,
