@@ -1139,6 +1139,24 @@ fn parameters(p: &mut Closed) -> bool {
                 numbers.renew(e);
             }
         });
+        let missing = p.failures.get("Null").filter(|_| matches!(value.kind, ExprKind::Null));
+        each_stmt(m.body.get_or_insert_default(), &mut |s| {
+            // A method of an object that is never there.
+            if let (StmtKind::Expr(e), Some(class)) = (&s.kind, missing)
+                && let ExprKind::Call { recv: Some(on), args, .. } = &e.kind
+                && matches!(on.kind, ExprKind::Null)
+                && args.iter().all(pure)
+            {
+                let mut error = |ty, kind| {
+                    let mut e = Expr { id: 0, line: s.line, ty, kind };
+                    numbers.renew(&mut e);
+                    e
+                };
+                let text = error(Type::Str, ExprKind::Str("a value is missing".into()));
+                let kind = ExprKind::New { ctor: "library".into(), args: vec![text] };
+                s.kind = StmtKind::Throw(error(Type::Class(class.clone(), Vec::new()), kind));
+            }
+        });
     }
     numbers.give_back(p);
     let without = |list: &mut Vec<Expr>, k: &MethodKey| {
