@@ -231,6 +231,7 @@ impl Gen<'_> {
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }
+                self.has_text(e);
                 let v = self.val(e, false);
                 let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
@@ -256,6 +257,25 @@ impl Gen<'_> {
                 }
                 out.push(piece);
             }
+        }
+    }
+
+    /// Refuses the text of a value that can be an object whose class leaves it to Object, where
+    /// other classes of its kind have their own.
+    fn has_text(&mut self, e: &Expr) {
+        let class = match (&e.ty, self.f.shape(self.f.of(e))) {
+            (Type::Class(c, _), _) | (_, Shape::Class(c)) => c.clone(),
+            _ => return,
+        };
+        let family = self.family(&class);
+        if family.form == Form::Constants || self.is_exception(&class) {
+            return;
+        }
+        let made = self.p.created.iter().filter(|c| self.p.extends(c, &class));
+        let (own, none): (Vec<&String>, Vec<&String>) =
+            made.partition(|c| self.p.implementation(c, "toString/0").is_some());
+        if let (Some(_), Some(none)) = (own.first(), none.first()) {
+            self.error(format!("the text of {none}, which says where in memory an object is"));
         }
     }
 
@@ -368,6 +388,12 @@ impl Gen<'_> {
             Some(_) => {
                 let i = self.family_index(c);
                 self.want(Wanted::Display(i));
+                let texts = self.p.targets(c, "toString/0");
+                let prints = |o: &String| self.plan.touches.prints(&(o.clone(), "toString/0".to_string()));
+                // What it prints comes before the text that it is a part of.
+                if texts.iter().any(|(_, o)| prints(o)) {
+                    return plain(format!("{base}.to_string()"));
+                }
                 plain(v.code)
             }
             None if self.family(c).form == Form::Constants => {

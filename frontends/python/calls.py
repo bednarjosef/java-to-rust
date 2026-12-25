@@ -770,7 +770,7 @@ class Calls:
                 if v in ("inf", "infinity"):
                     return self.core(FLOAT, {"Float": ("-" if "-" in e["k"]["Str"] else "") + "Infinity"})
                 raise Refused(node, f"float({e['k']['Str']!r})")
-            return self.op(FLOAT, "float.parse", self.op(self.long_type(), "str.strip", self.long(e)))
+            return self.op(FLOAT, "float.parse", self.long(e))
         return self.float(e, node)
 
     def b_abs(self, node):

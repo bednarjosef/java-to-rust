@@ -187,7 +187,7 @@ impl Gen<'_> {
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
-        let ty = self.f.locals[&(self.method.clone(), name.to_string())];
+        let ty = *self.f.locals.get(&(self.method.clone(), name.to_string()))?;
         if *self.f.shape(ty) != Shape::Entry || self.f.null(ty) {
             return None;
         }

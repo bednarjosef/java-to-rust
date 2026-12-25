@@ -23,6 +23,7 @@ Python's `['a', True]`.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
+import contextlib
 import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys
 import tempfile, threading, time
 
@@ -310,8 +311,10 @@ def main():
     for d in (TEXTS, CORES):
         d.mkdir(parents=True, exist_ok=True)
         for f in d.iterdir():
-            if time.time() - f.stat().st_mtime > 12 * 3600:
-                f.unlink(missing_ok=True)
+            # Another check may take the file away in the meantime.
+            with contextlib.suppress(FileNotFoundError):
+                if time.time() - f.stat().st_mtime > 12 * 3600:
+                    f.unlink()
     files = find(o.programs)
     made = run(["cargo", "build", "-q", "-p", "central"], cwd=ROOT)
     if made.returncode:

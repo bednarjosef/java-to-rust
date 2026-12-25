@@ -72,6 +72,23 @@ impl Gen<'_> {
             };
             return (code, BLOCK);
         }
+        if let ExprKind::Op(op, args) = &e.kind
+            && op == "enum.ordinal"
+        {
+            let v = self.val(&args[0], false);
+            let v = self.solid(v, false);
+            return (format!("{} as usize", tight(&v.code, v.prec, AS)), AS);
+        }
+        // `(n % 10) as i32 as usize`: the rest is small enough for either.
+        if let ExprKind::Cast(rest) = &e.kind
+            && rest.ty == Type::I64
+            && let ExprKind::Binary { op: BinOp::Rem, r, .. } = &rest.kind
+            && let ExprKind::Int(n) = super::expr::uncast(r).kind
+            && (1..=i32::MAX as i64).contains(&n)
+        {
+            let v = self.prim(rest);
+            return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
+        }
         let (sizes, others) = self.leaves(e);
         if (sizes > 0 || others == 0) && self.indexes(e) {
             return self.in_size(e);

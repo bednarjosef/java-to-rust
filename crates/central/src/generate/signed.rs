@@ -323,6 +323,15 @@ impl Gen<'_> {
                     let code = self.pick_mut(v, &args[1]);
                     return Some(self.own_val(format!("*{code} = {x}"), 30, ty));
                 }
+                let last = matches!(args[1].kind, ExprKind::Int(-1)) && *self.f.shape(t) == Shape::List;
+                if last {
+                    return Some(self.own_val(format!("*{base}.last_mut().unwrap() = {x}"), 30, ty));
+                }
+                if super::expr::conflicts(&format!("{base}["), &i) {
+                    let at = self.free_name("at");
+                    let code = format!("{{ let {at} = {i}; {base}[{at}] = {x}; }}");
+                    return Some(self.own_val(code, BLOCK, ty));
+                }
                 self.own_val(format!("{base}[{i}] = {x}"), 30, ty)
             }
             "list.slice" => {
@@ -745,7 +754,7 @@ impl Gen<'_> {
                 let b = self.prim(&args[1]);
                 let r = self.divisor(name, &args[1], b);
                 if float && div {
-                    return Some(out!("({l} / {}).floor()", tight(&r.0, r.1, 81)));
+                    return Some(out!("({} / {}).floor()", with_type(&l), tight(&r.0, r.1, 81)));
                 }
                 if !float && self.natural(&args[0]) && self.natural(&args[1]) {
                     let sign = if div { "/" } else { "%" };
@@ -986,7 +995,7 @@ fn with_type(code: &str) -> String {
     if !code.is_empty() && code.chars().all(|c| c.is_ascii_digit()) {
         return format!("{code}_i64");
     }
-    if code.ends_with(".0") && code.trim_end_matches(".0").chars().all(|c| c.is_ascii_digit()) {
+    if code.contains('.') && code.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return format!("{code}_f64");
     }
     code.to_string()

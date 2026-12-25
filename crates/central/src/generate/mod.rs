@@ -19,6 +19,7 @@ mod text;
 
 pub use body::frozen;
 pub use expr::mentions;
+pub use ops::{adds, same_value, unwrapped};
 
 use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
@@ -216,6 +217,15 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// The expressions being written, and which failures of each have a form that was chosen for
+    /// what sees them.
+    doing: Vec<u32>,
+    chosen: std::cell::RefCell<std::collections::HashSet<(u32, String)>>,
+    begun: std::collections::HashSet<MethodKey>,
+    /// Places that the condition at hand has shown to be there.
+    there: Vec<Expr>,
+    /// Whether the operation at hand has been tested for a part that is not there.
+    pub ranged: bool,
     /// Exceptions whose message the program can see: the classes that it asks for theirs.
     pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
@@ -235,8 +245,9 @@ pub struct Gen<'a> {
     this_class: String,
     ret: body::Ret,
     around: Vec<Around>,
-    /// The matches around that give a value: the label, whether it is used, and the type.
-    yields: Vec<(String, bool, Ty)>,
+    /// The matches around that give a value: the label, whether it is used, the type, and how much
+    /// is around the match.
+    yields: Vec<(String, bool, Ty, usize)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
     /// What the counters of the loops around keep to.
@@ -414,6 +425,11 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            doing: Vec::new(),
+            chosen: Default::default(),
+            begun: Default::default(),
+            there: Vec::new(),
+            ranged: false,
             told: exceptions::told(p),
             panics: false,
             guards: false,
@@ -669,7 +685,10 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
-            Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
+            Shape::Array | Shape::List => match self.f.length(t) {
+                Some(n) => format!("[{}; {n}]", args[0]),
+                None => format!("Vec<{}>", args[0]),
+            },
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
                 format!("Heap<{}>", args[0])
@@ -835,6 +854,7 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
+        self.gate();
         if !self.errors.is_empty() {
             return Err(self.errors.into_iter().collect::<Vec<_>>().join("\n"));
         }
