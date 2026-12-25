@@ -432,9 +432,10 @@ impl Gen<'_> {
     fn element_at(&mut self, a: Val, at: String, fate: Fate, get: &'static str, write: bool) -> Val {
         let elem = self.f.arg(a.ty, 0);
         let null = self.f.null(elem);
+        let boxed = self.in_box(elem, null);
         if matches!(fate, Fate::Bare | Fate::End) {
             let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
-            return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed: false };
+            return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed };
         }
         let (before, at) = if write && conflicts(&a.code, &at) {
             let name = self.free_name("index");
@@ -481,7 +482,7 @@ impl Gen<'_> {
         if null || self.is_copy(elem) {
             // The place itself, behind the loan.
             let code = format!("*{code}");
-            return Val { code, prec: UNARY, mode: Mode::Place, ty: elem, null, boxed: false };
+            return Val { code, prec: UNARY, mode: Mode::Place, ty: elem, null, boxed };
         }
         Val { code, prec: ATOM, mode, ty: elem, null, boxed: false }
     }

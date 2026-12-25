@@ -378,6 +378,7 @@ whole-program/BitSetsFromNumbers
 whole-program/BoundReceivers
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/ChainsInTables
 whole-program/CharacterSteps
 whole-program/ChecksWithMessages
 whole-program/ComparableThroughInterface
