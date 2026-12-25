@@ -1535,8 +1535,16 @@ fn remedy(
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
         let (from, to) = part.unwrap_or_else(|| function_around(text, start));
-        found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
-        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_)));
+        let within = |from: usize, to: usize| -> Vec<&Repair> {
+            let some = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2));
+            some.filter(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_))).collect()
+        };
+        // Rather in the statement itself, which is a line.
+        let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+        found = within(line.max(from), text[start..].find('\n').map_or(to, |n| (start + n).min(to)));
+        if found.is_empty() {
+            found = within(from, to);
+        }
     }
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));

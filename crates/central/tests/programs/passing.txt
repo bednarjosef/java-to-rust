@@ -619,6 +619,7 @@ whole-program/StreamsOfIterators
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
+whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
