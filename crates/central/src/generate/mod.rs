@@ -7,9 +7,11 @@ mod expr;
 mod items;
 mod numbers;
 mod ops;
+mod scopes;
 mod streams;
 mod text;
 
+pub use body::frozen;
 pub use expr::mentions;
 
 use crate::failures::Failures;
@@ -126,8 +128,11 @@ pub enum Around {
     Finally(Vec<Stmt>),
     /// The body of a function value: nothing outside sees a jump in it.
     Function,
-    /// A closure that also catches what the machine raises.
-    Closure,
+    /// A closure whose panics are caught, too. A jump out of it is what it gives.
+    Closure {
+        catches: BTreeSet<String>,
+        exits: Exits,
+    },
     Labeled {
         label: String,
         rust: String,
@@ -140,6 +145,24 @@ pub enum Around {
         used: bool,
         next: Option<(String, bool)>,
     },
+}
+
+/// How a closure around a part of a function says that the function is left from there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exits {
+    /// Every way through it returns a value: that is what the closure gives.
+    Value,
+    /// Some return a value: the closure gives it as an `Option`.
+    Some,
+    /// The jumps out of it, which it gives by their number.
+    Jumps(Vec<Exit>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Return,
+    /// To the loop of this label, and whether that goes on.
+    Jump(Option<String>, bool),
 }
 
 pub struct Gen<'a> {
@@ -178,6 +201,8 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// Exceptions whose message the program can see: the classes that it asks for theirs.
+    pub told: BTreeSet<String>,
     /// Whether some failure ends the program.
     pub panics: bool,
     /// Whether something catches what the machine raises.
@@ -330,8 +355,7 @@ impl<'a> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
         let group = |k: &MethodKey| group_of(p, &plan, k);
-        let frozen = |e: &Expr| body::frozen(f, e);
-        let failures = crate::failures::find(p, &group, &frozen);
+        let failures = crate::failures::find(&crate::failures::Program { p, f, group: &group });
         let mut g = Gen {
             p,
             f,
@@ -358,6 +382,7 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            told: exceptions::told(p),
             panics: false,
             guards: false,
             method: MethodKey::default(),
@@ -443,7 +468,8 @@ impl<'a> Gen<'a> {
         "unreachable!()".to_string()
     }
 
-    /// Writes the marks that lead rustc's complaints back to a decision.
+    /// Writes the marks that lead rustc's complaints back to a decision. A `!` after its number
+    /// says that the decision only answers complaints about just what follows the mark.
     pub fn mark(&mut self, r: Repair) -> String {
         if self.d.has(&r) {
             return String::new();
@@ -503,8 +529,10 @@ impl<'a> Gen<'a> {
         matches!(self.f.shape(t), Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map)
     }
 
+    /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        self.is_container(t) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input))
+            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -564,6 +592,11 @@ impl<'a> Gen<'a> {
         let n = self.f.node(t).clone();
         let args: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
         match n.shape {
+            Shape::Random | Shape::Input => {
+                let name = if n.shape == Shape::Random { "Random" } else { "Input" };
+                self.helpers.insert(name);
+                name.to_string()
+            }
             Shape::Array | Shape::List => format!("Vec<{}>", args[0]),
             Shape::Deque if n.made.contains(&Made::Heap) => {
                 self.helpers.insert("Heap");
@@ -645,7 +678,13 @@ impl<'a> Gen<'a> {
                     name
                 }
             }
-            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
+            Shape::Array
+            | Shape::List
+            | Shape::Deque
+            | Shape::Set
+            | Shape::Map
+            | Shape::Random
+            | Shape::Input => {
                 let inner = self.container_ty(t);
                 if self.pooled_node(t) {
                     self.pool(&inner);
@@ -655,17 +694,12 @@ impl<'a> Gen<'a> {
                     inner
                 }
             }
-            Shape::Entry => format!("({}, {})", self.ty(n.args[0]), self.ty(n.args[1])),
+            Shape::Entry => {
+                let parts: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();
+                if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
+            }
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
-            Shape::Random => {
-                self.helpers.insert("Random");
-                "Random".to_string()
-            }
-            Shape::Input => {
-                self.helpers.insert("Input");
-                "Input".to_string()
-            }
             Shape::Iter => "usize".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
         }

@@ -17,12 +17,19 @@ pub struct Closed {
     /// Classes that some `new` makes.
     pub created: BTreeSet<String>,
     pub failures: BTreeMap<String, String>,
+    pub messages: BTreeMap<String, String>,
+    pub manner: Manner,
+    /// Whether arithmetic past the end of its type's range stops the program.
+    pub traps: bool,
     pub names: BTreeMap<String, String>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
     pub exprs: u32,
     /// The class in the source that each class comes from, and what it holds.
     pub kinds: BTreeMap<String, (String, Vec<Type>)>,
+    /// The values that the program needs where they are, and what the failure says if one is
+    /// missing, if it says anything: an empty text where that is not known.
+    pub needed: HashMap<ExprId, Option<String>>,
 }
 
 pub type MethodKey = (String, String);
@@ -131,7 +138,14 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     let source = program.classes.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut s = Specializer {
         source,
-        out: Closed { failures: program.failures.clone(), names: program.names.clone(), ..Closed::default() },
+        out: Closed {
+            failures: program.failures.clone(),
+            messages: program.messages.clone(),
+            names: program.names.clone(),
+            manner: program.manner,
+            traps: program.overflow == Overflow::Trap,
+            ..Closed::default()
+        },
         origin: HashMap::new(),
         virtual_calls: BTreeSet::new(),
         work: Vec::new(),
@@ -638,6 +652,22 @@ impl<'a> Specializer<'a> {
     }
 
     fn expr(&mut self, e: &Expr, subst: &Subst, class: &str) -> Expr {
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "needed"
+        {
+            let out = self.expr(&args[0], subst, class);
+            let text = match args.get(1).map(|a| &a.kind) {
+                Some(ExprKind::Str(text)) => Some(text.clone()),
+                _ => None,
+            };
+            let mut at = &out;
+            loop {
+                self.out.needed.insert(at.id, text.clone());
+                let ExprKind::Cast(inner) = &at.kind else { break };
+                at = inner;
+            }
+            return out;
+        }
         let mut ty = self.ty(&e.ty, subst);
         let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));
         let kind = match &e.kind {

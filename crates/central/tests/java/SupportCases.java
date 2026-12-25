@@ -338,9 +338,12 @@ public class SupportCases {
                 }
                 if (whole(s, from)) {
                     line("index_of_from", text(s), text(t), from, s.indexOf(t, from));
+                    line("last_index_of_from", text(s), text(t), from, s.lastIndexOf(t, from));
                 }
             }
             line("index_of_from", text(s), text(t), -2, s.indexOf(t, -2));
+            line("last_index_of_from", text(s), text(t), -1, s.lastIndexOf(t, -1));
+            line("last_index_of_from", text(s), text(t), s.length() + 3, s.lastIndexOf(t, s.length() + 3));
             line("index_of_from", text(s), text(t), s.length() + 3, s.indexOf(t, s.length() + 3));
             line("position", text(s), text(t), s.indexOf(t), s.lastIndexOf(t));
             line("hash_text", text(s), s.hashCode());

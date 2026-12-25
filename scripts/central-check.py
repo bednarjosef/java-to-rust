@@ -12,9 +12,12 @@
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
-directory). Everything written for a program is in target/central-check/NAME.
+directory), and so is, for half a day, what else depends on nothing but its input: the Core of a
+program from one front end, what rustc says of a text, and that a Rust program did as Java does.
+Everything written for a program is in target/central-check/NAME.
 """
-import argparse, collections, concurrent.futures, fnmatch, hashlib, os, pathlib, re, shutil, subprocess, sys
+import argparse, collections, concurrent.futures, fnmatch, gzip, hashlib, os, pathlib, re, shutil, subprocess, sys, threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "central-check"
@@ -22,11 +25,17 @@ CACHE = pathlib.Path(os.environ.get("CENTRAL_CACHE", pathlib.Path.home() / ".cac
 EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
-        "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects"}
+        "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
+        "benchmarks": ROOT / "corpus/benchmarks"}
 
 
 def run(command, **more):
     return subprocess.run([str(c) for c in command], capture_output=True, **more)
+
+
+# What rustc says of a text, and that a program passed; and Core. Both depend on the tools.
+TEXTS = CACHE / f"texts-{hashlib.sha256(run(['rustc', '-vV']).stdout).hexdigest()[:8]}"
+CORES = CACHE / "cores"
 
 
 def find(patterns):
@@ -44,6 +53,27 @@ def find(patterns):
 
 def sources(file):
     return sorted(file.rglob("*.java")) if file.is_dir() else [file]
+
+
+def digest(*parts):
+    h = hashlib.sha256()
+    for p in parts:
+        p = p if isinstance(p, bytes) else p.encode() if isinstance(p, str) else p.read_bytes()
+        h.update(len(p).to_bytes(8, "big") + p)
+    return h.hexdigest()[:32]
+
+
+def keep(key, content):
+    part = key.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+    part.write_bytes(content)
+    part.rename(key)
+
+
+def kept(key):
+    if key.exists():
+        os.utime(key)
+        return key.read_bytes()
+    return None
 
 
 def java(file, work):
@@ -95,23 +125,33 @@ def reason(text):
     return re.sub(r"^(line \d+|\S+\.java:\d+(:\d+)?): ", "", line)
 
 
-def check(file, central):
+def check(file, central, again):
     work = OUT / file.stem
     core = OUT / "core" / f"{file.stem}.json"
     if not core.exists():
         return "FRONT", (OUT / "core" / f"{file.stem}.err").read_text()
     shutil.rmtree(work / "src", ignore_errors=True)
     try:
-        r = run([central, core, "--crate", work], timeout=120)
+        r = run([central, core, "--crate", work], timeout=120, env={**os.environ, "CENTRAL_CHECKED": str(TEXTS)})
     except subprocess.TimeoutExpired:
         return "CENTRAL", "takes longer than two minutes"
     if r.returncode:
         return "CENTRAL", r.stderr.decode(errors="replace")
+    expected = java(file, work)
+    written = sorted((work / "src").glob("*.rs"))
+    lines = sum(len(f.read_text().splitlines()) for f in written)
+    ours = sum(len(f.read_text().splitlines()) for f in sources(file))
+    done = None
+    if expected is not None:
+        given_ = file.with_suffix(".input")
+        inputs = [expected[0], str(expected[1]), repr(arguments(file)), given_ if given_.exists() else b""]
+        done = TEXTS / ("ran-" + digest(*(x for f in written for x in (f.name, f)), *inputs))
+        if (before := kept(done)) is not None and not again:
+            return "PASS", f"java {ours} rust {lines} warnings {before.decode()}"
     r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", work / "src/main.rs"])
     if r.returncode:
         return "RUSTC", r.stderr.decode(errors="replace")
     warnings = len(re.findall(rb"^warning: (?!\d+ warnings? emitted|`)", r.stderr, re.M))
-    expected = java(file, work)
     if expected is None:
         return "JAVA", "Java itself does not finish"
     try:
@@ -125,13 +165,30 @@ def check(file, central):
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
         return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
-    lines = sum(len(f.read_text().splitlines()) for f in (work / "src").glob("*.rs"))
-    ours = sum(len(f.read_text().splitlines()) for f in sources(file))
+    keep(done, str(warnings).encode())
     return "PASS", f"java {ours} rust {lines} warnings {warnings}"
 
 
-def lower(files, core, front):
+def lower(files, core, front, version):
     """The Core of each program, or why there is none, in the directory `core`."""
+    keys = {f: CORES / digest(version, f.stem, *sources(f)) for f in files}
+    left = []
+    for f, key in keys.items():
+        if (before := kept(key)) is None:
+            left.append(f)
+        else:
+            ending, text = gzip.decompress(before).split(b"\n", 1)
+            core.joinpath(f.stem + ending.decode()).write_bytes(text)
+    lower_new(left, core, front)
+    for f in left:
+        for ending in (".json", ".err"):
+            text = core / (f.stem + ending)
+            if text.exists():
+                keep(keys[f], gzip.compress(ending.encode() + b"\n" + text.read_bytes(), 1))
+                break
+
+
+def lower_new(files, core, front):
     command = ["java", *EXPORTS, "-cp", front, "JavaFrontend", "--library", ROOT / "frontends/java/library"]
     for project in [f for f in files if f.is_dir()]:
         parts = [project / d for d in ("src", "lib") if (project / d).exists()]
@@ -149,7 +206,13 @@ def main():
     parser.add_argument("-j", type=int, default=os.cpu_count())
     parser.add_argument("-v", action="store_true", help="also list the programs that pass")
     parser.add_argument("-l", type=int, default=3, help="lines to show of each failure")
+    parser.add_argument("--again", action="store_true", help="build and run also what passed before as it is")
     o = parser.parse_args()
+    for d in (TEXTS, CORES):
+        d.mkdir(parents=True, exist_ok=True)
+        for f in d.iterdir():
+            if time.time() - f.stat().st_mtime > 12 * 3600:
+                f.unlink(missing_ok=True)
     files = find(o.programs)
     made = run(["cargo", "build", "-q", "-p", "central"], cwd=ROOT)
     if made.returncode:
@@ -159,6 +222,7 @@ def main():
     made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])
     if made.returncode:
         sys.exit(made.stderr.decode())
+    version = digest(*sorted((ROOT / "frontends/java").rglob("*.java")))
     core = OUT / "core"
     core.mkdir(exist_ok=True)
     for f in files:
@@ -166,8 +230,8 @@ def main():
         core.joinpath(f"{f.stem}.err").unlink(missing_ok=True)
     workers = min(o.j, len(files)) or 1
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        list(pool.map(lambda part: lower(part, core, front), [files[i::workers] for i in range(workers)]))
-        results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central"), files)))
+        list(pool.map(lambda part: lower(part, core, front, version), [files[i::workers] for i in range(workers)]))
+        results = list(zip(files, pool.map(lambda f: check(f, ROOT / "target/debug/central", o.again), files)))
     reasons = collections.defaultdict(list)
     counts = collections.Counter()
     for f, (kind, text) in results:

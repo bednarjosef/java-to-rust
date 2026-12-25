@@ -513,7 +513,7 @@ impl Steps<'_> {
                     ExprKind::Field { obj, .. } => {
                         matches!(obj.kind, ExprKind::This) || !self.caught.contains("Null")
                     }
-                    _ => failures::panics(e).is_none_or(|f| !self.caught.contains(f)),
+                    _ => failures::apart_from_null(e).iter().all(|f| !self.caught.contains(f)),
                 }
             },
             &mut |_| {},

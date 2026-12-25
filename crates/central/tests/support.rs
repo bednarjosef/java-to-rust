@@ -24,7 +24,7 @@ mod support {
         "average" "average_f64" "binary_search" "chained_map" "chained_set" "change_case" "char_at" "clone_within" "commas"
         "compare_text" "compensated" "copy_range" "decimal" "decimal_f32" "digits" "distinct" "ends"
         "fast" "first_max_by" "fixed" "fixed_grouped" "floor_div" "floor_mod" "fmax" "fmin" "gaussian" "grouped"
-        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "layout" "length" "linked_map" "linked_set" "long_chain" "offset"
+        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "last_index_of_from" "layout" "length" "linked_map" "linked_set" "long_chain" "offset"
         "or_null" "position" "random" "replace_runs" "round" "round_f32"
         "rounded" "scientific" "show" "show_heap" "show_chained_map" "show_chained_set" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
         "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring" "sum_f64"
@@ -127,6 +127,9 @@ fn given(line: &[&str]) -> (usize, String) {
         "substring" => (3, hex(substring(&text_of(a(1)), number(a(2)), number(a(3))))),
         "char_at" => (2, (char_at(&text_of(a(1)), number(a(2))) as u32).to_string()),
         "index_of_from" => (3, index_of_from(&text_of(a(1)), &text_of(a(2)), number(a(3))).to_string()),
+        "last_index_of_from" => {
+            (3, last_index_of_from(&text_of(a(1)), &text_of(a(2)), number(a(3))).to_string())
+        }
         "position" => {
             let (s, t) = (text_of(a(1)), text_of(a(2)));
             (2, tab(&[position(&s, s.find(&t)).to_string(), position(&s, s.rfind(&t)).to_string()]))
