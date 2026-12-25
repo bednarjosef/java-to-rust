@@ -1050,7 +1050,7 @@ impl Gen<'_> {
                         self.d.repair(Repair::Own(self.method.clone(), n.clone()));
                     }
                     _ => {
-                        if let Some(r) = self.sharing(v.ty) {
+                        if let Some(r) = self.lending_call(&v.code).or_else(|| self.sharing(v.ty)) {
                             self.d.repair(r);
                         } else {
                             let what = format!("{:?}", self.f.shape(v.ty)).to_lowercase();
@@ -1149,6 +1149,14 @@ impl Gen<'_> {
             let key = (self.group.clone(), i.to_string());
             self.d.changed |= self.d.owned_params.insert(key);
         }
+    }
+
+    /// The code calls a method that lends what it returns, which could give it away instead: what it
+    /// was given, or has made.
+    fn lending_call(&self, code: &str) -> Option<Repair> {
+        let (mark, _) = code.strip_prefix("/*~")?.split_once("~*/")?;
+        let r = self.marks.get(mark.trim_end_matches('!').parse::<usize>().ok()?)?;
+        matches!(r, Repair::Return(_)).then(|| r.clone())
     }
 
     /// What lets the objects of the type be reached from several places.
