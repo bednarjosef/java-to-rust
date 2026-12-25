@@ -16,7 +16,8 @@ directory), and so is, for half a day, what else depends on nothing but its inpu
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
 A program counts as ALIKE, and its first line that differs is shown, if its output means the same
 as Java's: numbers written another way or with another last digit, such as `10000000.0` for `1.0E7`,
-and another order of what comes out of a hash map or set.
+another order of what comes out of a hash map or set, and what the JVM itself says of a missing value
+or of a cast to the wrong class, where the Rust says the same failure in its own words.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
@@ -158,9 +159,30 @@ def near(a, b):
     return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 1e-37
 
 
+# What only the JVM words, and the words for the same failure in Rust.
+MISSING, OTHER = "a missing value", "an object of another class"
+WORDED = [
+    (re.compile(r"Cannot (?:invoke|read|assign|store|load|throw|enter) .*? because .*? is null"), MISSING),
+    (re.compile(r"class \S+ cannot be cast to class \S+ \([^()]*\)"), OTHER),
+]
+
+
+def worded(expected, got):
+    """Both outputs with the same words for the failures that the JVM words, and all else as it is."""
+    got = got.replace("called `Option::unwrap()` on a `None` value", MISSING)
+    for says, words in WORDED:
+        expected = says.sub(words, expected)
+    a, b = expected.split("\n"), got.split("\n")
+    if len(a) == len(b):
+        # Some missing values have no message in Java.
+        a = [y if x.endswith("null") and x[:-4] + MISSING == y else x for x, y in zip(a, b)]
+    return "\n".join(a), "\n".join(b)
+
+
 def alike(expected, got, hashed):
     """Whether two outputs mean the same; with `hashed`, in any order."""
-    a, b = ([TOKEN.findall(l) for l in t.decode(errors="replace").splitlines()] for t in (expected, got))
+    expected, got = worded(*(t.decode(errors="replace") for t in (expected, got)))
+    a, b = ([TOKEN.findall(l) for l in t.splitlines()] for t in (expected, got))
     if len(a) == len(b) and all(len(x) == len(y) and all(map(near, x, y)) for x, y in zip(a, b)):
         return True
 
