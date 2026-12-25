@@ -333,7 +333,15 @@ impl Gen<'_> {
             && self.failures.fails.contains(&self.group)
             && !super::body::diverges(body)
         {
-            return format!("{}Ok(())\n", self.block(body, &Tail::None));
+            let code = self.block(body, &Tail::None);
+            // `outcome?; Ok(())` is `outcome`.
+            let end = code.strip_suffix("?;\n").map(|c| c.rsplit_once('\n').unwrap_or(("", c)));
+            return match end {
+                Some((before, last)) if super::tries::is_outcome(last) => {
+                    format!("{before}\n{last}\n")
+                }
+                _ => format!("{code}Ok(())\n"),
+            };
         }
         self.block(body, &Tail::Return)
     }
@@ -1536,6 +1544,9 @@ impl Gen<'_> {
             }
         }
         let list = |v: &[&str]| if v.len() == 1 { v[0].to_string() } else { format!("{{{}}}", v.join(", ")) };
+        if mentions(code, "ControlFlow") {
+            out.push_str("use std::ops::ControlFlow;\n");
+        }
         if mentions(code, "Ordering") || mentions(code, "Reverse") {
             let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));

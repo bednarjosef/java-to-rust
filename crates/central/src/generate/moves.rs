@@ -270,10 +270,7 @@ impl Gen<'_> {
 
     fn stops(&self, e: &Expr) -> bool {
         let caught = self.failures.observed.get(&self.group).is_some_and(|o| !o.is_empty())
-            || self
-                .around
-                .iter()
-                .any(|a| matches!(a, Around::Block { .. } | Around::Closure { .. } | Around::Finally(_)));
+            || self.around.iter().any(|a| matches!(a, Around::Closure { .. } | Around::Finally(_)));
         if !caught {
             return false;
         }

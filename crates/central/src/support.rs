@@ -32,7 +32,6 @@ macro_rules! file {
 
 const PARTS: &[Part] = &[
     part("guard", &["guard"], &[], file!("guard")),
-    part("attempt", &["attempt"], &[], file!("attempt")),
     part("Error", &[], &[], ""),
     part("with_closed", &["with_closed"], &[], file!("with_closed")),
     part("at", &["at"], &["no_element"], file!("at")),

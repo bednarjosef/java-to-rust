@@ -11,6 +11,8 @@ use crate::positions::{Counted, Numbers, counted, letters};
 pub enum Tail {
     /// Nothing: it is a statement like the others.
     None,
+    /// Nothing, too, and after it comes the next round of the loop around.
+    Next,
     /// What the function gives.
     Return,
     /// What the arm of a match gives, for a place of this type.
@@ -177,43 +179,6 @@ pub fn uses(body: &[Stmt], name: &str) -> bool {
     found
 }
 
-/// The code of `exit` among the jumps out of a closure.
-fn number(jumps: &mut Vec<Exit>, exit: Exit) -> usize {
-    let at = jumps.iter().position(|j| *j == exit).unwrap_or_else(|| {
-        jumps.push(exit);
-        jumps.len() - 1
-    });
-    at + 1
-}
-
-/// Whether a `return` in `body` leaves the function with a value.
-fn returns_value(body: &[Stmt]) -> bool {
-    fn within(e: &Expr) -> bool {
-        if matches!(e.kind, ExprKind::Lambda { .. }) {
-            return false;
-        }
-        let found = std::cell::Cell::new(false);
-        children(e, &mut |e| found.set(found.get() || within(e)), &mut |s| {
-            found.set(found.get() || returns_value(std::slice::from_ref(s)))
-        });
-        found.get()
-    }
-    body.iter().any(|s| {
-        let found = std::cell::Cell::new(matches!(s.kind, StmtKind::Return(Some(_))));
-        stmt_children(s, &mut |e| found.set(found.get() || within(e)), &mut |s| {
-            found.set(found.get() || returns_value(std::slice::from_ref(s)))
-        });
-        found.get()
-    })
-}
-
-/// What the body of a `try` gives: its type, and the arms for when it did not fail.
-struct Given {
-    ty: String,
-    done: String,
-    returned: bool,
-}
-
 /// Whether something in `body` leaves it other than at its end.
 fn leaves(body: &[Stmt]) -> bool {
     let mut found = false;
@@ -292,7 +257,7 @@ impl Gen<'_> {
     }
 
     /// One statement, and how many of `rest` it took in.
-    fn stmt(&mut self, s: &Stmt, rest: &[Stmt], tail: &Tail) -> (String, usize) {
+    pub fn stmt(&mut self, s: &Stmt, rest: &[Stmt], tail: &Tail) -> (String, usize) {
         let code = match &s.kind {
             StmtKind::Let { name, ty: _, init } => return self.let_(name, init.as_ref(), rest),
             StmtKind::Expr(e) => self.expr_stmt(e, tail),
@@ -323,7 +288,7 @@ impl Gen<'_> {
                 if let Some(code) = self.counted(body) {
                     code
                 } else if matches!(body[..], [Stmt { kind: StmtKind::Let { .. }, .. }, ..])
-                    || !matches!(tail, Tail::None)
+                    || !matches!(tail, Tail::None | Tail::Next)
                 {
                     let code = self.block(body, tail);
                     // Names of a `for` that became a `while` stay in a scope of their own.
@@ -353,6 +318,10 @@ impl Gen<'_> {
     }
 
     // ---- what is known to be there
+
+    pub fn leave_known(&mut self, narrow: HashMap<String, Local>, aliases: Vec<(Expr, Local)>) {
+        self.leave(Known { narrow, aliases });
+    }
 
     pub fn leave(&mut self, known: Known) {
         self.narrow = known.narrow;
@@ -1134,7 +1103,7 @@ impl Gen<'_> {
     }
 
     /// What has to run before the function, or the closure around, is left, innermost first.
-    fn last_steps(&self) -> Vec<Vec<Stmt>> {
+    pub fn last_steps(&self) -> Vec<Vec<Stmt>> {
         let mut out = Vec::new();
         for a in self.around.iter().rev() {
             match a {
@@ -1147,18 +1116,17 @@ impl Gen<'_> {
     }
 
     /// Leaves the function with `value`, which is there already.
-    fn leave_with(&mut self, value: &str, tail: bool) -> String {
+    pub fn leave_with(&mut self, value: &str, tail: bool) -> String {
         let last = self.last_steps();
         let fails = self.fails_here();
-        let closure = self.around.iter_mut().rev().find_map(|a| match a {
+        let closure = self.around.iter().rev().find_map(|a| match a {
             Around::Closure { exits, .. } => Some(Some(exits)),
             Around::Function => Some(None),
             _ => None,
         });
         let given = match closure.flatten() {
-            Some(Exits::Value) => format!("Ok({value})"),
-            Some(Exits::Some) => format!("Ok(Some({value}))"),
-            Some(Exits::Jumps(jumps)) => format!("Ok({})", number(jumps, Exit::Return)),
+            Some(exits) if exits.gives_value() => format!("Ok({})", exits.value(value)),
+            Some(exits) => format!("Ok({})", exits.other(&Exit::Return)),
             None if fails => format!("Ok({})", if value.is_empty() { "()" } else { value }),
             None => value.to_string(),
         };
@@ -1201,7 +1169,7 @@ impl Gen<'_> {
         if fate == Fate::Value {
             for a in self.around.iter().rev() {
                 match a {
-                    Around::Block { label, .. } => return format!("break '{label} Err({error});"),
+                    Around::Closure { .. } if tail => return format!("Err({error})"),
                     Around::Closure { .. } => return format!("return Err({error});"),
                     Around::Function => break,
                     _ => {}
@@ -1221,6 +1189,9 @@ impl Gen<'_> {
             return format!("panic!({code}){}", if tail { "" } else { ";" });
         }
         let shown = if self.d.kinds { ":?" } else { "" };
+        if error.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return format!("panic!(\"{{{error}{shown}}}\"){}", if tail { "" } else { ";" });
+        }
         format!("panic!(\"{{{shown}}}\", {error}){}", if tail { "" } else { ";" })
     }
 
@@ -1231,12 +1202,11 @@ impl Gen<'_> {
         self.fresh_label(&base)
     }
 
-    fn fresh_label(&mut self, base: &str) -> String {
+    pub fn fresh_label(&mut self, base: &str) -> String {
         let used = |g: &Self, n: &str| {
             g.around.iter().any(|a| match a {
                 Around::Loop { rust, next, .. } => rust == n || next.as_ref().is_some_and(|x| x.0 == n),
                 Around::Labeled { rust, .. } => rust == n,
-                Around::Block { label, .. } => label == n,
                 _ => false,
             })
         };
@@ -1250,20 +1220,23 @@ impl Gen<'_> {
     }
 
     /// Leaves a match with its value, after what has to run first. `depth`: what is around the match.
-    fn yielded(&mut self, label: &str, v: String, depth: usize) -> String {
-        let inside = &self.around[depth.min(self.around.len())..];
-        if inside.iter().any(|a| matches!(a, Around::Closure { .. })) {
-            return self
-                .error("a yield out of a try that catches a failure of the machine, such as an index");
-        }
-        let last: Vec<Vec<Stmt>> = inside
+    pub fn yielded(&mut self, label: &str, v: String, depth: usize) -> String {
+        let inside = self.around[depth.min(self.around.len())..].to_vec();
+        let closure = inside.iter().rposition(|a| matches!(a, Around::Closure { .. }));
+        let leave = |v: &str| match closure.map(|i| &inside[i]) {
+            Some(Around::Closure { exits, .. }) => format!("return Ok({});", exits.value(v)),
+            _ => format!("break '{label} {v};"),
+        };
+        let last: Vec<Vec<Stmt>> = inside[closure.unwrap_or_default()..]
             .iter()
             .rev()
             .filter_map(|a| if let Around::Finally(f) = a { Some(f.clone()) } else { None })
             .collect();
         if last.is_empty() {
-            return format!("break '{label} {v};");
+            return leave(&v);
         }
+        let name = self.free_name("result");
+        let left = leave(&name);
         let saved = self.around.clone();
         let mut before = String::new();
         for f in &last {
@@ -1271,32 +1244,26 @@ impl Gen<'_> {
             before.push_str(&self.block(f, &Tail::None));
         }
         self.around = saved;
-        let name = self.free_name("result");
-        format!("let {name} = {v};\n{before}break '{label} {name};")
+        format!("let {name} = {v};\n{before}{left}")
     }
 
-    fn jump(&mut self, label: Option<&str>, again: bool) -> String {
+    pub fn jump(&mut self, label: Option<&str>, again: bool) -> String {
         let mut last: Vec<Vec<Stmt>> = Vec::new();
         let mut blocks = false;
         let mut out = None;
         for a in self.around.iter_mut().rev() {
             match a {
                 Around::Finally(f) => last.push(f.clone()),
-                Around::Block { .. } => blocks = true,
-                Around::Closure { exits: Exits::Jumps(jumps), .. } => {
-                    let n = number(jumps, Exit::Jump(label.map(str::to_string), again));
-                    out = Some(Ok(format!("return Ok({n});")));
-                    break;
-                }
-                Around::Closure { .. } => {
-                    out = Some(Err(()));
+                Around::Closure { exits, .. } => {
+                    let given = exits.other(&Exit::Jump(label.map(str::to_string), again));
+                    out = Some(format!("return Ok({given});"));
                     break;
                 }
                 Around::Function => break,
                 Around::Labeled { label: l, rust, used } => {
                     if Some(l.as_str()) == label {
                         *used = true;
-                        out = Some(Ok(format!("break '{rust};")));
+                        out = Some(format!("break '{rust};"));
                         break;
                     }
                     blocks = true;
@@ -1305,29 +1272,20 @@ impl Gen<'_> {
                     if label.is_none() || l.as_deref() == label {
                         if again && let Some((next, used)) = next {
                             *used = true;
-                            out = Some(Ok(format!("break '{next};")));
+                            out = Some(format!("break '{next};"));
                             break;
                         }
                         let named = label.is_some() || blocks || next.is_some();
                         *used |= named;
                         let word = if again { "continue" } else { "break" };
-                        out = Some(Ok(if named { format!("{word} '{rust};") } else { format!("{word};") }));
+                        out = Some(if named { format!("{word} '{rust};") } else { format!("{word};") });
                         break;
                     }
                     blocks = true;
                 }
             }
         }
-        let code = match out {
-            Some(Ok(code)) => code,
-            Some(Err(())) => {
-                return self.error(
-                    "a jump out of a try that catches a failure of the machine, such as an index, and that \
-                     a value is returned from, too",
-                );
-            }
-            None => return self.error("a jump to nowhere"),
-        };
+        let Some(code) = out else { return self.error("a jump to nowhere") };
         let saved = self.around.clone();
         let mut before = String::new();
         for f in &last {
@@ -1451,7 +1409,7 @@ impl Gen<'_> {
             used: false,
             next,
         });
-        let mut code = self.block(body, &Tail::None);
+        let mut code = self.block(body, &Tail::Next);
         let Some(Around::Loop { used, next, .. }) = self.around.pop() else { unreachable!("pushed above") };
         if let Some((next, true)) = next {
             code = format!("'{next}: {{\n{code}}}\n");
@@ -2326,500 +2284,6 @@ impl Gen<'_> {
 
     // ---- failures
 
-    fn try_(
-        &mut self,
-        resources: &[Resource],
-        body: &[Stmt],
-        catches: &[Catch],
-        last: &[Stmt],
-        tail: &Tail,
-    ) -> String {
-        if !resources.is_empty() {
-            return self.resources(resources, body, catches, last, tail);
-        }
-        if !last.is_empty() {
-            // Whatever happens inside, `last` runs after it.
-            let inner = [Stmt {
-                line: self.line,
-                kind: StmtKind::Try {
-                    resources: Vec::new(),
-                    body: body.to_vec(),
-                    catches: catches.to_vec(),
-                    last: Vec::new(),
-                },
-            }];
-            let inner: &[Stmt] = if catches.is_empty() { body } else { &inner };
-            return self.finally(inner, last, tail);
-        }
-        if catches.is_empty() {
-            return self.block(body, tail);
-        }
-        let classes: BTreeSet<String> = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
-        let (raised, panics) = self.leaving(body, &classes);
-        if raised.is_empty() && panics.is_empty() {
-            // Nothing in it fails in a way that is caught here.
-            let code = self.block(body, tail);
-            return format!("{{\n{code}}}");
-        }
-        self.helpers.insert("Error");
-        let mut left: BTreeSet<String> = raised.union(&panics).cloned().collect();
-        for k in &left {
-            self.kinds.insert(k.clone());
-        }
-        let (subject, mut done) = if panics.is_empty() {
-            let label = self.fresh_label("attempt");
-            let around = Around::Block { label: label.clone(), catches: classes };
-            let (code, given) = self.attempted(body, around, tail);
-            let wrapped = given.done == "Ok(value) => Ok(value),\n";
-            let ends = given.done == "Ok(()) => unreachable!(),\n";
-            if let Some((call, done)) = first_only(&code, &label, !given.returned, wrapped, ends) {
-                (call, done)
-            } else {
-                (format!("'{label}: {{\n{code}}}: {}", given.ty), given.done)
-            }
-        } else {
-            self.guarded(body, classes, &panics, tail)
-        };
-        // The arms: which failure, then what to do.
-        let mut arms = String::new();
-        let mut told = false;
-        for c in catches {
-            let mine: Vec<String> =
-                left.iter().filter(|k| c.classes.iter().any(|x| self.p.extends(k, x))).cloned().collect();
-            if mine.is_empty() {
-                continue;
-            }
-            left.retain(|k| !mine.contains(k));
-            let ty = self.f.locals[&(self.method.clone(), c.name.clone())];
-            let locals = self.locals.clone();
-            let rust = self.declare(&c.name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
-            // What only asks for the message of one kind takes that alone out of the failure.
-            let alone = match &mine[..] {
-                [kind] if !left.is_empty() && only_message(&c.body, &c.name) => self.message_pattern(kind),
-                _ => None,
-            };
-            if let Some((name, null, _)) = &alone {
-                self.names_used.insert(name.clone());
-                self.messages.insert(c.name.clone(), (name.clone(), *null));
-            }
-            let handler = self.block(&c.body, tail);
-            self.messages.remove(&c.name);
-            self.locals = locals;
-            if let Some((name, _, pattern)) = alone {
-                self.names_used.remove(&name);
-                if mentions(&handler, &name) {
-                    told = true;
-                    arms.push_str(&format!("Err({pattern}) => {{\n{handler}}}\n"));
-                    continue;
-                }
-            }
-            let used = mentions(&handler, &rust);
-            let word = self.mut_word(&c.name);
-            let pattern = if left.is_empty() {
-                format!("Err({})", if used { format!("{word}{rust}") } else { "_".into() })
-            } else {
-                told = true;
-                let kinds: Vec<String> = mine.iter().map(|k| self.kind_pattern(k)).collect();
-                match (&kinds[..], used) {
-                    (_, false) => format!("Err({})", kinds.join(" | ")),
-                    ([one], true) => format!("Err({word}{rust} @ {one})"),
-                    _ => format!("Err({word}{rust} @ ({}))", kinds.join(" | ")),
-                }
-            };
-            arms.push_str(&format!("{pattern} => {{\n{handler}}}\n"));
-        }
-        if !left.is_empty() {
-            let fate = self.fate_of(&left);
-            let again = self.raise("e".to_string(), None, fate, false);
-            arms.push_str(&format!("Err(e) => {{ {again} }}\n"));
-        }
-        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
-            done = "Ok(_) => {}\n".into();
-        }
-        // Where only a failure asks for something to be done.
-        let one = matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n") && left.is_empty() && !told;
-        let handled = |of: &str| match arms.split_once(" => ") {
-            Some((pattern, handler)) if one => format!("if let {pattern} = {of} {handler}"),
-            _ => format!("match {of} {{\n{done}{arms}}}"),
-        };
-        // A block with a label needs its type said.
-        if let Some(rest) = subject.strip_prefix('\'') {
-            let (code, ty) = rest.rsplit_once("}: ").expect("written above");
-            let name = self.free_name("outcome");
-            return format!("let {name}: {ty} = '{code}}};\n{}", handled(&name));
-        }
-        handled(&subject)
-    }
-
-    /// `last` runs after `inner`, whatever happens in there.
-    fn finally(&mut self, inner: &[Stmt], last: &[Stmt], tail: &Tail) -> String {
-        // A resource is closed: a failure of that goes into the one that was there before it.
-        let closing = matches!(last, [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(n, _), .. }), .. }] if n == "close");
-        let last = &self.closing(last);
-        let catches = if crate::failures::shows(last) {
-            BTreeSet::from([crate::failures::ANY.to_string()])
-        } else {
-            BTreeSet::new()
-        };
-        let (raised, panics) = self.leaving(inner, &catches);
-        let quiet = raised.is_empty() && panics.is_empty();
-        // Every way through gives a value: `last` runs once it is there.
-        if quiet
-            && matches!(tail, Tail::Return)
-            && let Ret::Value(ty) = self.ret
-            && let Some(inner) = giving(inner)
-            && !diverges(last)
-        {
-            let label = self.fresh_label("value");
-            self.yields.push((label.clone(), false, ty, self.around.len()));
-            let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
-            let code = self.block(&inner, &Tail::Yield(ty));
-            let used = self.yields.pop().is_some_and(|y| y.1);
-            self.leave(Known { narrow, aliases });
-            self.locals = locals;
-            let name = self.free_name("result");
-            self.names_used.insert(name.clone());
-            let shown = self.ty(ty);
-            let after = self.block(last, &Tail::None);
-            let code = if used { format!("'{label}: {{\n{code}}}") } else { peel(&code) };
-            let gives = self.leave_with(&name, true);
-            return format!("let {name}: {shown} = {code};\n{after}{gives}");
-        }
-        if quiet {
-            self.around.push(Around::Finally(last.to_vec()));
-            let code = self.block(inner, &Tail::None);
-            self.around.pop();
-            let after = if diverges(inner) { String::new() } else { self.block(last, &Tail::None) };
-            return format!("{code}{after}");
-        }
-        self.helpers.insert("Error");
-        let mut left: BTreeSet<String> = raised.union(&panics).cloned().collect();
-        for k in &left {
-            self.kinds.insert(k.clone());
-        }
-        let catches = if catches.is_empty() { left.clone() } else { catches };
-        let (ty, subject, done) = if panics.is_empty() {
-            let label = self.fresh_label("attempt");
-            self.around.push(Around::Finally(last.to_vec()));
-            let around = Around::Block { label: label.clone(), catches };
-            let code = self.scoped(inner, around).0;
-            self.around.pop();
-            let (end, done) = if diverges(inner) {
-                ("", "Ok(()) => unreachable!(),\n")
-            } else {
-                ("Ok(())\n", "Ok(()) => {}\n")
-            };
-            (
-                format!("Result<(), {}>", self.error_type()),
-                format!("'{label}: {{\n{code}{end}}}"),
-                done.to_string(),
-            )
-        } else {
-            let (subject, done) = self.guarded(inner, catches, &panics, tail);
-            (String::new(), subject, done)
-        };
-        let name = self.free_name("outcome");
-        self.names_used.insert(name.clone());
-        let any = BTreeSet::from([crate::failures::ANY.to_string()]);
-        let (closed, panics) = if closing { self.leaving(last, &any) } else { Default::default() };
-        if !(closed.is_empty() && panics.is_empty()) {
-            let end = if panics.is_empty() {
-                let label = self.fresh_label("attempt");
-                let around = Around::Block { label: label.clone(), catches: any };
-                let (code, given) = self.attempted(last, around, &Tail::None);
-                let whole = format!("attempt!('{label}, ");
-                match code.strip_prefix(&whole).and_then(|c| c.strip_suffix(");\nOk(())\n")) {
-                    Some(call) if !call.contains(&label) => format!("let closed = {call};\n"),
-                    _ => format!("let closed: {} = '{label}: {{\n{code}}};\n", given.ty),
-                }
-            } else {
-                format!("let closed = {};\n", self.guarded(last, any, &panics, &Tail::None).0)
-            };
-            self.names_used.remove(&name);
-            left.extend(closed);
-            left.extend(panics);
-            for k in &left {
-                self.kinds.insert(k.clone());
-            }
-            let fate = self.fate_of(&left);
-            let error = self.raise("failure".to_string(), None, fate, false);
-            let both = if self.asks("exc.suppressed") {
-                self.helpers.insert("with_closed");
-                format!("with_closed({name}, closed)")
-            } else {
-                format!("{name}.and_then(|done| closed.map(|()| done))")
-            };
-            let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
-            return format!(
-                "let {name}{typed} = {subject};\n{end}match {both} {{\n{done}Err(failure) => {{ {error} }}\n}}"
-            );
-        }
-        let after = self.block(last, &Tail::None);
-        self.names_used.remove(&name);
-        let typed = if ty.is_empty() { ty } else { format!(": {ty}") };
-        let start = format!("let {name}{typed} = {subject};\n{after}");
-        if diverges(last) {
-            return start.replacen("let outcome", "let _outcome", 1);
-        }
-        let fate = self.fate_of(&left);
-        let error = self.raise("failure".to_string(), None, fate, false);
-        if done == "Ok(()) => {}\n" {
-            return format!("{start}if let Err(failure) = {name} {{\n{error}\n}}\n");
-        }
-        if done == "Ok(()) => unreachable!(),\n" {
-            return format!("{start}let Err(failure) = {name} else {{ unreachable!() }};\n{error}\n");
-        }
-        format!("{start}match {name} {{\n{done}Err(failure) => {{ {error} }}\n}}")
-    }
-
-    /// The steps that `last` is: a resource that is missing is not closed.
-    fn closing(&self, last: &[Stmt]) -> Vec<Stmt> {
-        let [Stmt { line, kind: StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }) }] = last else {
-            return last.to_vec();
-        };
-        if name != "close" {
-            return last.to_vec();
-        }
-        let close = Stmt { line: *line, kind: StmtKind::Expr(args[0].clone()) };
-        match args.get(1) {
-            Some(Expr { kind: ExprKind::Binary { l, .. }, .. }) if !self.f.null(self.f.of(l)) => vec![close],
-            Some(there) => {
-                let kind = StmtKind::If { c: there.clone(), t: vec![close], e: Vec::new() };
-                vec![Stmt { line: *line, kind }]
-            }
-            None => vec![close],
-        }
-    }
-
-    /// Statements inside of `around`, and `around` as they leave it.
-    fn scoped(&mut self, body: &[Stmt], around: Around) -> (String, Around) {
-        let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
-        self.around.push(around);
-        let code = self.stmts(body, &Tail::None);
-        let around = self.around.pop().expect("pushed above");
-        self.leave(Known { narrow, aliases });
-        self.locals = locals;
-        (code, around)
-    }
-
-    /// The body of a `try` that gives a `Result`, whose last `return` gives its value through it.
-    fn attempted(&mut self, body: &[Stmt], around: Around, tail: &Tail) -> (String, Given) {
-        let value = matches!(tail, Tail::Return) && matches!(self.ret, Ret::Value(_) | Ret::Lent(_));
-        let yields = if let Tail::Yield(t) = tail { Some(*t) } else { None };
-        let (body_, returned) = match body.split_last() {
-            Some((Stmt { kind: StmtKind::Return(Some(e)), .. }, rest)) if value => (rest, Some(e)),
-            Some((Stmt { kind: StmtKind::Yield(e), .. }, rest)) if yields.is_some() => (rest, Some(e)),
-            _ => (body, None),
-        };
-        let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
-        self.around.push(around);
-        let mut code = self.stmts(body_, &Tail::None);
-        if let Some(e) = returned {
-            let outer = std::mem::take(&mut self.pre);
-            let v = match yields {
-                Some(t) => {
-                    self.top = true;
-                    let v = self.own(e, t);
-                    self.top = false;
-                    v
-                }
-                None => self.ret_value(e),
-            };
-            let pre = std::mem::replace(&mut self.pre, outer);
-            code.push_str(&format!("{pre}Ok({v})\n"));
-        } else if !diverges(body_) {
-            code.push_str("Ok(())\n");
-        }
-        self.around.pop();
-        self.leave(Known { narrow, aliases });
-        self.locals = locals;
-        let ty = match (returned, yields) {
-            (Some(_), Some(t)) => self.ty(t),
-            (Some(_), None) => self.ret_type(),
-            _ => "()".to_string(),
-        };
-        let done = if returned.is_some() {
-            let v = if yields.is_none() { self.leave_with("value", true) } else { "value".to_string() };
-            if v.contains('\n') {
-                format!("Ok(value) => {{\n{v}\n}}\n")
-            } else {
-                format!("Ok(value) => {v},\n")
-            }
-        } else if diverges(body_) {
-            "Ok(()) => unreachable!(),\n".to_string()
-        } else {
-            "Ok(()) => {}\n".to_string()
-        };
-        (
-            code,
-            Given { ty: format!("Result<{ty}, {}>", self.error_type()), done, returned: returned.is_some() },
-        )
-    }
-
-    /// What the function that is being written returns.
-    fn ret_type(&mut self) -> String {
-        match self.ret {
-            Ret::Value(t) => self.ty(t),
-            Ret::Lent(t) => {
-                let write = self.d.mutable_returns.contains(&self.group);
-                self.param_ty(t, write)
-            }
-            Ret::Ordering => "Ordering".to_string(),
-            _ => "()".to_string(),
-        }
-    }
-
-    /// The body of a `try` where a panic is caught, too, and what follows if nothing failed.
-    fn guarded(
-        &mut self,
-        body: &[Stmt],
-        catches: BTreeSet<String>,
-        panics: &BTreeSet<String>,
-        tail: &Tail,
-    ) -> (String, String) {
-        // What a panic carries is told from the text of one of Rust's own.
-        self.tell();
-        self.guards = true;
-        self.helpers.insert("guard");
-        let kinds = self.guard_kinds(panics);
-        let closure =
-            |ty: &str, code: &str| format!("guard(&[{kinds}], || -> Result<{ty}, Error> {{\n{code}}})");
-        let ends = matches!(tail, Tail::Yield(_))
-            && matches!(body.last(), Some(Stmt { kind: StmtKind::Yield(_), .. }));
-        let returns = returns_value(body);
-        if ends || returns && diverges(body) {
-            let around = Around::Closure { catches, exits: Exits::Value };
-            if ends
-                || matches!(tail, Tail::Return)
-                    && matches!(body.last(), Some(Stmt { kind: StmtKind::Return(_), .. }))
-            {
-                let (code, given) = self.attempted(body, around, tail);
-                let ty = given.ty.trim_start_matches("Result<").trim_end_matches(", Error>").to_string();
-                return (closure(&ty, &code), given.done);
-            }
-            let code = self.scoped(body, around).0;
-            let v = self.leave_with("value", matches!(tail, Tail::Return));
-            return (closure(&self.ret_type(), &code), format!("Ok(value) => {{ {v} }}\n"));
-        }
-        if returns {
-            let around = Around::Closure { catches, exits: Exits::Some };
-            let code = self.scoped(body, around).0;
-            let v = self.leave_with("value", false);
-            let ty = self.ret_type();
-            return (
-                closure(&format!("Option<{ty}>"), &format!("{code}Ok(None)\n")),
-                format!("Ok(Some(value)) => {{ {v} }}\nOk(None) => {{}}\n"),
-            );
-        }
-        let (code, around) = self.scoped(body, Around::Closure { catches, exits: Exits::Jumps(Vec::new()) });
-        let Around::Closure { exits: Exits::Jumps(jumps), .. } = around else { unreachable!("pushed above") };
-        if jumps.is_empty() {
-            return if diverges(body) {
-                (closure("()", &code), "Ok(()) => unreachable!(),\n".into())
-            } else {
-                (closure("()", &format!("{code}Ok(())\n")), "Ok(()) => {}\n".into())
-            };
-        }
-        let mut done = String::new();
-        let falls = !diverges(body);
-        for (i, exit) in jumps.iter().enumerate() {
-            let code = match exit {
-                Exit::Return => self.leave_with("", false),
-                Exit::Jump(label, again) => self.jump(label.as_deref(), *again),
-            };
-            let n = if !falls && i + 1 == jumps.len() { "_".to_string() } else { (i + 1).to_string() };
-            done.push_str(&format!("Ok({n}) => {{ {code} }}\n"));
-        }
-        if falls {
-            done.push_str("Ok(_) => {}\n");
-        }
-        (closure("u8", &format!("{code}{}", if falls { "Ok(0)\n" } else { "" })), done)
-    }
-
-    /// How a guard knows the panics that Rust's own code raises, by what they begin with.
-    fn guard_kinds(&mut self, panics: &BTreeSet<String>) -> String {
-        let mut out = Vec::new();
-        let mut known = |g: &mut Self, start: &str, class: &str| {
-            let kind = g.kind_variant(class);
-            let made = g.as_error(class);
-            let made = made.strip_prefix(".map_err(").and_then(|m| m.strip_suffix(')')).unwrap_or(&kind);
-            out.push(format!("(\"{start}\", {made})"));
-        };
-        let bare = |g: &Self, class: &String| panics.contains(class) && g.failures.bare.contains(class);
-        if let Some(class) = self.bare_index().filter(|c| bare(self, c)) {
-            known(self, "index", &class);
-        }
-        let class = self.failure_class("Arithmetic");
-        if bare(self, &class) {
-            known(self, "attempt", &class);
-        }
-        let class = self.failure_class("Null");
-        if bare(self, &class) {
-            known(self, "called `Option", &class);
-            if self.is_told(&class) {
-                known(self, "Cannot ", &class);
-            }
-        }
-        out.join(", ")
-    }
-
-    /// The failures that leave `body` as values and as panics, of those that `catches` or
-    /// something further out can see.
-    fn leaving(&self, body: &[Stmt], catches: &BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
-        let group = |k: &MethodKey| self.group_of(k);
-        let it = crate::failures::Program { p: self.p, f: self.f, group: &group };
-        let mut around = self.catches().1;
-        around.extend(catches.iter().cloned());
-        crate::failures::leaving(&it, &self.failures, &self.method, body, &|class| {
-            crate::failures::observes(self.p, class, &around)
-        })
-    }
-
-    /// `try (R r = ..) { .. }`: the resource is closed after the body, however that ends.
-    fn resources(
-        &mut self,
-        resources: &[Resource],
-        body: &[Stmt],
-        catches: &[Catch],
-        last: &[Stmt],
-        tail: &Tail,
-    ) -> String {
-        let (first, more) = resources.split_first().expect("asked with one");
-        let line = self.line;
-        let s = |kind| Stmt { line, kind };
-        let inner = if more.is_empty() {
-            body.to_vec()
-        } else {
-            vec![s(StmtKind::Try {
-                resources: more.to_vec(),
-                body: body.to_vec(),
-                catches: Vec::new(),
-                last: Vec::new(),
-            })]
-        };
-        let close = match &first.close.kind {
-            ExprKind::Op(name, _) if name == "close" => first.close.clone(),
-            _ => {
-                let op = ExprKind::Op("close".into(), vec![first.close.clone()]);
-                Expr { id: 0, ty: Type::Void, line, kind: op }
-            }
-        };
-        let close = s(StmtKind::Expr(close));
-        let whole = vec![
-            s(StmtKind::Let {
-                name: first.name.clone(),
-                ty: first.ty.clone(),
-                init: Some(first.init.clone()),
-            }),
-            s(StmtKind::Try { resources: Vec::new(), body: inner, catches: Vec::new(), last: vec![close] }),
-        ];
-        if catches.is_empty() && last.is_empty() {
-            let code = self.block(&whole, tail);
-            return format!("{{\n{code}}}");
-        }
-        self.try_(&[], &whole, catches, last, tail)
-    }
-
     // ---- matches
 
     pub fn match_value(&mut self, _e: &Expr, subject: &Expr, arms: &[Arm], ty: Ty) -> String {
@@ -2985,7 +2449,7 @@ impl Gen<'_> {
         if open && !all {
             let exhaustive = value
                 || match tail {
-                    Tail::None | Tail::Assign(_) => false,
+                    Tail::None | Tail::Next | Tail::Assign(_) => false,
                     Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
                     Tail::Yield(_) => true,
                 };
@@ -3351,6 +2815,14 @@ fn assigns_whole(s: &Stmt, n: &str) -> bool {
                     .iter()
                     .all(|a| a.guard.as_ref().is_none_or(|g| !mentions_local(g, n)) && ends(&a.body, n))
         }
+        StmtKind::Try { resources, body, catches, last } => {
+            resources.is_empty()
+                && last.is_empty()
+                && matches!(body.last(), Some(Stmt { kind: StmtKind::Expr(_), .. }))
+                && ends(body, n)
+                && super::tries::stays(body)
+                && catches.iter().all(|c| ends(&c.body, n))
+        }
         _ => false,
     }
 }
@@ -3401,125 +2873,6 @@ fn continues(body: &[Stmt], outermost: bool) -> bool {
     })
 }
 
-/// Whether all that `body` does with the exception `name` is to ask for its message.
-fn only_message(body: &[Stmt], name: &str) -> bool {
-    let (mut all, mut asked) = (0, 0);
-    let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-    walk(
-        body,
-        &mut |e| {
-            all += usize::from(is(e));
-            asked +=
-                usize::from(matches!(&e.kind, ExprKind::Op(op, args) if op == "exc.message" && is(&args[0])));
-        },
-        &mut |_| {},
-    );
-    all > 0 && all == asked
-}
-
-/// `attempt!('a, f()); rest; Ok(())`, where `rest` cannot fail: the call, and `Ok(()) => { rest }`.
-/// Where the block gives a value (`unit` is false), so does the arm; `wrapped`: in an `Ok`; `ends`:
-/// nothing comes after `rest`, which leaves the block some other way.
-fn first_only(code: &str, label: &str, unit: bool, wrapped: bool, ends: bool) -> Option<(String, String)> {
-    let start = format!("attempt!('{label}, ");
-    let (before, after) = code.split_once(&start)?;
-    // The end of the call: its closing parenthesis.
-    let mut depth = 1;
-    let mut end = None;
-    let mut chars = after.char_indices().peekable();
-    let mut text = false;
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' if text => {
-                chars.next();
-            }
-            '"' => text = !text,
-            '(' if !text => depth += 1,
-            ')' if !text => {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(i);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let end = end?;
-    let call = &after[..end];
-    if call.contains(&format!("'{label}")) || call.contains('\'') && call.contains("'\"'") {
-        return None;
-    }
-    if before == "Ok(" && after[end + 1..].trim_end() == ")" {
-        return Some((
-            call.to_string(),
-            format!("Ok(value) => {},\n", if wrapped { "Ok(value)" } else { "value" }),
-        ));
-    }
-    let binding = if before.is_empty() {
-        "_".to_string()
-    } else {
-        let name = before.strip_prefix("let ")?.strip_suffix(" = ")?;
-        name.split(':').next()?.trim().to_string()
-    };
-    let rest = after[end + 1..].strip_prefix(";\n")?;
-    if rest.contains(&format!("'{label}")) {
-        return None;
-    }
-    if unit {
-        let rest = if ends { rest } else { rest.strip_suffix("Ok(())\n")? };
-        return Some((
-            call.to_string(),
-            if rest.is_empty() {
-                format!("Ok({binding}) => {{}}\n")
-            } else {
-                format!("Ok({binding}) => {{\n{rest}}}\n")
-            },
-        ));
-    }
-    let rest = rest.strip_suffix('\n')?;
-    let (first, value) = rest.rsplit_once('\n').map_or(("", rest), |(a, b)| (a, b));
-    let inside = value.strip_prefix("Ok(")?.strip_suffix(')')?;
-    let value = if wrapped { value } else { inside };
-    Some((
-        call.to_string(),
-        if first.is_empty() {
-            format!("Ok({binding}) => {value},\n")
-        } else {
-            format!("Ok({binding}) => {{\n{first}\n{value}\n}}\n")
-        },
-    ))
-}
-
-/// `body` with a value given where it returned one, if it returns at the end of every way through
-/// it and nowhere else, and leaves in no other way.
-fn giving(body: &[Stmt]) -> Option<Vec<Stmt>> {
-    let (last, rest) = body.split_last()?;
-    let mut leaves = false;
-    for s in rest {
-        walk_stmt(s, &mut |_| {}, &mut |s| {
-            leaves |= matches!(s.kind, StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_));
-        });
-    }
-    if leaves {
-        return None;
-    }
-    let kind = match &last.kind {
-        StmtKind::Return(Some(e)) => StmtKind::Yield(e.clone()),
-        StmtKind::If { c, t, e } => StmtKind::If { c: c.clone(), t: giving(t)?, e: giving(e)? },
-        StmtKind::Block(b) => StmtKind::Block(giving(b)?),
-        StmtKind::Try { resources, body, catches, last } if resources.is_empty() && last.is_empty() => {
-            let catches: Option<Vec<Catch>> =
-                catches.iter().map(|c| Some(Catch { body: giving(&c.body)?, ..c.clone() })).collect();
-            StmtKind::Try { resources: Vec::new(), body: giving(body)?, catches: catches?, last: Vec::new() }
-        }
-        _ => return None,
-    };
-    let mut out = rest.to_vec();
-    out.push(Stmt { line: last.line, kind });
-    Some(out)
-}
-
 /// The local that the statement makes an empty text: `sb.setLength(0)`.
 fn emptied(s: &Stmt) -> Option<&str> {
     let StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }) = &s.kind else { return None };
@@ -3528,16 +2881,6 @@ fn emptied(s: &Stmt) -> Option<&str> {
             Some(n)
         }
         _ => None,
-    }
-}
-
-/// One expression without a block around it.
-fn peel(code: &str) -> String {
-    let code = code.trim_end();
-    if code.starts_with("match ") || !code.contains('\n') {
-        code.to_string()
-    } else {
-        format!("{{\n{code}\n}}")
     }
 }
 

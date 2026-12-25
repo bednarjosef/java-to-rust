@@ -2065,8 +2065,7 @@ impl Gen<'_> {
     pub fn handed_on<'v>(&mut self, e: &Expr, value: &'v str) -> Option<&'v str> {
         let ExprKind::Call { class, method, direct, .. } = &e.kind else { return None };
         let call = value.strip_suffix('?')?;
-        let within =
-            |a: &Around| matches!(a, Around::Function | Around::Closure { .. } | Around::Block { .. });
+        let within = |a: &Around| matches!(a, Around::Function | Around::Closure { .. });
         if !self.fails_here() || self.around.iter().any(within) {
             return None;
         }
@@ -2099,10 +2098,6 @@ impl Gen<'_> {
         let mut function = false;
         for a in self.around.iter().rev() {
             match a {
-                Around::Block { label, .. } => {
-                    self.helpers.insert("attempt");
-                    return (format!("attempt!('{label}, {code})"), ATOM);
-                }
                 Around::Closure { .. } => return (format!("{code}?"), ATOM),
                 Around::Function => {
                     function = true;
@@ -2604,7 +2599,7 @@ impl Gen<'_> {
         // Java looks for the place before it works the value out, and Rust after.
         if !crate::infer::pure(value) && ty.is_prim() && crate::failures::reaches(self.p, self.f, target) {
             let v = self.val_as_is(target, true);
-            if !v.null && (v.code.contains("attempt!(") || v.code.contains('?')) {
+            if !v.null && v.code.contains('?') {
                 let place = self.free_name("place");
                 let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None);
                 return format!("{{ let {place} = &mut {}; {rest}; }}", v.code);

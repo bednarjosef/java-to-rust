@@ -59,7 +59,7 @@ impl Gen<'_> {
         let (mut function, mut handler) = (false, false);
         for a in self.around.iter().rev() {
             match a {
-                Around::Block { catches, .. } | Around::Closure { catches, .. } => {
+                Around::Closure { catches, .. } => {
                     if !function {
                         handler = true;
                         near.extend(catches.iter().cloned());
