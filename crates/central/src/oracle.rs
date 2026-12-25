@@ -1224,6 +1224,14 @@ impl Checker {
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let mut checked = read(&String::from_utf8_lossy(&run.stderr));
+            // A full disk or memory says nothing about the text.
+            if let Some(e) = checked
+                .errors
+                .iter()
+                .find(|e| ["(os error 28)", "(os error 12)"].iter().any(|n| e.message.contains(n)))
+            {
+                return Err(Refusal::mistake(format!("rustc failed: {}", e.message)));
+            }
             if wide(drafts) {
                 // Which thread is first is another matter each time.
                 checked.errors.sort_by(|a, b| (&a.spans, &a.message).cmp(&(&b.spans, &b.message)));
