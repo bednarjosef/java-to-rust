@@ -9,6 +9,7 @@ use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, bare, is_name, names_in, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
+use std::ops::Range;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 use walk::{Parent, Part, tested, walk};
@@ -83,12 +84,23 @@ pub fn armed(text: &str, refused: &HashMap<String, Less>) -> Option<(String, Has
     (!changed.is_empty()).then(|| (edits.rendered(&(0..text.len())), changed))
 }
 
-/// The function, as [`armed`] names it, that has the place in it.
-pub fn function_at(text: &str, place: usize) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
-    let found =
-        all_functions(&file).find(|(_, _, sig, block)| at(*sig).start <= place && place <= at(*block).end);
-    found.map(|(of, _, sig, _)| format!("{of}::{}", sig.ident))
+/// Where the functions of a program are, as [`armed`] names them.
+pub struct Functions(Vec<(Range<usize>, String)>);
+
+impl Functions {
+    pub fn of(text: &str) -> Functions {
+        let Ok(file) = syn::parse_file(text) else { return Functions(Vec::new()) };
+        let all = all_functions(&file);
+        let all =
+            all.map(|(of, _, sig, block)| (at(sig).start..at(block).end, format!("{of}::{}", sig.ident)));
+        Functions(all.collect())
+    }
+
+    /// The function that has the place in it.
+    pub fn at(&self, place: usize) -> Option<String> {
+        let found = self.0.iter().find(|(range, _)| range.start <= place && place <= range.end);
+        found.map(|(_, name)| name.clone())
+    }
 }
 
 /// What a pattern calls a field.

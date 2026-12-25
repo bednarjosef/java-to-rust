@@ -49,6 +49,8 @@ struct Draft {
     support: Option<String>,
     /// Some objects are behind an `Rc`, instead of being copied.
     shares: bool,
+    /// What it was written by, for a large program.
+    decisions: Option<Decisions>,
 }
 
 impl Draft {
@@ -180,8 +182,8 @@ pub fn settle(
             ));
         }
     };
-    oracle.goes_on.set(false);
     let (draft, checked) = oracle.reconsidered(draft, checked)?;
+    oracle.goes_on.set(false);
     passed_step("what the program does without");
     let open = open(&draft);
     let rooted = oracle.rooted(&draft);
@@ -214,6 +216,7 @@ pub fn settle(
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
     let whole = closed.whole.as_deref();
     let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
+    let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let main = oracle.made(main, &support)?;
@@ -322,11 +325,12 @@ impl Oracle<'_> {
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
                 let repairs = decisions.repairs.clone();
+                let decisions = self.large.then_some(decisions);
                 if self.goes_on.get() {
-                    self.last.replace(Some(decisions));
+                    self.last.replace(decisions.clone());
                     self.calls.replace(calls);
                 }
-                return Ok(Draft { repairs, written, support, shares });
+                return Ok(Draft { repairs, written, support, shares, decisions });
             }
             if self.large {
                 some = links.get_or_insert_with(|| self.links(&decisions)).affected(&old, &decisions);
@@ -356,6 +360,14 @@ impl Oracle<'_> {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
                 if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
                     return Ok(Repaired::Instead(HashSet::new()));
+                }
+            }
+            if self.large && round == 0 {
+                // What rustc would find in the end, and only then.
+                let unasked = unasked(&draft.written);
+                if !unasked.is_empty() && instead(Ask::Unread(&unasked)) == Answer::Yes {
+                    self.say(|| format!("nothing asks for {unasked:?}"));
+                    return Ok(Repaired::Instead(draft.repairs));
                 }
             }
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -415,6 +427,9 @@ impl Oracle<'_> {
                 match r {
                     Some(r) => {
                         self.say(|| format!("  {first} -> {r:?}"));
+                        if let Repair::Clone(_) = r {
+                            repairs.extend(lent_with(&draft.written, &marks, e, &r));
+                        }
                         moved |= repairs.insert(r);
                     }
                     None => self.say(|| {
@@ -477,6 +492,8 @@ impl Oracle<'_> {
                 group.iter().for_each(|r| {
                     fewer.remove(r);
                 });
+                // In a large program, most of what was decided for the best one holds without them.
+                self.last.replace(best.decisions.clone());
                 let draft = self.draft(fewer);
                 // Writing the program can ask for a repair by itself.
                 match draft {
@@ -597,10 +614,11 @@ impl Oracle<'_> {
                 return Ok(draft.written.main);
             }
             let known = refused.len();
+            let functions = arms::Functions::of(&draft.written.main);
             for e in &checked.errors {
                 self.say(|| format!("not laid out: {}", e.rendered));
                 let places = e.about.iter().chain(&e.spans);
-                let at = places.filter_map(|p| arms::function_at(&draft.written.main, p.0));
+                let at = places.filter_map(|p| functions.at(p.0));
                 refused.extend(at.filter(|f| changed.contains(f)));
             }
             if refused.len() == known {
@@ -635,16 +653,17 @@ impl Oracle<'_> {
                     return Ok(draft.written.main);
                 }
                 let mut found = HashSet::new();
+                let functions = arms::Functions::of(&draft.written.main);
                 for e in &checked.errors {
                     self.say(|| format!("not narrowed: {}", e.rendered));
                     let places = e.about.iter().chain(&e.spans);
-                    found.extend(places.filter_map(|p| arms::function_at(&draft.written.main, p.0)));
+                    found.extend(places.filter_map(|p| functions.at(p.0)));
                 }
                 // The functions that they call can be what is wrong, too.
                 let mut wrong: HashSet<String> =
                     found.iter().filter(|f| changed.contains(*f)).cloned().collect();
                 if wrong.is_empty() {
-                    wrong = found.iter().flat_map(|f| narrowed::called(&draft.written.main, f)).collect();
+                    wrong = narrowed::called(&draft.written.main, &found);
                     wrong.retain(|f| changed.contains(f));
                 }
                 if wrong.is_empty() {
@@ -672,12 +691,12 @@ impl Oracle<'_> {
             let mut draft = Draft { written, support: support.clone(), ..Draft::default() };
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
             if !checked.errors.is_empty() {
-                let text = &draft.written.main;
+                let functions = arms::Functions::of(&draft.written.main);
                 let mut found = HashSet::new();
                 for e in &checked.errors {
                     self.say(|| format!("no patterns: {}", e.rendered));
                     let places = e.about.iter().chain(&e.spans);
-                    let at = places.filter_map(|p| arms::function_at(text, p.0));
+                    let at = places.filter_map(|p| functions.at(p.0));
                     found.extend(at.filter(|f| changed.contains(f)));
                 }
                 if found.is_empty() {
@@ -1067,6 +1086,8 @@ impl Checker {
             }
             out.push(checked);
         }
+        let errors: Vec<String> = out.iter().map(|c| c.errors.len().to_string()).collect();
+        passed_step(&format!("  {} errors from rustc", errors.join(", ")));
         Ok(out)
     }
 }
@@ -1316,6 +1337,73 @@ fn remedy(
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
     found.into_iter().min_by_key(|r| (cost(r), !used(r))).cloned()
 }
+
+/// The fields of structs that the code only fills, where nothing compares the structs either.
+fn unasked(written: &Written) -> Vec<(String, String)> {
+    let text = &written.main;
+    let word = |s: &str| s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
+    let asked: HashSet<&str> =
+        text.match_indices('.').map(|(i, _)| &text[i + 1..]).map(|rest| &rest[..word(rest)]).collect();
+    let mut plain: HashSet<&str> = HashSet::new();
+    let mut derived = "";
+    for line in text.lines() {
+        if line.starts_with("#[derive(") {
+            derived = line;
+        } else if let Some(name) = line.strip_prefix("struct ") {
+            if !["Eq", "Ord", "Hash"].iter().any(|t| derived.contains(t)) {
+                plain.insert(&name[..word(name)]);
+            }
+            derived = "";
+        } else if !line.starts_with("#[") {
+            derived = "";
+        }
+    }
+    let gone = written.fields.iter().filter(|((of, name), _)| {
+        plain.contains(of.as_str()) && !asked.contains(name.as_str()) && !name.starts_with("r#")
+    });
+    let mut gone: Vec<(String, String)> = gone.flat_map(|(_, from)| from).cloned().collect();
+    gone.sort();
+    gone.dedup();
+    gone
+}
+
+/// The other arguments of a call that cannot be loans of the world where `r` says that one cannot:
+/// rustc only names the first of those that a later argument ends.
+fn lent_with(written: &Written, marks: &[Mark], e: &Complaint, r: &Repair) -> Vec<Repair> {
+    let text = &written.main;
+    let (Some(ends), true) = (e.spans.first(), e.borrows) else { return Vec::new() };
+    let loan = marks.iter().position(|m| {
+        written.marks.get(m.2) == Some(r)
+            && m.1 < ends.0
+            && e.spans.iter().any(|s| s.0 >= m.1 && s.0 - m.1 <= LOAN.len())
+    });
+    let Some(loan) = loan else { return Vec::new() };
+    let (mut out, mut depth, mut at) = (Vec::new(), 0, marks[loan].1);
+    for m in marks[loan + 1..].iter().take_while(|m| m.0 < ends.0) {
+        for c in text[at..m.0].bytes() {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b';' if depth == 0 => return out,
+                _ => {}
+            }
+            if depth < 0 {
+                return out;
+            }
+        }
+        at = m.1;
+        if depth == 0
+            && text[m.1..].starts_with(LOAN)
+            && let Some(other @ Repair::Clone(_)) = written.marks.get(m.2)
+        {
+            out.push(other.clone());
+        }
+    }
+    out
+}
+
+/// How a loan of something in the world starts.
+const LOAN: &str = "&world.";
 
 /// The operation that a complaint names: the one marked where the place starts and where it ends.
 fn operation<'a>(

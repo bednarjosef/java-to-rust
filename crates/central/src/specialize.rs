@@ -43,6 +43,9 @@ pub struct Closed {
     /// That of them which what is shared is called after.
     pub whole: Option<String>,
     kin: Option<Kin>,
+    /// The failures of the machine that something catches. In a large program they are looked for
+    /// once: there can only be fewer later.
+    pub(crate) machine: std::cell::OnceCell<BTreeSet<&'static str>>,
 }
 
 /// Which classes extend which: a large program asks it very often.

@@ -546,14 +546,17 @@ impl<'a> Visit<'a> for Writer<'_, 'a, '_, '_> {
     }
 }
 
-/// The functions that one of the program calls.
-pub fn called(text: &str, function: &str) -> Vec<String> {
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+/// The functions that some of the program call.
+pub fn called(text: &str, functions: &HashSet<String>) -> HashSet<String> {
+    let Ok(file) = syn::parse_file(text) else { return HashSet::new() };
     let program = Program::new(&file, Types::new(&file));
-    let Some((of, _, sig, block)) = program.functions.get(function) else { return Vec::new() };
-    let mut calls = Calls { program: &program, locals: Locals::new(of, sig, block), found: Vec::new() };
-    calls.visit_block(block);
-    calls.found
+    let mut out = HashSet::new();
+    for (of, _, sig, block) in functions.iter().filter_map(|f| program.functions.get(f)) {
+        let mut calls = Calls { program: &program, locals: Locals::new(of, sig, block), found: Vec::new() };
+        calls.visit_block(block);
+        out.extend(calls.found);
+    }
+    out
 }
 
 struct Calls<'p, 'a> {

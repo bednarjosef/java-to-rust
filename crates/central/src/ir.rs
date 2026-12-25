@@ -551,45 +551,52 @@ pub struct Catch {
     pub body: Vec<Stmt>,
 }
 
+/// A part of a tree: an expression or a statement.
+enum Part<'a> {
+    Expr(&'a Expr),
+    Stmt(&'a Stmt),
+}
+
 /// Calls `f` on each expression directly in `e`, and `s` on each statement directly in it.
 pub fn children<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr), s: &mut dyn FnMut(&'a Stmt)) {
+    parts(e, &mut |p| match p {
+        Part::Expr(e) => f(e),
+        Part::Stmt(t) => s(t),
+    });
+}
+
+fn parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
     match &e.kind {
-        ExprKind::Field { obj, .. } => f(obj),
-        ExprKind::Index { array, index } => {
-            f(array);
-            f(index);
+        ExprKind::Field { obj, .. } => f(Part::Expr(obj)),
+        ExprKind::Index { array: a, index: b }
+        | ExprKind::Assign { target: a, value: b }
+        | ExprKind::Update { target: a, value: b, .. }
+        | ExprKind::Binary { l: a, r: b, .. }
+        | ExprKind::Logic { l: a, r: b, .. } => {
+            f(Part::Expr(a));
+            f(Part::Expr(b));
         }
-        ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. } => {
-            f(target);
-            f(value);
-        }
-        ExprKind::Unary { e, .. } | ExprKind::Cast(e) | ExprKind::Is { e, .. } => f(e),
-        ExprKind::Binary { l, r, .. } | ExprKind::Logic { l, r, .. } => {
-            f(l);
-            f(r);
-        }
+        ExprKind::Unary { e, .. } | ExprKind::Cast(e) | ExprKind::Is { e, .. } => f(Part::Expr(e)),
         ExprKind::Cond { c, t, e } => {
-            f(c);
-            f(t);
-            f(e);
+            f(Part::Expr(c));
+            f(Part::Expr(t));
+            f(Part::Expr(e));
         }
         ExprKind::Call { recv, args, .. } => {
-            if let Some(r) = recv {
-                f(r);
-            }
-            args.iter().for_each(f);
+            recv.iter().for_each(|r| f(Part::Expr(r)));
+            args.iter().for_each(|a| f(Part::Expr(a)));
         }
         ExprKind::New { args, .. }
         | ExprKind::Op(_, args)
         | ExprKind::Concat(args)
         | ExprKind::NewArray(args)
-        | ExprKind::Items(args) => args.iter().for_each(f),
-        ExprKind::Lambda { body, .. } => body.iter().for_each(s),
+        | ExprKind::Items(args) => args.iter().for_each(|a| f(Part::Expr(a))),
+        ExprKind::Lambda { body, .. } => body.iter().for_each(|s| f(Part::Stmt(s))),
         ExprKind::Match { subject, arms } => {
-            f(subject);
+            f(Part::Expr(subject));
             for arm in arms {
-                arm.guard.iter().for_each(&mut *f);
-                arm.body.iter().for_each(&mut *s);
+                arm.guard.iter().for_each(|g| f(Part::Expr(g)));
+                arm.body.iter().for_each(|s| f(Part::Stmt(s)));
             }
         }
         _ => {}
@@ -598,35 +605,42 @@ pub fn children<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr), s: &mut dyn FnMut(
 
 /// Calls `f` on each expression directly in `s`, and `g` on each statement directly in it.
 pub fn stmt_children<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
+    stmt_parts(s, &mut |p| match p {
+        Part::Expr(e) => f(e),
+        Part::Stmt(s) => g(s),
+    });
+}
+
+fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
+    let all = |body: &'a [Stmt], f: &mut dyn FnMut(Part<'a>)| body.iter().for_each(|s| f(Part::Stmt(s)));
     match &s.kind {
-        StmtKind::Let { init, .. } => init.iter().for_each(f),
-        StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => f(e),
-        StmtKind::Return(e) => e.iter().for_each(f),
+        StmtKind::Let { init: e, .. } | StmtKind::Return(e) => e.iter().for_each(|e| f(Part::Expr(e))),
+        StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => f(Part::Expr(e)),
         StmtKind::If { c, t, e } => {
-            f(c);
-            t.iter().chain(e).for_each(g);
+            f(Part::Expr(c));
+            all(t, f);
+            all(e, f);
         }
         StmtKind::Loop { cond, update, body, .. } => {
-            cond.iter().for_each(f);
-            body.iter().chain(update).for_each(g);
+            cond.iter().for_each(|e| f(Part::Expr(e)));
+            all(body, f);
+            all(update, f);
         }
         StmtKind::Each { over, body, .. } => {
-            f(over);
-            body.iter().for_each(g);
+            f(Part::Expr(over));
+            all(body, f);
         }
-        StmtKind::Block(body) | StmtKind::Labeled { body, .. } => body.iter().for_each(g),
+        StmtKind::Block(body) | StmtKind::Labeled { body, .. } => all(body, f),
         StmtKind::Try { resources, body, catches, last } => {
             for r in resources {
-                f(&r.init);
-                f(&r.close);
+                f(Part::Expr(&r.init));
+                f(Part::Expr(&r.close));
             }
-            body.iter().for_each(&mut *g);
-            for c in catches {
-                c.body.iter().for_each(&mut *g);
-            }
-            last.iter().for_each(g);
+            all(body, f);
+            catches.iter().for_each(|c| all(&c.body, f));
+            all(last, f);
         }
-        StmtKind::Construct { args, .. } => args.iter().for_each(f),
+        StmtKind::Construct { args, .. } => args.iter().for_each(|e| f(Part::Expr(e))),
         StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Fields => {}
     }
 }
@@ -640,28 +654,18 @@ pub fn walk<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut
 
 pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     g(s);
-    let mut exprs = Vec::new();
-    let mut stmts = Vec::new();
-    stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-    for e in exprs {
-        walk_expr(e, f, g);
-    }
-    for s in stmts {
-        walk_stmt(s, f, g);
-    }
+    stmt_parts(s, &mut |p| match p {
+        Part::Expr(e) => walk_expr(e, f, g),
+        Part::Stmt(s) => walk_stmt(s, f, g),
+    });
 }
 
 pub fn walk_expr<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     f(e);
-    let mut exprs = Vec::new();
-    let mut stmts = Vec::new();
-    children(e, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
-    for e in exprs {
-        walk_expr(e, f, g);
-    }
-    for s in stmts {
-        walk_stmt(s, f, g);
-    }
+    parts(e, &mut |p| match p {
+        Part::Expr(e) => walk_expr(e, f, g),
+        Part::Stmt(s) => walk_stmt(s, f, g),
+    });
 }
 
 /// Rewrites a tree bottom up: `f` gets every expression after its parts have been rewritten.

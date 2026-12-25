@@ -400,6 +400,13 @@ const MACHINE: [&str; 7] = ["ArrayIndex", "Index", "TextIndex", "Arithmetic", "N
 /// The failures of the machine that something in the program catches: a handler that is there for
 /// them, or one for all kinds of failures near a place that can have one.
 pub fn of_machine(p: &Closed) -> BTreeSet<&'static str> {
+    if p.methods.len() > crate::MANY {
+        return p.machine.get_or_init(|| seen(p)).clone();
+    }
+    seen(p)
+}
+
+fn seen(p: &Closed) -> BTreeSet<&'static str> {
     let mut out: BTreeSet<&'static str> =
         MACHINE.into_iter().filter(|k| !p.failures.contains_key(*k)).collect();
     let mut functions: Option<Reach> = None;
