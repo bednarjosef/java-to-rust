@@ -166,6 +166,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
             break;
         }
     }
+    s.complete()?;
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
@@ -331,6 +332,22 @@ impl<'a> Specializer<'a> {
             }
             self.statics_of(class);
         }
+    }
+
+    /// Every object has a version of every method that is called on its type. A front end that left
+    /// one out would have the call go to another object's version.
+    fn complete(&self) -> Result<(), String> {
+        for (class, method, _) in &self.virtual_calls {
+            if matches!(method.as_str(), "toString/0" | "equals/1" | "hashCode/0" | "compareTo/1") {
+                continue;
+            }
+            for c in self.out.created.iter().filter(|c| self.out.extends(c, class)) {
+                if self.implementation(c, method).is_none() {
+                    return Err(format!("{c} has no version of {method}, which is called on {class}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn method_of(&self, class: &str, method: &str) -> Option<&'a Method> {

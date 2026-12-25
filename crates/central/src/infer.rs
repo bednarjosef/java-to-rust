@@ -1901,6 +1901,12 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
+            "input.line" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                self.missing(r)
+            }
             "exc.message" => {
                 let r = out(self);
                 self.mark(r.dynamic);

@@ -3678,6 +3678,11 @@ impl Gen<'_> {
                 self.helpers.insert("Input");
                 self.made("Input::new()".into(), ty)
             }
+            "input.line" => {
+                let v = self.container(&args[0], true);
+                let code = format!("{}.line()", tight(&v.code, v.prec, ATOM));
+                Val { null: true, ..self.own_val(code, ATOM, ty) }
+            }
             _ if name.starts_with("input.") => {
                 let v = self.container(&args[0], true);
                 let code = format!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[6..]);

@@ -1,7 +1,8 @@
 /// What the program is given on standard input, read by lines, words and numbers.
 #[derive(Default)]
 pub struct Input {
-    line: String,
+    /// What was read and is not used up yet: whole lines, from `at` on.
+    text: String,
     at: usize,
 }
 
@@ -10,77 +11,73 @@ impl Input {
         Input::default()
     }
 
-    /// Reads another line once this one is used up; false at the end.
-    fn more(&mut self) -> bool {
-        if self.at < self.line.len() {
-            return true;
+    /// Reads another line; false at the end.
+    fn read(&mut self) -> bool {
+        if self.at == self.text.len() {
+            self.text.clear();
+            self.at = 0;
         }
-        self.line.clear();
-        self.at = 0;
-        std::io::stdin().read_line(&mut self.line).is_ok_and(|n| n > 0)
+        std::io::stdin().read_line(&mut self.text).is_ok_and(|n| n > 0)
     }
 
-    /// Finds the next word, and gives where it ends.
-    fn word(&mut self) -> Option<usize> {
+    /// Finds where the next word starts and ends, and leaves what is before it.
+    fn word(&mut self) -> Option<(usize, usize)> {
+        let mut from = self.at;
         loop {
-            if !self.more() {
+            let rest = &self.text[from..];
+            if let Some(start) = rest.find(|c: char| !c.is_whitespace()) {
+                let end = rest[start..].find(char::is_whitespace).map_or(rest.len(), |n| start + n);
+                return Some((from + start, from + end));
+            }
+            from = self.text.len() - self.at;
+            if !self.read() {
                 return None;
             }
-            let rest = &self.line[self.at..];
-            match rest.find(|c: char| !c.is_whitespace()) {
-                Some(start) => {
-                    let end = rest[start..].find(char::is_whitespace).map_or(rest.len(), |n| start + n);
-                    self.at += start;
-                    return Some(self.at + end - start);
-                }
-                // The end of the line stays, for `next_line`, unless another line follows.
-                None => self.at = self.line.len(),
-            }
+            from += self.at;
         }
     }
 
-    fn peek(&mut self) -> Option<&str> {
-        let at = self.at;
-        let line = self.line.clone();
-        let end = self.word();
-        if end.is_none() {
-            (self.at, self.line) = (at, line);
-        }
-        end.map(|end| &self.line[self.at..end])
+    fn is<T: std::str::FromStr>(&mut self) -> bool {
+        self.word().is_some_and(|(start, end)| self.text[start..end].parse::<T>().is_ok())
     }
 
     fn take<T: std::str::FromStr>(&mut self) -> Option<T> {
-        let end = self.word()?;
-        let value = self.line[self.at..end].parse().ok()?;
+        let (start, end) = self.word()?;
+        let value = self.text[start..end].parse().ok()?;
         self.at = end;
         Some(value)
     }
 
     pub fn has_line(&mut self) -> bool {
-        self.more()
+        self.at < self.text.len() || self.read()
     }
 
-    pub fn next_line(&mut self) -> Option<String> {
-        if !self.more() {
+    pub fn line(&mut self) -> Option<String> {
+        if !self.has_line() {
             return None;
         }
-        let rest = &self.line[self.at..];
-        let line = rest.strip_suffix('\n').unwrap_or(rest);
+        let rest = &self.text[self.at..];
+        let end = rest.find('\n').map_or(rest.len(), |n| n + 1);
+        let line = rest[..end].strip_suffix('\n').unwrap_or(&rest[..end]);
         let line = line.strip_suffix('\r').unwrap_or(line).to_string();
-        self.at = self.line.len();
+        self.at += end;
         Some(line)
     }
 
+    pub fn next_line(&mut self) -> Option<String> {
+        self.line()
+    }
+
     pub fn has_word(&mut self) -> bool {
-        self.peek().is_some()
+        self.word().is_some()
     }
 
     pub fn has_i32(&mut self) -> bool {
-        self.peek().is_some_and(|w| w.parse::<i32>().is_ok())
+        self.is::<i32>()
     }
 
     pub fn has_f64(&mut self) -> bool {
-        self.peek().is_some_and(|w| w.parse::<f64>().is_ok())
+        self.is::<f64>()
     }
 
     pub fn next_word(&mut self) -> Option<String> {

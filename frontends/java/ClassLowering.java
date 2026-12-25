@@ -817,6 +817,10 @@ final class ClassLowering {
         if (name.equals("java.util.Scanner") && n.args.head.toString().equals("System.in")) {
             return op(n.type, n, "input.new", List.of());
         }
+        if (name.equals("java.io.BufferedReader") && n.args.head instanceof JCNewClass r && r.args.head.toString().equals("System.in")
+                && r.clazz.type.tsym.getQualifiedName().contentEquals("java.io.InputStreamReader") && r.args.size() == 1) {
+            return op(n.type, n, "input.new", List.of());
+        }
         List<String> args = arguments(n.args, n.constructorType, varargs, n);
         Type first = n.args.isEmpty() ? null : n.args.head.type;
         boolean sized = first != null && first.isPrimitive();
@@ -1777,6 +1781,20 @@ final class ClassLowering {
             }
             methods.add(method(all.methodName(m.sym), m.name.toString(), kind, params,
                     m.sym.isConstructor() ? type(self.type) : type(result), m.body == null ? null : body, tparams, line(m)));
+        }
+        if (self.isRecord()) {
+            // An accessor that javac makes up is a read of the field, except for who asks a supertype.
+            for (RecordComponent c : self.getRecordComponents()) {
+                if (c.accessor != null && isSynthetic(self, c.accessor) && all.reached.named(c.accessor)
+                        && JavaFrontend.types.closure(self.type).stream().filter(t -> t.tsym != self).anyMatch(t ->
+                        StreamSupport.stream(t.tsym.members().getSymbolsByName(c.name).spliterator(), false).anyMatch(
+                                m -> m instanceof MethodSymbol o && c.accessor.overrides(o, self, JavaFrontend.types, false)))) {
+                    String read = expr(type(c.type), tree, Json.node("Field", "obj", expr(type(self.type), tree, "\"This\""), "class",
+                            Json.string(all.name(self)), "name", Json.string(c.name.toString())));
+                    methods.add(method(all.methodName(c.accessor), c.name.toString(), "Instance", List.of(), type(c.accessor.getReturnType()),
+                            List.of(stmt(tree, Json.tuple("Return", read))), List.of(), line(tree)));
+                }
+            }
         }
         if (self.isRecord() && methods.stream().noneMatch(m -> m.startsWith("{\"name\":\"toString/0\""))) {
             reset();
