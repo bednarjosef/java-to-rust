@@ -1136,7 +1136,9 @@ impl Gen<'_> {
                 out.push_str(&format!("impl {name} {{\n{own}}}\n\n"));
             }
         } else {
-            let mut derives = vec!["Clone"];
+            // Objects that change, or are told apart by where they are, are never copied: without
+            // `Clone`, rustc makes sure of it.
+            let mut derives = if family.storage == Storage::Value { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1183,7 +1185,10 @@ impl Gen<'_> {
             } else if self.impls.contains_key(&(i, "order")) && !self.impls.contains_key(&(i, "equal")) {
                 by_hand.push_str(&format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\nself.cmp(other) == Ordering::Equal\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
             }
-            let derives = format!("#[derive({})]\n", derives.join(", "));
+            let derives = match &derives[..] {
+                [] => String::new(),
+                _ => format!("#[derive({})]\n", derives.join(", ")),
+            };
             match family.form {
                 Form::Enum => {
                     out.push_str(&format!("{derives}enum {name} {{\n"));
