@@ -258,7 +258,7 @@ impl Gen<'_> {
                     let (code, prec) = if a.0 == decides { a } else { b };
                     return self.own_val(code, prec, ty);
                 }
-                if !other && ["true", "false"].contains(&b.0.as_str()) {
+                if !other && ["true", "false"].contains(&b.0.as_str()) || a == b && crate::infer::pure(r) {
                     return self.own_val(a.0, a.1, ty);
                 }
                 self.own_val(
@@ -1597,7 +1597,11 @@ impl Gen<'_> {
             if let Some(v) = plain {
                 return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
             }
-            let v = self.prim(inner);
+            let mut v = self.prim(inner);
+            if from.is_float() && matches!(to, Type::I8 | Type::I16 | Type::Char) {
+                // It is cut to an `int` first, and that wraps.
+                v = (format!("{} as i32", tight(&v.0, v.1, AS)), AS);
+            }
             if to == Type::Char {
                 return self.to_char(inner, v, ty);
             }
@@ -1891,9 +1895,25 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let last = args.iter().rposition(|(_, a)| conflicts(place, a))?;
+        // `x.set(x.get() + 1)` reads `x` while it is lent only where `get` changes nothing.
+        let mut changing = false;
+        for part in parts {
+            let call = &mut |e: &Expr| {
+                if let ExprKind::Call { class, method, recv: Some(_), .. } = &e.kind {
+                    let group = self.group_of(&(class.clone(), method.clone()));
+                    changing |= !self.pooled(class) && self.d.mutable_self.contains(&group);
+                }
+            };
+            walk_expr(part, call, &mut |_| {});
+        }
+        let twice = |a: &str| changing && a.contains(&format!("{place}."));
+        let last = args.iter().rposition(|(_, a)| conflicts(place, a) || twice(a))?;
         let mut lets = String::new();
-        if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
+        // `self` is what it is, whatever the arguments do.
+        if place != "self"
+            && !args.iter().any(|(_, a)| twice(a))
+            && parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a))
+        {
             let name = self.free_name("place");
             self.names_used.insert(name.clone());
             lets.push_str(&format!("let {name} = &mut {place};\n"));
@@ -2626,16 +2646,6 @@ impl Gen<'_> {
     /// `target op= value`, as a statement without its semicolon.
     pub fn update(&mut self, target: &Expr, op: BinOp, value: &Expr, at: &Type) -> String {
         self.can_fail(target);
-        // `count += visit()` where `visit` counts, too: Java reads `count` first and Rust last.
-        if matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
-            && target.ty == *at
-            && value.ty == *at
-            && !crate::infer::pure(value)
-            && self.changes(&super::body::Then::Expr(value), target)
-        {
-            let sum = ExprKind::Binary { op, l: Box::new(target.clone()), r: Box::new(value.clone()) };
-            return self.assign(target, &Expr { kind: sum, ..value.clone() });
-        }
         let ty = match &target.ty {
             Type::Boxed(t) => (**t).clone(),
             t => t.clone(),
@@ -2648,6 +2658,9 @@ impl Gen<'_> {
             && let Some(l) = self.locals.get(n).filter(|l| l.size)
         {
             let name = l.rust.clone();
+            if self.plan.touches.overtakes(self.p, value, target) {
+                return format!("{name} = {name} {} {}", sign(op), tight(&self.index(value), 0, ATOM));
+            }
             return format!("{name} {}= {}", sign(op), self.index(value));
         }
         // Java looks for the place before it works the value out, and Rust after.
@@ -2664,7 +2677,7 @@ impl Gen<'_> {
             let (first, v) = match &target.kind {
                 ExprKind::Index { array, index } if !matches!(index.kind, ExprKind::Int(_)) => {
                     let (name, i) = (self.free_name("at"), self.index(index));
-                    let a = self.container(array, false);
+                    let a = self.container(array, true);
                     let elem = self.f.arg(a.ty, 0);
                     let code = format!("{}[{name}]", tight(&a.code, a.prec, ATOM));
                     let v = self.own_val(code, ATOM, elem);
@@ -2709,7 +2722,8 @@ impl Gen<'_> {
                 });
                 let rest = self.update_place(&place, op, value, at, &ty, old);
                 let once = rest.matches(&format!("[{name}]")).count() == 1;
-                if once && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
+                let moves = self.plan.touches.overtakes(self.p, index, value);
+                if once && !moves && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
                     return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
                 }
                 return format!("{{ let {name} = {i}; {rest}; }}");

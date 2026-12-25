@@ -1267,6 +1267,7 @@ impl Infer<'_> {
                     | "list.view"
                     | "map.head"
                     | "map.tail"
+                    | "map.range"
                     | "iter"
             )
         {
@@ -1442,7 +1443,7 @@ impl Infer<'_> {
                 self.flow(t[2], to);
                 if name == "list.set" { self.view(to) } else { out(self) }
             }
-            "array.fill" => {
+            "array.fill" | "list.fill" => {
                 self.write(t[0]);
                 let to = self.arg(t[0], 0);
                 self.flow(t[1], to);
@@ -1509,7 +1510,7 @@ impl Infer<'_> {
                 out(self)
             }
             "list.sort_natural" | "list.reverse" | "list.swap" | "array.sort" | "array.sort_range"
-            | "list.shuffle" | "list.reserve" | "list.trim" => {
+            | "list.shuffle" | "list.reserve" | "list.trim" | "list.rotate" => {
                 self.write(t[0]);
                 out(self)
             }
@@ -1686,7 +1687,7 @@ impl Infer<'_> {
                 self.missing(k)
             }
             "map.first_entry" | "map.last_entry" | "map.floor_entry" | "map.ceiling_entry"
-            | "map.poll_first" => {
+            | "map.lower_entry" | "map.higher_entry" | "map.poll_first" | "map.poll_last" => {
                 let r = out(self);
                 for i in 0..2 {
                     let (from, to) = (self.arg(t[0], i), self.arg(r, i));
@@ -1695,7 +1696,7 @@ impl Infer<'_> {
                 self.mark(r.null);
                 r
             }
-            "map.head" | "map.tail" | "set.head" | "set.tail" => {
+            "map.head" | "map.tail" | "map.range" | "set.head" | "set.tail" | "set.range" => {
                 let r = self.view(t[0]);
                 self.present(r)
             }
@@ -1749,6 +1750,13 @@ impl Infer<'_> {
             "opt.or_else_get" => {
                 let a = self.arg(t[0], 0);
                 let r = self.view(a);
+                let made = self.call(t[1], &[]);
+                self.flow(made, r);
+                r
+            }
+            "opt.or" => {
+                let r = out(self);
+                self.flow(t[0], r);
                 let made = self.call(t[1], &[]);
                 self.flow(made, r);
                 r
@@ -1990,7 +1998,7 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
-            "input.line" => {
+            "sys.env" | "input.line" => {
                 let r = out(self);
                 self.mark(r.dynamic);
                 self.mark(r.wide);
@@ -2114,6 +2122,23 @@ impl Infer<'_> {
             "into.mapping" => {
                 let made = self.call(t[0], &[a]);
                 return self.collected(&args[1], made);
+            }
+            "into.then" => {
+                let inner = self.collected(&args[0], a);
+                self.f.exprs[args[0].id as usize] = Some(inner);
+                let made = self.call(t[1], &[inner]);
+                self.flow(made, result);
+            }
+            "into.filtering" => {
+                self.call(t[0], &[a]);
+                return self.collected(&args[1], a);
+            }
+            "into.fold" => {
+                let one = if t.len() == 3 { self.call(t[1], &[a]) } else { a };
+                self.flow(t[0], result);
+                self.flow(one, result);
+                let made = self.call(t[t.len() - 1], &[result, result]);
+                self.flow(made, result);
             }
             "into.collection" => {
                 let made = self.call(t[0], &[]);

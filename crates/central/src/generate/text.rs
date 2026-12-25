@@ -248,6 +248,18 @@ impl Gen<'_> {
             ExprKind::Local(n) if self.given_later.contains(n) => {
                 let ty = self.f.of(e);
                 let v = self.val(e, false);
+                // An object that changes is not copied: what it says now is what counts.
+                if matches!(self.f.shape(ty), Shape::Class(_)) && !self.is_value(ty) {
+                    let piece = match self.piece(v) {
+                        Piece::Code(code, spec) if spec.is_empty() && !code.ends_with(".to_string()") => {
+                            let code = code.strip_prefix('&').map_or(code.clone(), |c| format!("({c})"));
+                            Piece::Code(format!("{code}.to_string()"), spec)
+                        }
+                        piece => piece,
+                    };
+                    out.push(piece);
+                    return;
+                }
                 let code = if self.is_copy(ty) {
                     format!("{{ {} }}", v.code)
                 } else {
@@ -262,6 +274,10 @@ impl Gen<'_> {
                 self.pieces(&args[0], out)
             }
             ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
+            ExprKind::Op(name, args) if matches!(name.as_str(), "int.hex" | "int.binary" | "int.octal") => {
+                let spec = if name == "int.hex" { "x" } else { &name[4..5] };
+                out.push(Piece::Code(self.prim(&args[0]).0, spec.into()));
+            }
             ExprKind::Op(name, args) if name == "str.format" => match self.format_pieces(args) {
                 Some(more) => out.extend(more),
                 None => {
@@ -386,7 +402,11 @@ impl Gen<'_> {
             Shape::Prim(Type::F64 | Type::F32) => Piece::Code(v.code, "?".into()),
             Shape::Prim(_) | Shape::Str | Shape::Builder => plain(v.code),
             Shape::Lib(name) if name == "Path" => {
-                plain(format!("{}.display()", tight(&v.code, v.prec, ATOM)))
+                // The name of a file is not made a path to be shown.
+                match v.code.strip_prefix("Path::new(").and_then(|c| c.strip_suffix(")")) {
+                    Some(name) if name.ends_with(".file_name().unwrap()") => plain(format!("{name}.display()")),
+                    _ => plain(format!("{}.display()", tight(&v.code, v.prec, ATOM))),
+                }
             }
             Shape::Lib(_) => plain(v.code),
             Shape::Class(c) => {
@@ -568,11 +588,38 @@ impl Gen<'_> {
         }
     }
 
+    /// The locals whose object, container or text working out `e` changes.
+    fn changed_in(&self, e: &Expr) -> HashSet<String> {
+        let mut out = HashSet::new();
+        walk_expr(
+            e,
+            &mut |e| {
+                let changed = match &e.kind {
+                    ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
+                    ExprKind::Call { class, method, recv: Some(recv), .. }
+                        if self.d.mutable_self.contains(&self.group_of(&(class.clone(), method.clone()))) =>
+                    {
+                        Some(&**recv)
+                    }
+                    _ => None,
+                };
+                if let Some(ExprKind::Local(n)) = changed.map(|e| &e.kind) {
+                    out.insert(n.clone());
+                }
+            },
+            &mut |_| {},
+        );
+        out
+    }
+
     fn pieces_in_order(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
         let outer = self.given_later.clone();
         for (i, p) in parts.iter().enumerate() {
             self.given_later = outer.clone();
-            self.given_later.extend(parts[i + 1..].iter().flat_map(|q| crate::touches::assigned(q)));
+            for later in &parts[i + 1..] {
+                self.given_later.extend(crate::touches::assigned(later));
+                self.given_later.extend(self.changed_in(later));
+            }
             self.pieces(p, out);
         }
         self.given_later = outer;
@@ -608,7 +655,7 @@ impl Gen<'_> {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
                     // What is lent is written as what it lends.
                     let name = code.strip_prefix('*').unwrap_or(code);
-                    if is_name(name) || code == "self" {
+                    if is_name(name) && !matches!(name, "true" | "false") || code == "self" {
                         text.push_str(&format!("{{{name}{spec}}}"));
                     } else {
                         text.push_str(&format!("{{{spec}}}"));
@@ -708,6 +755,17 @@ impl Gen<'_> {
             while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
                 digits.push(c);
             }
+            let mut numbered = None;
+            if next_char(&mut chars, |c| c == '$').is_some() {
+                // `%2$s`: the second value, whatever came before.
+                numbered = Some(std::mem::take(&mut digits).parse::<usize>().ok()?.checked_sub(1)?);
+                while let Some(c) = next_char(&mut chars, |c| "-+ 0,#(".contains(c)) {
+                    flags.push(c);
+                }
+                while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
+                    digits.push(c);
+                }
+            }
             if digits.is_empty()
                 && let Some(Letter::Number(n)) = chars.next_if(|l| matches!(l, Letter::Number(_)))
             {
@@ -739,12 +797,17 @@ impl Gen<'_> {
                 }
                 _ => {}
             }
-            let arg = *list.get(next)?;
-            next += 1;
+            let arg = *list.get(numbered.unwrap_or(next))?;
+            next += usize::from(numbered.is_none());
             let given: HashSet<String> =
                 list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
             // A name in the text itself is read after all the other parts.
-            let kept = |code: String| match &arg.kind {
+            let named = match &arg.kind {
+                ExprKind::Op(name, args) if name == "same_value" => &args[0].kind,
+                ExprKind::Cast(inner) => &inner.kind,
+                kind => kind,
+            };
+            let kept = |code: String| match named {
                 ExprKind::Local(n) if given.contains(n) => format!("{{ {code} }}"),
                 _ => code,
             };

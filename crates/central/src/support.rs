@@ -80,15 +80,14 @@ const PARTS: &[Part] = &[
     part("average", &["average"], &[], file!("average")),
     part("sign", &["sign"], &[], file!("sign")),
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
+    part("to_radix", &["to_radix"], &[], file!("to_radix")),
     part("floor_mod", &["floor_mod"], &[], file!("floor_mod")),
-    part("highest_one", &["highest_one"], &[], file!("highest_one")),
     part("output", &["Flush"], &[], file!("output")),
     part("print", &["print!"], &["output"], file!("print")),
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
-    part("highest_one_i64", &["highest_one_i64"], &[], file!("highest_one_i64")),
 ];
 
 /// The parts that `helpers` name, and those that they need.

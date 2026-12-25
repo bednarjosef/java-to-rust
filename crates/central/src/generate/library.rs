@@ -25,7 +25,7 @@ impl Gen<'_> {
     }
 
     /// The name or the position of a part.
-    fn part_of(&mut self, name: &str, e: &Expr) -> String {
+    fn json_key(&mut self, name: &str, e: &Expr) -> String {
         if name.ends_with("_at") { self.index(e) } else { self.text_of(e) }
     }
 
@@ -61,23 +61,23 @@ impl Gen<'_> {
         match name {
             "json.get" | "json.get_at" => {
                 let v = self.on(&args[0]);
-                let key = self.part_of(name, &args[1]);
+                let key = self.json_key(name, &args[1]);
                 Val { mode: Mode::Ref, null: true, ..own(self, format!("{v}.get({key})")) }
             }
             // What is not there is `Null`.
             "json.path" | "json.path_at" => {
                 let v = self.on(&args[0]);
-                let key = self.part_of(name, &args[1]);
+                let key = self.json_key(name, &args[1]);
                 Val { mode: Mode::Place, ..own(self, format!("{v}[{key}]")) }
             }
             "json.has" | "json.has_at" => {
                 let v = self.on(&args[0]);
-                let key = self.part_of(name, &args[1]);
+                let key = self.json_key(name, &args[1]);
                 own(self, format!("{v}.get({key}).is_some()"))
             }
             "json.has_value" | "json.has_value_at" => {
                 let v = self.on(&args[0]);
-                let key = self.part_of(name, &args[1]);
+                let key = self.json_key(name, &args[1]);
                 self.own_val(format!("!{v}[{key}].is_null()"), UNARY, ty)
             }
             "json.is_missing" => {
@@ -85,7 +85,7 @@ impl Gen<'_> {
                     && from.starts_with("json.path")
                 {
                     let v = self.on(&parts[0]);
-                    let key = self.part_of(from, &parts[1]);
+                    let key = self.json_key(from, &parts[1]);
                     return own(self, format!("{v}.get({key}).is_none()"));
                 }
                 test(self, "is_null")
