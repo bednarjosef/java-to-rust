@@ -109,6 +109,7 @@ features/DivisionByZero
 features/DollarEnumConstants
 features/EagerStaticObjects
 features/ElseIfConditionBorrows
+features/EnumArrayForVarargs
 features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
 features/EnumCallOnTestedObject
@@ -138,6 +139,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlexibleConstructors
 features/FloatIncrementValue
 features/FloatingPrinting
 features/FloatingPrintingSweep
@@ -188,6 +190,7 @@ features/InnerIterators
 features/InstanceOf
 features/InstanceOfComparable
 features/IntArithmetic
+features/IntegerBits
 features/IntegerOverflow
 features/InterfaceDefaults
 features/InterfaceSuperCalls
@@ -271,6 +274,7 @@ features/ObjectLevelInheritance
 features/Objects
 features/ObjectsMadeInLambdaBodies
 features/OrderOfChanges
+features/OverflowAnalysis
 features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
@@ -287,6 +291,7 @@ features/ProvenClassTests
 features/PublicCloneOfDates
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
+features/QuietInitializerCalls
 features/RangeAnalysisLoops
 features/RangeDivisionAtZero
 features/RangeDivisionByZero
@@ -320,6 +325,7 @@ features/StaticObjectFields
 features/StaticUpdates
 features/StaticsNamedAlikeButCase
 features/StdNamedClasses
+features/StepsInTests
 features/StringArrayElementEqualsLoopVar
 features/StringArrayFieldInitializer
 features/StringBuffers
@@ -377,6 +383,7 @@ features/TryWithExistingLocal
 features/TryWithExistingSuppressed
 features/TryWithResources
 features/TypeAnnotations
+features/UnaryOperatorOnLiteral
 features/UnboxingInPatternChainCaught
 features/UnboxingNullCaught
 features/UncalledLeafConstructors
@@ -469,6 +476,7 @@ whole-program/JdkToStrings
 whole-program/KeptByChains
 whole-program/KeptFunctions
 whole-program/KeptOrder
+whole-program/KeptOrders
 whole-program/KindsOfTheSameName
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
@@ -545,6 +553,7 @@ whole-program/RecordsFromRows
 whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
+whole-program/ReversedTrees
 whole-program/RowsGivenAlong
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps

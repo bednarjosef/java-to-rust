@@ -1920,6 +1920,13 @@ impl Gen<'_> {
         ty: Ty,
     ) -> Val {
         let b = distance(op, at, r).unwrap_or(b);
+        // A literal does not say what kind of number a method is called on; `i32::MAX` does.
+        let kind = |e: &Expr, code: &str| match e.kind {
+            ExprKind::Int(_) if at.is_int() && code.ends_with(|c: char| c.is_ascii_digit()) => {
+                format!("_{}", super::prim(at))
+            }
+            _ => String::new(),
+        };
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1930,10 +1937,7 @@ impl Gen<'_> {
                 Fate::End => self.panics = true,
                 fate => {
                     let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
-                    let kind = match l.kind {
-                        ExprKind::Int(_) => format!("_{}", super::prim(at)),
-                        _ => String::new(),
-                    };
+                    let kind = kind(l, &a.0);
                     let a = tight(&format!("{}{kind}", a.0), a.1, ATOM);
                     let quotient = format!("{a}.{whole}({})", b.0);
                     let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
@@ -1941,13 +1945,9 @@ impl Gen<'_> {
                 }
             }
         }
-        // A literal does not say what kind of number a method is called on.
-        let kind = |e: &Expr| match e.kind {
-            ExprKind::Int(_) if at.is_int() => format!("_{}", super::prim(at)),
-            _ => String::new(),
+        let method = |name: &str| {
+            format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l, &a.0)), a.1, ATOM), b.0)
         };
-        let method =
-            |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
         if at.is_int()
             && !self.p.traps
             && self.d.has(&Repair::Wrap(r.id))
@@ -1960,7 +1960,7 @@ impl Gen<'_> {
                     let code = format!("({} as {unsigned}).{name}({n}) as {signed}", tight(&a.0, a.1, AS));
                     return self.own_val(code, AS, ty);
                 }
-                let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
+                let a = tight(&format!("{}{}", a.0, kind(l, &a.0)), a.1, ATOM);
                 return self.own_val(format!("{a}.{name}({n})"), ATOM, ty);
             }
             return self.own_val(method(name), ATOM, ty);
@@ -2939,6 +2939,9 @@ impl Gen<'_> {
             prec = BLOCK;
         }
         let ret = self.f.returns[&key];
+        if self.f.orders.contains(&key) {
+            return self.own_val(format!("{} as i32", tight(&code, prec, AS)), AS, ret);
+        }
         let null = self.f.null(ret);
         let mode = if self.is_copy(ret) || !self.lends(&key) {
             Mode::Own
@@ -4080,7 +4083,7 @@ pub fn two_ways(test: &str, a: &str, b: &str) -> String {
 }
 
 /// Whether the text, which starts with an `if`, is that expression and nothing more.
-fn whole_if(code: &str) -> bool {
+pub fn whole_if(code: &str) -> bool {
     let mut depth = 0;
     let mut quoted = None;
     let mut chars = code.char_indices().peekable();

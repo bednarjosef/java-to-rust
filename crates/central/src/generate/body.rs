@@ -1625,7 +1625,7 @@ impl Gen<'_> {
             matches!(last.kind, StmtKind::If { .. })
                 && before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. }))
         });
-        let chained = tests && b.starts_with("if ");
+        let chained = b.starts_with("if ") && (tests || e.len() == 1 && super::expr::whole_if(b.trim_end()));
         if chained {
             return (format!("if {} {{\n{a}}} else {}", headed(&test), b.trim_end()), 0);
         }
@@ -2331,9 +2331,14 @@ impl Gen<'_> {
         counter: Option<&str>,
     ) -> String {
         self.lend_sorted(over, body);
-        if let ExprKind::Op(op, args) = &over.kind
+        // From the last entry to the first.
+        let (entries, back) = match &over.kind {
+            ExprKind::Op(op, args) if op == "list.reversed" => (&args[0], true),
+            _ => (over, false),
+        };
+        if let ExprKind::Op(op, args) = &entries.kind
             && op == "map.entries"
-            && let Some(code) = self.each_entry(label, name, &args[0], over, body)
+            && let Some(code) = self.each_entry(label, name, (&args[0], back), over, body)
         {
             return code;
         }
@@ -2678,7 +2683,7 @@ impl Gen<'_> {
         &mut self,
         label: Option<&str>,
         name: &str,
-        map: &Expr,
+        (map, back): (&Expr, bool),
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
@@ -2780,9 +2785,17 @@ impl Gen<'_> {
         // Only one side is used: the map's own view of it.
         let (pattern, items) = if source.starts_with('&') && !write && used[0] != used[1] {
             let (view, l) = if used[0] { ("keys", pattern_k) } else { ("values", pattern_v) };
-            (l, format!("{}.{view}()", source.trim_start_matches('&')))
+            let turned = if back { ".rev()" } else { "" };
+            (l, format!("{}.{view}(){turned}", source.trim_start_matches('&')))
         } else {
-            (format!("({pattern_k}, {pattern_v})"), source)
+            let items = match (back, source.strip_prefix("&mut "), source.strip_prefix('&')) {
+                (false, ..) => source,
+                (true, Some(place), _) => format!("{place}.iter_mut().rev()"),
+                (true, None, Some(place)) => format!("{place}.iter().rev()"),
+                (true, None, None) if m.mode == Mode::Own => format!("{base}.into_iter().rev()"),
+                (true, None, None) => format!("{base}.iter().rev()"),
+            };
+            (format!("({pattern_k}, {pattern_v})"), items)
         };
         let round = Round { pattern: &pattern, items: &items, mode: m.mode, copy: false };
         let gathered = self.gathered(&round, body);

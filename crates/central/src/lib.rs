@@ -67,6 +67,7 @@ mod ranges;
 mod settled;
 mod shifted;
 mod simplify;
+mod sorters;
 mod specialize;
 mod spread;
 mod still;
@@ -78,6 +79,7 @@ mod tidy;
 mod titles;
 mod touches;
 mod trim;
+mod turned;
 mod twice;
 mod unions;
 mod walks;
@@ -404,6 +406,7 @@ fn accepted(
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
+        facts.orders = generate::orderly(&closed);
         passed_step("facts");
         let mut next = None;
         let known_names = OnceCell::new();
@@ -480,6 +483,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        turned::improve,
         twice::improve,
         given::improve,
         entries::looked_up,

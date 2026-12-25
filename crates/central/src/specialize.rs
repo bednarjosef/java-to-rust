@@ -211,6 +211,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
+    crate::sorters::sorters(&mut s.out);
     crate::built::build(&mut s.out);
     crate::matchers::matchers(&mut s.out);
     crate::simplify::simplify(&mut s.out);

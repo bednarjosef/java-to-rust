@@ -444,6 +444,9 @@ impl Gen<'_> {
         } else if lends {
             self.ret = Ret::Lent(ret);
             self.loan_ty(ret, self.f.null(ret), self.d.mutable_returns.contains(&self.group))
+        } else if self.f.orders.contains(key) {
+            self.ret = Ret::Ordering;
+            "Ordering".to_string()
         } else {
             self.ret = Ret::Value(ret);
             self.ty(ret)
@@ -2089,7 +2092,7 @@ impl Gen<'_> {
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
-        if code.contains("Bound::") {
+        if code.contains("Bound::Excluded") || code.contains("Bound::Included") {
             out.push_str("use std::ops::Bound;\n");
         }
         if mentions(code, "panic_any") {

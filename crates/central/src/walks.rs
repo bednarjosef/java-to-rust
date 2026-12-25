@@ -377,6 +377,8 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
     if op != "iter" || !update.is_empty() || uses(rest, it) > 0 || on(cond, "iter.has_next", it).is_none() {
         return None;
     }
+    let named = named_first(body, it);
+    let body = named.as_ref().unwrap_or(body);
     let (Stmt { kind: StmtKind::Let { name, ty, init: Some(next) }, .. }, inside) = body.split_first()?
     else {
         return None;
@@ -397,6 +399,55 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
         }
         _ => None,
     }
+}
+
+/// `while (it.hasNext()) use(it.next());` with a name for what the iterator gives.
+fn named_first(body: &[Stmt], it: &str) -> Option<Vec<Stmt>> {
+    /// The one place in the expression that is always worked out, and gives the next one.
+    fn next<'e>(e: &'e mut Expr, it: &str) -> Option<&'e mut Expr> {
+        if matches!(&e.kind, ExprKind::Op(op, args) if op == "iter.next" && is_local(&args[0], it)) {
+            return Some(e);
+        }
+        // What follows a test may not be.
+        let sure = match &e.kind {
+            ExprKind::Lambda { .. } | ExprKind::Match { .. } => 0,
+            ExprKind::Cond { .. } | ExprKind::Logic { .. } => 1,
+            _ => usize::MAX,
+        };
+        let mut parts: Vec<*mut Expr> = Vec::new();
+        children_mut(e, &mut |e| parts.push(e), &mut |_| {});
+        // SAFETY: the parts are apart from one another, and `e` is not used any more.
+        parts.into_iter().take(sure).find_map(|part| next(unsafe { &mut *part }, it))
+    }
+    if uses(body, it) != 1 {
+        return None;
+    }
+    let at = body.iter().position(|s| uses(std::slice::from_ref(s), it) > 0)?;
+    let mut leaves = false;
+    walk(&body[..at], &mut |_| {}, &mut |s| {
+        leaves |= matches!(
+            s.kind,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+        );
+    });
+    let mut out = body.to_vec();
+    let first = match &mut out[at].kind {
+        StmtKind::Let { init: Some(e), .. }
+            if !matches!(&e.kind, ExprKind::Op(op, _) if op == "iter.next") || at > 0 =>
+        {
+            e
+        }
+        StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) | StmtKind::If { c: e, .. } => e,
+        StmtKind::Each { over: e, .. } => e,
+        _ => return None,
+    };
+    let found = next(first, it).filter(|_| !leaves)?;
+    let name = format!("item#{}", it.replace('#', "_"));
+    let line = found.line;
+    let local = Expr { kind: ExprKind::Local(name.clone()), ..found.clone() };
+    let init = std::mem::replace(found, local);
+    out.insert(0, Stmt { line, kind: StmtKind::Let { name, ty: init.ty.clone(), init: Some(init) } });
+    Some(out)
 }
 
 /// `if (c) { ..; it.remove(); }` as the whole body: what `c` is true for goes.

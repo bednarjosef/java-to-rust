@@ -116,6 +116,8 @@ pub struct Facts {
     pub fixed: HashMap<u32, usize>,
     /// The functions that capture nothing where they are kept, by their nodes.
     pub pointers: HashSet<u32>,
+    /// The methods that give an `Ordering`, where Java gives a number.
+    pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
@@ -166,6 +168,7 @@ pub fn infer(p: &Closed) -> Facts {
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
         pointers: HashSet::new(),
+        orders: BTreeSet::new(),
         growing: Vec::new(),
         paired: false,
     };
@@ -970,6 +973,15 @@ impl Infer<'_> {
                         self.node(list).ordered = true;
                         self.order_of_views(over);
                     }
+                }
+                // The loop goes on over what the array was, and sees what is written there before.
+                if let ExprKind::Local(n) = &over.kind
+                    && matches!(over.ty, Type::Array(_))
+                    && crate::specialize::assigns(body, n)
+                    && sets_part(body, n)
+                {
+                    let what = "a loop over an array that it both changes and replaces".to_string();
+                    self.refuse(what.clone(), what, over.line);
                 }
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
@@ -2563,6 +2575,20 @@ pub fn breaks(body: &[Stmt]) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether `body` assigns an element of the local `name`.
+fn sets_part(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    let mut look = |e: &Expr| {
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+            && let ExprKind::Index { array, .. } = &target.kind
+        {
+            found |= matches!(&array.kind, ExprKind::Local(n) if n == name);
+        }
+    };
+    walk(body, &mut look, &mut |_| {});
+    found
 }
 
 fn labelled_breaks(body: &[Stmt]) -> bool {
