@@ -572,6 +572,7 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TestsForThere
+whole-program/TestsThatFail
 whole-program/TextLayout
 whole-program/TheSameEverywhere
 whole-program/TreeOfValues

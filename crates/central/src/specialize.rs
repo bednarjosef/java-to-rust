@@ -873,7 +873,11 @@ impl<'a> Specializer<'a> {
         let kind = match &e.kind {
             ExprKind::Local(n) if hollow(&ty) => {
                 self.next += 1;
-                let ty = self.locals.get(n).cloned().unwrap_or(ty);
+                // A test can have told more of it than it was declared with.
+                let ty = match self.locals.get(n) {
+                    Some(t) if !matches!(ty, Type::Class(..)) || self.above(t, &ty).is_some() => t.clone(),
+                    _ => ty,
+                };
                 return Expr { id: self.next, ty, line: e.line, kind: e.kind.clone() };
             }
             ExprKind::Field { obj, class: _, name } => {

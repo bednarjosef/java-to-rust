@@ -752,6 +752,7 @@ final class Lowering {
             classes.keySet().stream().filter(reached.created::contains).forEach(this::name);
         } else {
             reached.from(main);
+            reached.settle();
             start = (ClassSymbol) main.owner;
             entry = Json.list(List.of(Json.string(name((ClassSymbol) main.owner)), Json.string(methodName(main))));
         }
