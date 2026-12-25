@@ -31,7 +31,7 @@ shown!(bool, char, i8, i16, i32, i64, str, String);
 
 impl Show for f64 {
     fn write(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        fmt::Display::fmt(&decimal(*self), f)
+        fmt::Debug::fmt(self, f)
     }
 }
 

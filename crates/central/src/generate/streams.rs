@@ -464,25 +464,15 @@ impl Gen<'_> {
                     t => t,
                 });
                 if e.ty == Type::F64 {
-                    self.helpers.insert("sum_f64");
-                    return out!("sum_f64({})", s.code);
+                    // The sum of nothing is `-0.0` in Rust.
+                    return self.own_val(format!("0.0 + {}.sum::<f64>()", s.code), 75, ty);
                 }
                 out!("{}.sum::<{kind}>()", s.code)
             }
             "stream.average" => {
                 let s = self.stream(&args[0]);
-                let float = matches!(self.f.shape(s.elem), Shape::Prim(Type::F32 | Type::F64));
-                let helper = if float { "average_f64" } else { "average" };
-                self.helpers.insert(helper);
-                if float {
-                    return out!("{helper}({})", s.code);
-                }
-                let code = if matches!(self.f.shape(s.elem), Shape::Prim(Type::I64)) {
-                    s.code
-                } else {
-                    format!("{}.map(i64::from)", s.code)
-                };
-                out!("{helper}({code})")
+                self.helpers.insert("average");
+                out!("average({})", as_floats(s.code, self.f.shape(s.elem)))
             }
             "stream.fold" => {
                 let s = self.stream(&args[0]);
@@ -605,18 +595,12 @@ impl Gen<'_> {
                 let code = format!("{}.map(|{p}| {})", s.code, made.code);
                 let float = matches!(self.f.shape(made.ty), Shape::Prim(Type::F32 | Type::F64));
                 if name == "into.average" {
-                    let helper = if float { "average_f64" } else { "average" };
-                    self.helpers.insert(helper);
-                    let code = if float || matches!(self.f.shape(made.ty), Shape::Prim(Type::I64)) {
-                        code
-                    } else {
-                        format!("{code}.map(i64::from)")
-                    };
-                    return format!("{helper}({code}).unwrap_or(0.0)");
+                    self.helpers.insert("average");
+                    let code = as_floats(code, self.f.shape(made.ty));
+                    return format!("average({code}).unwrap_or(0.0)");
                 }
                 if float {
-                    self.helpers.insert("sum_f64");
-                    return format!("sum_f64({code})");
+                    return format!("0.0 + {code}.sum::<f64>()");
                 }
                 let kind = match self.f.shape(to) {
                     Shape::Prim(p) => super::prim(p),
@@ -635,7 +619,7 @@ impl Gen<'_> {
             "into.map" => {
                 self.need_key(to);
                 let vt = self.f.arg(to, 1);
-                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1]);
+                let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 if args.len() < 3 {
@@ -756,9 +740,18 @@ impl Gen<'_> {
     }
 
     /// One pattern for an element, and the key and the value that two functions make of it.
-    fn key_and_value(&mut self, s: &Items, key: &Expr, value: &Expr) -> (String, String, String) {
-        let (p, k) = self.over(key, s, false, Inline::Own);
-        let (q, v) = self.over(value, s, false, Inline::Own);
+    fn key_and_value(&mut self, s: &Items, key: &Expr, value: &Expr, to: Ty) -> (String, String, String) {
+        let mut one = |f: &Expr, i: usize| {
+            let (p, v) = self.over(f, s, false, Inline::Own);
+            let kept = self.f.arg(to, i);
+            // One of the program's literals becomes a text of its own where the map has others.
+            if *self.f.shape(v.ty) == Shape::Str && !self.f.dynamic(v.ty) && self.f.dynamic(kept) {
+                let code = self.to_own(v.clone(), None, self.f.null(kept), true).0;
+                return (p, Val { code, ..v });
+            }
+            (p, v)
+        };
+        let ((p, k), (q, v)) = (one(key, 0), one(value, 1));
         if p == q || q == "_" {
             return (p, k.code, v.code);
         }
@@ -946,4 +939,13 @@ fn simple_fold(f: &Expr, first: &Expr) -> Option<&'static str> {
     }
     let ExprKind::Int(n) = start.kind else { return None };
     if n == 0 && super::ops::adds(f) { Some("sum") } else { None }
+}
+
+/// The numbers that `code` iterates over, as `f64`.
+fn as_floats(code: String, elem: &Shape) -> String {
+    match elem {
+        Shape::Prim(Type::F64) => code,
+        Shape::Prim(Type::I64) => format!("{code}.map(|n| n as f64)"),
+        _ => format!("{code}.map(f64::from)"),
+    }
 }

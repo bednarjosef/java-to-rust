@@ -1,4 +1,9 @@
-/// A whole number with commas between the thousands.
-pub fn grouped(n: i64) -> impl std::fmt::Display {
-    std::fmt::from_fn(move |f| f.pad_integral(n >= 0, "", &commas(&n.unsigned_abs().to_string())))
+/// `1234567.5` as `1,234,567.5`.
+pub fn grouped(mut number: String) -> String {
+    let end = number.find('.').unwrap_or(number.len());
+    let first = number.find(|c: char| c.is_ascii_digit()).unwrap_or(end);
+    for i in (first + 1..end).rev().filter(|i| (end - i) % 3 == 0) {
+        number.insert(i, ',');
+    }
+    number
 }

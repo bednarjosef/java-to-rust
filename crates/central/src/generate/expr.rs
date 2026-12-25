@@ -139,6 +139,12 @@ impl Gen<'_> {
                     "NaN" => self.own_val(format!("{kind}::NAN"), ATOM, ty),
                     "Infinity" | "inf" => self.own_val(format!("{kind}::INFINITY"), ATOM, ty),
                     "-Infinity" | "-inf" => self.own_val(format!("{kind}::NEG_INFINITY"), ATOM, ty),
+                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::PI) => {
+                        self.own_val("std::f64::consts::PI", ATOM, ty)
+                    }
+                    _ if kind == "f64" && s.parse() == Ok(std::f64::consts::E) => {
+                        self.own_val("std::f64::consts::E", ATOM, ty)
+                    }
                     _ => {
                         let mut s = s.replace('E', "e");
                         if !s.contains(['.', 'e']) {
@@ -1243,7 +1249,15 @@ impl Gen<'_> {
             return format!("{mark}{}", self.adapt_mut(v, null));
         }
         let v = self.val(e, false);
-        self.adapt_ref(&v, null)
+        let code = self.adapt_ref(&v, null);
+        // The items are lent as a slice, which needs no vector.
+        if is_literal(e)
+            && matches!(self.f.shape(to), Shape::List | Shape::Array)
+            && let Some(items) = code.strip_prefix("&vec!")
+        {
+            return format!("&{items}");
+        }
+        code
     }
 
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
@@ -1459,6 +1473,11 @@ impl Gen<'_> {
             t => t.clone(),
         };
         let (from, to) = (unboxed(&inner.ty), unboxed(&e.ty));
+        // Only a box of the very type can be opened as it.
+        if matches!(inner.ty, Type::Boxed(_)) && from != to && to.is_prim() {
+            let code = self.error(format!("a cast to {to:?} of an object that holds {from:?}"));
+            return self.own_val(code, ATOM, ty);
+        }
         if from.is_prim() && to.is_prim() {
             if from == to {
                 let v = self.val(inner, false);
@@ -1500,6 +1519,11 @@ impl Gen<'_> {
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
+            if !all && self.p.untested.contains(&e.id) {
+                let code =
+                    self.error(format!("a cast to a type variable, here {b}, of what may be another class"));
+                return self.own_val(code, ATOM, ty);
+            }
             // Reading the value of a member of a union fails if it is another.
             if !all && self.p.classes[b].source.is_none() {
                 if self.p.failures.get("Cast").is_some_and(|c| {
@@ -1830,14 +1854,44 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            // No object of the class is ever made.
+            if self.p.created.iter().any(|c| self.p.extends(c, class)) {
+                let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
+                return self.own_val(code, ATOM, ty);
+            }
+            // No object of the class is ever made: what the call fails with is that it is missing.
             self.panics = true;
-            return self.own_val("unreachable!()", ATOM, ty);
+            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
+                return self.own_val("unreachable!()", ATOM, ty);
+            };
+            if !args.iter().all(crate::infer::pure) {
+                let code = self
+                    .error("a call on an object that is always missing, with arguments that do something");
+                return self.own_val(code, ATOM, ty);
+            }
+            let v = self.val(recv, false);
+            let v = self.needed(v, recv, false);
+            let v = self.solid(v, false);
+            // The handle of an object is a value, even where no object is.
+            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+            }
+            let star = if v.mode == Mode::Own { "" } else { "*" };
+            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
         };
         let key = (first.clone(), method.to_string());
         if !self.p.methods.contains_key(&key) {
             let code = self.error(format!("a call of {class}.{method}, which is not there"));
             return self.own_val(code, ATOM, ty);
+        }
+        // What every constant has is asked of it directly, also where an interface declares it.
+        if let ([_], Some(r)) = (&owners[..], recv)
+            && let Some([Stmt { kind: StmtKind::Return(Some(own)), .. }]) =
+                self.p.methods[&key].body.as_deref()
+            && let ExprKind::Op(op, on) = &own.kind
+            && matches!(op.as_str(), "enum.name" | "enum.ordinal")
+            && matches!(on[..], [Expr { kind: ExprKind::This, .. }])
+        {
+            return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
         let name = if owners.len() == 1 {
@@ -1920,6 +1974,40 @@ impl Gen<'_> {
             && !self.is_copy(ret)
             && !matches!(self.f.shape(ret), Shape::Fn | Shape::Void)
             && !self.d.has(&Repair::Return(self.group_of(k)))
+    }
+
+    /// The call that `value` takes the result of, where that is what the method gives, too:
+    /// `return self.next()` for `return Ok(self.next()?)`.
+    pub fn handed_on<'v>(&mut self, e: &Expr, value: &'v str) -> Option<&'v str> {
+        let ExprKind::Call { class, method, direct, .. } = &e.kind else { return None };
+        let call = value.strip_suffix('?')?;
+        let within =
+            |a: &Around| matches!(a, Around::Function | Around::Closure { .. } | Around::Block { .. });
+        if !self.fails_here() || self.around.iter().any(within) {
+            return None;
+        }
+        let owner = if *direct {
+            class.clone()
+        } else {
+            self.p.targets(class, method).into_iter().map(|t| t.1).min()?
+        };
+        let key = (owner, method.clone());
+        let given = self.f.returns[&key];
+        let same = match self.ret {
+            super::body::Ret::Value(ty) => !self.lends(&key) && self.ty(given) == self.ty(ty),
+            super::body::Ret::Lent(ty) => {
+                let (a, b) = (self.group_of(&key), self.group.clone());
+                let (a, b) = (self.d.mutable_returns.contains(&a), self.d.mutable_returns.contains(&b));
+                self.lends(&key) && a == b && self.param_ty(given, a) == self.param_ty(ty, b)
+            }
+            _ => false,
+        };
+        // Past the marks before it.
+        let mut code = call;
+        while let Some(rest) = code.strip_prefix("/*") {
+            code = rest.split_once("*/")?.1;
+        }
+        (same && !code.starts_with(['&', '*'])).then_some(call)
     }
 
     /// Takes the value out of a `Result`, or takes the failure to where it goes.
@@ -2259,8 +2347,10 @@ impl Gen<'_> {
             }
             _ => (self.f.null(to), self.in_box(to, self.f.null(to))),
         };
-        let empties = self.refills(target, value);
+        let taken = self.alias(target).is_some_and(|l| l.mode == Mode::Own && !self.is_copy(l.ty));
+        let empties = !taken && self.refills(target, value);
         if empties {
+            self.aliases.retain(|(p, _)| !same_place(p, target));
             self.emptied.push(target.clone());
         }
         let code = self.own_in(value, null, boxed, self.f.dynamic(to)).0;
@@ -2270,6 +2360,7 @@ impl Gen<'_> {
         if let ExprKind::Index { array, index } = &target.kind {
             return self.store(array, index, code, value);
         }
+        self.aliases.retain(|(p, _)| !same_place(p, target));
         let place = self.val_as_is(target, true);
         format!("{} = {code}", place.code)
     }
@@ -2290,6 +2381,10 @@ impl Gen<'_> {
         {
             let i = self.index(target);
             let step = self.update(target, *op, by, at);
+            if conflicts(&place, &i) {
+                let name = self.free_name("at");
+                return format!("{{ let {name} = {i}; {place}[{name}] = {code}; {step}; }}");
+            }
             return format!("{place}[{i}] = {code}; {step}");
         }
         self.store_at(array, &place, index, code, value)
@@ -2500,6 +2595,11 @@ impl Gen<'_> {
         };
         format!("{place} = {code}")
     }
+}
+
+/// Whether the expression lists the items of an array or a list.
+pub fn is_literal(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
 }
 
 /// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.

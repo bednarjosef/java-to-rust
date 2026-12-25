@@ -65,11 +65,12 @@ impl<K: Hash + Eq + Clone, V> LinkedMap<K, V> {
     }
 
     /// Puts the value there, or has `join` bring it together with the one that is there.
-    pub fn merge(&mut self, key: K, value: V, join: impl FnOnce(&mut V, V)) {
+    pub fn merge(&mut self, key: K, value: V, join: impl FnOnce(&mut V, V)) -> &mut V {
         match self.get_mut(&key) {
             Some(old) => join(old, value),
-            None => _ = self.insert(key, value),
+            None => _ = self.insert(key.clone(), value),
         }
+        self.get_mut(&key).expect("it was just there")
     }
 
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V>
