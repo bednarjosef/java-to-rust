@@ -308,7 +308,8 @@ fn binds(statement: &str, name: &str) -> bool {
     let mut from = 0;
     while let Some(i) = statement[from..].find(name).map(|i| i + from) {
         from = i + name.len();
-        if !mentions(&statement[i.saturating_sub(1)..(from + 1).min(statement.len())], name) {
+        let letter = |c: char| c.is_alphanumeric() || c == '_';
+        if statement[..i].ends_with(letter) || statement[from..].starts_with(letter) {
             continue;
         }
         let after = statement[from..].trim_start();

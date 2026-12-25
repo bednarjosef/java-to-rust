@@ -52,6 +52,7 @@ pub fn flattened(text: &str, root: &Pool, pools: &[Pool]) -> Option<String> {
     ways.into_iter().find_map(|(noun, anew)| {
         let mut walk = Walk::new(text, &file, root, noun, anew)?;
         walk.lists = pools.iter().map(|p| p.name.clone()).collect();
+        walk.ids = pools.iter().map(|p| p.id.clone()).collect();
         walk.file(&file);
         (!walk.lost && walk.created == 1 + usize::from(walk.maker.is_some())).then(|| walk.written(&file))
     })
@@ -106,6 +107,10 @@ struct Walk<'a> {
     fields: Vec<(String, String)>,
     /// What they have at first.
     values: HashMap<String, String>,
+    /// The fields that the object has itself, with their types.
+    own: Vec<(String, String)>,
+    /// The types of the positions in lists of objects.
+    ids: HashSet<String>,
     /// The fields of the object that have other names now.
     renamed: HashMap<String, String>,
     /// The fields of others that are the object's id.
@@ -208,6 +213,8 @@ impl<'a> Walk<'a> {
             anew,
             fields,
             values: HashMap::new(),
+            own,
+            ids: HashSet::new(),
             renamed,
             gone,
             functions,
@@ -450,12 +457,72 @@ impl<'a> Walk<'a> {
 
     /// What takes the place of the statements that make the object: `let mut battle = Battle { .. };`.
     fn makes(&mut self, stmts: &'a [syn::Stmt], i: usize) -> Option<usize> {
-        let syn::Stmt::Expr(Expr::MethodCall(c), _) = &stmts[i] else { return None };
-        if !self.is_list(&c.receiver) || c.method != "push" || c.args.len() != 1 {
-            return None;
+        let push = |s: &'a syn::Stmt| match s {
+            syn::Stmt::Expr(Expr::MethodCall(c), _)
+                if self.is_list(&c.receiver) && c.method == "push" && c.args.len() == 1 =>
+            {
+                Some(&c.args[0])
+            }
+            _ => None,
+        };
+        // `let battle = Battle { .. };` can come before `world.battles.push(battle);`.
+        let named = match &stmts[i] {
+            syn::Stmt::Local(l) => match (&l.pat, &l.init) {
+                (syn::Pat::Ident(n), Some(init)) => Some((n.ident.to_string(), &*init.expr)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (made, last) = match &named {
+            Some((name, made)) => {
+                let next = push(stmts.get(i + 1)?)?;
+                (is_name(next, name) && matches!(made, Expr::Struct(_))).then_some((*made, i + 1))?
+            }
+            None => (push(&stmts[i])?, i),
+        };
+        let next = stmts.get(last + 1)?;
+        let (id, end) = match next {
+            syn::Stmt::Local(l) => {
+                let syn::Pat::Ident(id) = &l.pat else { return None };
+                (Some(id.ident.to_string()), at(l).end)
+            }
+            e @ syn::Stmt::Expr(_, None) => (None, at(e).end),
+            _ => return None,
+        };
+        let anew = self.here.maker && self.anew;
+        let own = named.map_or_else(|| self.noun.clone(), |(name, _)| name);
+        let name = if anew { self.noun.clone() } else { id.clone().unwrap_or(own) };
+        // What asks for something that is shared gets its value once the object is there.
+        let mut later: Vec<(&'a syn::FieldValue, String)> = Vec::new();
+        if let Expr::Struct(s) = made {
+            let shared = if self.here.shared { "self" } else { "world" };
+            for f in &s.fields {
+                let mut words = HashSet::new();
+                names_in(f.expr.to_token_stream(), &mut words);
+                if words.contains(shared) {
+                    let syn::Member::Named(field) = &f.member else { return None };
+                    later.push((f, self.first(&field.to_string())?));
+                }
+            }
         }
-        let made = &c.args[0];
-        self.visit_expr(made);
+        let is_later = |f: &syn::FieldValue| later.iter().any(|(l, _)| std::ptr::eq(*l, f));
+        match made {
+            Expr::Struct(s) => {
+                s.fields.iter().filter(|f| !is_later(f)).for_each(|f| self.visit_field_value(f));
+            }
+            _ => self.visit_expr(made),
+        }
+        self.created += 1;
+        self.here.before = false;
+        (self.here.name, self.here.itself) = (name.clone(), true);
+        let mut after = String::new();
+        for (f, first) in &later {
+            self.visit_expr(&f.expr);
+            let syn::Member::Named(field) = &f.member else { return None };
+            after.push_str(&format!("\n{name}.{field} = {};", self.edits.rendered(&at(&f.expr))));
+            let short = f.colon_token.is_none();
+            self.edits.instead(at(&f.expr), if short { format!("{field}: {first}") } else { first.clone() });
+        }
         let mut object = self.edits.rendered(&at(made));
         let more: String = self
             .fields
@@ -472,23 +539,23 @@ impl<'a> Walk<'a> {
             }
             None => return None,
         }
-        self.created += 1;
-        self.here.before = false;
         let start = at(&stmts[i]).start;
-        match stmts.get(i + 1)? {
-            syn::Stmt::Local(l) => {
-                let syn::Pat::Ident(id) = &l.pat else { return None };
-                let id = id.ident.to_string();
-                let anew = self.here.maker && self.anew;
-                let name = if anew { self.noun.clone() } else { id.clone() };
-                self.edits.instead(start..at(l).end, format!("let mut {name} = {object};"));
-                (self.here.name, self.here.itself) = (name, true);
+        let new = match id {
+            Some(id) => {
                 self.names.insert(id, Is::Id);
+                format!("let mut {name} = {object};{after}")
             }
-            e @ syn::Stmt::Expr(_, None) => self.edits.instead(start..at(e).end, object),
-            _ => return None,
-        }
-        Some(i + 2)
+            None if after.is_empty() => object,
+            None => format!("let mut {name} = {object};{after}\n{name}"),
+        };
+        self.edits.instead(start..end, new);
+        Some(last + 2)
+    }
+
+    /// A value for the field of the object until it has its own: a position is 0.
+    fn first(&self, field: &str) -> Option<String> {
+        let ty = self.own.iter().find(|(n, _)| n == field).map(|(_, ty)| ty)?;
+        self.ids.contains(ty).then(|| format!("{ty}(0)"))
     }
 
     /// Whether the statement is `world.units.truncate(0);`, and of which list.

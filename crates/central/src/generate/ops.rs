@@ -1422,7 +1422,7 @@ impl Gen<'_> {
                 | "set.tail" | "set.range" | "map.entries" => {
                     return self.source(e);
                 }
-                "stream.collect" => {}
+                "stream.collect" | "stream.to_array" | "stream.to_frozen_list" => {}
                 _ if name.starts_with("stream")
                     || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all") =>
                 {

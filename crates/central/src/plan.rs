@@ -17,7 +17,7 @@ use crate::generate::snake;
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use crate::spread::{Bits, Places, spread};
+use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -189,8 +189,6 @@ pub struct Plan {
     /// The fields that code assigns which runs where no call names it: functions kept as values,
     /// and the methods that printing and comparing an object run.
     pub unseen_assigns: Places,
-    /// A number for each container that some method looks into or changes.
-    containers: HashMap<u32, usize>,
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
     pub touches: Touches,
@@ -281,7 +279,6 @@ impl Plan {
             varied: HashSet::new(),
             does: HashMap::new(),
             unseen_assigns: Places::default(),
-            containers: HashMap::new(),
             dispatched: HashSet::new(),
             touches: Touches::find(p),
         };
@@ -592,8 +589,6 @@ impl Plan {
             let Some(body) = &m.body else { continue };
             let mut called = HashSet::new();
             let mut does = Does::default();
-            let mut resized = HashSet::new();
-            let mut looked = HashSet::new();
             let mut targets = HashSet::new();
             let mut eachs = Vec::new();
             let skip: HashSet<ExprId> = if m.kind == MethodKind::Ctor {
@@ -622,7 +617,7 @@ impl Plan {
                         }
                     }
                     ExprKind::Index { array, .. } => {
-                        looked.extend(f.exprs[array.id as usize].map(|t| f.root(t.node)));
+                        does.looks.extend(f.exprs[array.id as usize].map(|t| f.root(t.node)));
                     }
                     ExprKind::Concat(args) if opaque(p, f, "concat", args) => {
                         does.opaque = true;
@@ -645,9 +640,9 @@ impl Plan {
                         if resizes(name)
                             && let Some(t) = args.first().and_then(|a| f.exprs[a.id as usize])
                         {
-                            resized.insert(f.root(t.node));
+                            does.resizes.insert(f.root(t.node));
                         }
-                        looked.extend(
+                        does.looks.extend(
                             args.iter().filter_map(|a| f.exprs[a.id as usize]).map(|t| f.root(t.node)),
                         );
                         if opaque(p, f, name, args) {
@@ -676,13 +671,8 @@ impl Plan {
                     }
                 },
             );
-            looked.extend(eachs.into_iter().filter_map(|id| f.exprs[id as usize]).map(|t| f.root(t.node)));
-            let next = |all: &mut HashMap<u32, usize>, n| {
-                let next = all.len();
-                *all.entry(n).or_insert(next)
-            };
-            looked.into_iter().for_each(|n| does.looks.insert(next(&mut self.containers, n)));
-            resized.into_iter().for_each(|n| does.resizes.insert(next(&mut self.containers, n)));
+            does.looks
+                .extend(eachs.into_iter().filter_map(|id| f.exprs[id as usize]).map(|t| f.root(t.node)));
             self.does.insert(k.clone(), does);
             calls.insert(k.clone(), called);
         }
@@ -775,17 +765,12 @@ impl Plan {
 
     /// Whether the method, or what it calls, changes how much is in the container.
     pub fn resizes(&self, method: &MethodKey, container: u32) -> bool {
-        self.in_container(method, container, |d| &d.resizes)
+        self.does.get(method).is_some_and(|d| d.resizes.contains(&container))
     }
 
     /// Whether the method, or what it calls, looks at what is in the container.
     pub fn looks(&self, method: &MethodKey, container: u32) -> bool {
-        self.in_container(method, container, |d| &d.looks)
-    }
-
-    fn in_container(&self, method: &MethodKey, container: u32, of: fn(&Does) -> &Bits) -> bool {
-        let (does, n) = (self.does.get(method), self.containers.get(&container));
-        does.zip(n).is_some_and(|(d, n)| of(d).has(*n))
+        self.does.get(method).is_some_and(|d| d.looks.contains(&container))
     }
 }
 
@@ -797,9 +782,9 @@ pub struct Does {
     /// Those that it reads.
     pub reads: Places,
     /// The containers that it makes longer or shorter.
-    resizes: Bits,
+    resizes: Nodes,
     /// Those whose elements it looks at.
-    looks: Bits,
+    looks: Nodes,
     /// It runs code which no call names: a function value, an object's text.
     pub opaque: bool,
 }

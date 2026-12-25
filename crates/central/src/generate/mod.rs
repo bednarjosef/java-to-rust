@@ -16,6 +16,7 @@ pub mod hashes;
 pub mod holders;
 pub mod ids;
 mod items;
+mod known;
 mod lent;
 mod library;
 mod literal;
@@ -204,6 +205,7 @@ pub struct Gen<'a> {
     pub f: &'a Facts,
     pub d: &'a mut Decisions,
     pub plan: Plan,
+    known: known::Known,
     pub failures: Failures,
     pub errors: BTreeSet<Place>,
     /// The tests an arm still needs, for what its pattern cannot look at.
@@ -425,6 +427,7 @@ impl<'a> Gen<'a> {
             f,
             d,
             plan,
+            known: known::Known::default(),
             failures,
             errors: BTreeSet::new(),
             deeper: Vec::new(),

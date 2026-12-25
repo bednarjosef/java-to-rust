@@ -230,7 +230,7 @@ pub fn find(it: &Program) -> Failures {
     for s in sites.iter().filter(|s| s.at.0 != 0) {
         let mut around = s.around.clone();
         around.extend(out.observed.get(&(it.group)(&s.method)).into_iter().flatten().cloned());
-        if observes(p, &s.class, &around) {
+        if meant(p, &s.class, &around) {
             let (expr, line) = s.at;
             out.seen.push(Seen { method: s.method.clone(), expr, line, class: s.class.clone() });
         }
@@ -347,6 +347,15 @@ pub fn caught(p: &Closed, class: &str, around: &Set) -> bool {
 /// Whether one of the catches can take a failure of the class.
 pub fn observes(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k == ANY || p.extends(class, k) || p.extends(k, class))
+}
+
+/// Whether one of the catches is there for failures of the class. One for all kinds of failures is
+/// there for what the program raises: a missing value that ends up in it is a mistake, which may as
+/// well end the program.
+pub fn meant(p: &Closed, class: &str, around: &Set) -> bool {
+    let machine = ["Null", "Cast", "Arithmetic", "Index"];
+    let all = |k: &str| machine.iter().all(|m| p.failures.get(*m).is_none_or(|f| p.extends(f, k)));
+    around.iter().any(|k| k != ANY && !all(k) && (p.extends(class, k) || p.extends(k, class)))
 }
 
 /// Whether anyone could tell that the code ran if the program ended right after it.

@@ -32,7 +32,10 @@ impl Gen<'_> {
                 if (name.starts_with("stream")
                     || name == "array.stream"
                     || name.starts_with("str.") && name != "str.split")
-                    && !matches!(name.as_str(), "stream.collect" | "stream.to_array") =>
+                    && !matches!(
+                        name.as_str(),
+                        "stream.collect" | "stream.to_array" | "stream.to_frozen_list"
+                    ) =>
             {
                 self.stream(e)
             }
@@ -114,7 +117,7 @@ impl Gen<'_> {
                     let all = self.enum_all(elem);
                     return of(format!("{all}.into_iter()"), elem, Mode::Own);
                 }
-                "stream.collect" => {}
+                "stream.collect" | "stream.to_array" | "stream.to_frozen_list" => {}
                 _ if name.starts_with("stream") || name == "array.stream" => return self.stream(e),
                 _ => {}
             }

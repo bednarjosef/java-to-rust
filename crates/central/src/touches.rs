@@ -85,6 +85,8 @@ impl Touches {
             does.insert(k.clone(), found.deeds);
             calls.insert(k.clone(), found.calls);
         }
+        does.insert(unsaid(), Deeds::default());
+        calls.insert(unsaid(), p.unsaid().cloned().collect());
         spread(&mut does, &calls, Deeds::join);
         Touches(does)
     }
@@ -156,7 +158,21 @@ impl Touches {
 
 /// The methods that running `body` calls itself, those that the library calls for it included.
 pub fn calls(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
+    let mut calls = look(p, body).calls;
+    if calls.remove(&unsaid()) {
+        calls.extend(p.unsaid().cloned());
+    }
+    calls
+}
+
+/// The same, with [`unsaid`] for all those that the library can call.
+pub fn direct_calls(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
     look(p, body).calls
+}
+
+/// What stands for all methods that the library can call without the program saying so.
+pub fn unsaid() -> MethodKey {
+    (String::new(), "unsaid".to_string())
 }
 
 fn look(p: &Closed, body: &[Stmt]) -> Found {
@@ -191,6 +207,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
         _ => {}
     });
     out.calls.extend(under);
+    let mut unsaid = false;
     let deeds = &mut out.deeds;
     deeds.acts |= fails;
     walk(
@@ -225,7 +242,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                     out.calls.insert((c.clone(), ctor.clone()));
                 }
             }
-            ExprKind::Concat(_) => unsaid(p, &mut out.calls),
+            ExprKind::Concat(_) => unsaid = true,
             ExprKind::Op(name, args) => {
                 let function =
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
@@ -239,13 +256,16 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                     }
                 }
                 if !silent(name) && args.iter().any(|a| holds_objects(&a.ty)) {
-                    unsaid(p, &mut out.calls);
+                    unsaid = true;
                 }
             }
             _ => {}
         },
         &mut |_| {},
     );
+    if unsaid {
+        out.calls.insert(self::unsaid());
+    }
 }
 
 /// Whether `one` gives another value to a local that `other` reads.
@@ -376,10 +396,6 @@ pub fn reads(op: &str) -> bool {
             | "sb.text"
             | "sb.from"
     ) || READERS.iter().any(|r| op.starts_with(r))
-}
-
-fn unsaid(p: &Closed, calls: &mut HashSet<MethodKey>) {
-    calls.extend(p.methods.keys().filter(|k| UNSAID.contains(&k.1.as_str())).cloned());
 }
 
 /// Whether the operation runs none of the program's methods, whatever it is given.

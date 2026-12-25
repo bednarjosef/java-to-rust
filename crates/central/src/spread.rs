@@ -5,33 +5,111 @@ use crate::specialize::MethodKey;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::thread::LocalKey;
 
 /// A field or a static: the class that has it, and its name.
 pub type Place = (String, String);
 
-thread_local! {
-    /// The number of each field that some set has had in it.
-    static NUMBERS: RefCell<HashMap<Place, usize>> = RefCell::new(HashMap::new());
+/// What there can be sets of: each has a number from the first time that it was in one.
+pub trait Numbered: Eq + Hash + Sized + 'static {
+    fn numbers() -> &'static LocalKey<RefCell<HashMap<Self, usize>>>;
 }
 
-/// A set of small numbers.
-#[derive(Clone, Default, Debug)]
-pub struct Bits(Vec<u64>);
+thread_local! {
+    static PLACES: RefCell<HashMap<Place, usize>> = RefCell::new(HashMap::new());
+    static NODES: RefCell<HashMap<u32, usize>> = RefCell::new(HashMap::new());
+    static MADE: RefCell<HashMap<Thing, usize>> = RefCell::new(HashMap::new());
+}
 
-impl Bits {
-    pub fn insert(&mut self, n: usize) {
+impl Numbered for Place {
+    fn numbers() -> &'static LocalKey<RefCell<HashMap<Self, usize>>> {
+        &PLACES
+    }
+}
+
+/// Something that is made: a container of this node's type, or an object of the family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Thing {
+    Container(u32),
+    Object(usize),
+}
+
+impl Numbered for Thing {
+    fn numbers() -> &'static LocalKey<RefCell<HashMap<Self, usize>>> {
+        &MADE
+    }
+}
+
+impl Numbered for u32 {
+    fn numbers() -> &'static LocalKey<RefCell<HashMap<Self, usize>>> {
+        &NODES
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Set<T>(Vec<u64>, PhantomData<T>);
+
+/// A set of fields and statics.
+pub type Places = Set<Place>;
+
+/// A set of containers, by the nodes of their types.
+pub type Nodes = Set<u32>;
+
+impl<T> Default for Set<T> {
+    fn default() -> Self {
+        Set(Vec::new(), PhantomData)
+    }
+}
+
+impl<T: Numbered> Set<T> {
+    pub fn insert(&mut self, one: T) {
+        let n = T::numbers().with(|all| {
+            let mut all = all.borrow_mut();
+            let next = all.len();
+            *all.entry(one).or_insert(next)
+        });
         if self.0.len() <= n / 64 {
             self.0.resize(n / 64 + 1, 0);
         }
         self.0[n / 64] |= 1 << (n % 64);
     }
 
-    pub fn has(&self, n: usize) -> bool {
+    pub fn contains(&self, one: &T) -> bool {
+        let n = T::numbers().with(|all| all.borrow().get(one).copied());
+        n.is_some_and(|n| self.has(n))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|bits| *bits == 0)
+    }
+
+    /// Whether `f` holds for one of them.
+    pub fn any(&self, f: impl Fn(&T) -> bool) -> bool {
+        T::numbers().with(|all| all.borrow().iter().any(|(one, n)| self.has(*n) && f(one)))
+    }
+
+    pub fn list(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        T::numbers().with(|all| {
+            all.borrow().iter().filter(|(_, n)| self.has(**n)).map(|(one, _)| one.clone()).collect()
+        })
+    }
+
+    fn has(&self, n: usize) -> bool {
         self.0.get(n / 64).is_some_and(|bits| bits >> (n % 64) & 1 == 1)
     }
 
-    /// Adds the numbers of the other, and says whether there were new ones.
-    pub fn join(&mut self, other: &Bits) -> bool {
+    /// Whether the two have something in common.
+    pub fn meets(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
+    }
+
+    /// Adds what is in the other, and says whether something of it is new.
+    pub fn join(&mut self, other: &Self) -> bool {
         if self.0.len() < other.0.len() {
             self.0.resize(other.0.len(), 0);
         }
@@ -44,49 +122,9 @@ impl Bits {
     }
 }
 
-/// A set of fields and statics.
-#[derive(Clone, Default, Debug)]
-pub struct Places(Bits);
-
-impl Places {
-    pub fn insert(&mut self, place: Place) {
-        self.0.insert(NUMBERS.with(|all| {
-            let mut all = all.borrow_mut();
-            let next = all.len();
-            *all.entry(place).or_insert(next)
-        }));
-    }
-
-    pub fn contains(&self, place: &Place) -> bool {
-        let n = NUMBERS.with(|all| all.borrow().get(place).copied());
-        n.is_some_and(|n| self.0.has(n))
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.0.iter().all(|bits| *bits == 0)
-    }
-
-    /// Whether `f` holds for one of the places.
-    pub fn any(&self, f: impl Fn(&Place) -> bool) -> bool {
-        NUMBERS.with(|all| all.borrow().iter().any(|(place, n)| self.0.has(*n) && f(place)))
-    }
-
-    /// Whether the two have a place in common.
-    pub fn meets(&self, other: &Places) -> bool {
-        self.0.0.iter().zip(&other.0.0).any(|(a, b)| a & b != 0)
-    }
-
-    /// Adds the places of the other, and says whether there were new ones.
-    pub fn join(&mut self, other: &Places) -> bool {
-        self.0.join(&other.0)
-    }
-}
-
-impl FromIterator<Place> for Places {
-    fn from_iter<I: IntoIterator<Item = Place>>(places: I) -> Self {
-        let mut out = Places::default();
-        places.into_iter().for_each(|p| out.insert(p));
-        out
+impl<T: Numbered> Extend<T> for Set<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, all: I) {
+        all.into_iter().for_each(|one| self.insert(one));
     }
 }
 

@@ -76,6 +76,37 @@ pub fn named(text: &str, pools: &[Pool], statics: &[(String, String)], entry: &s
     Some(out.replacen(ABOUT, "", 1))
 }
 
+/// The program with the name `World` for its own class of that name, which had to have another for as
+/// long as what is shared could need it.
+pub fn returned(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let ours = file.items.iter().find_map(|i| {
+        match i {
+            syn::Item::Struct(s) => Some(&s.ident),
+            syn::Item::Enum(e) => Some(&e.ident),
+            _ => None,
+        }
+        .filter(|n| n.to_string().ends_with("World"))
+    })?;
+    let tokens: TokenStream = text.parse().ok()?;
+    let mut words = HashSet::new();
+    names_in(tokens.clone(), &mut words);
+    if words.contains("World") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut from = 0;
+    replaced(tokens, &mut |at, word| {
+        if ours == word {
+            out.push_str(&text[from..at.start]);
+            out.push_str("World");
+            from = at.end;
+        }
+    });
+    out.push_str(&text[from..]);
+    Some(out)
+}
+
 fn short(class: &str) -> &str {
     class.rsplit(['.', '$']).next().unwrap_or(class)
 }

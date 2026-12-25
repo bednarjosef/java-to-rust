@@ -4,6 +4,7 @@
 //! round made go together when it ends.
 
 use super::*;
+use crate::spread::{Set, Thing};
 
 /// What can be reached from some values, by their types.
 #[derive(Default)]
@@ -20,12 +21,11 @@ impl Gen<'_> {
     pub fn released(&mut self, header: &[&Expr], body: &[Stmt], update: &[Stmt]) -> (String, String) {
         let mut made: Vec<String> = Vec::new();
         let mut kinds: Vec<Ty> = Vec::new();
-        let found = self.creations(body);
-        for (family, node) in &found {
-            if let Some(i) = family {
-                made.push(self.names[i].clone());
+        for one in self.creations(body).list() {
+            match one {
+                Thing::Object(family) => made.push(self.names[&family].clone()),
+                Thing::Container(node) => kinds.push(self.f.whole(node)),
             }
-            kinds.extend(node);
         }
         if made.is_empty() && kinds.is_empty() {
             return Default::default();
@@ -99,28 +99,17 @@ impl Gen<'_> {
     }
 
     /// The pooled families and containers that running the code can make objects of.
-    fn creations(&self, body: &[Stmt]) -> Vec<(Option<usize>, Option<Ty>)> {
-        let mut out = Vec::new();
-        let mut seen: HashSet<MethodKey> = HashSet::new();
-        let mut work: Vec<MethodKey> = Vec::new();
-        self.creations_in(body, &mut out, &mut work);
-        while let Some(k) = work.pop() {
-            if seen.insert(k.clone())
-                && let Some(m) = self.p.methods.get(&k)
-            {
-                self.creations_in(m.body.as_deref().unwrap_or_default(), &mut out, &mut work);
-            }
+    fn creations(&self, body: &[Stmt]) -> Set<Thing> {
+        let mut out = self.made_in(body);
+        for k in crate::touches::direct_calls(self.p, body) {
+            self.makes(&k).into_iter().for_each(|made| _ = out.join(made));
         }
         out
     }
 
-    fn creations_in(
-        &self,
-        body: &[Stmt],
-        out: &mut Vec<(Option<usize>, Option<Ty>)>,
-        work: &mut Vec<MethodKey>,
-    ) {
-        work.extend(crate::touches::calls(self.p, body));
+    /// What the code makes itself.
+    pub fn made_in(&self, body: &[Stmt]) -> Set<Thing> {
+        let mut out = Set::default();
         walk(
             body,
             &mut |e| match &e.kind {
@@ -129,20 +118,21 @@ impl Gen<'_> {
                         && !self.is_exception(c)
                         && self.pooled(c)
                     {
-                        out.push((Some(self.family_index(c)), None));
+                        out.insert(Thing::Object(self.family_index(c)));
                     }
                 }
                 ExprKind::Op(..) | ExprKind::NewArray(_) | ExprKind::Items(_) => {
                     if let Some(t) = self.f.exprs[e.id as usize]
                         && self.pooled_node(t)
                     {
-                        out.push((None, Some(t)));
+                        out.insert(Thing::Container(self.f.root(t.node)));
                     }
                 }
                 _ => {}
             },
             &mut |_| {},
         );
+        out
     }
 
     fn reach_types(&self, t: Ty, out: &mut Reached) {
@@ -218,10 +208,11 @@ impl Gen<'_> {
             );
             for s in steps {
                 let made = self.creations(std::slice::from_ref(&s));
-                sites[i] += usize::from(made.iter().any(|(family, node)| {
-                    family.is_some_and(|f| self.names[&f] == ty)
-                        || node.is_some_and(|t| self.container_ty(t) == ty)
-                }));
+                let is_it = |one: Thing| match one {
+                    Thing::Object(family) => self.names[&family] == ty,
+                    Thing::Container(node) => self.container_ty(self.f.whole(node)) == ty,
+                };
+                sites[i] += usize::from(made.list().into_iter().any(is_it));
             }
         }
         let statics = self.p.statics.iter().any(|s| {

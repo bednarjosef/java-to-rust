@@ -84,7 +84,7 @@ impl Gen<'_> {
     /// The value and the type of a constant array: `[[1, 2], [2, 1]]`, `[[i32; 2]; 2]`.
     pub fn constant_table(&mut self, e: &Expr, ty: Ty) -> (String, String) {
         let (mut elem, mut row, mut lengths) = (ty, e, Vec::new());
-        while let ExprKind::Items(items) = &row.kind {
+        while let Some(items) = items(row) {
             elem = self.f.arg(elem, 0);
             lengths.push(items.len());
             row = &items[0];
@@ -95,23 +95,31 @@ impl Gen<'_> {
     }
 
     fn table_code(&mut self, e: &Expr, elem: Ty) -> String {
-        let ExprKind::Items(items) = &e.kind else { return self.own(e, elem) };
+        let Some(items) = items(e) else { return self.own(e, elem) };
         let items: Vec<String> = items.iter().map(|i| self.table_code(i, elem)).collect();
         format!("[{}]", items.join(", "))
     }
 }
 
+/// The elements of a literal of an array or a list.
+pub fn items(e: &Expr) -> Option<&[Expr]> {
+    match &e.kind {
+        ExprKind::Items(items) => Some(items),
+        ExprKind::Op(name, items) if name == "list.of" => Some(items),
+        _ => None,
+    }
+}
+
 /// How deep the literal nests, if all of its rows are as long as one another.
 pub fn levels(e: &Expr) -> Option<usize> {
-    let ExprKind::Items(items) = &e.kind else { return None };
-    let rows = |e: &Expr| matches!(&e.kind, ExprKind::Items(_));
-    let first = items.first()?;
-    if !rows(first) {
-        return items.iter().all(|i| !rows(i)).then_some(1);
-    }
-    let length = |e: &Expr| if let ExprKind::Items(items) = &e.kind { items.len() } else { 0 };
+    let rows = items(e)?;
+    let first = rows.first()?;
+    let Some(length) = items(first).map(<[Expr]>::len) else {
+        return rows.iter().all(|i| items(i).is_none()).then_some(1);
+    };
     let below = levels(first)?;
-    items.iter().all(|i| length(i) == length(first) && levels(i) == Some(below)).then_some(below + 1)
+    let alike = |e: &Expr| items(e).is_some_and(|i| i.len() == length) && levels(e) == Some(below);
+    rows.iter().all(alike).then_some(below + 1)
 }
 
 /// The length of its shortest row.

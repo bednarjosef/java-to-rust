@@ -19,7 +19,8 @@ pub fn straight(body: &str) -> Option<String> {
     let ends = [format!("f.write_str(&{name})"), format!("write!(f, \"{{{name}}}\")")];
     let mut written = false;
     while let Some(i) = rest[at..].find(name).map(|i| i + at) {
-        if !mentions(&rest[i.saturating_sub(1)..(i + name.len() + 1).min(rest.len())], name) {
+        let letter = |c: char| c.is_alphanumeric() || c == '_';
+        if rest[..i].ends_with(letter) || rest[i + name.len()..].starts_with(letter) {
             out.push_str(&rest[at..i + name.len()]);
             at = i + name.len();
             continue;

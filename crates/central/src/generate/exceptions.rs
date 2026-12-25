@@ -372,18 +372,6 @@ impl Gen<'_> {
         self.asks("exc.cause")
     }
 
-    pub fn asks(&self, op: &str) -> bool {
-        self.p.methods.values().any(|m| {
-            let mut found = false;
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| found |= matches!(&e.kind, ExprKind::Op(n, _) if n == op),
-                &mut |_| {},
-            );
-            found
-        })
-    }
-
     /// A constructor of the program's that only hands its one argument on as the message.
     fn plain_ctor(&self, class: &str, ctor: &str) -> bool {
         let Some(m) = self.p.methods.get(&(class.to_string(), ctor.to_string())) else { return false };

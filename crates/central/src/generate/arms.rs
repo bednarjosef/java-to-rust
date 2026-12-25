@@ -477,6 +477,14 @@ impl<'a, T> Visit<'a> for First<'_, T> {
             visit::visit_expr(self, e);
         }
     }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        let parts = match tested(m) {
+            Some((_, _, guard)) => guard.into_iter().collect(),
+            None => super::syntax::arguments(m).unwrap_or_default(),
+        };
+        parts.into_iter().for_each(|e| self.visit_expr(e));
+    }
 }
 
 type Item = &'static syn::ImplItemFn;

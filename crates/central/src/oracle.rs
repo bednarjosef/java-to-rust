@@ -144,6 +144,8 @@ pub fn settle(
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let main = named::named(&main, &pools, &statics, &closed.entry.0).unwrap_or(main);
+    let world = closed.classes.values().any(|c| c.short == "World");
+    let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
         (format(&without_marks(&main)), support.join().expect("formatting does not panic"))

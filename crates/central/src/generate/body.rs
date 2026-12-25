@@ -597,7 +597,10 @@ impl Gen<'_> {
             return None;
         }
         let ty = v.ty;
-        let rust = self.free_name(&snake(name));
+        // Where nothing asks for the place itself any more, what is in it takes its name.
+        let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let whole = region.len() == body.len();
+        let rust = if is_name && whole { v.code.clone() } else { self.free_name(&snake(name)) };
         if taken {
             let word = self.mut_word(&key);
             let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };

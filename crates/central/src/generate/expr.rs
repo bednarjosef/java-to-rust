@@ -720,6 +720,9 @@ impl Gen<'_> {
         if matches!(obj.kind, ExprKind::This)
             && let Some(l) = self.built.get(name).cloned()
         {
+            if let Some(v) = self.alias_val(e, write) {
+                return v;
+            }
             let held = !matches!(self.this, This::None | This::Fields)
                 && (self.varied(class, name) || self.family(class).form == Form::Enum);
             if write && (l.mode == Mode::Own && !self.is_copy(l.ty) || held) {
@@ -919,13 +922,13 @@ impl Gen<'_> {
         if literal(init) && !self.f.null(ty) && self.is_copy(ty) {
             return Some(false);
         }
-        // An array, or rows of the same length, that nothing changes.
+        // An array or a list, or rows of the same length, that nothing changes.
         fn all_literal(e: &Expr) -> bool {
-            if let ExprKind::Items(items) = &e.kind { items.iter().all(all_literal) } else { literal(e) }
+            super::tables::items(e).map_or_else(|| literal(e), |items| items.iter().all(all_literal))
         }
         let mut elem = ty;
         for _ in 0..super::tables::levels(init)? {
-            let still = *self.f.shape(elem) == Shape::Array
+            let still = matches!(self.f.shape(elem), Shape::Array | Shape::List)
                 && !self.f.null(elem)
                 && !self.f.node(elem).written
                 && !self.pooled_node(elem);
@@ -1870,7 +1873,7 @@ impl Gen<'_> {
             // Reading the value of a member of a union fails if it is another.
             if !all && !self.holds_one(b) {
                 if self.p.failures.get("Cast").is_some_and(|c| {
-                    self.failures.observed.values().any(|o| crate::failures::observes(self.p, c, o))
+                    self.failures.observed.values().any(|o| crate::failures::meant(self.p, c, o))
                 }) {
                     self.error("a cast inside an expression whose failure is caught");
                 }
@@ -1894,7 +1897,10 @@ impl Gen<'_> {
                         ty,
                     );
                 }
-                self.error("a cast inside an expression that nothing proves");
+                // Where it is the same type in Rust, what asks for something of that class finds out.
+                if self.type_name(a) != self.type_name(b) {
+                    self.error("a cast inside an expression that nothing proves");
+                }
             }
         }
         self.val(inner, write)
@@ -2667,15 +2673,11 @@ impl Gen<'_> {
                     .iter()
                     .any(|c| *c != k.0 && self.p.methods.contains_key(&(c.clone(), k.1.clone())))
         };
-        let overloads: Vec<&MethodKey> = self
-            .p
-            .methods
-            .keys()
-            .filter(|(c, n)| *c == k.0 && n.split('/').next() == k.1.split('/').next())
-            .collect();
+        let overloads = self.overloads(k);
+        let least = overloads.iter().map(|o| self.p.methods[o].params.len()).min().unwrap_or(0);
+        let overloads = overloads.len();
         // Overloads are told apart by what they take that the shortest one does not.
-        let more = if overloads.len() > 1 && params > 0 {
-            let least = overloads.iter().map(|o| self.p.methods[*o].params.len()).min().unwrap_or(0);
+        let more = if overloads > 1 && params > 0 {
             let m = &self.p.methods[k];
             let extra = m.params.iter().skip(if m.params.len() > least { least } else { 0 });
             format!(
@@ -2694,10 +2696,7 @@ impl Gen<'_> {
                     "new".to_string()
                 };
                 let more = if base == "new" { more } else { format!("{base}_{more}") };
-                if base == "new"
-                    && overloads.len() > 1
-                    && params > overloads.iter().map(|o| self.p.methods[*o].params.len()).min().unwrap_or(0)
-                {
+                if base == "new" && overloads > 1 && params > least {
                     return self.function_name(&scope, &key, &more, &class_short);
                 }
                 self.function_name(&scope, &key, &base, &more)

@@ -4,28 +4,31 @@
 use crate::infer::{Facts, Shape};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
+use crate::spread::{Nodes, Places, spread};
 use crate::touches;
 use std::collections::{HashMap, HashSet};
 
 /// What running a piece of the program does to lists and to the fields that lead to them.
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 struct Deeds {
     /// The kinds of containers whose elements it moves or replaces.
-    moved: HashSet<u32>,
+    moved: Nodes,
     /// Those that it only adds elements to, behind the others.
-    grown: HashSet<u32>,
+    grown: Nodes,
     /// It does either to some that are not known.
     any: bool,
     /// The fields and statics that it gives another value.
-    given: HashSet<(String, String)>,
+    given: Places,
 }
 
 impl Deeds {
-    fn join(&mut self, other: &Deeds) {
-        self.moved.extend(&other.moved);
-        self.grown.extend(&other.grown);
+    /// Adds what the other does, and says whether that is anything new.
+    fn join(&mut self, other: &Deeds) -> bool {
+        let mut new = other.any && !self.any;
         self.any |= other.any;
-        self.given.extend(other.given.iter().cloned());
+        new |= self.moved.join(&other.moved);
+        new |= self.grown.join(&other.grown);
+        self.given.join(&other.given) || new
     }
 }
 
@@ -34,55 +37,44 @@ impl Deeds {
 struct Found {
     deeds: Deeds,
     calls: HashSet<MethodKey>,
-    /// It runs function values, which can be any of the program's.
-    unknown: bool,
 }
 
 /// What each method does, and what the functions kept in values do.
-pub struct AllDeeds {
-    methods: HashMap<MethodKey, Deeds>,
-    functions: Deeds,
+pub struct AllDeeds(HashMap<MethodKey, Deeds>);
+
+/// What stands for all functions that are kept in values.
+fn functions() -> MethodKey {
+    (String::new(), "functions".to_string())
 }
 
 impl AllDeeds {
     pub fn find(p: &Closed, f: &Facts) -> AllDeeds {
-        let found: HashMap<&MethodKey, Found> =
-            p.methods.iter().map(|(k, m)| (k, look(p, f, m.body.as_deref().unwrap_or_default()))).collect();
-        let mut functions = Vec::new();
-        for m in p.methods.values() {
+        let (mut does, mut calls) = (HashMap::new(), HashMap::new());
+        let mut add = |k: MethodKey, found: Found| {
+            does.insert(k.clone(), found.deeds);
+            calls.insert(k, found.calls);
+        };
+        // What the functions kept in values do, together.
+        let mut functions = Found::default();
+        for (k, m) in &p.methods {
+            let body = m.body.as_deref().unwrap_or_default();
+            add(k.clone(), look(p, f, body));
             walk(
-                m.body.as_deref().unwrap_or_default(),
+                body,
                 &mut |e| {
                     if let ExprKind::Lambda { body, .. } = &e.kind {
-                        functions.push(look(p, f, body));
+                        let found = look(p, f, body);
+                        functions.deeds.join(&found.deeds);
+                        functions.calls.extend(found.calls);
                     }
                 },
                 &mut |_| {},
             );
         }
-        let mut out = AllDeeds {
-            methods: found.iter().map(|(k, x)| ((*k).clone(), x.deeds.clone())).collect(),
-            functions: Deeds::default(),
-        };
-        loop {
-            let mut changed = false;
-            for (k, x) in &found {
-                let mine = out.of(x);
-                if mine != out.methods[*k] {
-                    changed = true;
-                    out.methods.insert((*k).clone(), mine);
-                }
-            }
-            let mut all = out.functions.clone();
-            functions.iter().for_each(|x| all.join(&out.of(x)));
-            if all != out.functions {
-                changed = true;
-                out.functions = all;
-            }
-            if !changed {
-                return out;
-            }
-        }
+        add(self::functions(), functions);
+        add(touches::unsaid(), Found { calls: p.unsaid().cloned().collect(), ..Found::default() });
+        spread(&mut does, &calls, Deeds::join);
+        AllDeeds(does)
     }
 
     /// Whether running the statements leaves the place, and what is in it, where it is. The
@@ -123,16 +115,13 @@ impl AllDeeds {
 
     fn of(&self, x: &Found) -> Deeds {
         let mut all = x.deeds.clone();
-        x.calls.iter().filter_map(|k| self.methods.get(k)).for_each(|d| all.join(d));
-        if x.unknown {
-            all.join(&self.functions);
-        }
+        x.calls.iter().filter_map(|k| self.0.get(k)).for_each(|d| _ = all.join(d));
         all
     }
 }
 
 fn look(p: &Closed, f: &Facts, body: &[Stmt]) -> Found {
-    let mut out = Found { calls: touches::calls(p, body), ..Found::default() };
+    let mut out = Found { calls: touches::direct_calls(p, body), ..Found::default() };
     let root = |e: &Expr| f.exprs[e.id as usize].map(|t| f.root(t.node));
     walk(
         body,
@@ -150,8 +139,10 @@ fn look(p: &Closed, f: &Facts, body: &[Stmt]) -> Found {
                 _ => {}
             },
             ExprKind::Op(name, args) => {
-                out.unknown |= name == "call"
-                    || args.iter().any(|a| matches!(f.shape(f.of(a)), Shape::Fn | Shape::Unknown));
+                let any = |a: &Expr| matches!(f.shape(f.of(a)), Shape::Fn | Shape::Unknown);
+                if name == "call" || args.iter().any(any) {
+                    out.calls.insert(functions());
+                }
                 let prints = name.starts_with("out.") || name.starts_with("err.");
                 if matches!(name.as_str(), "list.push" | "array.push") {
                     match root(&args[0]) {

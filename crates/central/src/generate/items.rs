@@ -718,30 +718,6 @@ impl Gen<'_> {
 
     // ---- methods that depend on the object's class
 
-    /// Whether some call runs exactly this method, so that it needs a function of its own.
-    fn called_alone(&self, key: &MethodKey) -> bool {
-        self.p.methods.values().any(|m| {
-            let mut found = false;
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| {
-                    if let ExprKind::Call { class, method, direct, .. } = &e.kind
-                        && *method == key.1
-                    {
-                        found |= if *direct {
-                            *class == key.0
-                        } else {
-                            !self.plan.for_all(class, method)
-                                && self.p.targets(class, method).iter().all(|(_, o)| *o == key.0)
-                        };
-                    }
-                },
-                &mut |_| {},
-            );
-            found
-        })
-    }
-
     /// The implementations of a method in a family, each with the classes that run it.
     fn implementations(&self, i: usize, method: &str) -> (Vec<(String, Vec<String>)>, bool) {
         let mut owners: Vec<(String, Vec<String>)> = Vec::new();

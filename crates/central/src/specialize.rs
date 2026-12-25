@@ -45,6 +45,8 @@ struct Kin {
     above: HashMap<String, HashSet<String>>,
     /// The classes that objects are made of, by each class that they extend, in their order.
     made: HashMap<String, Vec<String>>,
+    /// The methods that the library calls without the program saying so.
+    unsaid: Vec<MethodKey>,
 }
 
 pub type MethodKey = (String, String);
@@ -224,6 +226,10 @@ fn type_key(t: &Type) -> String {
     }
 }
 
+fn is_unsaid(k: &MethodKey) -> bool {
+    crate::touches::UNSAID.contains(&k.1.as_str())
+}
+
 impl Closed {
     pub fn extends(&self, class: &str, of: &str) -> bool {
         if let Some(above) = self.kin.as_ref().and_then(|k| k.above.get(class)) {
@@ -253,7 +259,8 @@ impl Closed {
     /// Notes which classes extend which. The classes, and those that are made, stay the same from
     /// here on.
     pub fn settle(&mut self) {
-        let mut kin = Kin::default();
+        let unsaid = self.methods.keys().filter(|k| is_unsaid(k)).cloned().collect();
+        let mut kin = Kin { unsaid, ..Kin::default() };
         for c in self.classes.keys() {
             let mut open = vec![c.as_str()];
             let mut above = HashSet::new();
@@ -291,6 +298,13 @@ impl Closed {
             Type::Class(n, _) => self.implementation(n, method),
             _ => None,
         })
+    }
+
+    /// The methods that the library can call on the program's objects without the program saying so.
+    pub fn unsaid(&self) -> impl Iterator<Item = &MethodKey> {
+        let known = self.kin.as_ref().map(|k| k.unsaid.iter().filter(|k| self.methods.contains_key(*k)));
+        let own = self.kin.is_none().then(|| self.methods.keys().filter(|k| is_unsaid(k)));
+        known.into_iter().flatten().chain(own.into_iter().flatten())
     }
 
     /// Whether the class itself says that its objects have the method.
