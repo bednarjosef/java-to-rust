@@ -1439,7 +1439,9 @@ impl Gen<'_> {
             self.leave(known);
             return code;
         }
-        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        // An object in a pool is changed there: its place in the list is only read.
+        let pooled = matches!(self.f.shape(ty), Shape::Class(c) if self.pooled(c));
+        let write = !pooled && self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
             && matches!(
                 over.kind,
