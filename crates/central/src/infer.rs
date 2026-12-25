@@ -2132,6 +2132,14 @@ impl Infer<'_> {
                 self.flow(made, to);
                 r
             }
+            "stream.until_none" => {
+                let r = out(self);
+                let made = self.call(t[0], &[]);
+                let there = self.present(made);
+                let to = self.arg(r, 0);
+                self.flow(there, to);
+                r
+            }
             "stream.fold" => {
                 let a = self.arg(t[0], 0);
                 let r = self.view(t[1]);

@@ -43,6 +43,7 @@ interface; its types are the reference. Python's:
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
 | `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
+| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then | none; Java's `Iterable` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a

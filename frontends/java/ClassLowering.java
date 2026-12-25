@@ -1005,6 +1005,13 @@ final class ClassLowering {
             }
             return op("\"Str\"", m, "resource", List.of(asked));
         }
+        if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream")
+                && TreeInfo.skipParens(m.args.head) instanceof JCMethodInvocation parts) {
+            String stream = streamed(m, parts, m.type);
+            if (stream != null) {
+                return stream;
+            }
+        }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
@@ -1015,6 +1022,38 @@ final class ClassLowering {
     private static boolean utf8(JCExpression charset) {
         String name = charset.toString().replaceAll("[\"\\s]", "");
         return name.matches("(.*\\.)?(UTF_8|US_ASCII|defaultCharset\\(\\))|(?i:utf-?8|us-ascii)");
+    }
+
+    /** The stream of what a {@code Spliterator} gives, or null for one that is not of an iterator or a collection. */
+    private String streamed(JCTree at, JCMethodInvocation parts, Type result) {
+        String name = TreeInfo.name(parts.meth).toString();
+        if (name.equals("spliterator") && parts.args.isEmpty() && parts.meth instanceof JCFieldAccess of) {
+            return all.ours(of.selected.type.tsym) ? null : op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
+        }
+        if (!name.startsWith("spliterator") || parts.args.size() < 2) {
+            return null;
+        }
+        Type element = result.getTypeArguments().head;
+        Type iterator = JavaFrontend.types.asSuper(parts.args.head.type, JavaFrontend.elements.getTypeElement("java.util.Iterator"));
+        String it = fresh("iterator");
+        String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
+        String more = invoke(at, member(iterator.tsym, "hasNext"), member(iterator.tsym, "hasNext").type, local, iterator, null,
+                List.of(), null, JavaFrontend.symbols.booleanType, false);
+        String next = invoke(at, member(iterator.tsym, "next"), member(iterator.tsym, "next").type, local, iterator, null,
+                List.of(), null, element, false);
+        before.add(stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", value(parts.args.head))));
+        return op(result, at, "stream.until_none", List.of(expr(Json.tuple("Fn", "[]", type(element)), at, Json.node("Lambda", "params", "[]",
+                "body", Json.list(List.of(stmt(at, Json.tuple("Return", expr(type(element), at, Json.node("Cond", "c", more, "t", next, "e",
+                        expr("\"Null\"", at, "\"Null\"")))))))))));
+    }
+
+    /** The one name of an encoding that has several, or null. */
+    private static String encoding(String name) {
+        try {
+            return java.nio.charset.Charset.forName(name).name();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** Whether the argument only says what is always so: that text is UTF-8, or no language's in particular. */
@@ -1873,7 +1912,11 @@ final class ClassLowering {
             // `things.forEach(use)`, for an Iterable of the program: its iterator, walked.
             Type used = m.meth.type.getParameterTypes().head;
             String use = value(m.args.head, used);
-            return walk(s, on.selected, (element, next) -> List.of(stmt(s, Json.tuple("Expr", op("\"Void\"", s, "call", List.of(use, next))))));
+            String thing = fresh(TreeInfo.skipParens(m.args.head) instanceof JCLambda l ? l.params.head.name.toString() : "it");
+            return walk(s, on.selected, (element, next) -> List.of(
+                    stmt(s, Json.node("Let", "name", Json.string(thing), "ty", type(element), "init", next)),
+                    stmt(s, Json.tuple("Expr", op("\"Void\"", s, "call", List.of(use,
+                            expr(type(element), s, Json.tuple("Local", Json.string(thing)))))))));
         }
         return stmt(s, Json.tuple("Expr", value(s.expr)));
     }

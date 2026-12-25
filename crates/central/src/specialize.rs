@@ -93,10 +93,13 @@ struct Specializer<'a> {
     same: HashMap<String, Vec<Type>>,
     /// Those of them that are given a second value.
     changing: HashSet<String>,
+    /// The operations that the interfaces' methods are for containers.
+    containers: &'a BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Gives every method that takes a value of any kind a type variable for it, so that there is a
-/// version of the method for each kind it is given. `equals` takes one of its own class.
+/// version of the method for each kind it is given; and one that takes what containers can be as well
+/// as objects. `equals` takes one of its own class.
 pub fn open(program: &mut Program) {
     let mut declared: HashMap<&str, u32> = HashMap::new();
     for m in program.classes.iter().flat_map(|c| &c.methods) {
@@ -117,6 +120,9 @@ pub fn open(program: &mut Program) {
             }
             for p in &mut m.params {
                 let (class, name, tparams) = (&c.name, &m.name, &mut m.tparams);
+                if matches!(&p.ty, Type::Class(c, _) if program.containers.contains_key(c)) {
+                    p.ty = Type::Any;
+                }
                 p.ty = p.ty.open(&mut || {
                     let v = format!("{class}.{name}.{}", tparams.len());
                     tparams.push(v.clone());
@@ -176,6 +182,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         locals: HashMap::new(),
         same,
         changing: HashSet::new(),
+        containers: &program.containers,
     };
     let entry = s.class(&program.entry.0, &[]);
     s.reach(&entry, &program.entry.1, &[]);
@@ -774,6 +781,12 @@ impl<'a> Specializer<'a> {
                 {
                     ty = if e.ty.is_prim() { Type::Boxed(Box::new(e.ty.clone())) } else { e.ty.clone() };
                 }
+                if let Some(e) = &init
+                    && self.held(&ty, &e.ty)
+                    && !self.changing.contains(name)
+                {
+                    ty = e.ty.clone();
+                }
                 self.locals.insert(name.clone(), ty.clone());
                 StmtKind::Let { name: name.clone(), ty, init }
             }
@@ -871,6 +884,15 @@ impl<'a> Specializer<'a> {
         let mut ty = self.ty(&e.ty, subst);
         let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));
         let kind = match &e.kind {
+            ExprKind::Local(n) if self.locals.get(n).is_some_and(|t| self.held(&ty, t)) => {
+                self.next += 1;
+                return Expr {
+                    id: self.next,
+                    ty: self.locals[n].clone(),
+                    line: e.line,
+                    kind: e.kind.clone(),
+                };
+            }
             ExprKind::Local(n) if hollow(&ty) => {
                 self.next += 1;
                 // A test can have told more of it than it was declared with.
@@ -936,6 +958,24 @@ impl<'a> Specializer<'a> {
             ExprKind::Call { class: owner, on, method, recv, args, direct, targs } => {
                 let recv = recv.as_ref().map(|r| b(self, r));
                 let args = self.exprs(args, subst, class);
+                let asked = match (&recv, &args[..]) {
+                    (Some(r), _) => Some((&**r, owner, method)),
+                    (None, [r]) => self.asks(owner, method).map(|(c, m)| (r, c, m)),
+                    _ => None,
+                };
+                if let Some((r, on, method)) = asked
+                    && !matches!(r.ty, Type::Class(..) | Type::Any)
+                    && let Some(op) = self.containers.get(on).and_then(|ops| ops.get(method))
+                {
+                    let ty = match (&r.ty.parts()[..], &ty) {
+                        ([of, ..], Type::Class(..)) => Type::Iter(Box::new(of.clone())),
+                        ([of, ..], Type::Any) => of.clone(),
+                        _ => ty,
+                    };
+                    let kind = ExprKind::Op(op.clone(), recv.map(|r| *r).into_iter().chain(args).collect());
+                    self.next += 1;
+                    return Expr { id: self.next, ty, line: e.line, kind };
+                }
                 let mut targs: Vec<Type> = targs.iter().map(|t| self.ty(t, subst)).collect();
                 if let Some(m) =
                     self.source.get(owner.as_str()).and_then(|c| c.methods.iter().find(|m| m.name == *method))
@@ -1035,6 +1075,25 @@ impl<'a> Specializer<'a> {
             self.out.untested.insert(self.next);
         }
         Expr { id: self.next, ty, line: e.line, kind }
+    }
+
+    /// The method that a function calls on its only parameter, if it does nothing else.
+    fn asks(&self, class: &str, function: &str) -> Option<(&'a String, &'a String)> {
+        let m = self.source.get(class)?.methods.iter().find(|m| m.name == function)?;
+        let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = m.body.as_deref()? else { return None };
+        let ExprKind::Call { class, method, recv: Some(on), args, .. } = &e.kind else { return None };
+        let on = match &on.kind {
+            ExprKind::Op(op, of) if op == "needed" => &of[0],
+            _ => &**on,
+        };
+        let own = matches!(&on.kind, ExprKind::Local(n) if m.params.len() == 1 && *n == m.params[0].name);
+        (own && args.is_empty() && m.kind == MethodKind::Static).then_some((class, method))
+    }
+
+    /// Whether the interface stands for a container that a value of the type is.
+    fn held(&self, interface: &Type, from: &Type) -> bool {
+        matches!(interface, Type::Class(n, _) if self.out.kinds.get(n).is_some_and(|k| self.containers.contains_key(&k.0)))
+            && !matches!(from, Type::Class(..) | Type::Null | Type::Any)
     }
 
     /// The type that `from` is or extends, of the class that `ty` leaves open: `Shelf<Book>` for

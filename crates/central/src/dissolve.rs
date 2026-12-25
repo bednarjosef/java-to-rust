@@ -824,10 +824,18 @@ fn in_place(p: &mut Closed) -> bool {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
+        // Nor has a stream that goes on as it is asked a place to be kept.
+        let stream = matches!((m.ret.clone(), body.last()), (Type::Stream(_), Some(Stmt { kind: StmtKind::Return(Some(e)), .. }))
+            if crate::drained::stays(e));
         // What it does with a function that it is given is the caller's own business.
         let runs = m.params.iter().any(|q| matches!(q.ty, Type::Fn(..)) && uses_local(body, &q.name) == 1);
         let once = sites.get(k) == Some(&1);
-        if empty || (once || runs && body.len() == 1) && is_brief(body) || once && filling.contains(k) {
+        let straight = |s: &Stmt| matches!(s.kind, StmtKind::Let { .. } | StmtKind::Return(_));
+        if empty
+            || stream && body.iter().all(straight)
+            || (once || runs && body.len() == 1) && is_brief(body)
+            || once && filling.contains(k)
+        {
             few.insert(k.clone(), (m.params.clone(), body.clone()));
         }
     }
@@ -960,6 +968,35 @@ fn is_named(e: &Expr, name: &str) -> bool {
     found
 }
 
+/// What is worked out first of what the expression needs.
+fn first_part(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Op(_, parts) | ExprKind::Concat(parts) => parts.first(),
+        ExprKind::Call { recv: Some(e), .. } | ExprKind::Cast(e) | ExprKind::Binary { l: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+fn first_part_mut(e: &mut Expr) -> Option<&mut Expr> {
+    match &mut e.kind {
+        ExprKind::Op(_, parts) | ExprKind::Concat(parts) => parts.first_mut(),
+        ExprKind::Call { recv: Some(e), .. } | ExprKind::Cast(e) | ExprKind::Binary { l: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+/// How far in is the call that gives a stream, where the expression begins with one.
+fn streamed(e: &Expr) -> usize {
+    let (mut at, mut depth) = (e, 0);
+    loop {
+        if matches!((&at.kind, &at.ty), (ExprKind::Call { .. }, Type::Stream(_))) {
+            return depth;
+        }
+        let Some(part) = first_part(at) else { return 0 };
+        (at, depth) = (part, depth + 1);
+    }
+}
+
 /// What `s` does with the statements of the method that it calls in the place of the call.
 fn run_here(
     p: &Closed,
@@ -978,6 +1015,10 @@ fn run_here(
         StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
         _ => return None,
     };
+    let mut call = call;
+    // A stream is worked out before what the statement does with it.
+    let depth = streamed(call);
+    (0..depth).for_each(|_| call = first_part(call).expect("a part"));
     let to = targets.of(call);
     let (params, body, recv, args) = match (&call.kind, &to[..]) {
         (ExprKind::Call { recv, args, .. }, [k]) => {
@@ -1060,12 +1101,19 @@ fn run_here(
         if numbers.wanted.contains(&r.id) {
             return None;
         }
-        if !(there || empty && idle(r, &numbers.wanted))
-            || !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0))
-        {
+        if !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0)) {
             return None;
         }
-        receiver = Some((**r).clone());
+        let mut own = (**r).clone();
+        if matches!(call.ty, Type::Stream(_)) && !there {
+            let name = numbers.name(&crate::generate::snake(&p.classes[&k.0].short));
+            own.kind = ExprKind::Local(name.clone());
+            let init = Some((**r).clone());
+            out.push(Stmt { line: s.line, kind: StmtKind::Let { name, ty: r.ty.clone(), init } });
+        } else if !(there || empty && idle(r, &numbers.wanted)) {
+            return None;
+        }
+        receiver = Some(own);
     }
     let mut made = Vec::new();
     for (a, q) in args.iter().zip(params) {
@@ -1126,6 +1174,10 @@ fn run_here(
             StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
             _ => return None,
         };
+        let mut place = place;
+        for _ in 0..depth {
+            place = first_part_mut(place).expect("a part");
+        }
         numbers.copy(place.id, value.id);
         let gone = alone && idle(&value, &numbers.wanted);
         *place = value;

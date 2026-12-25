@@ -431,6 +431,10 @@ impl Gen<'_> {
                 let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
                 of(format!("std::iter::repeat_with(|| {})", made.code), elem, Mode::Own)
             }
+            "stream.until_none" => {
+                let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
+                of(format!("std::iter::from_fn(|| {})", made.code), elem, Mode::Own)
+            }
             "stream.there" => {
                 let s = self.stream(&args[0]);
                 if !self.f.null(s.elem) {

@@ -799,7 +799,9 @@ final class Lowering {
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
-                "resources", Json.object(resources()),
+                "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
+                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
+                                "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
     }
 

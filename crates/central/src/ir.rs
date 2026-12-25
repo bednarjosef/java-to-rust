@@ -24,6 +24,10 @@ pub struct Program {
     /// The texts of the files that the program finds by name, by the names it has for them.
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, String>,
+    /// Interfaces of the program's language that containers have too, and what the calls of their methods
+    /// are for a container: `iterator/0` of an `Iterable` is `iter`.
+    #[serde(default)]
+    pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,
     /// What the front end left out that no expression stands for: where, and what it is.
     #[serde(default)]

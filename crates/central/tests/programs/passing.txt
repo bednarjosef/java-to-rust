@@ -567,6 +567,7 @@ whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
 whole-program/StreamsGiven
+whole-program/StreamsOfIterators
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
@@ -577,6 +578,7 @@ whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
 whole-program/TheSameEverywhere
+whole-program/ThingsToWalk
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TwoCastsAtOnce
