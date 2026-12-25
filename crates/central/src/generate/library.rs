@@ -169,6 +169,17 @@ impl Gen<'_> {
                     },
                 )
             }
+            "json.fits_i32" => {
+                let v = self.on(&args[0]);
+                own(self, format!("{v}.as_i64().is_some_and(|x| i32::try_from(x).is_ok())"))
+            }
+            // What a message calls it.
+            "json.kind" => {
+                self.helpers.insert("json_kind");
+                let v = self.val(&args[0], false);
+                let v = self.adapt_ref(&v, false);
+                own(self, format!("json_kind({v})"))
+            }
             "json.pretty" => {
                 let v = self.on(&args[0]);
                 own(self, format!("format!(\"{{:#}}\", {v})"))
