@@ -3042,6 +3042,21 @@ impl Gen<'_> {
             return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
+        // The text of an object that needs nothing else is what is written for it anywhere.
+        if let (Some(r), "toString/0", false) = (recv, method, direct)
+            && let Shape::Class(c) = self.f.shape(self.f.of(r)).clone()
+            && self.displays(&c, &group, &owners)
+        {
+            let v = self.val(r, false);
+            let v = self.needed(v, r, false);
+            let v = self.solid(v, false);
+            let prec = v.prec;
+            if let super::text::Piece::Code(code, _) = self.class_piece(v, &c) {
+                let made = code.ends_with(".to_string()");
+                let code = if made { code } else { format!("{}.to_string()", tight(&code, prec, ATOM)) };
+                return self.own_val(code, ATOM, ty);
+            }
+        }
         let name = if owners.len() == 1 && (direct || !self.plan.for_all(class, method)) {
             self.want(Wanted::Method(key.clone()));
             self.method_name(&key)

@@ -549,6 +549,18 @@ impl Gen<'_> {
         }
     }
 
+    /// Whether the text of the objects takes nothing but them, and is made each time.
+    pub fn displays(&mut self, class: &str, group: &MethodKey, owners: &[String]) -> bool {
+        self.own_text(class) == Some(0)
+            && !self.pooled(class)
+            && !self.is_exception(class)
+            && !self.d.mutable_self.contains(group)
+            && owners.iter().all(|o| {
+                let key = (o.clone(), "toString/0".to_string());
+                !self.lends(&key) && !self.failures.fails.contains(&key) && !self.f.null(self.f.returns[&key])
+            })
+    }
+
     /// Whether the classes of the family have a text of their own, and what of the world it needs.
     fn own_text(&mut self, class: &str) -> Option<u8> {
         let members = self.family(class).members.clone();
@@ -1124,7 +1136,7 @@ impl Gen<'_> {
                 let b = self.write_text(other);
                 super::expr::two_ways(&c.0, &a, &b)
             }
-            ExprKind::Str(_) | ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
+            ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
             ExprKind::Op(name, _) if name == "str.format" || name == "text" => {
                 self.format_macro("write!", &[e], "f, ")
             }
@@ -1133,6 +1145,15 @@ impl Gen<'_> {
                 if v.null {
                     let p = self.piece(v);
                     return self.code_of("write!", "f, ", &[p]);
+                }
+                // What another object is shown as.
+                if let Some(shown) = v.code.strip_suffix(".to_string()").filter(|s| !s.starts_with('"')) {
+                    let name = shown.chars().all(|c| c.is_alphanumeric() || c == '_') && shown != "self";
+                    return if name {
+                        format!("write!(f, \"{{{shown}}}\")")
+                    } else {
+                        format!("write!(f, \"{{}}\", {shown})")
+                    };
                 }
                 let code = self.text_ref(&v);
                 format!("f.write_str({code})")

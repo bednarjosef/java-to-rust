@@ -660,6 +660,7 @@ whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
 whole-program/TextsInMaps
+whole-program/TextsOfObjects
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsToWalk
