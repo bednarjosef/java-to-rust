@@ -28,6 +28,8 @@ struct Deeds {
     looks: bool,
     /// It does something that others can tell: it changes something, prints or fails.
     acts: bool,
+    /// It prints.
+    prints: bool,
     /// It runs a function value, which can be any.
     unknown: bool,
 }
@@ -40,6 +42,7 @@ impl Deeds {
         self.changes_any |= other.changes_any;
         self.looks |= other.looks;
         self.acts |= other.acts;
+        self.prints |= other.prints;
         self.unknown |= other.unknown;
     }
 
@@ -87,6 +90,11 @@ impl Touches {
         }
     }
 
+    /// Whether the method prints something.
+    pub fn prints(&self, method: &MethodKey) -> bool {
+        self.0.get(method).is_some_and(|d| d.prints)
+    }
+
     /// Whether running `body` can touch the field.
     pub fn touched(&self, p: &Closed, body: &[Stmt], place: &Place) -> bool {
         let deeds = self.deeds(p, body);
@@ -117,6 +125,16 @@ impl Touches {
             &mut |_| {},
         );
         found
+    }
+
+    /// Whether working out `value` changes what `target` reads.
+    pub fn overtakes(&self, p: &Closed, value: &Expr, target: &Expr) -> bool {
+        let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
+        if crate::infer::pure(value) {
+            return false;
+        }
+        let (a, b) = (of(value), of(target));
+        assigns_local_of(value, target) || a.unknown && (b.looks || !b.places.is_empty()) || a.shows_in(&b)
     }
 
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
@@ -207,6 +225,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
                 deeds.unknown |= name == "call" || args.iter().any(function);
                 deeds.looks = true;
+                deeds.prints |= name.starts_with("out.") || name.starts_with("err.");
                 if !reads(name) {
                     match args.first() {
                         Some(a) if !a.ty.is_prim() => change(a, &own, deeds),
@@ -338,6 +357,7 @@ fn silent(op: &str) -> bool {
             | "list.set"
             | "list.insert"
             | "list.remove_at"
+            | "list.swap_remove"
             | "list.first"
             | "list.last"
             | "list.remove_first"

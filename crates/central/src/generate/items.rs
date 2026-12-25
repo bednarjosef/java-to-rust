@@ -167,6 +167,7 @@ impl Gen<'_> {
     fn start(&mut self, key: &MethodKey) {
         self.method = key.clone();
         self.group = self.group_of(key);
+        self.begun.insert(key.clone());
         self.locals.clear();
         self.narrow.clear();
         self.aliases.clear();
@@ -757,12 +758,22 @@ impl Gen<'_> {
             }
             if code.trim().is_empty() {
                 code = "{}".into();
-            } else if code.trim_end().lines().count() == 1 && !code.trim_end().ends_with(';') {
+            } else if code.trim_end().lines().count() == 1
+                && !code.trim_end().ends_with(';')
+                && crate::trim::end_of(&code, 0) >= code.trim_end().len()
+            {
                 code = format!("{},", code.trim_end());
             } else {
                 code = format!("{{\n{code}}}");
             }
             arms.push((pattern, code));
+        }
+        if !all && matches!(method, "equals/1" | "hashCode/0") {
+            // Every object has the method.
+            self.error(format!(
+                "{} of a class that leaves it to Object, among others that have their own",
+                method.split('/').next().unwrap_or(method)
+            ));
         }
         if !all {
             // Every object has these, also one whose class leaves them as they are.
@@ -1152,7 +1163,9 @@ impl Gen<'_> {
                 out.push_str(&format!("impl {name} {{\n{own}}}\n\n"));
             }
         } else {
-            let mut derives = vec!["Clone"];
+            // Objects that change, or are told apart by where they are, are never copied: without
+            // `Clone`, rustc makes sure of it.
+            let mut derives = if family.storage == Storage::Value { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1199,7 +1212,10 @@ impl Gen<'_> {
             } else if self.impls.contains_key(&(i, "order")) && !self.impls.contains_key(&(i, "equal")) {
                 by_hand.push_str(&format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\nself.cmp(other) == Ordering::Equal\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
             }
-            let derives = format!("#[derive({})]\n", derives.join(", "));
+            let derives = match &derives[..] {
+                [] => String::new(),
+                _ => format!("#[derive({})]\n", derives.join(", ")),
+            };
             match family.form {
                 Form::Enum => {
                     out.push_str(&format!("{derives}enum {name} {{\n"));
