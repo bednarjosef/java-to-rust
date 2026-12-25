@@ -62,6 +62,14 @@ impl Gen<'_> {
         format!("place({i}, {})", len.unwrap_or_else(|| format!("{base}.len()")))
     }
 
+    /// The set or the map of type `ty` with these items.
+    fn holding(&mut self, items: &[String], ty: Ty) -> Val {
+        let kind = self.container_ty(ty);
+        let kind = kind.split('<').next().unwrap_or("").to_string();
+        let from = if kind.starts_with("Linked") { "from_iter" } else { "from" };
+        self.made(format!("{kind}::{from}([{}])", items.join(", ")), ty)
+    }
+
     /// The element of `list` at a position that may count from the end, to change it.
     fn pick_mut(&mut self, list: Val, i: &Expr) -> String {
         self.helpers.insert("pick_mut");
@@ -212,9 +220,7 @@ impl Gen<'_> {
                     return Some(self.made(format!("vec![{}]", items.join(", ")), ty));
                 }
                 self.need_key(ty);
-                let kind = self.container_ty(ty);
-                let kind = kind.split('<').next().unwrap_or("").to_string();
-                self.made(format!("{kind}::from_iter([{}])", items.join(", ")), ty)
+                self.holding(&items, ty)
             }
             // A list that is kept in the order of a heap: its first item is the least.
             "list.heap_push" | "list.heap_pop" | "list.heap_make" => {
@@ -514,7 +520,7 @@ impl Gen<'_> {
                 let k = self.look(&args[1], self.f.arg(v.ty, 0));
                 let base = tight(&v.code, v.prec, ATOM);
                 let null = self.f.null(vt);
-                if !write && !self.told(name) && matches!(self.map_kind(v.ty), "Fast" | "Tree") {
+                if !write && !self.told(name) && self.map_kind(v.ty) != MapKind::Linked {
                     self.panics = true;
                     return Some(Val {
                         code: format!("{base}[{k}]"),
@@ -549,9 +555,7 @@ impl Gen<'_> {
                     .chunks(2)
                     .map(|p| format!("({}, {})", self.own(&p[0], k), self.own(&p[1], v)))
                     .collect();
-                let kind = self.container_ty(ty);
-                let kind = kind.split('<').next().unwrap_or("").to_string();
-                self.made(format!("{kind}::from_iter([{}])", pairs.join(", ")), ty)
+                self.holding(&pairs, ty)
             }
             "set.common" | "set.union" | "set.without" | "set.either" => {
                 let how = match name {

@@ -1439,7 +1439,7 @@ impl Gen<'_> {
         };
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
-        if at.is_int() {
+        if at.is_int() && !self.p.traps {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
                 && (big(l) || big(r))
@@ -1868,7 +1868,7 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
-        let Some(last) = args.iter().rposition(|(_, a)| conflicts(place, a)) else { return None };
+        let last = args.iter().rposition(|(_, a)| conflicts(place, a))?;
         let mut lets = String::new();
         if parts.iter().any(|a| self.plan.touches.ordered(self.p, at, a)) {
             let name = self.free_name("place");
@@ -2343,19 +2343,34 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
-                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
+                return match self.f.length(ty) {
+                    Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {{ {push}{id} }})"),
+                    None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
+                };
             }
             inner
         } else {
             self.empty_value(elem, self.f.null(elem))
         };
-        if dims.len() == 1 && !self.is_copy(elem) && self.f.null(elem) && !self.is_value(elem) {
-            self.helpers.insert("nones");
-            return format!("nones({n})");
-        }
+        // `[x; n]` copies an array's element, and `vec![x; n]` clones a vector's, which objects may not
+        // be able to do.
         match self.f.length(ty) {
-            Some(n) => format!("[{first}; {n}]"),
+            Some(n) if self.is_copy(elem) || self.f.length(elem).is_some() && dims.len() > 1 => {
+                format!("[{first}; {n}]")
+            }
+            Some(n) if first == "None" => format!("[const {{ None }}; {n}]"),
+            Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {first})"),
+            None if self.has_objects(elem, 0) => format!("(0..{n}).map(|_| {first}).collect::<Vec<_>>()"),
             None => format!("vec![{first}; {n}]"),
+        }
+    }
+
+    /// Whether objects are part of a value of the type, ones that are not copied freely.
+    fn has_objects(&self, t: Ty, depth: u32) -> bool {
+        match self.f.shape(t) {
+            Shape::Class(_) => !self.is_value(t),
+            _ if depth > 4 || self.pooled_node(t) => false,
+            _ => self.f.node(t).args.iter().any(|a| self.has_objects(*a, depth + 1)),
         }
     }
 
@@ -2698,8 +2713,9 @@ impl Gen<'_> {
             return format!("{place} = Some({})", v.code);
         }
         if at == ty && op != BinOp::UShr && !divides {
-            let big =
-                matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20) && op == BinOp::Mul;
+            let big = matches!(value.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20)
+                && op == BinOp::Mul
+                && !self.p.traps;
             if big {
                 let old = tight(place, if place.starts_with('*') { UNARY } else { ATOM }, ATOM);
                 return format!("{place} = {old}.wrapping_mul({})", r.0);
@@ -2788,16 +2804,12 @@ fn takes_element(op: &str) -> bool {
     )
 }
 
-fn text_is_block(code: &str) -> bool {
-    mentions(code, "world")
-}
-
 /// Digits in groups of three: `1_000_000`.
 pub fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('_');
         }
         out.push(c);

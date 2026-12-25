@@ -1186,7 +1186,8 @@ impl Gen<'_> {
         } else {
             // Objects that change, or are told apart by where they are, are never copied: without
             // `Clone`, rustc makes sure of it.
-            let mut derives = if family.storage == Storage::Value { vec!["Clone"] } else { Vec::new() };
+            let mut derives =
+                if family.storage == Storage::Value || family.copy { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1341,13 +1342,6 @@ impl Gen<'_> {
         for ((_, _), text) in self.impls.iter().filter(|((j, _), _)| *j == i) {
             out.push_str(text);
             out.push('\n');
-        }
-        if derived.contains("Show") {
-            self.helpers.insert("Show");
-            if !self.impls.contains_key(&(i, "display")) && family.form == Form::Constants {
-                out.push_str(&format!("impl fmt::Display for {name} {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nf.write_str(self.name())\n}}\n}}\n\n"));
-            }
-            out.push_str(&format!("shown!({name});\n\n"));
         }
         out
     }
@@ -1580,7 +1574,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }

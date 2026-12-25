@@ -121,7 +121,8 @@ impl Gen<'_> {
 
     /// Whether `e` is worked out from positions alone, and comes out right in `usize`.
     fn all_size(&self, e: &Expr) -> bool {
-        e.ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
+        let length = matches!(&e.kind, ExprKind::Op(name, _) if is_length(name));
+        length || e.ty == Type::I32 && matches!(self.leaves(e), (1.., 0)) && self.fits(e)
     }
 
     /// Whether the last 32 bits of `e` in `usize` are the number that the program works out.

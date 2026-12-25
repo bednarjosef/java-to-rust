@@ -77,7 +77,7 @@ pub fn wanted(body: &[Stmt], name: &str) -> Option<Taken> {
 
 impl Gen<'_> {
     /// The parts of a tuple that comes as `part`.
-    fn parts_of(&self, part: &Part) -> Vec<Part> {
+    fn tuple_parts(&self, part: &Part) -> Vec<Part> {
         if !part.parts.is_empty() {
             return part.parts.clone();
         }
@@ -97,7 +97,7 @@ impl Gen<'_> {
     ) -> String {
         let Some(want) = want.filter(|w| w.uses > 0) else { return "_".into() };
         if *self.f.shape(part.ty) == Shape::Entry && want.apart() && !self.f.null(part.ty) {
-            let parts = self.parts_of(part);
+            let parts = self.tuple_parts(part);
             let through = loans + usize::from(part.mode != Mode::Own);
             let copies =
                 parts.iter().all(|p| p.mode == Mode::Ref || self.is_copy(p.ty) || self.all_copies(p));

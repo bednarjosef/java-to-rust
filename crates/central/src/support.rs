@@ -51,8 +51,7 @@ const PARTS: &[Part] = &[
     part("list_range", &["list_range"], &[], file!("list_range")),
     part("copy_bounds", &["copy_bounds"], &[], file!("copy_bounds")),
     part("part_bounds", &["part_bounds"], &["copy_bounds"], file!("part_bounds")),
-    part("Fast", &["FastMap", "FastSet"], &[], file!("fast")),
-    part("LinkedMap", &["LinkedMap"], &["Fast"], file!("linked_map")),
+    part("LinkedMap", &["LinkedMap"], &[], file!("linked_map")),
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
@@ -62,12 +61,6 @@ const PARTS: &[Part] = &[
     part("Input", &["Input"], &["is_space"], file!("input")),
     part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
-    part("Show", &["show", "shown", "Show"], &[], file!("show")),
-    part("show_linked_map", &[], &["Show", "LinkedMap"], file!("show_linked_map")),
-    part("show_linked_set", &[], &["Show", "LinkedSet"], file!("show_linked_set")),
-    part("show_heap", &[], &["Show", "Heap"], file!("show_heap")),
-    part("join", &["join"], &[], file!("join")),
-    part("or_null", &["or_null"], &[], file!("or_null")),
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
     part("offset", &[], &[], file!("offset")),
@@ -77,25 +70,10 @@ const PARTS: &[Part] = &[
     part("index_of_from", &["index_of_from"], &["offset", "position"], file!("index_of_from")),
     part("last_index_of_from", &["last_index_of_from"], &["offset", "position"], file!("last_index_of_from")),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
-    part("ends", &[], &[], file!("ends")),
-    part("strings", &["strings"], &[], file!("strings")),
-    part("split", &["split"], &["ends"], file!("split")),
-    part("split_runs", &["split_runs"], &["ends"], file!("split_runs")),
-    part("split_around", &["split_around"], &["ends"], file!("split_around")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
-    part("binary_search", &["binary_search"], &[], file!("binary_search")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),
-    part("take_first", &["take_first"], &[], file!("take_first")),
-    part("copy_range", &["copy_range"], &[], file!("copy_range")),
-    part("clone_within", &["clone_within"], &[], file!("clone_within")),
-    part("nones", &["nones"], &[], file!("nones")),
     part("shuffle", &["shuffle"], &["Random"], file!("shuffle")),
-    part("sorted", &["sorted"], &[], file!("sorted")),
-    part("sorted_by", &["sorted_by"], &[], file!("sorted_by")),
-    part("distinct", &["distinct"], &[], file!("distinct")),
-    part("unique", &["unique"], &[], file!("unique")),
-    part("first_max_by", &["first_max_by"], &[], file!("first_max_by")),
     part("average", &["average"], &[], file!("average")),
     part("sign", &["sign"], &[], file!("sign")),
     part("floor_div", &["floor_div"], &[], file!("floor_div")),
@@ -184,13 +162,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     if keys.contains("LinkedMap") && helpers.contains("debug_linked_map") {
         keys.insert("debug_linked_map");
     }
-    for (shown, of) in
-        [("show_linked_map", "LinkedMap"), ("show_linked_set", "LinkedSet"), ("show_heap", "Heap")]
-    {
-        if keys.contains("Show") && keys.contains(of) {
-            keys.insert(shown);
-        }
-    }
     let parts: Vec<&str> =
         parts().filter(|p| keys.contains(p.key) && !p.code.is_empty()).map(|p| p.code).collect();
     if parts.is_empty() {
@@ -206,9 +177,6 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
             None => code.push_str(line),
         }
         code.push('\n');
-    }
-    if !crate::generate::mentions(main, "shown") {
-        code = code.replace("pub(crate) use shown;\n", "");
     }
     let mut uses = String::new();
     for (word, path) in [
