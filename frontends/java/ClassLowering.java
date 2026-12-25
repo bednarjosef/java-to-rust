@@ -1298,8 +1298,9 @@ final class ClassLowering {
             case "java.io.InputStreamReader", "java.io.StringReader" -> "same_value";
             case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
             case "java.io.BufferedReader" -> JavaFrontend.reads ? null : "lines.of";
-            case "java.util.ArrayList" -> first == null ? "list.new" : sized ? "list.sized" : "list.copy";
-            case "java.util.LinkedList", "java.util.ArrayDeque", "java.util.Stack", "java.util.Vector" ->
+            case "java.util.ArrayList", "java.util.Stack", "java.util.Vector" ->
+                    first == null ? "list.new" : sized ? "list.sized" : "list.copy";
+            case "java.util.LinkedList", "java.util.ArrayDeque" ->
                     first == null || sized ? "deque.new" : "deque.copy";
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";

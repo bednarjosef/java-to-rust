@@ -2027,15 +2027,8 @@ impl Gen<'_> {
                 let place = tight(&l.code, l.prec, ATOM);
                 self.store_at(&args[0], &place, &args[1], v, &args[2])
             }
-            "set.add"
-            | "list.push"
-            | "array.push"
-            | "deque.offer"
-            | "deque.push_back"
-            | "deque.push_back_value"
-            | "deque.push_front"
-            | "deque.offer_front"
-            | "list.push_first" => {
+            "set.add" | "list.push" | "array.push" | "deque.offer" | "deque.push_back"
+            | "list.push_value" | "deque.push_front" | "deque.offer_front" | "list.push_first" => {
                 self.top = top;
                 self.push(name, args)
             }
@@ -2843,7 +2836,7 @@ impl Gen<'_> {
                 let code = self.push(name, args);
                 self.own_val(format!("{{ {code}; true }}"), BLOCK, ty)
             }
-            "deque.push_back_value" => {
+            "list.push_value" => {
                 let code = self.push(name, args);
                 self.own_val(code, ATOM, ty)
             }
@@ -2927,7 +2920,7 @@ impl Gen<'_> {
                 if name.contains("peek") {
                     return found;
                 }
-                let code = self.or_fail(found.code, "Missing", None);
+                let code = self.or_fail(found.code, &self.failure_of(name), None);
                 Val { code, null: false, ..found }
             }
             "list.max" | "list.min" | "list.max_by" | "list.min_by" => {
@@ -2980,7 +2973,7 @@ impl Gen<'_> {
                     }
                     return Val { null: true, ..self.own_val(code, ATOM, elem) };
                 }
-                let code = self.or_fail(code, "Missing", None);
+                let code = self.or_fail(code, &self.failure_of(name), None);
                 Val { null: self.f.null(elem), ..self.own_val(code, ATOM, elem) }
             }
             "list.remove" | "deque.remove" => {

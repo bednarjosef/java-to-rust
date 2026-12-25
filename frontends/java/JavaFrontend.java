@@ -690,6 +690,7 @@ final class Lowering {
             start = (ClassSymbol) main.owner;
             entry = Json.list(List.of(Json.string(name((ClassSymbol) main.owner)), Json.string(methodName(main))));
         }
+        JavaOps.stacks = reached.stacks;
         implemented();
         // A class gets into the program when code of another names it.
         Map<ClassSymbol, String> lowered = new HashMap<>();
@@ -705,7 +706,11 @@ final class Lowering {
         List<String> output = new ArrayList<>(classes.keySet().stream().filter(lowered::containsKey).map(lowered::get).toList());
         // The exceptions that Core's own operations raise, by Core's names for them.
         List<String> failures = new ArrayList<>();
-        for (var f : JavaOps.FAILURES.entrySet()) {
+        Map<String, String> raised = new TreeMap<>(JavaOps.FAILURES);
+        if (reached.stacks) {
+            raised.putAll(Map.of("list.remove_last", "java.util.EmptyStackException", "list.last", "java.util.EmptyStackException"));
+        }
+        for (var f : raised.entrySet()) {
             ClassSymbol c = JavaFrontend.elements.getTypeElement(f.getValue());
             failures.add(f.getKey());
             failures.add(Json.string(name(c)));

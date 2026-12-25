@@ -459,6 +459,7 @@ whole-program/SmallResultsAcrossCrates
 whole-program/SortedCopies
 whole-program/SplitParts
 whole-program/Spreadsheet
+whole-program/StacksThatAreEmpty
 whole-program/StartsWithNullArguments
 whole-program/StepsAndTables
 whole-program/StringArraySortsAsObjectArrays

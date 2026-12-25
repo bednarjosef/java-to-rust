@@ -1544,15 +1544,8 @@ impl Infer<'_> {
                 self.flow(t[1], to);
                 r
             }
-            "list.push"
-            | "array.push"
-            | "list.push_first"
-            | "deque.push_front"
-            | "deque.push_back"
-            | "deque.offer"
-            | "deque.offer_front"
-            | "deque.push_back_value"
-            | "set.add" => {
+            "list.push" | "array.push" | "list.push_first" | "deque.push_front" | "deque.push_back"
+            | "deque.offer" | "deque.offer_front" | "list.push_value" | "set.add" => {
                 if name == "array.push" {
                     self.f.growing.push(t[0].node);
                 }

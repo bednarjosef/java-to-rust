@@ -86,9 +86,9 @@ final class JavaOps {
 
     static {
         types("List", "java.util.List", "java.util.ArrayList", "java.util.Collection", "java.util.AbstractList",
-                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess");
+                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector");
         types("Deque", "java.util.Deque", "java.util.ArrayDeque", "java.util.Queue", "java.util.PriorityQueue",
-                "java.util.LinkedList", "java.util.Stack", "java.util.Vector");
+                "java.util.LinkedList");
         types("Map", "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap",
                 "java.util.SortedMap", "java.util.NavigableMap", "java.util.EnumMap", "java.util.AbstractMap",
                 "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
@@ -199,14 +199,17 @@ final class JavaOps {
             removeLast/0=list.remove_last reversed/0=list.reversed addFirst/1=list.push_first addLast/1=list.push
             copyOf/1=list.frozen_copy of/v=list.of listIterator/0=iter ensureCapacity/1=list.reserve
             replaceAll/1=list.replace_all trimToSize/0=list.trim""");
-        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.AbstractQueue java.util.SequencedCollection", """
+        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection", """
             push/1=deque.push_front pop/0=deque.pop_front offer/1=deque.offer offerLast/1=deque.offer add/1=deque.offer
             addLast/1=deque.push_back addFirst/1=deque.push_front offerFirst/1=deque.offer_front poll/0=deque.poll_front
             pollFirst/0=deque.poll_front pollLast/0=deque.poll_back peek/0=deque.peek_front peekFirst/0=deque.peek_front
             peekLast/0=deque.peek_back element/0=deque.first getFirst/0=deque.first getLast/0=deque.last
             removeFirst/0=deque.pop_front removeLast/0=deque.pop_back remove/0=deque.pop_front remove/1=deque.remove
             descendingIterator/0=deque.iter_back""");
-        ops("java.util.Stack", "push/1=deque.push_back_value pop/0=deque.pop_back peek/0=deque.last empty/0=is_empty get/1=list.get");
+        ops("java.util.Stack", "push/1=list.push_value pop/0=list.remove_last peek/0=list.last empty/0=is_empty");
+        ops("java.util.Vector", """
+            addElement/1=list.push elementAt/1=list.get firstElement/0=list.first lastElement/0=list.last removeAllElements/0=clear
+            removeElementAt/1=list.remove_at""");
         ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet", """
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
@@ -344,8 +347,23 @@ final class JavaOps {
             createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
     }
 
+    /**
+     * Whether the program takes elements from a {@code Stack}, which has a failure of its own where
+     * there are none: the last element of any other list is then asked for by another operation.
+     */
+    static boolean stacks;
+
     /** The operation that a library method is, or null. */
     static String operation(MethodSymbol m) {
+        String found = tabled(m);
+        return found == null || !stacks || m.owner.name.contentEquals("Stack") ? found : switch (found) {
+            case "list.remove_last" -> "deque.pop_back";
+            case "list.last" -> "deque.last";
+            default -> found;
+        };
+    }
+
+    private static String tabled(MethodSymbol m) {
         String owner = ((ClassSymbol) m.owner).getQualifiedName().toString();
         int n = m.type.getParameterTypes().size();
         String key = owner + "." + m.name + "/";

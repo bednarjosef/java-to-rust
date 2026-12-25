@@ -2179,15 +2179,8 @@ fn carries(op: &str) -> bool {
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
-        "list.push"
-        | "list.push_first"
-        | "deque.push_front"
-        | "deque.push_back"
-        | "deque.offer"
-        | "deque.offer_front"
-        | "deque.push_back_value"
-        | "set.add"
-        | "array.fill" => Some(1),
+        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
+        | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
         "list.insert" | "list.set" => Some(2),
         "array.fill_range" => Some(3),
         _ => None,
@@ -2247,7 +2240,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "array.clone"
                     | "deque.push_front"
                     | "deque.push_back"
-                    | "deque.push_back_value"
+                    | "list.push_value"
                     | "deque.offer"
                     | "deque.offer_front"
                     | "deque.poll_front"

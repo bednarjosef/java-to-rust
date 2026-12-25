@@ -947,7 +947,7 @@ pub fn resizes(op: &str) -> bool {
             | "deque.push_back"
             | "deque.offer"
             | "deque.offer_front"
-            | "deque.push_back_value"
+            | "list.push_value"
             | "set.add"
             | "list.insert"
             | "list.remove_at"
