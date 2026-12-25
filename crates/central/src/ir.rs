@@ -120,6 +120,9 @@ pub struct Field {
     #[serde(rename = "final")]
     pub is_final: bool,
     pub init: Option<Expr>,
+    /// How many statements of the class's own `<fields>` code run before the field's first value.
+    #[serde(default)]
+    pub at: usize,
 }
 
 /// A constant of an enum: `class` is the class of its own body, if it has one.
