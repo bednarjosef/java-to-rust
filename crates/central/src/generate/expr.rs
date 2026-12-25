@@ -1887,6 +1887,15 @@ impl Gen<'_> {
         {
             return self.own_val(format!("{a} {} {b}", sign(op)), 50, ty);
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+            && matches!(r.kind, ExprKind::Int(0))
+            && matches!(&l.kind, ExprKind::Op(name, _) if name == "int.compare_unsigned")
+            && let code = self.prim(l).0
+            && let Some((a, b)) = code.strip_suffix(") as i32").and_then(|c| c.split_once(".cmp(&"))
+        {
+            let b = b.strip_prefix('(').and_then(|b| b.strip_suffix(')')).unwrap_or(b);
+            return self.own_val(format!("{a} {} {b}", sign(op)), 50, ty);
+        }
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
             // `v.len() == 0` is `v.is_empty()`.
             if let (ExprKind::Op(name, args), ExprKind::Int(0)) = (&l.kind, &r.kind)
