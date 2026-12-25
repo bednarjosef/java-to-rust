@@ -201,6 +201,7 @@ impl Gen<'_> {
             {
                 self.pieces(&args[0], out)
             }
+            ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
             ExprKind::Op(name, args) if name == "str.format" => match self.format_pieces(args) {
                 Some(more) => out.extend(more),
                 None => {
