@@ -394,6 +394,7 @@ impl Casts<'_> {
             }
             _ => {}
         }
+        let through: Vec<(String, String)> = let_through(e).into_iter().collect();
         let mut parts = Vec::new();
         let mut bodies = Vec::new();
         children_mut(e, &mut |e| parts.push(std::ptr::from_mut(e)), &mut |b| {
@@ -403,8 +404,13 @@ impl Casts<'_> {
         let mut first = first;
         for (i, x) in parts.iter().enumerate() {
             let before = self.checks.len();
+            let known = self.known.len();
+            self.known.extend(through.iter().filter(|_| i == 1).cloned());
             // SAFETY: the parts of `e` are apart from one another, and nothing else looks at them.
             self.expr(unsafe { &mut **x }, first);
+            if i == 1 && !through.is_empty() {
+                self.known.truncate(known);
+            }
             if place && i == 0 {
                 first &= crate::infer::pure(unsafe { &**x });
             }
@@ -489,6 +495,35 @@ impl Casts<'_> {
         let error = make(failure, ExprKind::New { ctor: "library".into(), args: vec![text] });
         let throw = Stmt { line, kind: StmtKind::Throw(error) };
         Stmt { line, kind: StmtKind::If { c, t: vec![throw], e: Vec::new() } }
+    }
+}
+
+/// The parameter of a function on the elements of a stream, and the class that a filter just before
+/// it lets through: `filter(x -> x instanceof Leaf).map(x -> ((Leaf) x).size)`.
+fn let_through(e: &Expr) -> Option<(String, String)> {
+    let ExprKind::Op(_, args) = &e.kind else { return None };
+    let [stream, Expr { kind: ExprKind::Lambda { params, .. }, .. }, ..] = &args[..] else { return None };
+    let (name, of) = match &stream.kind {
+        ExprKind::Op(name, of) if name == "needed" => match &of[0].kind {
+            ExprKind::Op(name, of) => (name, of),
+            _ => return None,
+        },
+        ExprKind::Op(name, of) => (name, of),
+        _ => return None,
+    };
+    let ([_, Expr { kind: ExprKind::Lambda { params: tested, body, .. }, .. }], [param]) =
+        (&of[..], &params[..])
+    else {
+        return None;
+    };
+    let ([test], [one]) = (&body[..], &tested[..]) else { return None };
+    match &test.kind {
+        StmtKind::Return(Some(Expr { kind: ExprKind::Is { e, class: Type::Class(class, _) }, .. }))
+            if name == "stream.filter" && matches!(&e.kind, ExprKind::Local(x) if *x == one.name) =>
+        {
+            Some((param.name.clone(), class.clone()))
+        }
+        _ => None,
     }
 }
 
@@ -873,6 +908,24 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             args.truncate(1);
             Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
         }
+        // All of a text from a place on, and all of it.
+        ExprKind::Op(name, args)
+            if name == "str.sub"
+                && pure(&args[0])
+                && matches!(&args[2].kind, ExprKind::Op(len, of) if len == "str.len" && crate::fill::same(&of[0], &args[0])) =>
+        {
+            args.truncate(2);
+            Some(ExprKind::Op("str.sub_from".into(), std::mem::take(args)))
+        }
+        ExprKind::Op(name, args)
+            if name == "str.sub_from" && matches!(args[1].kind, ExprKind::Int(0)) && args[0].ty == e.ty =>
+        {
+            Some(take(&mut args[0]).kind)
+        }
+        ExprKind::Op(name, args) if name == "str.len" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(text.chars().count() as i64))
+        }
         // The size of an array that is written out.
         ExprKind::Op(name, args)
             if matches!(name.as_str(), "len" | "array.len")
@@ -978,6 +1031,26 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 let fits = |n: &i64| bits(&e.ty).is_some_and(|b| *n == n << (64 - b) >> (64 - b));
                 n.filter(fits).map(ExprKind::Int)
             }
+            (_, _, BinOp::Le | BinOp::Ge)
+                if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
+            {
+                Some(ExprKind::Bool(true))
+            }
+            (_, _, BinOp::Lt | BinOp::Gt)
+                if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
+            {
+                Some(ExprKind::Bool(false))
+            }
+            // `1 + (n - 1)`
+            (ExprKind::Int(_), ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l: x, r: n }, BinOp::Add)
+                if e.ty.is_int()
+                    && l.ty == e.ty
+                    && r.ty == e.ty
+                    && x.ty == e.ty
+                    && matches!(n.kind, ExprKind::Int(_)) =>
+            {
+                Some(ExprKind::Binary { op: BinOp::Add, l: std::mem::replace(r, l.clone()), r: l.clone() })
+            }
             // What changes nothing, where a constant took the place of a parameter.
             (_, ExprKind::Int(0), BinOp::Add | BinOp::Sub)
             | (_, ExprKind::Int(1), BinOp::Mul | BinOp::Div)
@@ -1031,6 +1104,15 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             _ => None,
         },
+        // The character of the number of a character.
+        ExprKind::Cast(of)
+            if e.ty == Type::Char
+                && of.ty == Type::I32
+                && matches!(&of.kind, ExprKind::Cast(c) if c.ty == Type::Char) =>
+        {
+            let ExprKind::Cast(c) = &mut of.kind else { unreachable!("checked") };
+            Some(take(c).kind)
+        }
         ExprKind::Cast(of) => match (&mut of.kind, bits(&e.ty)) {
             (ExprKind::Int(n), Some(bits)) if of.ty.is_int() => {
                 Some(ExprKind::Int(*n << (64 - bits) >> (64 - bits)))

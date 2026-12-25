@@ -452,6 +452,7 @@ pub fn same(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Binary { op: o, l: a, r: b }, ExprKind::Binary { op: p, l: c, r: d }) => {
             o == p && same(a, c) && same(b, d)
         }
+        (ExprKind::Op(x, a), ExprKind::Op(y, b)) => x == y && is_length(x) && same(&a[0], &b[0]),
         _ => false,
     }
 }

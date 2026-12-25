@@ -300,6 +300,7 @@ features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnedTypeArguments
+features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments
 features/PatternConditionUnboxing
@@ -525,6 +526,7 @@ whole-program/ItselfOrAnother
 whole-program/JdkToStrings
 whole-program/KeptButNotRead
 whole-program/KeptByChains
+whole-program/KeptClasses
 whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
@@ -662,6 +664,7 @@ whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
+whole-program/StreamsOfWalks
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
@@ -679,6 +682,7 @@ whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween
 whole-program/ThingsToWalk
+whole-program/TokensThatReset
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TwoCastsAtOnce

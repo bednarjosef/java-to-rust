@@ -184,6 +184,12 @@ final class ClassLowering {
             all.library.add(c);
             return Json.tuple("Class", Json.string(all.name(c)), "[]");
         }
+        if (ClassValues.is(t)) {
+            return all.values.type();
+        }
+        if (c.getQualifiedName().contentEquals("java.util.Spliterator")) {
+            return type(iterator(t));
+        }
         String core = JavaOps.type(c.getQualifiedName().toString());
         if (core == null && c.getQualifiedName().contentEquals("java.lang.Appendable") && all.reached.builds()) {
             return "\"Builder\"";
@@ -632,6 +638,9 @@ final class ClassLowering {
     }
 
     String value(JCExpression e, Type to) {
+        if (to != null && !to.isPrimitive() && ClassValues.is(e.type) && ClassValues.direct(e)) {
+            return all.values.kept(this, e);
+        }
         return convert(value(e), e.type, to, e);
     }
 
@@ -885,6 +894,10 @@ final class ClassLowering {
         List<Type> operands = b.operator.type.getParameterTypes();
         boolean references = !b.lhs.type.isPrimitive() && !b.rhs.type.isPrimitive();
         if (references && (b.hasTag(JCTree.Tag.EQ) || b.hasTag(JCTree.Tag.NE))) {
+            if (ClassValues.is(b.lhs.type) && ClassValues.is(b.rhs.type) && !(ClassValues.direct(b.lhs) && ClassValues.direct(b.rhs))) {
+                return expr("\"Bool\"", b, Json.node("Binary", "op", Json.string(OPERATORS.get(b.getTag())), "l",
+                        value(b.lhs, b.lhs.type), "r", value(b.rhs, b.rhs.type)));
+            }
             if (!b.lhs.type.hasTag(TypeTag.BOT) && !b.rhs.type.hasTag(TypeTag.BOT)
                     && (!JavaFrontend.types.unboxedType(b.lhs.type).hasTag(TypeTag.NONE) || isString(b.lhs.type))) {
                 // Which object holds a text or a number says nothing about it: the program means the value.
@@ -1013,6 +1026,11 @@ final class ClassLowering {
                     out.add(items(value(a), a.type, a));
                     continue;
                 }
+            }
+            if (!own && called instanceof MethodSymbol m && i < m.params().size() && ClassValues.is(m.params().get(i).type)) {
+                // The operations that are told of a class know it by its name.
+                out.add(value(a));
+                continue;
             }
             if (own || !understood(args.get(i))) {
                 out.add(value(args.get(i), params.get(i)));
@@ -1155,12 +1173,12 @@ final class ClassLowering {
             }
             return op("\"Str\"", m, "resource", List.of(asked));
         }
-        if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream")
-                && TreeInfo.skipParens(m.args.head) instanceof JCMethodInvocation parts) {
-            String stream = streamed(m, parts, m.type);
-            if (stream != null) {
-                return stream;
-            }
+        if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream") && m.args.size() == 2) {
+            return streamed(m, TreeInfo.skipParens(m.args.head), m.type);
+        }
+        if (sym.owner.getQualifiedName().contentEquals("java.util.Spliterators") && sym.name.toString().startsWith("spliterator")
+                && isIterator(m.args.head.type)) {
+            return value(m.args.head, iterator(m.type));
         }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
@@ -1174,24 +1192,38 @@ final class ClassLowering {
         return name.matches("(.*\\.)?(UTF_8|US_ASCII|defaultCharset\\(\\))|(?i:utf-?8|us-ascii)");
     }
 
-    /** The stream of what a {@code Spliterator} gives, or null for one that is not of an iterator or a collection. */
-    private String streamed(JCTree at, JCMethodInvocation parts, Type result) {
-        String name = TreeInfo.name(parts.meth).toString();
-        if (name.equals("spliterator") && parts.args.isEmpty() && parts.meth instanceof JCFieldAccess of) {
-            return all.ours(of.selected.type.tsym) ? null : op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
-        }
-        if (!name.startsWith("spliterator") || parts.args.size() < 2) {
-            return null;
-        }
+    private static boolean isIterator(Type t) {
+        return JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.util.Iterator")) != null;
+    }
+
+    /** A {@code Spliterator} only leads from an iterator to a stream: it is that iterator. */
+    private static Type iterator(Type spliterator) {
+        return new ClassType(Type.noType, spliterator.getTypeArguments(), JavaFrontend.elements.getTypeElement("java.util.Iterator"));
+    }
+
+    /** The stream of what a {@code Spliterator} gives. */
+    private String streamed(JCTree at, JCExpression parts, Type result) {
         Type element = result.getTypeArguments().head;
-        Type iterator = JavaFrontend.types.asSuper(parts.args.head.type, JavaFrontend.elements.getTypeElement("java.util.Iterator"));
+        JCExpression from = parts;
+        Type iterator = iterator(parts.type);
+        if (parts instanceof JCMethodInvocation m && m.meth instanceof JCFieldAccess of && of.name.contentEquals("spliterator") && m.args.isEmpty()) {
+            if (all.ours(of.selected.type.tsym)) {
+                return unsupported(at, "Iterable.spliterator");
+            }
+            return op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
+        }
+        if (parts instanceof JCMethodInvocation m && m.args.size() >= 2 && isIterator(m.args.head.type)
+                && TreeInfo.name(m.meth).toString().startsWith("spliterator")) {
+            from = m.args.head;
+            iterator = JavaFrontend.types.asSuper(from.type, JavaFrontend.elements.getTypeElement("java.util.Iterator"));
+        }
         String it = fresh("iterator");
         String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
         String more = invoke(at, member(iterator.tsym, "hasNext"), member(iterator.tsym, "hasNext").type, local, iterator, null,
                 List.of(), null, JavaFrontend.symbols.booleanType, false);
         String next = invoke(at, member(iterator.tsym, "next"), member(iterator.tsym, "next").type, local, iterator, null,
                 List.of(), null, element, false);
-        before.add(stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", value(parts.args.head))));
+        before.add(stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", value(from))));
         return op(result, at, "stream.until_none", List.of(expr(Json.tuple("Fn", "[]", type(element)), at, Json.node("Lambda", "params", "[]",
                 "body", Json.list(List.of(stmt(at, Json.tuple("Return", expr(type(element), at, Json.node("Cond", "c", more, "t", next, "e",
                         expr("\"Null\"", at, "\"Null\"")))))))))));
@@ -1239,6 +1271,11 @@ final class ClassLowering {
             }
             receiver = asFunction(receiver, siteType, function, site == null ? at : site);
             siteType = function;
+        }
+        if (name.equals("equals") && ClassValues.is(siteType) && site != null && given != null && ClassValues.is(given.getFirst().type)) {
+            boolean kept = !ClassValues.direct(site) || !ClassValues.direct(given.getFirst());
+            return expr("\"Bool\"", at, Json.node("Binary", "op", "\"Eq\"", "l", kept ? value(site, site.type) : receiver,
+                    "r", kept ? value(given.getFirst(), given.getFirst().type) : value(given.getFirst())));
         }
         if (receiver != null && name.equals("getClass") && args.isEmpty()) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
@@ -1318,13 +1355,14 @@ final class ClassLowering {
             if (said != null) {
                 return expr("\"Str\"", at, Json.tuple("Str", Json.string(said)));
             }
-            if (name.equals("getSimpleName") || name.equals("getName")) {
+            if ((name.equals("getSimpleName") || name.equals("getName")) && (site == null || ClassValues.direct(site))) {
                 return op("\"Str\"", at, name.equals("getName") ? "class.full_name" : "class.name", List.of(receiver));
             }
             if (name.equals("isEnum") && site instanceof JCMethodInvocation c && TreeInfo.name(c.meth).contentEquals("getDeclaringClass")) {
                 return expr("\"Bool\"", at, Json.tuple("Bool", "true"));
             }
-            return unsupported(at, "reflection (Class." + name + ")");
+            String asked = given == null ? null : all.values.call(this, at, receiver, site, name, args, given.stream().map(g -> g.type).toList(), result);
+            return asked != null ? asked : unsupported(at, "reflection (Class." + name + ")");
         }
         if (all.classes.containsKey(owner) && owner.isEnum() && sym.isStatic() && (sym.flags() & Flags.ENUM) == 0
                 && (name.equals("values") && args.isEmpty() || name.equals("valueOf") && args.size() == 1)
@@ -1379,6 +1417,14 @@ final class ClassLowering {
                 default -> {
                 }
             }
+        }
+        List<String> together = new ArrayList<>(args);
+        if (receiver != null) {
+            together.addFirst(receiver);
+        }
+        String special = given == null ? null : new LibraryCalls(this, at).lowered(owner, name, site, together, given, result);
+        if (special != null) {
+            return special;
         }
         // A class of the program that inherits the method from a library class or `Object`.
         String operation = JavaOps.operation(sym);
@@ -1878,7 +1924,9 @@ final class ClassLowering {
                     : new MethodType(com.sun.tools.javac.util.List.from(rest), result, com.sun.tools.javac.util.List.nil(), sym.owner.type.tsym);
             produced = declared.hasTag(TypeTag.VOID) || sym.type.getTypeArguments().isEmpty() ? declared
                     : r.referentType != null ? r.referentType.getReturnType() : result;
-            body = invoke(r, sym, instance, receiver, sym.isStatic() ? null : site, null, with, null, produced,
+            String asked = ClassValues.is(site) && !sym.isStatic() && r.kind != JCMemberReference.ReferenceKind.UNBOUND
+                    ? all.values.call(this, r, receiver, r.expr, sym.name.toString(), with, rest, produced) : null;
+            body = asked != null ? asked : invoke(r, sym, instance, receiver, sym.isStatic() ? null : site, null, with, null, produced,
                     r.kind == JCMemberReference.ReferenceKind.SUPER);
         }
         String statement = result.hasTag(TypeTag.VOID) ? Json.tuple("Expr", body)

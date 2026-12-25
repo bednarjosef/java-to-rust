@@ -1579,6 +1579,7 @@ impl Gen<'_> {
                 let code = self.effect(e);
                 format!("{{ {code}; }}")
             }
+            Ret::Value(ty) if *self.f.shape(ty) == Shape::Stream => self.stream_given(e, ty),
             Ret::Value(ty) => {
                 self.top = true;
                 let code = self.own(e, ty);

@@ -31,6 +31,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     final Set<ClassSymbol> constructed = new HashSet<>();
     /** Whether something is done with a {@code java.util.Stack}. */
     boolean stacks;
+    private boolean sets;
     /** What the lists hold that are made as a {@code CopyOnWriteArrayList}, or a set like it. */
     private final Set<Symbol> kept = new HashSet<>();
     private final Deque<JCTree> work = new ArrayDeque<>();
@@ -98,6 +99,16 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             // An import or an annotation: whether a method is one that a class here has not, for one.
             default -> false;
         };
+    }
+
+    /** Whether a {@code Class<T>} of the program can be a class below {@code T}. */
+    boolean loose() {
+        return kinds.loose;
+    }
+
+    /** Whether the program sets properties of the JVM. */
+    boolean sets() {
+        return sets || everything;
     }
 
     /** Whether everything that is written to as an {@code Appendable} is a text in the making. */
@@ -397,6 +408,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     private void call(MethodSymbol m, boolean direct) {
         if (!classes.containsKey(m.owner)) {
             stacks |= m.owner.getQualifiedName().contentEquals("java.util.Stack");
+            sets |= m.owner.getQualifiedName().contentEquals("java.lang.System") && m.name.toString().startsWith("setProp");
             return;
         }
         ClassSymbol owner = (ClassSymbol) m.owner;
@@ -452,12 +464,18 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
         initialize(c);
         kinds.create(c);
+        Symbol list = JavaFrontend.elements.getTypeElement(ClassLowering.LIST) instanceof ClassSymbol l
+                && c.isSubClass(l, JavaFrontend.types) ? l : null;
         for (Type t : JavaFrontend.types.closure(c.type)) {
             if (!(t.tsym instanceof ClassSymbol s)) {
                 continue;
             }
             if (classes.containsKey(s)) {
                 construct(s);
+                continue;
+            }
+            if (list != null && s.isInterface() && list.isSubClass(s, JavaFrontend.types)) {
+                // The library gets what is in the list, and not the list.
                 continue;
             }
             for (Symbol m : s.members().getSymbols()) {
