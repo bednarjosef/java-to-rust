@@ -78,6 +78,7 @@ mod tidy;
 mod titles;
 mod touches;
 mod trim;
+mod twice;
 mod unions;
 mod walks;
 
@@ -479,6 +480,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        twice::improve,
         given::improve,
         entries::looked_up,
         passed::improve,

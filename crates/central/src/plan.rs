@@ -609,9 +609,11 @@ impl Plan {
                 }
             }
             for c in &family.classes {
+                let below = family.members.iter().filter(|m| p.extends(m, c)).count();
                 let few = |x: &&Field| {
-                    let n = have[x.name.as_str()].len();
                     let level = || d.leveled(&family.name).any(|f| f == snake(&x.name));
+                    // With structs of their own, two kinds can have fields of one name, each its own.
+                    let n = if family.parts { below } else { have[x.name.as_str()].len() };
                     n <= if family.parts { 1 } else { FEW } && 2 * n <= family.members.len() && !level()
                 };
                 self.varied

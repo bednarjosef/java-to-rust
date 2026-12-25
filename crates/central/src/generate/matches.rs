@@ -18,7 +18,7 @@ impl Arm {
     /// The names that the pattern gives to what the variant holds.
     fn names(&self) -> Vec<&str> {
         let inside = self.pattern.split(['{', '(', '}', ')']).skip(1).step_by(2);
-        inside.flat_map(|i| i.split(',')).map(|n| n.trim()).filter(|n| !n.is_empty() && *n != "..").collect()
+        inside.flat_map(|i| i.split(',')).map(|n| n.trim()).filter(|n| !["", "..", "_"].contains(n)).collect()
     }
 
     fn written(&self) -> String {

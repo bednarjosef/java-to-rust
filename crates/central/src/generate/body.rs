@@ -725,7 +725,16 @@ impl Gen<'_> {
         }
         let lend = Repair::Lend(name.0.clone(), name.1.clone());
         if self.d.moved_names.contains(&name) && !self.d.has(&lend) {
-            return (format!("{}{}", self.mark(lend), v.code), Mode::Own);
+            let mark = self.mark(lend);
+            // The local can be a loan itself.
+            let code = match v.mode {
+                Mode::Ref => {
+                    let dynamic = self.f.dynamic(v.ty);
+                    self.to_own(v, None, true, dynamic).0
+                }
+                _ => v.code,
+            };
+            return (format!("{mark}{code}"), Mode::Own);
         }
         let base = tight(&v.code, v.prec, ATOM);
         match v.mode {

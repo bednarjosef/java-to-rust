@@ -128,7 +128,9 @@ are behind an `Rc`. Only those that several places hold and change go to a list 
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
-given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)).
+given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
+would know twice, such as the action that an inner class is made in and that its superclass keeps
+too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)).
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large. The world, the registry and the
