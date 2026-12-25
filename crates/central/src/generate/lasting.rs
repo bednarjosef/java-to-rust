@@ -280,15 +280,18 @@ fn named(text: &str) -> String {
     out + rest
 }
 
-/// Calls `f` with what the arms give.
+/// Calls `f` with what the arms give, and not with what a match within them does.
 fn walk_yields<'e>(arms: &'e [Arm], f: &mut dyn FnMut(&'e Expr)) {
-    for a in arms {
-        walk(&a.body, &mut |_| {}, &mut |s| {
-            if let StmtKind::Yield(e) = &s.kind {
-                f(e);
+    fn within<'e>(s: &'e Stmt, f: &mut dyn FnMut(&'e Expr)) {
+        match &s.kind {
+            StmtKind::Yield(e) => f(e),
+            StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, ty: Type::Void, .. }) => {
+                walk_yields(arms, f);
             }
-        });
+            _ => stmt_children(s, &mut |_| {}, &mut |s| within(s, f)),
+        }
     }
+    arms.iter().flat_map(|a| &a.body).for_each(|s| within(s, f));
 }
 
 fn binds(p: &Pat) -> Vec<&str> {

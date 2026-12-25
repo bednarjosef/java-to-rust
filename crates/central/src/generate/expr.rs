@@ -1029,8 +1029,8 @@ impl Gen<'_> {
             matches!(&e.kind, ExprKind::Static { class, name } if self.constant(class, name) == Some(false))
                 && !matches!(&e.ty, Type::Lib(_))
         };
-        fn literal(e: &Expr, named: &dyn Fn(&Expr) -> bool) -> bool {
-            let literal = |e: &Expr| literal(e, named);
+        fn literal(e: &Expr, named: Named, keeps: Keeps) -> bool {
+            let literal = |e: &Expr| literal(e, named, keeps);
             match &e.kind {
                 ExprKind::Static { .. } => named(e),
                 ExprKind::Int(_)
@@ -1040,6 +1040,7 @@ impl Gen<'_> {
                 | ExprKind::Str(_)
                 | ExprKind::Enum { .. } => true,
                 ExprKind::Unary { e, .. } => literal(e),
+                ExprKind::New { ctor, args } => keeps(e, ctor) && args.iter().all(literal),
                 ExprKind::Cast(inner) => {
                     let (to, from) = (crate::layout::unboxed(&e.ty), crate::layout::unboxed(&inner.ty));
                     (to == from || to.is_number() && from.is_number()) && literal(inner)
@@ -1054,7 +1055,38 @@ impl Gen<'_> {
                 _ => false,
             }
         }
-        literal(e, &named)
+        type Named<'n> = &'n dyn Fn(&Expr) -> bool;
+        type Keeps<'k> = &'k dyn Fn(&Expr, &str) -> bool;
+        literal(e, &named, &|e, ctor| self.is_copy(self.f.of(e)) && self.keeps_arguments(e, ctor))
+    }
+
+    /// Whether an object that the constructor makes is no more than its arguments, so that `Entry { name: "hp", id: 3 }` is what makes one.
+    fn keeps_arguments(&self, new: &Expr, ctor: &str) -> bool {
+        let Type::Class(class, _) = &new.ty else { return false };
+        if self.family(class).members.len() > 1 || self.pooled(class) || self.is_shared(class) {
+            return false;
+        }
+        let key = &(class.clone(), ctor.to_string());
+        let Some(m) = self.p.methods.get(key) else { return false };
+        let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
+        let lineage = super::items::lineage(self.p, class);
+        let fields: usize = lineage.iter().map(|c| self.p.classes[c].fields.len()).sum();
+        let kept = |part: &crate::construct::Part| {
+            let crate::construct::Part::Field(name, Expr { kind: ExprKind::Local(n), .. }) = part else {
+                return false;
+            };
+            let owner = super::items::owner_of(self.p, class, name).to_string();
+            let from = self.f.locals[&(key.clone(), n.clone())];
+            let (to, null) = self.repr_of_field(&owner, name);
+            m.params.iter().any(|p| p.name == *n)
+                && null == self.f.null(from)
+                && self.f.dynamic(from) == self.f.dynamic(to)
+                && !self.field_boxed(&owner, name)
+        };
+        plan.rest.is_empty()
+            && plan.fields.len() == fields
+            && plan.fields.len() == m.params.len()
+            && plan.parts.iter().all(kept)
     }
 
     /// Whether `e` makes a list of values that are written out, which nothing changes: `&[1, 2, 3]` is

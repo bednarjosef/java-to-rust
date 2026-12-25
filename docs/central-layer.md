@@ -119,7 +119,8 @@ very end of a text, also where the last line has an end of its own, and its `.` 
 `const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
 and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
 function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
-and never made anew. What a block of code puts into a table before anything
+and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
+constructor checks what it is given, if it finds nothing wrong. What a block of code puts into a table before anything
 asks for it counts as written out.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),

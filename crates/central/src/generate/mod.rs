@@ -1049,7 +1049,7 @@ impl<'a> Gen<'a> {
         if null { format!("Option<{inner}>") } else { inner }
     }
 
-    pub fn repr_of_field(&mut self, class: &str, name: &str) -> (Ty, bool) {
+    pub fn repr_of_field(&self, class: &str, name: &str) -> (Ty, bool) {
         let t = self.f.fields[&(class.to_string(), name.to_string())];
         let null = self.f.null(t) || self.plan.optional.contains(&(class.to_string(), name.to_string()));
         (t, null)

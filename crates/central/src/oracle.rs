@@ -240,10 +240,10 @@ pub fn settle(
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
     // What holds all is called after the object that `main` works with, or else after the one that
-    // had the most of it.
-    let had = |c: &&String| closed.statics.iter().filter(|s| s.class == **c).count();
-    let most = closed.lone.iter().max_by_key(|c| (had(c), std::cmp::Reverse(c.len())));
-    let whole = closed.whole.as_ref().or(most).map(String::as_str);
+    // the most places held.
+    let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
+    let most = closed.held.iter().max_by_key(|(c, held)| (**held, had(c), std::cmp::Reverse(c.len())));
+    let whole = closed.whole.as_ref().or(most.map(|(c, _)| c)).map(String::as_str);
     let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
