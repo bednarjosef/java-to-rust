@@ -246,7 +246,7 @@ impl Gen<'_> {
                     ty,
                 )
             }
-            ExprKind::Cond { c, t, e: other } => self.conditional(c, t, other, ty),
+            ExprKind::Cond { c, t, e: other } => self.conditional(c, t, other, ty, write),
             ExprKind::Cast(inner) => self.cast(e, inner, ty, write),
             ExprKind::Is { e: inner, class } => {
                 let code = self.is(inner, class);
@@ -438,6 +438,8 @@ impl Gen<'_> {
                 }
                 None => self.d.changed |= self.d.exclusive_locals.insert(key),
             },
+            // What an `Option` holds is lent again from a place that can change.
+            Mode::Mut if l.null => self.d.changed |= self.d.mutable_locals.insert(key),
             Mode::Mut => {}
         }
     }
@@ -796,7 +798,9 @@ impl Gen<'_> {
             Mode::Place if v.boxed || self.is_text(v.ty) => (format!("{base}.as_deref()"), Mode::Ref),
             Mode::Place => (format!("{base}.as_ref()"), Mode::Ref),
             Mode::Ref => (base, Mode::Ref),
-            Mode::Mut => (format!("{base}.as_deref_mut()"), Mode::Mut),
+            Mode::Mut if fresh(&v.code) => (base, Mode::Mut),
+            Mode::Mut if write => (format!("{base}.as_deref_mut()"), Mode::Mut),
+            Mode::Mut => (format!("{base}.as_deref()"), Mode::Ref),
         }
     }
 
@@ -1261,6 +1265,9 @@ impl Gen<'_> {
     }
 
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
+        if null && v.code == "None" || null == v.null && v.mode == Mode::Mut && fresh(&v.code) {
+            return v.code;
+        }
         if v.null && !null {
             let v = self.solid(v, true);
             return self.adapt_mut(v, false);
@@ -1594,7 +1601,7 @@ impl Gen<'_> {
         self.own_val(format!("to_char({})", v.0), ATOM, ty)
     }
 
-    fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty) -> Val {
+    fn conditional(&mut self, c: &Expr, t: &Expr, other: &Expr, ty: Ty, write: bool) -> Val {
         let test = self.cond(c, t);
         let null = self.f.null(ty);
         if self.is_copy(ty) {
@@ -1610,14 +1617,15 @@ impl Gen<'_> {
             let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
             return Val { null, ..self.own_val(code, BLOCK, ty) };
         }
-        let a = self.val(t, false);
+        let a = self.val(t, write);
         let temp = |g: &Self, v: &Val, e: &Expr| {
             v.mode == Mode::Own && !matches!(e.kind, ExprKind::Null) && !g.is_copy(v.ty)
         };
         let a_temp = temp(self, &a, t);
-        let lent = self.adapt_ref(&a, null);
+        let lend = |g: &mut Self, v: Val| if write { g.adapt_mut(v, null) } else { g.adapt_ref(&v, null) };
+        let lent = lend(self, a);
         self.leave(test.1);
-        let b = self.val(other, false);
+        let b = self.val(other, write);
         if a_temp || temp(self, &b, other) {
             // One side is made here, so both are values of their own.
             let test = self.cond(c, t);
@@ -1628,9 +1636,10 @@ impl Gen<'_> {
             let code = format!("if {} {{ {} }} else {{ {} }}", test.0, a.0, b.0);
             return self.made_as(code, BLOCK, ty, null);
         }
-        let other = self.adapt_ref(&b, null);
+        let other = lend(self, b);
         let code = format!("if {} {{ {lent} }} else {{ {other} }}", test.0);
-        Val { null, mode: Mode::Ref, ..self.own_val(code, BLOCK, ty) }
+        let mode = if write { Mode::Mut } else { Mode::Ref };
+        Val { null, mode, ..self.own_val(code, BLOCK, ty) }
     }
 
     // ---- classes
@@ -2719,4 +2728,9 @@ pub fn reads(e: &Expr, target: &Expr) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| found |= same_place(x, target), &mut |_| {});
     found
+}
+
+/// Whether the code gives a value that has no name yet: that of a call.
+fn fresh(code: &str) -> bool {
+    code.ends_with(')') || code.starts_with("if ")
 }
