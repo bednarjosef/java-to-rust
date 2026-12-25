@@ -1001,6 +1001,15 @@ impl Gen<'_> {
         let typed = Repair::Typed(self.method.clone(), core.to_string());
         if self.tells(&code, &annotate) && !self.d.has(&typed) {
             (mark, annotate) = (self.mark(typed), String::new());
+        } else if (mark.is_empty() && annotate.is_empty())
+            && matches!(e.kind, ExprKind::Cond { .. })
+            && code.contains("::new()")
+        {
+            // `if many { Some(Vec::new()) } else { None }`
+            match self.d.has(&typed) {
+                true => annotate = format!(": {}", self.ty_with(ty, null)),
+                false => mark = self.mark(typed),
+            }
         }
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
@@ -1239,14 +1248,10 @@ impl Gen<'_> {
             {
                 String::new()
             }
+            // Nothing has what is made.
+            _ if idle(e) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
-                // Nothing has what is made.
-                if code.strip_suffix("::new()").is_some_and(|of| of.chars().all(char::is_alphanumeric))
-                    && name.ends_with(".new")
-                {
-                    return String::new();
-                }
                 // Nothing looks at what is taken out of a queue.
                 code.strip_suffix(".map(|it| it.0)").map(str::to_string).unwrap_or(code)
             }
@@ -1269,7 +1274,6 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 format!("let _: {} = {code}", self.ty_with(self.f.of(e), false))
             }
-            _ if crate::infer::pure(e) => String::new(),
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)

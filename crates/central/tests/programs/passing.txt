@@ -532,6 +532,7 @@ whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
+whole-program/PickedOnce
 whole-program/PlacesInDeques
 whole-program/PlansInUse
 whole-program/PoolRounds

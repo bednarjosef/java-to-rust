@@ -60,6 +60,11 @@ pub fn ends_as_type(code: &str, prec: u8) -> bool {
             })
 }
 
+/// Whether the code is a `None`, with or without the type of what is not there.
+fn is_none(code: &str) -> bool {
+    code == "None" || code.starts_with("None::<") && code.ends_with('>')
+}
+
 /// Whether `code` names `word` on its own.
 pub fn mentions(code: &str, word: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -342,10 +347,16 @@ impl Gen<'_> {
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
             },
-            ExprKind::Binary { op, l, r } => match self.whole_size(e) {
-                Some(v) => self.own_val(v.0, v.1, ty),
-                None => self.binary(*op, l, r, ty),
-            },
+            ExprKind::Binary { op, l, r } => {
+                let v = match self.whole_size(e) {
+                    Some(v) => self.own_val(v.0, v.1, ty),
+                    None => self.binary(*op, l, r, ty),
+                };
+                // What never comes to a value has none to compare.
+                let ends = v.code.starts_with("unreachable!() ")
+                    || v.code.ends_with(" unreachable!()") && crate::infer::pure(l);
+                if ends { self.own_val("unreachable!()", ATOM, ty) } else { v }
+            }
             ExprKind::Logic { and, l, r } => {
                 if let Some(v) = self.with_there(e, ty) {
                     return v;
@@ -2745,6 +2756,9 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             let v = self.val(recv, false);
+            if is_none(&v.code) {
+                return self.own_val("unreachable!()", ATOM, ty);
+            }
             let v = self.needed(v, recv, false);
             let v = self.solid(v, false);
             // The handle of an object is a value, even where no object is.
@@ -2881,6 +2895,11 @@ impl Gen<'_> {
                 }
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
                 let mut v = self.val(r, write);
+                // Nothing is ever there.
+                if is_none(&v.code) && args.iter().all(crate::infer::pure) {
+                    self.panics = true;
+                    return self.own_val("unreachable!()", ATOM, ty);
+                }
                 if level == 2 && !write && !self.pooled(class) {
                     v = self.apart_from_world(v);
                 }
