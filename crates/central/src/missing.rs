@@ -265,13 +265,47 @@ impl<'a> Flows<'a> {
                 .iter()
                 .filter(|(p, _)| !found.contains(*p) && !self.open.contains(*p) && self.is_set(p))
                 .filter(|(_, values)| values.iter().any(|(k, e)| self.can_miss(k, e, &found)))
-                .filter(|(_, values)| values.iter().any(|(_, e)| !constant(e)))
                 .map(|(p, _)| p.clone())
                 .collect();
             if more.is_empty() {
-                return found;
+                return self.counting(&found);
             }
             found.extend(more);
+        }
+    }
+
+    /// Those of the places that hold more than some numbers that the program names, or that hand
+    /// their number to one that does, or have it from there.
+    fn counting(&self, places: &HashSet<Place>) -> HashSet<Place> {
+        let mut out: HashSet<Place> = HashSet::new();
+        loop {
+            let before = out.len();
+            for p in places {
+                for (k, e) in &self.values[p] {
+                    let from = self.source(k, e).filter(|p| places.contains(p));
+                    let counts = match &from {
+                        Some(from) => out.contains(from),
+                        None => !constant(e),
+                    };
+                    if counts {
+                        out.insert(p.clone());
+                    }
+                    if out.contains(p) {
+                        out.extend(from);
+                    }
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// The place that `e` reads: that of what a call gives, too.
+    fn source(&self, k: &MethodKey, e: &Expr) -> Option<Place> {
+        match called(e) {
+            Some(to) => self.alone.get(&to).cloned().map(Place::Return),
+            None => place(k, e),
         }
     }
 
@@ -281,10 +315,7 @@ impl<'a> Flows<'a> {
             ExprKind::Cond { t, e, .. } => self.can_miss(k, t, found) || self.can_miss(k, e, found),
             ExprKind::Op(name, _) => finds(name).is_some(),
             ExprKind::Assign { value, .. } => self.can_miss(k, value, found),
-            ExprKind::Call { .. } => called(e)
-                .and_then(|k| self.alone.get(&k))
-                .is_some_and(|k| found.contains(&Place::Return(k.clone()))),
-            _ => place(k, e).is_some_and(|p| found.contains(&p)),
+            _ => self.source(k, e).is_some_and(|p| found.contains(&p)),
         }
     }
 

@@ -1298,7 +1298,9 @@ impl<'a> Find<'a> {
         let by_form = match &e.kind {
             ExprKind::Int(n) => return *n >= 0,
             ExprKind::Cast(inner) => {
-                inner.ty == Type::Char || of(inner) && self.most(m, inner, env) <= limit(&e.ty)
+                // Whether it is in a box or not, it is the same number.
+                let same = plain(&inner.ty) == plain(&e.ty);
+                inner.ty == Type::Char || of(inner) && (same || self.most(m, inner, env) <= limit(&e.ty))
             }
             ExprKind::Cond { t, e, .. } => of(t) && of(e),
             ExprKind::Assign { value, .. } => return of(value),
