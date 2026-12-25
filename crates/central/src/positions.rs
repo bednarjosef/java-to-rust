@@ -2102,6 +2102,7 @@ fn same_stream(op: &str) -> bool {
     matches!(
         op,
         "stream.filter"
+            | "stream.there"
             | "stream.take_while"
             | "stream.drop_while"
             | "stream.peek"

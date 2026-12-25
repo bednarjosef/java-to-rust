@@ -902,6 +902,18 @@ fn names(e: &Expr, place: &Expr) -> bool {
     found
 }
 
+/// Whether the function only tells whether what it is given is there.
+fn tests_there(f: &Expr) -> bool {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else { return false };
+    let [Stmt { kind: StmtKind::Return(Some(test)), .. }] = &body[..] else { return false };
+    let of = match &test.kind {
+        ExprKind::Op(name, args) if name == "non_null_test" => &args[0],
+        ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => &**l,
+        _ => return false,
+    };
+    matches!(&of.kind, ExprKind::Local(n) if *n == params[0].name)
+}
+
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -913,6 +925,11 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
+        // `filter(x -> x != null)` lets those through that are there.
+        ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
+            args.truncate(1);
+            Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"

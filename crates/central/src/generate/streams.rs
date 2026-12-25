@@ -392,6 +392,18 @@ impl Gen<'_> {
                 let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
                 of(format!("std::iter::repeat_with(|| {})", made.code), elem, Mode::Own)
             }
+            "stream.there" => {
+                let s = self.stream(&args[0]);
+                if !self.f.null(s.elem) {
+                    return Items { elem, ..s };
+                }
+                let boxed = match s.mode {
+                    _ if !self.in_box(s.elem, true) => "",
+                    Mode::Own => ".map(|it| *it)",
+                    _ => ".map(|it| &**it)",
+                };
+                Items { code: format!("{}.flatten(){boxed}", s.code), elem, ..s }
+            }
             "stream.filter" | "stream.take_while" | "stream.drop_while" => {
                 let s = self.stream(&args[0]);
                 let s = self.settled(s, &args[1]);

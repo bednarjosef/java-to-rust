@@ -1949,6 +1949,13 @@ impl Infer<'_> {
                 self.call(t[1], &[a]);
                 if e.ty == Type::Bool { out(self) } else { self.view(t[0]) }
             }
+            "stream.there" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                let there = self.present(from);
+                self.flow(there, to);
+                r
+            }
             "stream.map" => {
                 let r = out(self);
                 let a = self.arg(t[0], 0);
