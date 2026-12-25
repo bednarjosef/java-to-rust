@@ -158,6 +158,11 @@ fn in_range<'a>(within: bool, a: &'a Expr, b: &'a Expr) -> Option<(&'a Expr, &'s
     (x.ty == Type::Char && steady(x) && alike(x, y)).then_some((x, name))
 }
 
+/// An operation that changes nothing.
+fn only_reads(op: &str) -> bool {
+    matches!(op, "len" | "array.len" | "str.len" | "str.char_at" | "list.get")
+}
+
 /// Whether the expression gives the same value, or fails the same, when it runs again.
 fn steady(e: &Expr) -> bool {
     let mut ok = true;
@@ -166,9 +171,7 @@ fn steady(e: &Expr) -> bool {
         &mut |e| {
             ok &= match &e.kind {
                 ExprKind::Index { .. } => true,
-                ExprKind::Op(name, _) => {
-                    matches!(name.as_str(), "len" | "array.len" | "str.len" | "str.char_at" | "list.get")
-                }
+                ExprKind::Op(name, _) => only_reads(name),
                 _ => is_plain(e) || crate::infer::pure(e),
             }
         },
@@ -240,6 +243,11 @@ impl Steps<'_> {
                 self.stmts(&mut before);
                 out.extend(before);
                 after.extend(later);
+            }
+            if let Some((c, mut t, mut e)) = in_branches(&s) {
+                self.stmts(&mut t);
+                self.stmts(&mut e);
+                s.kind = StmtKind::If { c, t, e };
             }
             out.push(s);
             out.extend(after);
@@ -560,6 +568,54 @@ fn same_place(a: &ExprKind, b: &ExprKind) -> bool {
         (ExprKind::Static { class: a, name: x }, ExprKind::Static { class: b, name: y }) => a == b && x == y,
         _ => false,
     }
+}
+
+/// `x = c ? a[i++] : b[j++]` as an `if` with an assignment, and so a place for the step, in each branch.
+fn in_branches(s: &Stmt) -> Option<(Expr, Vec<Stmt>, Vec<Stmt>)> {
+    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
+        return None;
+    };
+    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+    let steps = |e: &Expr| {
+        let mut n = 0;
+        walk_expr(e, &mut |e| n += usize::from(matches!(e.kind, ExprKind::Update { .. })), &mut |_| {});
+        n
+    };
+    if steps(t) + steps(e) == 0 || steps(c) > 0 || !steady(c) || t.ty != value.ty || e.ty != value.ty {
+        return None;
+    }
+    // What says where the value goes is read later now: nothing on the way may change it.
+    let mut read: Vec<&Expr> = Vec::new();
+    let mut parts: Vec<&Expr> = Vec::new();
+    children(target, &mut |e| parts.push(e), &mut |_| {});
+    if !parts.iter().all(|p| steady(p)) {
+        return None;
+    }
+    for p in parts {
+        walk_expr(p, &mut |e| read.push(e), &mut |_| {});
+    }
+    let mut same = true;
+    walk_expr(
+        value,
+        &mut |x| match &x.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                same &= !read.iter().any(|r| same_place(&r.kind, &target.kind));
+            }
+            ExprKind::Call { .. }
+            | ExprKind::New { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Match { .. } => same = false,
+            ExprKind::Op(name, _) => same &= only_reads(name),
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    let give = |value: &Expr| {
+        let kind = ExprKind::Assign { target: target.clone(), value: Box::new(value.clone()) };
+        let line = *line;
+        vec![Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ty: ty.clone(), line, kind }) }]
+    };
+    same.then(|| ((**c).clone(), give(t), give(e)))
 }
 
 /// A place that is found without running anything.

@@ -1805,24 +1805,25 @@ impl Gen<'_> {
             let again = self.raise("e".to_string(), None, fate, false);
             arms.push_str(&format!("Err(e) => {{ {again} }}\n"));
         }
+        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
+            done = "Ok(_) => {}\n".into();
+        }
+        // Where only a failure asks for something to be done.
+        let one = matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
+            && left.is_empty()
+            && !arms.contains(" if matches!")
+            && !arms.contains("kind: ");
+        let handled = |of: &str| match arms.split_once(" => ") {
+            Some((pattern, handler)) if one => format!("if let {pattern} = {of} {handler}"),
+            _ => format!("match {of} {{\n{done}{arms}}}"),
+        };
         // A block with a label needs its type said.
         if let Some(rest) = subject.strip_prefix('\'') {
             let (code, ty) = rest.rsplit_once("}: ").expect("written above");
             let name = self.free_name("outcome");
-            return format!("let {name}: {ty} = '{code}}};\nmatch {name} {{\n{done}{arms}}}");
+            return format!("let {name}: {ty} = '{code}}};\n{}", handled(&name));
         }
-        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
-            done = "Ok(_) => {}\n".into();
-        }
-        if matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
-            && left.is_empty()
-            && !arms.contains(" if matches!")
-            && !arms.contains("kind: ")
-            && let Some((pattern, handler)) = arms.split_once(" => ")
-        {
-            return format!("if let {pattern} = {subject} {handler}");
-        }
-        format!("match {subject} {{\n{done}{arms}}}")
+        handled(&subject)
     }
 
     /// `last` runs after `inner`, whatever happens in there.
