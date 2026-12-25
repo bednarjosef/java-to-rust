@@ -3672,23 +3672,34 @@ fn numbered(
     (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
+/// Whether the code ends in a method that gives an iterator.
+fn iterates(code: &str) -> bool {
+    let mut depth = 0;
+    let start = code.char_indices().rev().find(|(_, c)| {
+        depth += match c {
+            ')' => 1,
+            '(' => -1,
+            _ => 0,
+        };
+        depth == 0
+    });
+    let head = start.map_or("", |(i, _)| &code[..i]);
+    let Some((of, name)) = head.rsplit_once('.') else { return false };
+    let name = name.split("::").next().unwrap_or(name);
+    let steps =
+        ["iter", "iter_mut", "into_iter", "rev", "copied", "cloned", "flatten", "flat_map", "enumerate"];
+    let some = ["filter", "filter_map", "skip", "skip_while", "take", "take_while", "chain", "zip"];
+    let parts = ["keys", "values", "values_mut", "into_keys", "into_values", "chars", "bytes", "lines"];
+    !of.is_empty() && [&steps[..], &some[..], &parts[..]].iter().any(|n| n.contains(&name))
+}
+
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [
-        ".iter()",
-        ".iter_mut()",
-        ".into_iter()",
-        ".rev()",
-        ".values()",
-        ".values_mut()",
-        ".copied()",
-        ".cloned()",
-    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
         format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
         format!("{}.iter()", list.trim_start_matches('*'))
-    } else if ended.iter().any(|e| walked.ends_with(e)) {
+    } else if iterates(&walked) {
         walked
     } else {
         let how = match mode {
