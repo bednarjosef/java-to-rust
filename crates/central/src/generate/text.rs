@@ -363,7 +363,7 @@ impl Gen<'_> {
                     let inner = self.container_ty(v.ty);
                     let pool = self.pool(&inner);
                     self.world(1);
-                    Val { code: format!("world.{pool}[{}]", v.code), prec: ATOM, mode: Mode::Place, ..v }
+                    Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
                 } else {
                     v
                 };
@@ -608,13 +608,6 @@ impl Gen<'_> {
             [Expr { kind: ExprKind::Items(items), .. }] => items.iter().collect(),
             _ => rest.iter().collect(),
         };
-        for (i, a) in list.iter().enumerate() {
-            if let ExprKind::Local(n) = &bare(a).kind
-                && list[i + 1..].iter().any(|e| changes_local(e, n))
-            {
-                self.error("a value in a format that a later one changes");
-            }
-        }
         let mut out = Vec::new();
         let mut text = String::new();
         let mut next = 0;
@@ -1025,31 +1018,4 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
-}
-
-/// The value that a text is made of.
-fn bare(e: &Expr) -> &Expr {
-    match &e.kind {
-        ExprKind::Op(name, args) if name == "text" => bare(&args[0]),
-        _ => e,
-    }
-}
-
-/// Whether working out `e` can change the local `n`: what it holds, or what is in it.
-fn changes_local(e: &Expr, n: &str) -> bool {
-    let mut found = false;
-    let is_n = |e: &Expr| matches!(&e.kind, ExprKind::Local(l) if l == n);
-    walk_expr(
-        e,
-        &mut |e| match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => found |= is_n(target),
-            ExprKind::Op(_, args) => found |= args.first().is_some_and(is_n) && !crate::infer::pure(e),
-            ExprKind::Call { recv, args, .. } => {
-                found |= recv.as_deref().is_some_and(is_n) || args.iter().any(is_n);
-            }
-            _ => {}
-        },
-        &mut |_| {},
-    );
-    found
 }

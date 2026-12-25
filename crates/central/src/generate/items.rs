@@ -357,7 +357,12 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let body = self.body_text(m.body.as_deref().unwrap_or_default());
+        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
+        if self.world_of(key) == 1 {
+            let places: Vec<(String, String)> =
+                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+            body = super::bindings::named(body, self.this == This::Index, &places);
+        }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
@@ -536,17 +541,17 @@ impl Gen<'_> {
             ty_name.clone()
         };
         let mut made = self.braced(&class, &head, &parts);
-        let result_ty = if pooled { format!("Id<{ty_name}>") } else { ty_name.clone() };
+        let result_ty = if pooled { self.id_name(&ty_name) } else { ty_name.clone() };
         if pooled {
-            self.helpers.insert("Pool");
-            let pool = self.pool(&ty_name);
             self.world(2);
             if mentions(&made, "world") {
                 let local = self.free_name(&snake(&ty_name));
                 code.push_str(&format!("let {local} = {made};\n"));
                 made = local;
             }
-            made = format!("world.{pool}.add({made})");
+            let (push, id) = self.add_to_pool(&ty_name, &made);
+            code.push_str(&push);
+            made = id;
         }
         self.ret = Ret::Nothing;
         let result = self.result_of(result_ty);
@@ -793,13 +798,13 @@ impl Gen<'_> {
             (Form::Flat, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self].kind")
+                format!("world.{pool}[self.0].kind")
             }
             (Form::Flat, _) => "self.kind".to_string(),
             (_, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self]")
+                format!("world.{pool}[self.0]")
             }
             (_, This::Copied) => "self".to_string(),
             _ if binds => "*self".to_string(),
@@ -1279,8 +1284,8 @@ impl Gen<'_> {
                     out.push_str(&format!("impl {name} {{\n{own}}}\n\n"));
                 }
                 if !on.is_empty() {
-                    self.helpers.insert("Pool");
-                    out.push_str(&format!("impl Id<{name}> {{\n{}}}\n\n", on.join("\n")));
+                    let id = self.id_name(&name);
+                    out.push_str(&format!("impl {id} {{\n{}}}\n\n", on.join("\n")));
                 }
             } else {
                 own.push_str(&functions);
@@ -1460,15 +1465,23 @@ impl Gen<'_> {
         if world {
             code.push_str("/// Everything that the functions of the program share.\nstruct World {\n");
             for (ty, name) in &self.pools {
-                code.push_str(&format!("{name}: Pool<{ty}>,\n"));
+                code.push_str(&format!("{name}: Vec<{ty}>,\n"));
             }
             for (name, ty, _) in &statics {
                 code.push_str(&format!("{name}: {ty},\n"));
             }
             code.push_str("}\n\n");
         }
+        for ty in
+            self.pools.keys().filter(|t| !self.names.values().any(|n| n == *t)).cloned().collect::<Vec<_>>()
+        {
+            let id = self.id_type(&ty);
+            code.push_str(&id);
+        }
         for i in &order {
             if let Some(t) = texts.get(i) {
+                let id = self.id_type(&self.names[i].clone());
+                code.push_str(&id);
                 code.push_str(t);
             }
         }
@@ -1480,6 +1493,10 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        if self.buffered {
+            self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
+            start.push_str("let _flush = Flush;\n");
+        }
         // A panic ends a Rust program with 101, which says as much as the 1 of others.
         let hooked = self.guards;
         let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
@@ -1490,7 +1507,7 @@ impl Gen<'_> {
         if world && (mentions(&main, "world") || !after.is_empty()) {
             start.push_str("let world = &mut World {\n");
             for name in self.pools.values() {
-                start.push_str(&format!("{name}: Pool::new(),\n"));
+                start.push_str(&format!("{name}: Vec::new(),\n"));
             }
             for (name, _, value) in &statics {
                 start.push_str(&format!("{name}: {value},\n"));
@@ -1559,8 +1576,11 @@ impl Gen<'_> {
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
-        let names: Vec<&str> =
-            crate::support::names(&self.helpers).into_iter().filter(|n| used(code, n)).collect();
+        let names: Vec<&str> = crate::support::names(&self.helpers)
+            .into_iter()
+            .filter(|n| used(code, n))
+            .map(|n| n.trim_end_matches('!'))
+            .collect();
         if !names.is_empty() {
             out = format!("mod support;\n\n{out}use support::{};\n", list(&names));
         }

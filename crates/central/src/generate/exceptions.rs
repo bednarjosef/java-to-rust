@@ -550,7 +550,7 @@ impl Gen<'_> {
                 self.pool(&name)
             };
             self.world(1);
-            format!("world.{pool}[{}]", v.code)
+            Self::slot(&pool, &v.code, v.prec)
         } else {
             base
         };

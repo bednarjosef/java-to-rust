@@ -704,6 +704,9 @@ impl Gen<'_> {
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
         }
+        if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
+            return (code, 0);
+        }
         if let Some(code) = self.replaced(core, ty, null, e, rest) {
             return (code, 1);
         }
@@ -731,8 +734,12 @@ impl Gen<'_> {
         let write = self.d.exclusive_locals.contains(&(self.method.clone(), core.to_string()));
         let owned = self.d.has(&Repair::Own(self.method.clone(), core.to_string()));
         self.top = true;
-        let v = self.val(e, write);
+        let mut v = self.val(e, write);
         self.top = false;
+        if v.null && null && !copy && !self.assigned(core) && self.there(core, rest) {
+            v = self.solid(v, write);
+            null = false;
+        }
         let literal_none = matches!(e.kind, ExprKind::Null);
         let taken = !copy && self.emptied.iter().any(|p| moves::same_spot(p, e) || moves::goes_on_from(e, p));
         let lent = !copy
@@ -788,6 +795,60 @@ impl Gen<'_> {
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
         let word = self.mut_word(core);
         (format!("{mark}let {word}{name}{annotate} = {code};"), 0)
+    }
+
+    /// Whether the statements need the value of the local wherever they name it, and come to that
+    /// in any case: then it can be asked for once, where the local gets it.
+    fn there(&self, core: &str, rest: &[Stmt]) -> bool {
+        fn needs(e: &Expr, n: &str) -> bool {
+            let it = |e: &Expr| matches!(&e.kind, ExprKind::Local(m) if m == n);
+            match &e.kind {
+                ExprKind::Field { obj, .. } => it(obj),
+                ExprKind::Call { recv: Some(r), .. } => it(r),
+                _ => false,
+            }
+        }
+        /// Whether working `e` out always comes to a use of the local.
+        fn always(e: &Expr, n: &str) -> bool {
+            if needs(e, n) {
+                return true;
+            }
+            match &e.kind {
+                ExprKind::Logic { l, .. } => always(l, n),
+                ExprKind::Cond { c, .. } => always(c, n),
+                ExprKind::Match { subject, .. } => always(subject, n),
+                ExprKind::Lambda { .. } => false,
+                _ => {
+                    let mut found = false;
+                    children(e, &mut |e| found |= always(e, n), &mut |_| {});
+                    found
+                }
+            }
+        }
+        if crate::simplify::caught(self.p, "Null") {
+            return false;
+        }
+        let (mut named, mut needed) = (0, 0);
+        walk(
+            rest,
+            &mut |e| {
+                named += usize::from(matches!(&e.kind, ExprKind::Local(m) if m == core));
+                needed += usize::from(needs(e, core));
+            },
+            &mut |_| {},
+        );
+        named == needed
+            && rest
+                .iter()
+                .map_while(|s| match &s.kind {
+                    StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => {
+                        Some(always(e, core))
+                    }
+                    StmtKind::If { c, .. } if always(c, core) => Some(true),
+                    StmtKind::Let { .. } => Some(false),
+                    _ => None,
+                })
+                .any(|always| always)
     }
 
     /// The type of a number, or of a list of them, where rustc has asked for it; else the mark by
@@ -975,7 +1036,15 @@ impl Gen<'_> {
                     self.d.repair(Repair::Return(self.group.clone()));
                 }
                 let mark = self.mark(Repair::Return(self.group.clone()));
-                let code = if write && !literal { self.adapt_mut(v, null) } else { self.adapt_ref(&v, null) };
+                let code =
+                    if write && matches!(e.kind, ExprKind::Local(_)) && v.mode == Mode::Mut && v.null == null
+                    {
+                        v.code
+                    } else if write && !literal {
+                        self.adapt_mut(v, null)
+                    } else {
+                        self.adapt_ref(&v, null)
+                    };
                 format!("{mark}{code}")
             }
             Ret::Ordering => self.ordering(e).0,
@@ -1517,6 +1586,9 @@ impl Gen<'_> {
         up: bool,
     ) -> Option<String> {
         let ExprKind::Op(length, args) = &bound.kind else { return None };
+        if self.holds_parts(args.first()?) {
+            return None;
+        }
         if !matches!(start.kind, ExprKind::Int(0)) || by != 1 || !up || length != "str.len" {
             return None;
         }
@@ -1726,7 +1798,9 @@ impl Gen<'_> {
             self.leave(known);
             return code;
         }
-        let write = self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
+        // An object in a pool is changed there: its place in the list is only read.
+        let pooled = matches!(self.f.shape(ty), Shape::Class(c) if self.pooled(c));
+        let write = !pooled && self.d.exclusive_locals.contains(&(self.method.clone(), name.to_string()));
         let list = matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque)
             && matches!(
                 over.kind,
@@ -1835,6 +1909,7 @@ impl Gen<'_> {
         );
         let word = self.mut_word(name);
         if owned && mode != Mode::Own {
+            self.not_apart(items.elem);
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
@@ -1865,6 +1940,18 @@ impl Gen<'_> {
         format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
+    /// A copy of a value of the type is made: what changes has to be shared instead.
+    fn not_apart(&mut self, t: Ty) {
+        if !self.is_copy(t) && !self.is_value(t) {
+            match self.sharing(t) {
+                Some(r) => self.d.repair(r),
+                None => {
+                    self.error("a copy of something that changes".to_string());
+                }
+            }
+        }
+    }
+
     /// Whether the loop can take the list that it walks out of the field that holds it: running its
     /// body never comes back to that field, and always comes back to the loop.
     fn liftable(&self, over: &Expr, body: &[Stmt]) -> bool {
@@ -1881,6 +1968,15 @@ impl Gen<'_> {
             && !self.plan.touches.touched(self.p, body, &place)
             && !leaves(body)
             && self.unseen_failures(body)
+    }
+
+    /// Whether the program catches a failure of the machine anywhere: an index, a division.
+    pub fn catches_machine(&self) -> bool {
+        self.failures.observed.values().any(|around| {
+            ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
+                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))
+            })
+        })
     }
 
     /// Whether no failure that something catches leaves the statements.
@@ -1911,6 +2007,9 @@ impl Gen<'_> {
         let rust = self.declare(name, Local { null, declared: true, ..Local::new("", mode, ty) });
         let mark = if owned { String::new() } else { self.local_mark(name, elem) };
         let word = self.mut_word(name);
+        if owned {
+            self.not_apart(elem);
+        }
         let again = if owned { format!("let {word}{rust} = {rust}.clone();\n") } else { String::new() };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         self.locals = locals;
@@ -2536,7 +2635,7 @@ impl Gen<'_> {
                 let name = self.type_name(c);
                 let pool = self.pool(&name);
                 self.world(1);
-                format!("world.{pool}[{}]", v.code)
+                Self::slot(&pool, &v.code, v.prec)
             }
             _ => base.clone(),
         };
@@ -2771,7 +2870,7 @@ impl Gen<'_> {
                                 let name = self.type_name(&c);
                                 let pool = self.pool(&name);
                                 self.world(1);
-                                format!("world.{pool}[{}]", v.code)
+                                Self::slot(&pool, &v.code, v.prec)
                             }
                             (Some(_), true) => {
                                 return self
@@ -2857,7 +2956,7 @@ impl Gen<'_> {
     }
 
     /// The class of the objects of a type, if it has one.
-    fn shape_of(&self, t: Ty) -> Option<String> {
+    pub fn shape_of(&self, t: Ty) -> Option<String> {
         match self.f.shape(t) {
             Shape::Class(c) => Some(c.clone()),
             _ => None,

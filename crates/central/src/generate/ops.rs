@@ -1121,6 +1121,18 @@ impl Gen<'_> {
                 _ => {}
             }
         }
+        if let ExprKind::Local(n) = &e.kind
+            && self.holds_parts(e)
+        {
+            return Items {
+                code: format!("{}.iter().copied()", self.locals[n].rust),
+                elem: self.f.arg(ty, 0),
+                mode: Mode::Ref,
+                temp: false,
+                pair: false,
+                strs: true,
+            };
+        }
         if let ExprKind::Items(items) = &e.kind {
             let elem = self.f.arg(ty, 0);
             let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
@@ -1448,8 +1460,9 @@ impl Gen<'_> {
             }
             "map.put" => {
                 // `m.put(k, m.getOrDefault(k, 0) + 1)` is one step at the entry.
-                if let ExprKind::Binary { op, l, r } = &args[2].kind
-                    && let ExprKind::Op(get, from) = &l.kind
+                let value = unwrapped(&args[2]);
+                if let ExprKind::Binary { op, l, r } = &value.kind
+                    && let ExprKind::Op(get, from) = &unwrapped(l).kind
                     && get == "map.get_or"
                     && same_place(&from[0], &args[0])
                     && same_value(&from[1], &args[1])
@@ -1460,16 +1473,16 @@ impl Gen<'_> {
                     let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                     if !self.f.null(vt)
                         && matches!(self.f.shape(vt), Shape::Prim(p) if p.is_number())
-                        && l.ty == args[2].ty
+                        && l.ty == value.ty
+                        && matches!(self.f.shape(vt), Shape::Prim(p) if *p == value.ty)
                     {
                         let k = self.own(&args[1], kt);
                         let first = self.own(&from[2], vt);
                         let by = self.prim(r).0;
                         if !conflicts(&m.code, &format!("{k} {first}")) && !mentions(&by, root(&m.code)) {
                             return format!(
-                                "*{}.{}({k}).or_insert({first}) {}= {by}",
+                                "*{}.entry({k}).or_insert({first}) {}= {by}",
                                 tight(&m.code, m.prec, ATOM),
-                                self.place_of_put(m.ty),
                                 sign(*op)
                             );
                         }
@@ -1483,7 +1496,7 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let k = self.own(&args[1], kt);
                 let v = self.own(&args[2], vt);
-                format!("{}.{}({k}).or_insert({v})", tight(&m.code, m.prec, ATOM), self.place_of_put(m.ty))
+                format!("{}.entry({k}).or_insert({v})", tight(&m.code, m.prec, ATOM))
             }
             "list.set" => {
                 let elem = {
@@ -1575,7 +1588,7 @@ impl Gen<'_> {
             }
             "sys.exit" => {
                 let n = self.prim(&args[0]).0;
-                format!("std::process::exit({n})")
+                format!("{}({n})", self.exit())
             }
             "input.close" | "list.reserve" | "list.trim" => String::new(),
             _ => {
@@ -1584,6 +1597,10 @@ impl Gen<'_> {
                 v.code
             }
         }
+    }
+
+    fn exit(&self) -> &'static str {
+        if self.buffered { "exit_with" } else { "std::process::exit" }
     }
 
     /// A place in a pool whose index is worked out with the world: the index goes first, in a local.
@@ -1629,28 +1646,14 @@ impl Gen<'_> {
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
     }
 
-    /// The method that gives the place of a value which is put into the map. A hash map has another
-    /// for `entry`, which adds a key at the other end of its chain.
-    fn place_of_put(&mut self, t: Ty) -> &'static str {
-        if self.map_kind(t) == "Chained" { "place" } else { "entry" }
-    }
-
     /// The keys of a map, or a set's elements, are looked up: what that takes.
     pub fn need_key(&mut self, t: Ty) {
         let k = self.f.arg(t, 0);
         match self.map_kind(t) {
             "Tree" => self.need(k, "Ord", 0),
-            "Fast" => {
-                self.need(k, "PartialEq", 0);
-                self.need(k, "Hash", 0);
-            }
-            "Linked" => {
-                self.need(k, "PartialEq", 0);
-                self.need(k, "Hash", 0);
-            }
             _ => {
                 self.need(k, "PartialEq", 0);
-                self.need_code(k);
+                self.need(k, "Hash", 0);
             }
         }
     }
@@ -1919,8 +1922,7 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let from = tight(&m.code, m.prec, ATOM);
                 let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
-                let put = if self.map_kind(t) == "Chained" { "put_all" } else { "extend" };
-                out!("{b}.{put}({from}.iter().map(|(k, v)| ({k}, {v})))")
+                out!("{b}.extend({from}.iter().map(|(k, v)| ({k}, {v})))")
             }
             "remove_all" | "retain_all" => {
                 let (b, t) = base!(&args[0], true);
@@ -2487,10 +2489,6 @@ impl Gen<'_> {
                 self.need_key(ty);
                 let kind = self.container_ty(ty);
                 let kind = kind.split('<').next().unwrap_or("").to_string();
-                if let (true, Some(n)) = (kind.starts_with("Chained"), args.first()) {
-                    let n = self.index(n);
-                    return self.made(format!("{kind}::with_capacity({n})"), ty);
-                }
                 let new = if kind.starts_with("BTree") { "new" } else { "default" };
                 self.made(format!("{kind}::{new}()"), ty)
             }
@@ -2505,12 +2503,7 @@ impl Gen<'_> {
             | "map.frozen_copy" => {
                 self.need_key(ty);
                 let m = self.container(&args[0], false);
-                // A copy of a hash map has a table of its own size, and with it an order of its own.
-                let chained = self.container_ty(ty).starts_with("Chained");
-                if !chained
-                    && self.container_ty(m.ty) == self.container_ty(ty)
-                    && self.is_value(self.f.arg(ty, 1))
-                {
+                if self.container_ty(m.ty) == self.container_ty(ty) && self.is_value(self.f.arg(ty, 1)) {
                     let code = if m.mode == Mode::Own {
                         m.code
                     } else {
@@ -2521,25 +2514,14 @@ impl Gen<'_> {
                 let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                 let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
                 let entries = format!("{}.iter().map(|(k, v)| ({k}, {v}))", tight(&m.code, m.prec, ATOM));
-                self.made(
-                    if chained {
-                        format!("ChainedMap::copy({entries})")
-                    } else {
-                        format!("{entries}.collect()")
-                    },
-                    ty,
-                )
+                self.made(format!("{entries}.collect()"), ty)
             }
             "set.copy_hash" | "set.copy_linked" | "set.copy_tree" | "set.frozen_copy" => {
                 self.need_key(ty);
                 let elem = self.f.arg(ty, 0);
                 let from = self.stream_of(&args[0]);
                 let code = self.owned_items(from, elem);
-                let chained = self.container_ty(ty).starts_with("Chained");
-                self.made(
-                    if chained { format!("ChainedSet::copy({code})") } else { format!("{code}.collect()") },
-                    ty,
-                )
+                self.made(format!("{code}.collect()"), ty)
             }
             "map.of" => {
                 self.need_key(ty);
@@ -2628,8 +2610,6 @@ impl Gen<'_> {
                         | "BTreeSet::new()"
                         | "LinkedMap::default()"
                         | "LinkedSet::default()"
-                        | "ChainedMap::default()"
-                        | "ChainedSet::default()"
                 ) {
                     "or_default()".to_string()
                 } else if p == "_" {
@@ -2695,7 +2675,7 @@ impl Gen<'_> {
                 let code = self.to_own(made, None, made_null, self.f.dynamic(vt)).0;
                 let kind = self.map_kind(m.ty);
                 // Where the order is that of the entries, the key keeps its place.
-                let ordered = matches!(kind, "Linked" | "Chained");
+                let ordered = kind == "Linked";
                 let taken = if !ordered {
                     format!("{b}.remove(&{key})")
                 } else if self.is_copy(vt) {
@@ -2713,11 +2693,7 @@ impl Gen<'_> {
                 } else {
                     format!("let {old} = {taken}; ")
                 };
-                let put = if kind == "Chained" {
-                    format!("{b}.entry({key}).set(new);")
-                } else {
-                    format!("{b}.insert({key}, new);")
-                };
+                let put = format!("{b}.insert({key}, new);");
                 let store = if made_null {
                     let gone =
                         if ordered { format!(" else {{ {b}.remove(&{key}); }}") } else { String::new() };
@@ -4048,7 +4024,7 @@ impl Gen<'_> {
             "time.sleep" => {
                 out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
             }
-            "sys.exit" => out!("std::process::exit({})", self.prim(&args[0]).0),
+            "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.newline" => out!("\"\\n\""),
             "rand.new" | "rand.seeded" => {
                 self.helpers.insert("Random");
@@ -4371,6 +4347,17 @@ pub fn adds(f: &Expr) -> bool {
 }
 
 /// Whether two expressions are written the same and give the same each time.
+/// The value without what only puts a number into an object or takes it out.
+fn unwrapped(e: &Expr) -> &Expr {
+    fn plain(t: &Type) -> &Type {
+        if let Type::Boxed(t) = t { t } else { t }
+    }
+    match &e.kind {
+        ExprKind::Cast(inner) if plain(&e.ty) == plain(&inner.ty) => unwrapped(inner),
+        _ => e,
+    }
+}
+
 pub fn same_value(a: &Expr, b: &Expr) -> bool {
     fn text(e: &Expr) -> Option<String> {
         Some(match &e.kind {

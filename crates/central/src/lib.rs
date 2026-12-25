@@ -17,6 +17,7 @@ pub mod ir;
 mod oracle;
 mod plan;
 mod positions;
+mod printing;
 mod simplify;
 mod specialize;
 mod support;

@@ -1,6 +1,7 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+mod bindings;
 mod body;
 mod exceptions;
 mod expr;
@@ -10,6 +11,7 @@ mod numbers;
 mod ops;
 mod scopes;
 mod streams;
+mod tables;
 mod text;
 
 pub use body::frozen;
@@ -76,6 +78,8 @@ pub struct Local {
     pub declared: bool,
     /// It is an element that a loop could take out of its list.
     pub item: bool,
+    /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
+    pub strs: bool,
 }
 
 impl Local {
@@ -94,6 +98,7 @@ impl Local {
             natural: false,
             declared: false,
             item: false,
+            strs: false,
         }
     }
 }
@@ -192,6 +197,8 @@ pub struct Gen<'a> {
     work: Vec<Wanted>,
     seen: HashSet<Wanted>,
     pub pools: BTreeMap<String, String>,
+    /// The types that say which object of a pool is meant, by what the pool holds.
+    ids: BTreeMap<String, String>,
     pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
     pub statics_used: BTreeSet<(String, String)>,
     /// Enums whose constants are listed somewhere.
@@ -244,6 +251,8 @@ pub struct Gen<'a> {
     /// Whether something changes the object under construction.
     this_changed: bool,
     names_used: HashSet<String>,
+    /// The program can print many lines: they are written many at a time.
+    buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
@@ -315,6 +324,12 @@ pub fn snake(name: &str) -> String {
     }
 }
 
+/// The words of a type, as a name in snake case: `vec_i32`.
+fn words_of(ty: &str) -> String {
+    let words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
+    words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
+}
+
 pub fn camel(name: &str) -> String {
     let shouted = name.chars().all(|c| !c.is_lowercase());
     let mut out = String::new();
@@ -341,7 +356,7 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-const TAKEN: [&str; 24] = [
+const TAKEN: [&str; 22] = [
     "Box",
     "Vec",
     "String",
@@ -360,8 +375,6 @@ const TAKEN: [&str; 24] = [
     "World",
     "Error",
     "ErrorKind",
-    "Pool",
-    "Id",
     "Self",
     "Ordering",
     "Default",
@@ -393,6 +406,7 @@ impl<'a> Gen<'a> {
             work: Vec::new(),
             seen: HashSet::new(),
             pools: BTreeMap::new(),
+            ids: BTreeMap::new(),
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
             enum_tables: BTreeSet::new(),
@@ -424,6 +438,7 @@ impl<'a> Gen<'a> {
             built: HashMap::new(),
             this_changed: false,
             names_used: HashSet::new(),
+            buffered: crate::printing::much(p),
             given_later: HashSet::new(),
             top: false,
             pre: String::new(),
@@ -581,11 +596,7 @@ impl<'a> Gen<'a> {
         if let Some(n) = self.pools.get(ty) {
             return n.clone();
         }
-        let mut words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
-        while words.contains("__") {
-            words = words.replace("__", "_");
-        }
-        let words = words.trim_matches('_').to_string();
+        let words = words_of(ty);
         let mut name = if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
             format!("{words}es")
         } else if words.ends_with('y') && !words.ends_with("ay") && !words.ends_with("ey") {
@@ -598,6 +609,41 @@ impl<'a> Gen<'a> {
         }
         self.pools.insert(ty.to_string(), name.clone());
         name
+    }
+
+    /// The type that says which object of a pool is meant: `NodeId`.
+    pub fn id_name(&mut self, ty: &str) -> String {
+        self.pool(ty);
+        if let Some(n) = self.ids.get(ty) {
+            return n.clone();
+        }
+        let base = if ty.contains('<') { camel(&words_of(ty)) } else { ty.to_string() };
+        let taken = |n: &String| self.names.values().chain(self.ids.values()).any(|v| v == n);
+        let mut name = format!("{base}Id");
+        while taken(&name) {
+            name = format!("{name}x");
+        }
+        self.ids.insert(ty.to_string(), name.clone());
+        name
+    }
+
+    /// The object of a pool that `index` says.
+    pub fn slot(pool: &str, index: &str, prec: u8) -> String {
+        let index = index.strip_prefix('*').filter(|_| prec == UNARY).unwrap_or(index);
+        let prec = if prec == UNARY && !index.starts_with(['&', '*', '-', '!']) { ATOM } else { prec };
+        format!("world.{pool}[{}.0]", expr::tight(index, prec, ATOM))
+    }
+
+    /// What puts an object into the pool of its type, and the place that it has there then.
+    pub fn add_to_pool(&mut self, ty: &str, object: &str) -> (String, String) {
+        let (pool, id) = (self.pool(ty), self.id_name(ty));
+        (format!("world.{pool}.push({object});\n"), format!("{id}(world.{pool}.len() - 1)"))
+    }
+
+    /// The declaration of a pool's `NodeId`.
+    pub fn id_type(&self, ty: &str) -> String {
+        let Some(id) = self.ids.get(ty) else { return String::new() };
+        format!("#[derive(Clone, Copy, PartialEq, Eq, Hash)]\nstruct {id}(usize);\n\n")
     }
 
     // ---- types
@@ -641,13 +687,8 @@ impl<'a> Gen<'a> {
                         self.helpers.insert("Fast");
                         format!("{}<{args}>", if map { "FastMap" } else { "FastSet" })
                     }
-                    kind => {
-                        let name = match (kind, map) {
-                            ("Linked", true) => "LinkedMap",
-                            ("Linked", false) => "LinkedSet",
-                            (_, true) => "ChainedMap",
-                            (_, false) => "ChainedSet",
-                        };
+                    _ => {
+                        let name = if map { "LinkedMap" } else { "LinkedSet" };
                         self.helpers.insert(name);
                         format!("{name}<{args}>")
                     }
@@ -657,7 +698,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Which map a map is: the fastest whose order nobody can tell from the program's own.
+    /// Which map a map is. A hash map promises no order, and has Rust's here, also where the
+    /// program shows it. One in insertion order needs that only where something sees it.
     pub fn map_kind(&mut self, t: Ty) -> &'static str {
         let n = self.f.node(t);
         if n.made.contains(&Made::Tree) {
@@ -669,21 +711,7 @@ impl<'a> Gen<'a> {
             }
             return "Tree";
         }
-        if !n.ordered {
-            return "Fast";
-        }
-        if n.made.contains(&Made::Linked) {
-            if n.made.contains(&Made::Hash) && !n.frozen {
-                self.error(
-                    "one variable that holds both a hash map and one in insertion order, and shows its order",
-                );
-            }
-            return "Linked";
-        }
-        if n.made.contains(&Made::Concurrent) {
-            self.error("the order of a ConcurrentHashMap, which the program shows");
-        }
-        "Chained"
+        if n.ordered && n.made.contains(&Made::Linked) { "Linked" } else { "Fast" }
     }
 
     pub fn ty_there(&mut self, t: Ty) -> String {
@@ -698,13 +726,7 @@ impl<'a> Gen<'a> {
                 if self.is_exception(c) {
                     self.helpers.insert("Error");
                 }
-                if self.pooled(c) {
-                    self.pool(&name);
-                    self.helpers.insert("Pool");
-                    format!("Id<{name}>")
-                } else {
-                    name
-                }
+                if self.pooled(c) { self.id_name(&name) } else { name }
             }
             Shape::Array
             | Shape::List
@@ -714,13 +736,7 @@ impl<'a> Gen<'a> {
             | Shape::Random
             | Shape::Input => {
                 let inner = self.container_ty(t);
-                if self.pooled_node(t) {
-                    self.pool(&inner);
-                    self.helpers.insert("Pool");
-                    format!("Id<{inner}>")
-                } else {
-                    inner
-                }
+                if self.pooled_node(t) { self.id_name(&inner) } else { inner }
             }
             Shape::Entry => {
                 let parts: Vec<String> = n.args.iter().map(|a| self.ty(*a)).collect();

@@ -270,6 +270,8 @@ impl Steps<'_> {
                 self.stmts(&mut t);
                 self.stmts(&mut e);
                 s.kind = StmtKind::If { c, t, e };
+            } else if let Some((c, t)) = or_stays(&s) {
+                s.kind = StmtKind::If { c, t, e: Vec::new() };
             }
             out.push(s);
             out.extend(after);
@@ -638,6 +640,26 @@ fn in_branches(s: &Stmt) -> Option<(Expr, Vec<Stmt>, Vec<Stmt>)> {
         vec![Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ty: ty.clone(), line, kind }) }]
     };
     same.then(|| ((**c).clone(), give(t), give(e)))
+}
+
+/// `x = c ? y : x` is `if (c) x = y`: the condition, and the assignment.
+fn or_stays(s: &Stmt) -> Option<(Expr, Vec<Stmt>)> {
+    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
+        return None;
+    };
+    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+    let stays = |e: &Expr| {
+        matches!((&target.kind, &e.kind), (ExprKind::Local(a), ExprKind::Local(b)) if a == b)
+            && e.ty == value.ty
+    };
+    let (c, new) = match (stays(t), stays(e)) {
+        (false, true) => ((**c).clone(), t),
+        (true, false) => (not(c), e),
+        _ => return None,
+    };
+    let kind = ExprKind::Assign { target: target.clone(), value: new.clone() };
+    let line = *line;
+    Some((c, vec![Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ty: ty.clone(), line, kind }) }]))
 }
 
 /// A place that is found without running anything.
