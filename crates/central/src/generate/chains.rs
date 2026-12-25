@@ -866,6 +866,19 @@ impl Gen<'_> {
                 let ty = ty.filter(|t| self.collects(*t))?;
                 let code = self.own(value, self.f.arg(ty, 0));
                 let elem = chain.pattern.trim_start_matches('&').to_string();
+                let still = match &value.kind {
+                    ExprKind::Op(name, args) => args.is_empty() && crate::dissolve::made_empty(name),
+                    _ => crate::dissolve::is_const(value),
+                };
+                if still
+                    && before.is_empty()
+                    && matches!(self.f.shape(ty), Shape::List | Shape::Array)
+                    && !self.has_objects(self.f.arg(ty, 0), 0)
+                    && !self.pooled_node(self.f.arg(ty, 0))
+                    && let Some(n) = self.times(&chain)
+                {
+                    return Some(own(format!("vec![{code}; {n}]"), ATOM));
+                }
                 if code == format!("{elem}.clone()") && before.is_empty() && chain.mode == Mode::Ref {
                     chain.code += ".cloned()";
                 } else {
@@ -879,6 +892,15 @@ impl Gen<'_> {
             }
         };
         (!chain.broken).then_some(worth)
+    }
+
+    /// How often a chain goes round that does nothing but count from 0.
+    fn times(&self, chain: &Chain) -> Option<String> {
+        let mut named = self.locals.values().filter(|l| l.rust == chain.pattern).peekable();
+        let counts = chain.pattern == "_" || named.peek().is_some() && named.all(|l| l.size);
+        let n = chain.code.strip_prefix("(0..")?.strip_suffix(')')?;
+        let whole = !n.starts_with('=') && !n.contains(['(', ')', '.', '{']);
+        (counts && whole && chain.tests.is_empty()).then(|| n.to_string())
     }
 
     /// Whether what a chain gives can be collected into a container of the type.

@@ -304,6 +304,13 @@ impl Gen<'_> {
                 out.push(Piece::Text("=".into()));
                 out.extend(self.text_parts(v));
             }
+            // `text(map, true)`: from the last to the first.
+            ExprKind::Op(name, args) if name == "text" && args.len() == 2 => {
+                let v = self.val(&args[0], false);
+                let v = self.solid(v, false);
+                self.from_end = true;
+                out.extend(self.parts_of(&v));
+            }
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -354,7 +361,7 @@ impl Gen<'_> {
                     return;
                 }
                 // The parts of a container's text are parts of this one.
-                if self.is_container(v.ty) && !v.null && !self.pooled_node(v.ty) {
+                if self.is_container(v.ty) && !v.null {
                     out.extend(self.text_parts(v));
                     return;
                 }
@@ -436,7 +443,8 @@ impl Gen<'_> {
                 if let Some(found) = base.strip_suffix(".map(|part| part.as_str())") {
                     return plain(format!("{found}.map_or(\"null\", |part| part.as_str())"));
                 }
-                let whole = self.is_copy(v.ty) || base.ends_with(".as_deref()");
+                let whole =
+                    self.is_copy(v.ty) || [".as_deref()", ".message()"].iter().any(|w| base.ends_with(w));
                 return plain(if whole {
                     format!("{base}.unwrap_or(\"null\")")
                 } else {
@@ -480,14 +488,7 @@ impl Gen<'_> {
             | Shape::Map
             | Shape::Opt
             | Shape::Entry => {
-                let v = if self.pooled_node(v.ty) {
-                    let inner = self.container_ty(v.ty);
-                    let pool = self.pool(&inner);
-                    self.world(1);
-                    Val { code: self.made_slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
-                } else {
-                    v
-                };
+                let v = self.out_of_pool(v);
                 if shape == Shape::Opt {
                     return plain(self.error("the text of an optional value in another one"));
                 }
@@ -598,14 +599,27 @@ impl Gen<'_> {
             return self.written(v, false);
         }
         let parts = self.is_container(v.ty) || *self.f.shape(v.ty) == Shape::Entry;
-        if !parts || v.null || self.pooled_node(v.ty) || self.debugs(v.ty) {
+        if !parts || v.null || self.debugs(v.ty) {
             return vec![self.piece(v)];
         }
+        let v = self.out_of_pool(v);
         self.parts_of(&v)
+    }
+
+    /// The container itself, where only its place in a pool is known.
+    fn out_of_pool(&mut self, v: Val) -> Val {
+        if !self.pooled_node(v.ty) {
+            return v;
+        }
+        let inner = self.container_ty(v.ty);
+        let pool = self.pool(&inner);
+        self.world(1);
+        Val { code: self.made_slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
     }
 
     /// The text of a container: `[a, b]`, `{k=v}`, `k=v`.
     fn parts_of(&mut self, v: &Val) -> Vec<Piece> {
+        let turned = if std::mem::take(&mut self.from_end) { ".rev()" } else { "" };
         // What was only just collected is written as it comes, sorted if that is what it is for.
         let mut new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own).map(str::to_string);
         let sets = matches!(self.f.shape(v.ty), Shape::Map | Shape::Set);
@@ -624,7 +638,7 @@ impl Gen<'_> {
             None if SORTED.iter().any(|s| v.code.ends_with(s)) => format!("{base}.into_iter()"),
             None if self.is_queue(v.ty) => self.queue_iter(v.ty, &base),
             None => format!("{base}.iter()"),
-        };
+        } + turned;
         let text = |t: &str| Piece::Text(t.into());
         let whole = |code: String| Piece::Code(code, String::new());
         let part = |g: &mut Self, name: &str, t: Ty| {
@@ -643,17 +657,21 @@ impl Gen<'_> {
                 boxed: false,
                 ty: t,
             };
-            g.piece(v)
+            g.text_parts(v)
         };
         match self.f.shape(v.ty) {
             Shape::Entry => {
                 let (k, v) = (self.entry_part(v, 0), self.entry_part(v, 1));
-                vec![self.piece(k), text("="), self.piece(v)]
+                let (mut k, v) = (self.text_parts(k), self.text_parts(v));
+                k.push(text("="));
+                k.extend(v);
+                k
             }
             Shape::Map => {
                 let (kt, vt) = (self.f.arg(v.ty, 0), self.f.arg(v.ty, 1));
                 let (k, v) = (part(self, "k", kt), part(self, "v", vt));
-                let one = self.code_of("format!", "", &[k, text("="), v]);
+                let one: Vec<Piece> = k.into_iter().chain([text("=")]).chain(v).collect();
+                let one = self.code_of("format!", "", &one);
                 let all = format!("{items}.map(|(k, v)| {one}).collect::<Vec<_>>().join(\", \")");
                 vec![text("{"), whole(all), text("}")]
             }
@@ -719,6 +737,14 @@ impl Gen<'_> {
             if let [Piece::Code(code, _)] = &mut out[from..]
                 && is_name(code)
                 && self.changed_by(p, &parts[i + 1..])
+            {
+                code.push_str(".to_string()");
+            } else if let [Piece::Code(code, _)] = &mut out[from..]
+                && lends_part(p)
+                && !code.ends_with("to_string())")
+                && parts[i + 1..]
+                    .iter()
+                    .any(|q| !crate::infer::pure(q) && self.plan.touches.ordered(self.p, p, q))
             {
                 code.push_str(".to_string()");
             }
@@ -787,7 +813,7 @@ impl Gen<'_> {
             && let [Piece::Code(code, spec)] = pieces
             && spec.is_empty()
             && let bare = code.trim_start_matches(['*', '&'])
-            && (is_name(bare) || bare.ends_with(')') && !bare.contains(' '))
+            && (is_name(bare) || bare.ends_with(')') && !bare.contains(' ') || is_place(bare))
         {
             return format!("{bare}.to_string()");
         }
@@ -1305,14 +1331,43 @@ pub fn told(text: &str, codes: &[&str]) -> String {
     let mut parts = text.split("{}");
     out.push_str(parts.next().unwrap_or_default());
     for (part, code) in parts.zip(codes) {
+        let plain = code.strip_prefix('"').and_then(|c| c.strip_suffix('"')).filter(|c| !c.contains('"'));
         if is_name(code) {
             out.push_str(&format!("{{{code}}}"));
+        } else if let Some(plain) = plain {
+            out.push_str(&plain.replace('{', "{{").replace('}', "}}"));
         } else {
             out.push_str("{}");
             rest.push(*code);
         }
         out.push_str(part);
     }
+    if !out.contains(['{', '}']) {
+        return format!("\"{out}\".to_string()");
+    }
     let rest: String = rest.iter().map(|c| format!(", {c}")).collect();
     format!("format!(\"{out}\"{rest})")
+}
+
+/// Whether the text is one that a container lends.
+fn lends_part(e: &Expr) -> bool {
+    let ExprKind::Op(name, _) = &e.kind else { return false };
+    let Some((of, what)) = name.split_once('.') else { return false };
+    let what = what.split('_').next().unwrap_or(what);
+    e.ty == Type::Str
+        && matches!(of, "list" | "deque" | "set" | "map" | "entry")
+        && matches!(
+            what,
+            "get" | "first" | "last" | "floor" | "ceiling" | "higher" | "lower" | "peek" | "key" | "value"
+        )
+}
+
+/// Whether the text is a way through fields and elements to a value: `jobs[i].name`.
+fn is_place(code: &str) -> bool {
+    let mut code = code;
+    while let Some((_, rest)) = code.strip_prefix("/*").and_then(|c| c.split_once("*/")) {
+        code = rest;
+    }
+    code.starts_with(|c: char| c.is_alphabetic())
+        && code.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c))
 }

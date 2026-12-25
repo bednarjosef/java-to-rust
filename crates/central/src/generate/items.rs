@@ -328,10 +328,11 @@ impl Gen<'_> {
     /// Finds which locals the method reads and how often it assigns each.
     fn count_uses(&mut self, key: &MethodKey) {
         self.reads.clear();
+        self.called.clear();
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, assignments) = (&mut self.reads, &mut self.assignments);
+        let (reads, called, assignments) = (&mut self.reads, &mut self.called, &mut self.assignments);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -345,6 +346,9 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Call { recv: None, method, .. } => {
+                    called.insert(snake(method.split('/').next().unwrap_or(method)));
                 }
                 _ => {}
             },
@@ -444,6 +448,9 @@ impl Gen<'_> {
         } else if lends {
             self.ret = Ret::Lent(ret);
             self.loan_ty(ret, self.f.null(ret), self.d.mutable_returns.contains(&self.group))
+        } else if self.f.orders.contains(key) {
+            self.ret = Ret::Ordering;
+            "Ordering".to_string()
         } else {
             self.ret = Ret::Value(ret);
             self.ty(ret)
@@ -665,12 +672,14 @@ impl Gen<'_> {
                             };
                             // The field that it goes into has a type.
                             let typed = Repair::Typed(self.method.clone(), format!("this.{name}"));
-                            let (mark, kind) =
-                                if kind.is_empty() || kind.contains("dyn") || self.d.has(&typed) {
-                                    (String::new(), kind)
-                                } else {
-                                    (self.mark(typed), String::new())
-                                };
+                            let (mark, kind) = if kind.is_empty()
+                                || ["dyn ", "fn("].iter().any(|k| kind.contains(k))
+                                || self.d.has(&typed)
+                            {
+                                (String::new(), kind)
+                            } else {
+                                (self.mark(typed), String::new())
+                            };
                             if value != local || changed || place {
                                 let word = if changed || place { "mut " } else { "" };
                                 code.push_str(&format!("{mark}let {word}{local}{kind} = {value};\n"));
@@ -1399,18 +1408,14 @@ impl Gen<'_> {
 
     /// Whether the program has a catch that takes what a class fails with while it starts.
     fn catches_errors(&self) -> bool {
-        const TAKES: [&str; 5] = [
-            "java.lang.Throwable",
-            "java.lang.Error",
-            "java.lang.LinkageError",
-            "java.lang.ExceptionInInitializerError",
-            "java.lang.NoClassDefFoundError",
-        ];
         let mut found = false;
         for m in self.p.methods.values() {
             walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
                 if let StmtKind::Try { catches, .. } = &s.kind {
-                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                    found |= catches
+                        .iter()
+                        .flat_map(|c| &c.classes)
+                        .any(|c| crate::enums::STARTING.contains(&c.as_str()));
                 }
             });
         }
@@ -2087,7 +2092,7 @@ impl Gen<'_> {
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
-        if code.contains("Bound::") {
+        if code.contains("Bound::Excluded") || code.contains("Bound::Included") {
             out.push_str("use std::ops::Bound;\n");
         }
         if mentions(code, "panic_any") {

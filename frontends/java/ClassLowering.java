@@ -1185,6 +1185,10 @@ final class ClassLowering {
             return op("\"Any\"", at, "class_of", List.of(receiver));
         }
         if (owner.getQualifiedName().contentEquals("java.lang.Class")) {
+            String said = site == null ? null : nameOf(TreeInfo.skipParens(site), name);
+            if (said != null) {
+                return expr("\"Str\"", at, Json.tuple("Str", Json.string(said)));
+            }
             if (name.equals("getSimpleName") || name.equals("getName")) {
                 return op("\"Str\"", at, name.equals("getName") ? "class.full_name" : "class.name", List.of(receiver));
             }
@@ -1398,6 +1402,20 @@ final class ClassLowering {
                     Json.list(List.of(expr(type, tree, "\"This\""))))))));
         }
         methods.add(method("<copy>", "copy", "Instance", List.of(), type(self.type), made, List.of(), line(tree)));
+    }
+
+    /** What {@code method} says of the type that the literal {@code Type.class} names; null for anything else. */
+    private static String nameOf(JCTree literal, String method) {
+        if (!(literal instanceof JCFieldAccess s) || !s.name.contentEquals("class") || s.selected.type.hasTag(TypeTag.ARRAY)) {
+            return null;
+        }
+        TypeSymbol of = s.selected.type.tsym;
+        return switch (method) {
+            case "getSimpleName" -> of.getSimpleName().toString();
+            case "getName", "getTypeName" -> of.flatName().toString();
+            case "getCanonicalName" -> of.getQualifiedName().toString();
+            default -> null;
+        };
     }
 
     private static boolean backwards(String name) {
@@ -2579,26 +2597,31 @@ final class ClassLowering {
             if (error != null) {
                 body.add(stmt(m, Json.tuple("Expr", unsupported(m, error))));
             } else if (m.sym.isConstructor()) {
-                List<String> code = m.body == null ? List.of() : statements(m.body.stats);
-                boolean delegates = m.body != null && !m.body.stats.isEmpty() && m.body.stats.head instanceof JCExpressionStatement x
-                        && x.expr instanceof JCMethodInvocation i && TreeInfo.name(i.meth) != null && TreeInfo.name(i.meth).contentEquals("this");
+                List<JCStatement> code = m.body == null ? List.of() : m.body.stats;
+                // What stands before `super(..)` runs before the fields get their values.
+                int early = 0;
+                boolean delegates = false;
+                for (int i = 0; i < code.size() && early == 0; i++) {
+                    String called = code.get(i) instanceof JCExpressionStatement x && x.expr instanceof JCMethodInvocation c
+                            ? String.valueOf(TreeInfo.name(c.meth)) : "";
+                    delegates = called.equals("this");
+                    early = delegates || called.equals("super") ? i + 1 : 0;
+                }
                 if (!delegates) {
                     for (String h : hiddenNames()) {
                         body.add(assignField(h, hiddenType(h), h));
                     }
                 }
-                boolean fields_ = !delegates && !code.isEmpty() && code.get(0).contains("\"k\":{\"Construct\"");
-                if (fields_) {
-                    body.add(code.get(0));
-                    code = code.subList(1, code.size());
-                }
+                List<String> first = statements(code.subList(0, early));
+                List<String> then = statements(code.subList(early, code.size()));
+                body.addAll(first);
                 if (!delegates) {
                     body.add(stmt(m, "\"Fields\""));
                 }
-                body.addAll(code);
+                body.addAll(then);
                 if (self.isRecord() && (compact || generated)) {
                     // javac adds the assignments itself in some versions: ours go in only where it has not.
-                    String text = String.join("", code);
+                    String text = String.join("", then);
                     for (JCVariableDecl p : m.params) {
                         if (!text.contains("\"name\":" + Json.string(p.name.toString()) + "}}},\"value\"") || compact) {
                             body.add(assignField(p.name.toString(), type(p.type), locals.get(p.sym)));

@@ -23,6 +23,13 @@ pub fn apart(constructor: bool, names: &mut BTreeSet<String>, body: &mut Vec<Stm
         if let Some(fill) = crate::even::evenly(names, &body[made..j], &body[j]) {
             body[j].kind = fill;
         }
+        if j > 0
+            && let (before, [s, ..]) = body.split_at_mut(j)
+            && crate::even::copies(&mut before[j - 1], s)
+        {
+            body.remove(j);
+            continue;
+        }
         if let Some(i) = maker(constructor, &body[made..j], &body[j]).map(|i| i + made)
             && i + 1 < j
         {

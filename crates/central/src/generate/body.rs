@@ -185,18 +185,17 @@ pub fn diverges(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether all that the operation does is to make something.
+fn makes(op: &str) -> bool {
+    matches!(op, "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of")
+        || op.ends_with(".new") && !op.starts_with("input")
+        || op.contains(".new_hash")
+}
+
 /// Whether working the value out does nothing that anything else sees.
 fn idle(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, args) => {
-            let made = matches!(
-                name.as_str(),
-                "same_value" | "list.of" | "list.copy" | "list.frozen_copy" | "set.of"
-            );
-            (made || name.ends_with(".new") && !name.starts_with("input") || name.contains(".new_hash"))
-                && args.iter().all(idle)
-                || crate::infer::pure(e)
-        }
+        ExprKind::Op(name, args) => makes(name) && args.iter().all(idle) || crate::infer::pure(e),
         ExprKind::Items(items) => items.iter().all(idle),
         _ => crate::infer::pure(e),
     }
@@ -277,7 +276,10 @@ impl Gen<'_> {
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
             let whole = self.chain(&body[i], rest, tail);
-            let (code, mut used) = match whole.or_else(|| self.named_at_once(&body[i], rest, tail)) {
+            let whole = whole
+                .or_else(|| self.named_at_once(&body[i], rest, tail))
+                .or_else(|| self.sign(&body[i], rest, tail));
+            let (code, mut used) = match whole {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
@@ -874,7 +876,10 @@ impl Gen<'_> {
                 let code = self.stmt(next, &[], &Tail::Assign(core.to_string())).0.replace('\0', &l);
                 self.locals.get_mut(core).expect("just declared").rust = l.clone();
                 let word = self.mut_word(core);
-                return (format!("let {word}{l} = {code};"), 1);
+                // Each function that it may be has a type of its own.
+                let function = *self.f.shape(ty) == Shape::Fn;
+                let kind = if function { format!(": {}", self.ty_with(ty, null)) } else { String::new() };
+                return (format!("let {word}{l}{kind} = {code};"), 1);
             }
         }
         let Some(e) = init else {
@@ -1007,6 +1012,15 @@ impl Gen<'_> {
         let typed = Repair::Typed(self.method.clone(), core.to_string());
         if self.tells(&code, &annotate) && !self.d.has(&typed) {
             (mark, annotate) = (self.mark(typed), String::new());
+        } else if (mark.is_empty() && annotate.is_empty())
+            && matches!(e.kind, ExprKind::Cond { .. })
+            && code.contains("::new()")
+        {
+            // `if many { Some(Vec::new()) } else { None }`
+            match self.d.has(&typed) {
+                true => annotate = format!(": {}", self.ty_with(ty, null)),
+                false => mark = self.mark(typed),
+            }
         }
         let name =
             self.declare(core, Local { null, natural, declared: true, ..Local::new("", Mode::Own, ty) });
@@ -1170,15 +1184,24 @@ impl Gen<'_> {
                         Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32)
                     )
             }
+            // Where a function is called, rustc has to know its type.
+            ExprKind::Lambda { .. } => self.f.is_pointer(ty),
+            ExprKind::Cond { .. } => *self.f.shape(ty) == Shape::Fn,
             _ => false,
         };
-        if needed { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
+        let mut made = e;
+        while let ExprKind::Cast(inner) = &made.kind {
+            made = inner;
+        }
+        let written = matches!(made.kind, ExprKind::Op(..) | ExprKind::NewArray(_) | ExprKind::Items(_));
+        let functions = written && self.f.node(ty).args.iter().any(|a| *self.f.shape(*a) == Shape::Fn);
+        if needed || functions { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
     }
 
     /// Whether what is put into an empty place later tells rustc its type. A number does not, but
     /// for the one that it is with nothing said: an `i32` or an `f64`.
     fn tells(&self, code: &str, kind: &str) -> bool {
-        let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn"];
+        let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn", "fn"];
         (code == "None" || code.ends_with("::new()"))
             && !kind.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| numbers.contains(&w))
     }
@@ -1224,6 +1247,17 @@ impl Gen<'_> {
         code
     }
 
+    /// Whether an operation in `e` fails where it gets a wrong number, or where something is missing.
+    fn ends_program(&self, e: &Expr) -> bool {
+        let mut fails = false;
+        let mut look = |e: &Expr| {
+            let how = crate::failures::panics(self.p, self.f, e);
+            fails |= !how.is_empty() && (how[0] == "Null" || matches!(e.kind, ExprKind::Op(..)));
+        };
+        walk_expr(e, &mut look, &mut |_| {});
+        fails
+    }
+
     fn effect_of(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
@@ -1236,14 +1270,10 @@ impl Gen<'_> {
             {
                 String::new()
             }
+            // Nothing has what is made.
+            _ if idle(e) && !self.ends_program(e) => String::new(),
             ExprKind::Op(name, args) => {
                 let code = self.op_effect(e, name, args);
-                // Nothing has what is made.
-                if code.strip_suffix("::new()").is_some_and(|of| of.chars().all(char::is_alphanumeric))
-                    && name.ends_with(".new")
-                {
-                    return String::new();
-                }
                 // Nothing looks at what is taken out of a queue.
                 code.strip_suffix(".map(|it| it.0)").map(str::to_string).unwrap_or(code)
             }
@@ -1626,7 +1656,7 @@ impl Gen<'_> {
             matches!(last.kind, StmtKind::If { .. })
                 && before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. }))
         });
-        let chained = tests && b.starts_with("if ");
+        let chained = b.starts_with("if ") && (tests || e.len() == 1 && super::expr::whole_if(b.trim_end()));
         if chained {
             return (format!("if {} {{\n{a}}} else {}", headed(&test), b.trim_end()), 0);
         }
@@ -1712,6 +1742,11 @@ impl Gen<'_> {
             }
             if let Some(code) = self.cursor_loop(label, cond, update, body) {
                 return code;
+            }
+            let mut fewer = body.to_vec();
+            let more = if update.is_empty() { None } else { crate::early::sooner(Some(cond), &mut fewer) };
+            if let Some(cond) = more {
+                return self.loop_(label, Some(&cond), update, &fewer, after);
             }
             let outer = std::mem::take(&mut self.pre);
             let test = self.condition(cond, Then::Loop(body, update));
@@ -2337,9 +2372,14 @@ impl Gen<'_> {
             return self.each_in(label, name, ty, of, body, element, counter);
         }
         self.lend_sorted(over, body);
-        if let ExprKind::Op(op, args) = &over.kind
+        // From the last entry to the first.
+        let (entries, back) = match &over.kind {
+            ExprKind::Op(op, args) if op == "list.reversed" => (&args[0], true),
+            _ => (over, false),
+        };
+        if let ExprKind::Op(op, args) = &entries.kind
             && op == "map.entries"
-            && let Some(code) = self.each_entry(label, name, &args[0], over, body)
+            && let Some(code) = self.each_entry(label, name, (&args[0], back), over, body)
         {
             return code;
         }
@@ -2684,7 +2724,6 @@ impl Gen<'_> {
         )
     }
 
-    /// A loop over a map's entries, which has names for their keys and values.
     /// Finds out whether the loop can go over sorted loans of what it copies to sort it.
     fn lend_sorted(&mut self, over: &Expr, body: &[Stmt]) {
         let copy = match &over.kind {
@@ -2699,11 +2738,12 @@ impl Gen<'_> {
         }
     }
 
+    /// A loop over a map's entries, which has names for their keys and values.
     fn each_entry(
         &mut self,
         label: Option<&str>,
         name: &str,
-        map: &Expr,
+        (map, back): (&Expr, bool),
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
@@ -2764,6 +2804,9 @@ impl Gen<'_> {
                 Mode::Own
             } else if i == 1 && write {
                 Mode::Mut
+            } else if g.f.null(t) {
+                // The loan of what can be missing is one of the `Option` itself.
+                Mode::Place
             } else {
                 Mode::Ref
             };
@@ -2771,7 +2814,11 @@ impl Gen<'_> {
             Local { null: g.f.null(t), declared: true, ..Local::new(&rust, mode, t) }
         };
         let k = part(self, 0, kt, "key");
-        let mut v = part(self, 1, vt, "value");
+        // `ages` holds each `age`.
+        let of = base.rsplit('.').next().unwrap_or(&base);
+        let one = crate::unions::singular(of);
+        let named = one != of && one.len() > 2 && one.chars().all(|c| c.is_lowercase() || c == '_');
+        let mut v = part(self, 1, vt, if named { &one } else { "value" });
         let shown = |used: bool, l: &Local, copied: bool| {
             if !used {
                 "_".to_string()
@@ -2802,9 +2849,17 @@ impl Gen<'_> {
         // Only one side is used: the map's own view of it.
         let (pattern, items) = if source.starts_with('&') && !write && used[0] != used[1] {
             let (view, l) = if used[0] { ("keys", pattern_k) } else { ("values", pattern_v) };
-            (l, format!("{}.{view}()", source.trim_start_matches('&')))
+            let turned = if back { ".rev()" } else { "" };
+            (l, format!("{}.{view}(){turned}", source.trim_start_matches('&')))
         } else {
-            (format!("({pattern_k}, {pattern_v})"), source)
+            let items = match (back, source.strip_prefix("&mut "), source.strip_prefix('&')) {
+                (false, ..) => source,
+                (true, Some(place), _) => format!("{place}.iter_mut().rev()"),
+                (true, None, Some(place)) => format!("{place}.iter().rev()"),
+                (true, None, None) if m.mode == Mode::Own => format!("{base}.into_iter().rev()"),
+                (true, None, None) => format!("{base}.iter().rev()"),
+            };
+            (format!("({pattern_k}, {pattern_v})"), items)
         };
         let round = Round { pattern: &pattern, items: &items, mode: m.mode, copy: false };
         let gathered = self.gathered(&round, body);
@@ -3657,23 +3712,34 @@ fn numbered(
     (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
+/// Whether the code ends in a method that gives an iterator.
+fn iterates(code: &str) -> bool {
+    let mut depth = 0;
+    let start = code.char_indices().rev().find(|(_, c)| {
+        depth += match c {
+            ')' => 1,
+            '(' => -1,
+            _ => 0,
+        };
+        depth == 0
+    });
+    let head = start.map_or("", |(i, _)| &code[..i]);
+    let Some((of, name)) = head.rsplit_once('.') else { return false };
+    let name = name.split("::").next().unwrap_or(name);
+    let steps =
+        ["iter", "iter_mut", "into_iter", "rev", "copied", "cloned", "flatten", "flat_map", "enumerate"];
+    let some = ["filter", "filter_map", "skip", "skip_while", "take", "take_while", "chain", "zip"];
+    let parts = ["keys", "values", "values_mut", "into_keys", "into_values", "chars", "bytes", "lines"];
+    !of.is_empty() && [&steps[..], &some[..], &parts[..]].iter().any(|n| n.contains(&name))
+}
+
 /// The iterator over what a loop walks.
 fn stepped(walked: String, mode: Mode) -> String {
-    let ended = [
-        ".iter()",
-        ".iter_mut()",
-        ".into_iter()",
-        ".rev()",
-        ".values()",
-        ".values_mut()",
-        ".copied()",
-        ".cloned()",
-    ];
     if let Some(list) = walked.strip_prefix("&mut ") {
         format!("{}.iter_mut()", list.trim_start_matches('*'))
     } else if let Some(list) = walked.strip_prefix('&') {
         format!("{}.iter()", list.trim_start_matches('*'))
-    } else if ended.iter().any(|e| walked.ends_with(e)) {
+    } else if iterates(&walked) {
         walked
     } else {
         let how = match mode {

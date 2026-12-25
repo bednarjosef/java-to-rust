@@ -7,6 +7,9 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Place, Places, spread};
 use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
+
+mod turns;
 
 #[derive(Default)]
 pub struct There {
@@ -14,6 +17,8 @@ pub struct There {
     pub demanded: HashSet<(MethodKey, usize)>,
     /// The same for locals: they get a value that has to be there.
     pub locals: HashSet<(MethodKey, String)>,
+    /// The same for values that a local gets which is assigned again.
+    pub turns: HashSet<ExprId>,
     /// Fields and variables for which it does as well to be empty at first.
     pub empty: HashSet<(String, String)>,
 }
@@ -21,17 +26,22 @@ pub struct There {
 type FieldKey = Place;
 
 pub fn find(p: &Closed) -> There {
-    let effects = Effects::new(p);
+    let caught = crate::tidy::caught(p);
+    let effects = Effects::new(p, &caught);
     let mut out = There::default();
     let mut found = Vec::new();
     for m in p.methods.values() {
         let mut w = Walker { p, effects: &effects, known: Vec::new(), values: &mut out.values };
         w.stmts(m.body.as_deref().unwrap_or_default());
     }
-    if !crate::tidy::caught(p).contains("Null") {
+    if !caught.contains("Null") {
         out.demanded = demanded(p, &effects);
         out.empty = only_read_through(p, &out.demanded);
         for (k, m) in &p.methods {
+            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded };
+            for e in turns::read_at_once(&demand, m).0 {
+                sides(e, &mut out.turns);
+            }
             let body = m.body.as_deref().unwrap_or_default();
             let mut look = |body: &[Stmt]| {
                 for (i, s) in body.iter().enumerate() {
@@ -43,6 +53,7 @@ pub fn find(p: &Closed) -> There {
                             == First::Reads
                     {
                         out.locals.insert((k.clone(), name.clone()));
+                        sides(e, &mut out.turns);
                     }
                     // `root = queue.poll(); root.assign(..)`: a field that is read through at once.
                     if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
@@ -66,6 +77,17 @@ pub fn find(p: &Closed) -> There {
     }
     out.values.extend(found);
     out
+}
+
+/// The value, and each that it can be: of `test ? a : b`, both have to be there.
+fn sides(e: &Expr, out: &mut HashSet<ExprId>) {
+    out.insert(e.id);
+    if let ExprKind::Cond { t, e, .. } = &e.kind
+        && ![t, e].iter().any(|side| matches!(side.kind, ExprKind::Null))
+    {
+        sides(t, out);
+        sides(e, out);
+    }
 }
 
 /// The lists of statements directly in an expression.
@@ -98,17 +120,19 @@ fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
 }
 
 /// What running a method, and what it calls, does.
-struct Effects {
+struct Effects<'a> {
     assigns: HashMap<MethodKey, Places>,
     /// The fields that code assigns which no call names: functions kept as values, and what
     /// printing and comparing objects runs.
     unseen: Places,
     /// The methods that can write something, or end in a failure of the program's own.
     loud: HashSet<MethodKey>,
+    /// The failures that the program catches: to end in one of them shows, too.
+    caught: &'a BTreeSet<&'static str>,
 }
 
-impl Effects {
-    fn new(p: &Closed) -> Effects {
+impl<'a> Effects<'a> {
+    fn new(p: &Closed, caught: &'a BTreeSet<&'static str>) -> Effects<'a> {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
         // What each assigns, and whether it is loud.
         let mut does: HashMap<MethodKey, (Places, bool)> = HashMap::new();
@@ -131,7 +155,7 @@ impl Effects {
                 &mut |e| {
                     called.extend(targets(p, e));
                     assigned_field(e).into_iter().for_each(|f| assigned.insert(f));
-                    noisy |= matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op));
+                    noisy |= matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op)) || fails(e, caught);
                     if let ExprKind::Lambda { body, .. } = &e.kind {
                         walk(
                             body,
@@ -158,7 +182,7 @@ impl Effects {
         for k in hidden {
             assigns.get(&k).into_iter().for_each(|a| _ = unseen.join(a));
         }
-        Effects { assigns, unseen, loud }
+        Effects { assigns, unseen, loud, caught }
     }
 
     /// The fields that `e` alone, without what is in it, assigns.
@@ -178,6 +202,11 @@ impl Effects {
         }
         out
     }
+}
+
+/// Whether `e` itself, once its parts are worked out, can end in one of the failures.
+fn fails(e: &Expr, caught: &BTreeSet<&'static str>) -> bool {
+    !caught.is_empty() && crate::failures::apart_from_null(e).iter().any(|how| caught.contains(how))
 }
 
 /// Whether an operation on a value of the type can run code of the program.
@@ -201,7 +230,7 @@ fn assigned_field(e: &Expr) -> Option<FieldKey> {
 }
 
 /// The methods that `e` itself can call.
-fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
+pub fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
     match &e.kind {
         ExprKind::Call { class, method, direct: true, .. } => {
             let owner = p.implementation(class, method).unwrap_or_else(|| class.clone());
@@ -258,6 +287,31 @@ fn filled(container: &Expr, least: i64) -> Option<Fact> {
     Some(Fact { name: format!("{}[]", of.name), content: true, least, ..of })
 }
 
+/// Whether all that the operation does is to put something into a container.
+fn adds(op: &str) -> bool {
+    matches!(
+        op,
+        "map.put" | "map.put_if_absent" | "map.put_all" | "list.push" | "list.insert" | "set.add" | "add_all"
+    ) || op.starts_with("deque.push")
+        || op.starts_with("deque.offer")
+}
+
+/// The map whose keys a loop goes over: the keys as they are, or a list or a set of them.
+fn walked_keys(over: &Expr) -> Option<&Expr> {
+    match &over.kind {
+        ExprKind::Op(op, args) if op == "map.keys" => args.first(),
+        ExprKind::Op(op, args)
+            if matches!(
+                op.as_str(),
+                "list.copy" | "list.frozen_copy" | "set.copy_hash" | "set.copy_linked" | "set.copy_tree"
+            ) =>
+        {
+            walked_keys(&args[0])
+        }
+        _ => None,
+    }
+}
+
 /// That the map has the key.
 fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
     let (m, k) = (place(map)?, place(key)?);
@@ -272,7 +326,7 @@ fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
 
 struct Walker<'a> {
     p: &'a Closed,
-    effects: &'a Effects,
+    effects: &'a Effects<'a>,
     known: Vec<Fact>,
     values: &'a mut HashSet<ExprId>,
 }
@@ -355,11 +409,15 @@ impl Walker<'_> {
         };
         let contents = match &e.kind {
             ExprKind::Call { .. } | ExprKind::New { .. } => true,
-            ExprKind::Op(op, _) => {
-                let reads = matches!(
-                    op.as_str(),
-                    "len" | "is_empty" | "map.has" | "map.get" | "map.get_or" | "list.get" | "has"
-                ) || op.starts_with("out.")
+            ExprKind::Op(op, args) => {
+                let function = args.iter().any(|a| matches!(a.ty, Type::Fn(..)));
+                let reads = !function && crate::touches::reads(op)
+                    || matches!(
+                        op.as_str(),
+                        "len" | "is_empty" | "map.has" | "map.get" | "map.get_or" | "list.get" | "has"
+                    )
+                    || adds(op)
+                    || op.starts_with("out.")
                     || op.starts_with("str.")
                     || op.starts_with("math.")
                     || op.starts_with("sb.")
@@ -386,6 +444,27 @@ impl Walker<'_> {
             &mut |_| {},
         );
         self.known.retain(|f| !taken || !f.name.ends_with("[]"));
+    }
+
+    /// What is known of an entry as each round of a loop begins: that one round takes its own entry
+    /// out of the map leaves those of the others there.
+    fn stays(&mut self, entry: Option<Fact>, body: &[Stmt], key: &str) -> Option<Fact> {
+        let entry = entry?;
+        let known = std::mem::replace(&mut self.known, vec![entry.clone()]);
+        walk(
+            body,
+            &mut |e| {
+                let own = matches!(&e.kind, ExprKind::Op(op, args) if op == "map.remove"
+                    && self::entry(&args[0], &args[1]).is_some_and(|f| f.name == entry.name)
+                    && matches!(&args[1].kind, ExprKind::Local(n) if n == key));
+                if !own {
+                    self.forget_after(e);
+                }
+            },
+            &mut |_| {},
+        );
+        let stays = !std::mem::replace(&mut self.known, known).is_empty();
+        stays.then_some(entry)
     }
 
     /// Keeps what holds on both ways.
@@ -460,7 +539,9 @@ impl Walker<'_> {
                 parts.into_iter().for_each(|x| self.expr(x));
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
-                    ExprKind::Op(op, args) if op == "map.get" => self.knows(&entry(&args[0], &args[1])),
+                    ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
+                        self.knows(&entry(&args[0], &args[1]))
+                    }
                     ExprKind::Op(op, args)
                         if matches!(
                             op.as_str(),
@@ -475,6 +556,11 @@ impl Walker<'_> {
                     self.values.insert(e.id);
                 }
                 self.forget_after(e);
+                if let ExprKind::Op(op, args) = &e.kind
+                    && matches!(op.as_str(), "map.put" | "map.compute_if_absent")
+                {
+                    self.learn(entry(&args[0], &args[1]));
+                }
             }
         }
     }
@@ -537,6 +623,11 @@ impl Walker<'_> {
                 self.forget_all(body);
                 self.forget(&Places::default(), Some(name), false);
                 let before = self.known.clone();
+                if let Some(map) = walked_keys(over) {
+                    let key = Expr { kind: ExprKind::Local(name.clone()), ..over.clone() };
+                    let there = self.stays(entry(map, &key), body, name);
+                    self.learn(there);
+                }
                 self.stmts(body);
                 self.known = before;
                 false
@@ -603,8 +694,13 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
         let mut found = out.clone();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
+            let again = turns::read_at_once(&Demand { p, effects, name: "", known: &out }, m).1;
             for (i, param) in m.params.iter().enumerate() {
-                if param.ty.is_prim() || crate::specialize::assigns(body, &param.name) {
+                if param.ty.is_prim() || again.contains(&i) {
+                    found.extend(again.contains(&i).then(|| (k.clone(), i)));
+                    continue;
+                }
+                if crate::specialize::assigns(body, &param.name) {
                     continue;
                 }
                 let d = Demand { p, effects, name: &param.name, known: &out };
@@ -728,7 +824,7 @@ fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> Hash
 
 struct Demand<'a> {
     p: &'a Closed,
-    effects: &'a Effects,
+    effects: &'a Effects<'a>,
     name: &'a str,
     known: &'a HashSet<(MethodKey, usize)>,
 }
@@ -752,9 +848,19 @@ impl Demand<'_> {
     }
 
     fn expr(&self, e: &Expr) -> First {
+        match self.first(e) {
+            First::Nothing if fails(e, self.effects.caught) => First::Other,
+            first => first,
+        }
+    }
+
+    fn first(&self, e: &Expr) -> First {
         let then =
             |first: First, next: &dyn Fn() -> First| if first == First::Nothing { next() } else { first };
         let read = |yes: bool| if yes { First::Reads } else { First::Nothing };
+        let shows = |parts: &[&Expr]| {
+            if parts.iter().any(|e| self.expr(e) == First::Other) { First::Other } else { First::Nothing }
+        };
         match &e.kind {
             ExprKind::Field { obj, .. } => then(self.expr(obj), &|| read(self.is(obj))),
             ExprKind::Index { array, index } => {
@@ -764,8 +870,12 @@ impl Demand<'_> {
                 let tests = matches!(op, BinOp::Eq | BinOp::Ne) && (self.is(l) || self.is(r));
                 if tests { First::Other } else { self.all(&[&**l, &**r]) }
             }
-            ExprKind::Logic { l, .. } => self.expr(l),
-            ExprKind::Cond { c, .. } => self.expr(c),
+            // What may not run says nothing by reading through it, only by what shows.
+            ExprKind::Logic { l, r, .. } => then(self.expr(l), &|| shows(&[r])),
+            ExprKind::Cond { c, t, e } => then(self.expr(c), &|| {
+                let both = self.expr(t) == First::Reads && self.expr(e) == First::Reads;
+                if both { First::Reads } else { shows(&[t, e]) }
+            }),
             ExprKind::Lambda { .. } => First::Nothing,
             ExprKind::Match { subject, .. } => then(self.expr(subject), &|| First::Other),
             ExprKind::Assign { target, value } => {

@@ -6,8 +6,10 @@ mod arguments;
 pub mod arms;
 mod bindings;
 mod body;
+pub mod certain;
 mod chains;
-mod edits;
+pub mod direct;
+pub mod edits;
 mod exceptions;
 mod expr;
 pub mod first;
@@ -32,6 +34,7 @@ mod numbers;
 mod opened;
 mod ops;
 mod orders;
+pub mod outright;
 pub mod parts;
 mod present;
 mod queues;
@@ -41,21 +44,26 @@ pub mod root;
 mod scopes;
 mod shown;
 mod signed;
+mod signs;
 pub mod stacks;
+pub mod steady;
 mod streams;
 pub mod syntax;
 mod tables;
 mod text;
 pub mod together;
 mod tries;
-mod typed;
+pub mod typed;
 mod types;
 pub mod unfolded;
+pub mod usual;
+pub mod whole;
 
 pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
 pub use ops::{adds, same_value, unwrapped};
+pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
 
@@ -261,6 +269,10 @@ pub struct Gen<'a> {
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
     pub kinds: BTreeSet<String>,
+    /// Names for what a comparison found, as an `Ordering`.
+    pub signs: HashMap<String, String>,
+    /// The text of the next container is that of what is in it from its end.
+    pub from_end: bool,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
     /// The value that the next statement gives all elements of the array that this one makes: the
@@ -354,6 +366,8 @@ pub struct Gen<'a> {
     pre: String,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
+    /// The functions that it calls: what a pattern names is not called the same.
+    called: HashSet<String>,
     assignments: HashMap<String, usize>,
     /// The kind of function value whose body is being written.
     function: Option<u32>,
@@ -462,9 +476,10 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-pub const TAKEN: [&str; 21] = [
+pub const TAKEN: [&str; 22] = [
     "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
     "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
+    "ToString",
 ];
 
 impl<'a> Gen<'a> {
@@ -504,6 +519,8 @@ impl<'a> Gen<'a> {
             tables: Default::default(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
+            signs: HashMap::new(),
+            from_end: false,
             cleared: None,
             even: None,
             error_names: BTreeSet::new(),
@@ -553,6 +570,7 @@ impl<'a> Gen<'a> {
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
+            called: HashSet::new(),
             assignments: HashMap::new(),
             function: None,
             pair: false,
@@ -589,8 +607,14 @@ impl<'a> Gen<'a> {
                 inside
                     .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
                     .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
-                    .filter(|w| w.len() > 1)
-                    .map(camel)
+                    .filter(|w| w.len() > 1 && *w != "Boxed")
+                    .map(|w| match w {
+                        "Str" => "String".to_string(),
+                        "I32" => "Int".to_string(),
+                        "I64" => "Long".to_string(),
+                        "F64" => "Double".to_string(),
+                        _ => camel(w),
+                    })
                     .collect()
             };
             let mut name = base.clone();
@@ -959,6 +983,7 @@ impl<'a> Gen<'a> {
                 if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
             }
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
+            Shape::Fn if self.f.is_pointer(t) => self.function_ty(t).replacen("dyn Fn(", "fn(", 1),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
             Shape::Iter => "usize".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),

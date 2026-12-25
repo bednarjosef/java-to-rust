@@ -22,17 +22,22 @@ mod asked;
 mod begun;
 mod bounds;
 mod built;
+mod chosen;
+mod collections;
 mod constants;
 mod construct;
 mod counts;
 mod dissolve;
 mod drained;
+mod early;
 mod elements;
 mod endings;
 mod entries;
+mod enums;
 mod even;
 mod facts;
 mod failures;
+mod files;
 mod fill;
 mod formats;
 mod generate;
@@ -47,6 +52,7 @@ mod kinds;
 mod laid;
 mod layout;
 pub mod left;
+mod letters;
 mod matchers;
 mod missing;
 mod nobody;
@@ -58,13 +64,16 @@ mod parts;
 mod passed;
 mod patterns;
 mod plan;
+mod pointers;
 mod polish;
 mod positions;
 mod printing;
 mod ranges;
 mod settings;
 mod settled;
+mod shifted;
 mod simplify;
+mod sorters;
 mod specialize;
 mod spread;
 mod still;
@@ -73,13 +82,16 @@ mod sunk;
 mod support;
 mod there;
 mod tidy;
+mod titles;
 mod touches;
 mod trim;
+mod turned;
 mod twice;
 mod unions;
 mod unrelated;
 mod views;
 mod walks;
+mod whole;
 
 use hashbrown::HashSet;
 use left::Place;
@@ -96,6 +108,8 @@ pub struct Options {
     pub explain: bool,
     /// Do not ask rustc: the output may not compile.
     pub unchecked: bool,
+    /// Keep all of a large program in one file.
+    pub one_file: bool,
     /// Refuse a program that has something without a counterpart, instead of leaving a `todo!`.
     pub strict: bool,
 }
@@ -158,12 +172,18 @@ pub struct Output {
     pub main: String,
     /// The helpers that the program uses, if any.
     pub support: Option<String>,
+    /// The other files with code, by their names without the `.rs`.
+    pub modules: Vec<(String, String)>,
     /// The files that are part of the program, by their paths in the project.
     pub files: Vec<(String, String)>,
     pub overflow_checks: bool,
     /// What it leaves open, in the order of the source.
     pub open: Vec<left::Open>,
 }
+
+/// How rustfmt has the code.
+const STYLE: [&str; 4] =
+    ["--edition", "2024", "--config", "use_small_heuristics=Max,use_field_init_shorthand=true"];
 
 /// Those of the resources that the text of a program includes.
 fn included(resources: &std::collections::BTreeMap<String, String>, main: &str) -> Vec<(String, String)> {
@@ -191,6 +211,32 @@ pub fn can_write(directory: &Path) -> bool {
 const MARK: &str = "the program this was written from";
 
 impl Output {
+    /// All of the code, whichever file it is in.
+    pub fn code(&self) -> impl Iterator<Item = &str> {
+        let modules = self.modules.iter().map(|(_, text)| &**text);
+        std::iter::once(&*self.main).chain(modules).chain(self.support.as_deref())
+    }
+
+    /// The program in several files, if it is large.
+    fn apart(mut self, explain: bool) -> Output {
+        let directory = std::env::temp_dir().join(format!("central-files-{}", std::process::id()));
+        let externs = kinds::externs(&self.main);
+        if let Ok(externs) = externs
+            && write_files(&directory, &self.files).is_ok()
+            && let Some(apart) =
+                files::apart(&directory, &self.main, self.support.as_deref(), &externs, &|what| {
+                    if explain {
+                        eprintln!("{what}");
+                    }
+                })
+        {
+            (self.main, self.support, self.modules) = (apart.main, apart.support, apart.files);
+        }
+        let _ = std::fs::remove_dir_all(directory);
+        passed_step("the files");
+        self
+    }
+
     pub fn write(&self, directory: &Path) -> Result<(), String> {
         let src = directory.join("src");
         let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
@@ -199,14 +245,21 @@ impl Output {
             return Err(format!("{} has a Cargo project that was not made here", directory.display()));
         }
         std::fs::create_dir_all(&src).map_err(fail)?;
+        // The files of the program as it was written before.
+        let old = std::fs::read_to_string(src.join("main.rs")).unwrap_or_default();
+        for name in old.lines().filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';')) {
+            let _ = std::fs::remove_file(src.join(format!("{name}.rs")));
+        }
         std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
+        for (name, text) in &self.modules {
+            std::fs::write(src.join(format!("{name}.rs")), text).map_err(fail)?;
+        }
         write_files(directory, &self.files).map_err(fail)?;
         let support = src.join("support.rs");
-        match &self.support {
-            Some(text) => std::fs::write(support, text).map_err(fail)?,
-            None if support.exists() => std::fs::remove_file(support).map_err(fail)?,
-            None => {}
+        if let Some(text) = &self.support {
+            std::fs::write(support, text).map_err(fail)?;
         }
+        let code: Vec<&str> = self.code().collect();
         let checks = self.overflow_checks;
         let text = format!(
             "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
@@ -214,7 +267,7 @@ impl Output {
              [profile.dev]\noverflow-checks = {checks}\n\n\
              [profile.release]\noverflow-checks = {checks}\nlto = true\ncodegen-units = 1\n\n[workspace]\n",
             self.name,
-            dependencies(&self.main),
+            dependencies(&code.concat()),
             if checks { "stop the program" } else { "wrap around" },
         );
         std::fs::write(manifest, text).map_err(fail)
@@ -269,11 +322,13 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     ranges::count(&mut program);
     specialize::open(&mut program);
+    enums::improve(&mut program);
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");
+    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     if options.strict {
-        return written(&program, closed, options);
+        return written(&program, closed, options).map(apart);
     }
     // What is refused becomes a marker, and all is worked out again without it.
     loop {
@@ -283,7 +338,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
                     eprintln!("left open:\n{refusal}");
                 }
             }
-            done => return done,
+            done => return done.map(apart),
         }
     }
 }
@@ -382,7 +437,7 @@ fn accepted(
         passed_step("what there is one of");
     }
     let mut closed = first.clone();
-    let mut known = HashSet::new();
+    let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
     loop {
         let mut facts = infer::infer(&closed);
@@ -402,6 +457,8 @@ fn accepted(
         }
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
+        facts.pointers = pointers::find(&closed, &facts);
+        facts.orders = generate::orderly(&closed);
         passed_step("facts");
         let mut next = None;
         let known_names = OnceCell::new();
@@ -415,16 +472,21 @@ fn accepted(
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
+                Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
-            if let Ask::Unread(fields) = ask
-                && next.is_some()
-            {
-                first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
+            if next.is_some() {
+                let less = match ask {
+                    Ask::Unread(fields) => dissolve::without(&first, fields),
+                    Ask::Unasked(looked_at, asked) => dissolve::unasked(&first, looked_at, asked),
+                    _ => None,
+                };
+                first = less.unwrap_or_else(|| first.clone());
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
-        let done =
-            left::guarded(|| oracle::settle(program, &closed, &facts, options, &mut known, &mut write));
+        let done = left::guarded(|| {
+            oracle::settle(program, &closed, &facts, options, &mut known, &mut wanted, &mut write)
+        });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
@@ -457,6 +519,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     ahead::improve(&mut closed);
     passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);
+    if !facts.errors.is_empty()
+        && let Some(with) = collections::improve(&closed, &facts)
+    {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     match unions::make(&closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
@@ -479,13 +547,17 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     for improve in [
+        turned::improve,
         twice::improve,
         given::improve,
         entries::looked_up,
+        keyed::walked,
+        keyed::with_values,
         passed::improve,
         layout::improve,
         asked::improve,
         parts::improve,
+        letters::improve,
     ] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)

@@ -145,7 +145,8 @@ is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back. In a large program, a decision has only those functions written
+out not to be needed are taken back. In a large program, the first draft also says which fields nothing
+reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
 what each core found out can be joined. The ones that rustc still refuses after a few rounds without
@@ -155,8 +156,24 @@ progress become `todo!`s.
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
-things are ([`named.rs`](../crates/central/src/generate/named.rs)). Each step is kept only where rustc
-takes it. rustfmt and clippy's own suggestions come last, if they are installed.
+things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
+once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
+([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
+as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). A struct whose fields nearly all
+begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
+and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
+([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
+`bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)). Each
+step is kept only where rustc takes it: it is asked about several at once, and about each only if it has
+something against them together. rustfmt and clippy's own suggestions come last, if they are installed.
+
+A program of more than about 1,200 lines that is written to a project is in several files, each about
+one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
+and not from the classes and packages of the program: a function goes to what uses it or to the type
+that it is about, and the methods of a type that is larger than a file go to the subjects that they
+belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
+its types or functions have in common. `--one-file` keeps all in `main.rs`, as does printing.
 
 A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
 that the program uses. Most programs have none.

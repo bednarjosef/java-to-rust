@@ -19,6 +19,7 @@ pub fn dissolve(p: &mut Closed) -> bool {
         inline,
         in_place,
         literals,
+        crate::whole::objects,
         parameters,
         constants,
         fields,
@@ -456,6 +457,27 @@ fn filled(
     Some(value)
 }
 
+/// The values with the arguments of a call where the parameters are.
+pub fn all_filled(
+    values: Vec<Expr>,
+    params: &[Param],
+    args: &[Expr],
+    numbers: &mut Numbers,
+    again: &HashSet<String>,
+) -> Option<Vec<Expr>> {
+    if !args.iter().zip(params).all(|(a, to)| fits(&a.ty, &to.ty)) {
+        return None;
+    }
+    let given = params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
+    // All of them together are one value while the arguments are put in.
+    let value = Expr { id: 0, ty: Type::Void, line: 0, kind: ExprKind::Items(values) };
+    let s = Short { params: params.to_vec(), value, void: false };
+    match filled(&s, given, numbers, again)?.kind {
+        ExprKind::Items(values) => Some(values),
+        _ => None,
+    }
+}
+
 /// Whether a value of the type `from` can stand where one of the type `to` is expected.
 fn fits(from: &Type, to: &Type) -> bool {
     from == to || matches!((from, to), (Type::Class(..), Type::Class(..)) | (_, Type::Any))
@@ -793,7 +815,7 @@ fn applied(p: &mut Closed) -> bool {
 }
 
 /// The names that get another value after their first.
-fn given_again(body: &[Stmt]) -> HashSet<String> {
+pub fn given_again(body: &[Stmt]) -> HashSet<String> {
     let mut out = HashSet::new();
     walk(
         body,
@@ -1199,6 +1221,68 @@ struct Literal {
     fields: Vec<Param>,
     /// The fields in the order in which the constructor is given their values.
     order: Vec<usize>,
+    /// The constructor that takes the values as they are: another one of the class can have the
+    /// name already, for an order of its own.
+    name: String,
+}
+
+/// The fields of the class and what the constructor gives them, in the order in which it does, if that
+/// is all that it does and there are no more than `most` fields.
+pub fn worked_out(class: &Class, m: &Method, most: usize) -> Option<(Vec<Param>, Vec<Expr>)> {
+    let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
+    let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
+    if !plan.rest.is_empty() || instance.is_empty() || instance.len() > most {
+        return None;
+    }
+    let mut fields: Vec<(&Field, Expr)> = Vec::new();
+    for q in &plan.parts {
+        let crate::construct::Part::Field(name, value) = q else { return None };
+        let f = instance.iter().find(|f| f.name == **name)?;
+        let mut value = (*value).clone();
+        rewrite(&mut value, &mut |x| {
+            if let ExprKind::Field { obj, name, .. } = &x.kind
+                && matches!(obj.kind, ExprKind::This)
+                && let Some((_, given)) = fields.iter().find(|(f, _)| f.name == *name)
+                && (matches!(given.kind, ExprKind::Local(_)) || is_const(given))
+            {
+                *x = Expr { id: x.id, ..given.clone() };
+            }
+        });
+        let mut whole = true;
+        walk_expr(&value, &mut |x| whole &= !matches!(x.kind, ExprKind::This), &mut |_| {});
+        if !whole {
+            return None;
+        }
+        fields.push((f, value));
+    }
+    // Then those that it gives nothing.
+    for f in instance {
+        if !fields.iter().any(|(g, _)| g.name == f.name) {
+            fields.push((f, first_value(&f.ty)));
+        }
+    }
+    let param = |f: &Field| Param { name: f.name.clone(), ty: f.ty.clone() };
+    Some(fields.into_iter().map(|(f, value)| (param(f), value)).unzip())
+}
+
+/// Adds the constructor of `class` that is called `name` and gives each of the fields a parameter.
+pub fn add_maker(p: &mut Closed, numbers: &mut Numbers, like: &MethodKey, name: String, fields: Vec<Param>) {
+    let class = &like.0;
+    let mut make = |ty: &Type, kind| Expr { id: numbers.id(), ty: ty.clone(), line: 0, kind };
+    let body = fields
+        .iter()
+        .map(|Param { name: n, ty }| {
+            let obj = make(&Type::Class(class.clone(), Vec::new()), ExprKind::This);
+            let field = ExprKind::Field { obj: Box::new(obj), class: class.clone(), name: n.clone() };
+            let target = Box::new(make(ty, field));
+            let value = Box::new(make(ty, ExprKind::Local(n.clone())));
+            Stmt { line: 0, kind: StmtKind::Expr(make(ty, ExprKind::Assign { target, value })) }
+        })
+        .collect();
+    let mut m = p.methods[like].clone();
+    m.params = fields;
+    m.body = Some(body);
+    p.methods.insert((class.clone(), name), m);
 }
 
 /// Makes the objects of a constructor that only works out its fields, and that is called once or
@@ -1219,42 +1303,9 @@ fn literals(p: &mut Closed) -> bool {
         {
             continue;
         }
-        let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
-        let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
-        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > if of_builder(k) { 8 } else { 4 }
-        {
+        let Some((fields, values)) = worked_out(class, m, if of_builder(k) { 8 } else { 4 }) else {
             continue;
-        }
-        // The fields in the order in which they get their values, then those that get none.
-        let mut fields: Vec<(&Field, Expr)> = Vec::new();
-        let plain = plan.parts.iter().all(|q| {
-            let crate::construct::Part::Field(name, value) = q else { return false };
-            let Some(f) = instance.iter().find(|f| f.name == **name) else { return false };
-            let mut value = (*value).clone();
-            rewrite(&mut value, &mut |x| {
-                if let ExprKind::Field { obj, name, .. } = &x.kind
-                    && matches!(obj.kind, ExprKind::This)
-                    && let Some((_, given)) = fields.iter().find(|(f, _)| f.name == *name)
-                    && (matches!(given.kind, ExprKind::Local(_)) || is_const(given))
-                {
-                    *x = Expr { id: x.id, ..given.clone() };
-                }
-            });
-            let mut whole = true;
-            walk_expr(&value, &mut |x| whole &= !matches!(x.kind, ExprKind::This), &mut |_| {});
-            fields.push((f, value));
-            whole
-        });
-        if !plain {
-            continue;
-        }
-        for f in instance {
-            if !fields.iter().any(|(g, _)| g.name == f.name) {
-                fields.push((f, first_value(&f.ty)));
-            }
-        }
-        let (fields, values): (Vec<&Field>, Vec<Expr>) = fields.into_iter().unzip();
-        let fields = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
+        };
         // The order in which the class names its fields, where that is not when they are worked out.
         let mut order: Vec<usize> = (0..values.len()).collect();
         if of_builder(k) {
@@ -1263,7 +1314,15 @@ fn literals(p: &mut Closed) -> bool {
             };
             order.sort_by_key(|i| at(i).unwrap_or(usize::MAX));
         }
-        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order });
+        let names = |fields: &[Param]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let own = names(&fields);
+        let there = p.methods.get(&(k.0.clone(), FIELDS.to_string())).map(|m| names(&m.params));
+        let other = made.iter().any(|(q, l)| q.0 == k.0 && names(&l.fields) != own);
+        let name = match other || there.is_some_and(|there| there != own) {
+            true => format!("{FIELDS}/{}", own.join(",")),
+            false => FIELDS.to_string(),
+        };
+        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order, name });
     }
     if made.is_empty() {
         return false;
@@ -1275,22 +1334,9 @@ fn literals(p: &mut Closed) -> bool {
         let to = targets.of(e);
         let Some(l) = to.first().and_then(|k| made.get(k)) else { return };
         let ExprKind::New { ctor, args } = &mut e.kind else { return };
-        let given: Vec<(String, Expr)> =
-            l.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
-        if !args.iter().zip(&l.params).all(|(a, to)| fits(&a.ty, &to.ty)) {
-            return;
-        }
-        // All fields together stand for the object while the arguments are put in.
-        let mut whole = |values: Vec<Expr>| {
-            let whole = Expr { id: 0, ty: Type::Void, line: e.line, kind: ExprKind::Items(values) };
-            let s = Short { params: l.params.clone(), value: whole, void: false };
-            match filled(&s, given.clone(), &mut numbers, again)?.kind {
-                ExprKind::Items(values) => Some(values),
-                _ => None,
-            }
-        };
+        let mut whole = |values: Vec<Expr>| all_filled(values, &l.params, args, &mut numbers, again);
         let (name, values) = match whole(l.values.clone()) {
-            Some(values) => (FIELDS.to_string(), values),
+            Some(values) => (l.name.clone(), values),
             None => {
                 let Some(values) = whole(l.order.iter().map(|i| l.values[*i].clone()).collect()) else {
                     return;
@@ -1312,29 +1358,12 @@ fn literals(p: &mut Closed) -> bool {
         rewrite(init, &mut |e| name(e, &HashSet::new()));
     }
     for (k, name) in wanted {
-        let Literal { fields, order, .. } = &made[&k];
-        let fields: Vec<Param> = match name == FIELDS {
+        let Literal { fields, order, name: plain, .. } = &made[&k];
+        let fields: Vec<Param> = match name == *plain {
             true => fields.clone(),
             false => order.iter().map(|i| fields[*i].clone()).collect(),
         };
-        let mut make = |ty: &Type, kind| {
-            numbers.next += 1;
-            Expr { id: numbers.next, ty: ty.clone(), line: 0, kind }
-        };
-        let body = fields
-            .iter()
-            .map(|Param { name: n, ty }| {
-                let obj = make(&Type::Class(k.0.clone(), Vec::new()), ExprKind::This);
-                let field = ExprKind::Field { obj: Box::new(obj), class: k.0.clone(), name: n.clone() };
-                let target = Box::new(make(ty, field));
-                let value = Box::new(make(ty, ExprKind::Local(n.clone())));
-                Stmt { line: 0, kind: StmtKind::Expr(make(ty, ExprKind::Assign { target, value })) }
-            })
-            .collect();
-        let mut m = p.methods[&k].clone();
-        m.params = fields;
-        m.body = Some(body);
-        p.methods.insert((k.0, name), m);
+        add_maker(p, &mut numbers, &k, name, fields);
     }
     numbers.give_back(p);
     changed
@@ -1358,7 +1387,7 @@ fn of_builder(k: &MethodKey) -> bool {
 }
 
 /// Whether the objects of a class have nothing to do with those of another one.
-fn stands_alone(p: &Closed, class: &str) -> bool {
+pub fn stands_alone(p: &Closed, class: &str) -> bool {
     p.classes.iter().filter(|(c, _)| p.extends(class, c)).all(|(above, a)| {
         p.created.iter().all(|c| c == class || !p.extends(c, above))
             && (above == class || a.fields.iter().all(|f| f.is_static))
@@ -1452,6 +1481,10 @@ fn parameters(p: &mut Closed) -> bool {
         |k: &MethodKey| p.classes[&k.0].kind == ClassKind::Record && p.methods[k].kind == MethodKind::Ctor;
     let mut gone: HashMap<MethodKey, BTreeSet<usize>> = HashMap::new();
     let mut constants: Vec<(MethodKey, String, Expr)> = Vec::new();
+    let several = |k: &MethodKey| {
+        let ctor = |(q, m): &(&MethodKey, &Method)| q.0 == k.0 && m.kind == MethodKind::Ctor;
+        p.methods[k].kind == MethodKind::Ctor && p.methods.iter().filter(ctor).count() > 1
+    };
     for g in groups(p, &targets) {
         if g.iter().any(|k| {
             is_fixed(p, k) || fixed.contains(k) || p.methods[k].body.is_none() || !given.contains_key(k)
@@ -1499,7 +1532,8 @@ fn parameters(p: &mut Closed) -> bool {
             let setting = args.first().is_some_and(|a| match a.kind {
                 ExprKind::Bool(_) | ExprKind::Null => true,
                 ExprKind::Str(_) => args.len() > 2,
-                _ => args.len() > 1,
+                // Others of the class, which are made in another way, have some other number.
+                _ => args.len() > if several(first) { 3 } else { 1 },
             });
             // One that takes all fields names them where the object is made.
             let constant = same
@@ -1764,30 +1798,64 @@ fn fields(p: &mut Closed) -> bool {
 /// The program without the fields that rustc says nothing reads.
 pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     let mut out = p.clone();
-    // Methods that the library would call are kept for it: those that read such a field are not
-    // called, or rustc would know.
-    let targets = Targets::new(p);
-    let called: HashSet<&MethodKey> = targets.0.values().flatten().collect();
-    out.methods.retain(|k, m| {
-        let mut reads = false;
-        walk(
-            m.body.as_deref().unwrap_or_default(),
-            &mut |e| {
-                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
-                    if unread.iter().any(|(c, f)| c == class && f == name));
-            },
-            &mut |_| {},
-        );
-        !reads || !UNSAID.contains(&k.1.as_str()) || called.contains(k)
-    });
-    without_fields(&mut out, unread.iter().cloned().collect()).then(|| {
+    let unread: HashSet<(String, String)> = unread.iter().cloned().collect();
+    // Those that read such a field are not called, or rustc would know.
+    without_unsaid(&mut out, &unread, &HashSet::new());
+    without_fields(&mut out, unread).then(|| {
         crate::simplify::simplify(&mut out);
         crate::specialize::dissolved(&mut out);
         out
     })
 }
 
-/// Takes away those of the fields that the code only gives values.
+/// The program without the fields that nothing reads, given the classes whose objects are looked at as
+/// a whole and the methods that something asks for.
+pub fn unasked(p: &Closed, looked_at: &HashSet<String>, asked: &HashSet<MethodKey>) -> Option<Closed> {
+    let fields = |p: &Closed| -> HashSet<(String, String)> {
+        let all = p.classes.iter().filter(|(name, c)| {
+            matches!(c.kind, ClassKind::Class | ClassKind::Record) && !looked_at.contains(*name)
+        });
+        let own = |(name, c): (&String, &Class)| -> Vec<(String, String)> {
+            c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
+        };
+        all.flat_map(own).collect()
+    };
+    let mut out = p.clone();
+    without_unsaid(&mut out, &fields(p), asked);
+    let mut any = false;
+    loop {
+        let all = fields(&out);
+        if !without_fields(&mut out, all) {
+            return any.then_some(out);
+        }
+        any = true;
+        crate::simplify::simplify(&mut out);
+        crate::specialize::dissolved(&mut out);
+    }
+}
+
+/// Takes away the methods that are kept because the library would call them, but that nothing asks for,
+/// if they read one of the fields.
+fn without_unsaid(p: &mut Closed, fields: &HashSet<(String, String)>, asked: &HashSet<MethodKey>) {
+    let targets = Targets::new(p);
+    let called: HashSet<MethodKey> = targets.0.values().flatten().cloned().collect();
+    p.methods.retain(|k, m| {
+        if !UNSAID.contains(&k.1.as_str()) || called.contains(k) || asked.contains(k) {
+            return true;
+        }
+        let mut reads = false;
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
+                    if fields.contains(&(class.clone(), name.clone())));
+            },
+            &mut |_| {},
+        );
+        !reads
+    });
+}
+
 fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
     let wanted = wanted(p);
     // The places that are given something: by where they are, since a copy can have the same number.

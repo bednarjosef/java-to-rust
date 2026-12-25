@@ -89,7 +89,7 @@ fn captured(body: &[Stmt]) -> HashSet<String> {
 }
 
 /// The parameters and the locals.
-fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
+pub fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
     let mut out: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
     let mut see = |s: &Stmt| match &s.kind {
         StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => _ = out.insert(name.clone()),
