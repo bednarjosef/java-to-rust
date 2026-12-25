@@ -1212,12 +1212,22 @@ impl Gen<'_> {
                     }
                 }
             }
-            let ty = self.ty_with(t, null);
+            let mut ty = self.ty_with(t, null);
+            let mut made = String::new();
+            if matches!(self.f.shape(t), Shape::Lib(of) if of == "Pattern") {
+                // Each is made once.
+                for (p, v) in &mut arms {
+                    let name = shout(p.split(" | ").next().and_then(|p| p.rsplit("::").next()).unwrap_or(p));
+                    let new = std::mem::replace(v, format!("&{name}"));
+                    made.push_str(&format!("static {name}: LazyLock<Regex> = LazyLock::new(|| {new});\n"));
+                }
+                ty = "&'static Regex".into();
+            }
             let text = if let [(_, v)] = &arms[..] {
-                format!("fn {fn_name}(self) -> {ty} {{\n{v}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\n{made}{v}\n}}\n")
             } else {
                 let arms: String = arms.iter().map(|(p, v)| format!("{p} => {v},\n")).collect();
-                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}{others}}}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\n{made}match self {{\n{arms}{others}}}\n}}\n")
             };
             self.put(Section::Type(i), &key, text);
             return;
@@ -1792,6 +1802,14 @@ impl Gen<'_> {
                     self.error("a static that is read before it has its value");
                 }
                 let name = shout(&name);
+                if let ExprKind::Op(_, args) = &init.kind
+                    && matches!(&s.ty, Type::Lib(of) if of == "Pattern")
+                {
+                    let code = self.made_regex(&args[0], self.f.wide(self.f.arg(ty, 0)));
+                    constants
+                        .push_str(&format!("static {name}: LazyLock<Regex> = LazyLock::new(|| {code});\n"));
+                    continue;
+                }
                 if array {
                     let (code, ty) = self.constant_table(init, ty);
                     constants.push_str(&format!("const {name}: {ty} = {code};\n"));
@@ -2018,6 +2036,14 @@ impl Gen<'_> {
         }
         if mentions(code, "BigInt") {
             out = format!("use num_bigint::BigInt;\n{out}");
+        }
+        let patterns: Vec<&str> =
+            ["Captures", "Match", "Regex"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Pattern") && !patterns.is_empty() {
+            out = format!("use regex::{};\n{out}", list(&patterns));
+        }
+        if mentions(code, "LazyLock") {
+            out.push_str("use std::sync::LazyLock;\n");
         }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");

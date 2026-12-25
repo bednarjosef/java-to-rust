@@ -397,7 +397,7 @@ fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 61] = [
+    const READERS: [&str; 64] = [
         "array.copy",
         "array.empty",
         "array.len",
@@ -432,6 +432,7 @@ pub fn reads(op: &str) -> bool {
         "list.at",
         "list.sized",
         "list.slice",
+        "found.",
         "map.ceiling",
         "map.entries",
         "map.first",
@@ -446,9 +447,11 @@ pub fn reads(op: &str) -> bool {
         "map.new",
         "map.of",
         "map.values",
+        "match.",
         "math.",
         "num.",
         "opt.",
+        "regex.",
         "set.ceiling",
         "set.first",
         "set.floor",

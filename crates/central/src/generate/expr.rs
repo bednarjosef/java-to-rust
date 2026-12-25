@@ -872,7 +872,8 @@ impl Gen<'_> {
                 }
                 let base = self.object(obj, class, false);
                 self.want(Wanted::Accessor(class.to_string(), name.to_string()));
-                let own = self.is_copy(ty) || form == Form::Constants;
+                let pattern = matches!(self.f.shape(ty), Shape::Lib(of) if of == "Pattern");
+                let own = self.is_copy(ty) || form == Form::Constants && !pattern;
                 let name = self.accessor_name(class, name);
                 let mode = if own { Mode::Own } else { Mode::Ref };
                 Val { code: format!("{base}.{name}()"), prec: ATOM, mode, ty, null, boxed: false }
@@ -970,7 +971,8 @@ impl Gen<'_> {
                 // It is given to what changes others of its kind.
                 return Val { code: format!("{name}.to_vec()"), ..self.own_val(String::new(), ATOM, ty) };
             }
-            let mode = if array { Mode::Place } else { Mode::Own };
+            let lib = matches!(self.f.shape(ty), Shape::Lib(_));
+            let mode = if array || lib { Mode::Place } else { Mode::Own };
             return Val { code: name, prec: ATOM, mode, ty, null: false, boxed: false };
         }
         self.world(if write { 2 } else { 1 });
@@ -1015,6 +1017,9 @@ impl Gen<'_> {
                 }
                 _ => false,
             }
+        }
+        if matches!(&init.kind, ExprKind::Op(name, args) if name == "regex.new" && literal(&args[0])) {
+            return Some(false);
         }
         let ty = self.f.statics[&(class.to_string(), name.to_string())];
         if literal(init) && !self.f.null(ty) && self.is_copy(ty) {
@@ -1390,7 +1395,7 @@ impl Gen<'_> {
             if text && dynamic {
                 // One of the program's literals becomes a text of its own.
                 let code = if v.null {
-                    format!("{}.map(str::to_string)", tight(&v.code, v.prec, ATOM))
+                    owned_texts(&tight(&v.code, v.prec, ATOM))
                 } else {
                     format!("{}.to_string()", tight(&v.code, v.prec, ATOM))
                 };
@@ -1521,8 +1526,10 @@ impl Gen<'_> {
                     };
                     return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
                 }
+                if opt && texts {
+                    return self.wrap_null(owned_texts(&base), ATOM, (v.null, false), (null, boxed), v.ty);
+                }
                 let how = match (opt, texts, slice) {
-                    (true, true, _) => ".map(str::to_string)",
                     (true, _, true) if !self.lends_vec(&v) => ".map(<[_]>::to_vec)",
                     (true, _, _) => ".cloned()",
                     (false, true, _) => ".to_string()",
@@ -1809,8 +1816,13 @@ impl Gen<'_> {
                 if !v.null {
                     return self.own_val(if not { "true" } else { "false" }, ATOM, ty);
                 }
-                let code =
-                    format!("{}.{}()", tight(&v.code, v.prec, ATOM), if not { "is_some" } else { "is_none" });
+                let code = match v.code.strip_suffix(".ok()") {
+                    Some(result) => format!("{result}.{}()", if not { "is_ok" } else { "is_err" }),
+                    None => {
+                        let test = if not { "is_some" } else { "is_none" };
+                        format!("{}.{test}()", tight(&v.code, v.prec, ATOM))
+                    }
+                };
                 return self.own_val(code, ATOM, ty);
             }
             if !l.ty.is_prim() || !r.ty.is_prim() {
@@ -3843,4 +3855,12 @@ fn whole_if(code: &str) -> bool {
         }
     }
     true
+}
+
+/// The option with a text of its own for the one that it lends.
+fn owned_texts(option: &str) -> String {
+    match option.strip_suffix(".map(|part| part.as_str())") {
+        Some(found) => format!("{found}.map(|part| part.as_str().to_string())"),
+        None => format!("{option}.map(str::to_string)"),
+    }
 }

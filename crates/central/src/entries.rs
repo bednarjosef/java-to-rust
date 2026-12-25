@@ -686,7 +686,8 @@ pub fn looked_up(p: &Closed, f: &Facts) -> Option<Closed> {
     let asks = |m: &&MethodKey| {
         let mut found = false;
         let body = p.methods[*m].body.as_deref().unwrap_or_default();
-        walk(body, &mut |e| found |= entry("map.has", e).is_some(), &mut |_| {});
+        let mut asks = |e: &Expr| found |= entry("map.has", e).is_some() || Seen::of(e).is_some();
+        walk(body, &mut asks, &mut |_| {});
         found
     };
     let methods: Vec<MethodKey> = p.methods.keys().filter(asks).cloned().collect();
@@ -723,10 +724,7 @@ impl LookUps<'_> {
         let mut at = 0;
         while at < body.len() {
             let full = |map: &Expr, _: &Expr| self.full(map);
-            let done = or_return(body, at, &full)
-                || self.branch(body, at)
-                || self.guard(body, at)
-                || self.taken(body, at);
+            let done = or_return(body, at, &full) || self.known(body, at) || self.taken(body, at);
             *self.changed |= done;
             at += 1;
         }
@@ -764,17 +762,19 @@ impl LookUps<'_> {
         true
     }
 
-    /// The first look-up of the entry, if all of them read what the test has seen.
-    fn get(&self, at: Entry, body: &[Stmt]) -> Option<Expr> {
-        if !self.full(at.0) {
+    /// The first read of what is there, if all of the statements read what the test has seen.
+    fn get(&self, at: &Seen, body: &[Stmt]) -> Option<Expr> {
+        if let Seen::Key(at) = at
+            && !self.full(&at.0)
+        {
             return None;
         }
-        let last = body.iter().rposition(|s| looks(s, at) > 0)?;
+        let last = body.iter().rposition(|s| at.reads_in(std::slice::from_ref(s)) > 0)?;
         let mut get = None;
         walk(
             &body[..=last],
             &mut |e| {
-                if get.is_none() && entry("map.get", e).is_some_and(|x| same(x, at)) {
+                if get.is_none() && at.reads(e) {
                     get = Some(e.clone());
                 }
             },
@@ -786,7 +786,7 @@ impl LookUps<'_> {
             match &s.kind {
                 // What it does itself comes after its operands.
                 StmtKind::Expr(Expr { kind: ExprKind::Op(_, args), .. }) => args.iter().map(part).collect(),
-                StmtKind::If { c, t, e } if t.iter().chain(e).all(|s| looks(s, at) == 0) => vec![part(c)],
+                StmtKind::If { c, t, e } if at.reads_in(t) + at.reads_in(e) == 0 => vec![part(c)],
                 _ => vec![s.clone()],
             }
         };
@@ -806,84 +806,150 @@ impl LookUps<'_> {
             .then_some(get)
     }
 
-    /// `x = map.get(k);`, and the test of `x`; the statements that follow lose what reads the entry.
-    fn named(&mut self, at: Entry, body: &mut Vec<Stmt>, op: BinOp) -> Option<(Stmt, Expr)> {
-        let get = self.get(at, body)?;
-        let mut numbers = false;
-        let given = match &body[0].kind {
-            StmtKind::Let { name, ty, init: Some(e) } if !assigns(body, name) => {
-                numbers = ty.is_prim();
-                let e = if numbers { unboxed(e) } else { e };
-                entry("map.get", e).is_some_and(|x| same(x, at)) && (!numbers || e.ty != *ty)
-            }
-            _ => false,
-        };
-        let named = if given {
-            let StmtKind::Let { name, ty, .. } = body.remove(0).kind else { unreachable!("it is one") };
-            if numbers {
-                // The number itself is what is in the box.
-                rewrite_stmts(body, &mut |e| {
-                    if is_local(e, &name) {
-                        let held = Expr { id: 0, ty: get.ty.clone(), line: e.line, kind: e.kind.clone() };
-                        *e = Expr { ty: ty.clone(), kind: ExprKind::Cast(Box::new(held)), ..*e };
-                    }
-                });
-            }
-            Stmt { line: get.line, kind: StmtKind::Let { name, ty: get.ty.clone(), init: Some(anew(&get)) } }
-        } else {
-            let name = std::iter::once("found".to_string())
-                .chain((2..).map(|n| format!("found#{n}")))
-                .find(|n| !self.names.contains(n))
-                .expect("there is one");
-            self.names.insert(name.clone());
-            let kind = StmtKind::Let { name, ty: get.ty.clone(), init: Some(anew(&get)) };
-            Stmt { line: get.line, kind }
-        };
-        let StmtKind::Let { name, ty, .. } = &named.kind else { unreachable!("it is one") };
-        let x = Expr { id: 0, ty: ty.clone(), line: get.line, kind: ExprKind::Local(name.clone()) };
-        rewrite_stmts(body, &mut |e| {
-            if entry("map.get", e).is_some_and(|there| same(there, at)) {
-                *e = Expr { ty: e.ty.clone(), line: e.line, ..x.clone() };
-            }
-        });
-        let null = Expr { id: 0, ty: Type::Null, line: get.line, kind: ExprKind::Null };
-        let kind = ExprKind::Binary { op, l: Box::new(x), r: Box::new(null) };
-        let test = Expr { id: 0, ty: Type::Bool, line: get.line, kind };
-        Some((named, test))
-    }
-
-    /// `if (map.containsKey(k)) { .. map.get(k) .. } else { .. }`
-    fn branch(&mut self, body: &mut Vec<Stmt>, at: usize) -> bool {
+    /// `if (map.containsKey(k)) { .. map.get(k) .. } else { .. }`, `if (map.get(k) == null) { return; }
+    /// .. map.get(k) ..`, and the same with more tests after the first.
+    fn known(&mut self, body: &mut Vec<Stmt>, at: usize) -> bool {
         let StmtKind::If { c, t, e } = &body[at].kind else { return false };
-        let Some((found, there)) = asked(c) else { return false };
-        let mut within = if there { t.clone() } else { e.clone() };
-        let Some((named, test)) = self.named(found, &mut within, BinOp::Ne) else { return false };
-        let other = if there { e.clone() } else { t.clone() };
-        body[at].kind = StmtKind::If { c: test, t: within, e: other };
-        body.insert(at, named);
-        true
-    }
-
-    /// `if (!map.containsKey(k)) { return; } .. map.get(k) ..`
-    fn guard(&mut self, body: &mut Vec<Stmt>, at: usize) -> bool {
-        let StmtKind::If { c, t, e } = &body[at].kind else { return false };
-        if !e.is_empty() || !diverges(t) {
+        let (test, chain) = first_test(c);
+        let Some((seen, there)) = Seen::of(test) else { return false };
+        if chain == Some(!there) {
             return false;
         }
-        let Some((found, false)) = asked(c) else { return false };
-        let found = (&found.0.clone(), &found.1.clone());
-        let mut rest = body[at + 1..].to_vec();
-        let Some((named, test)) = self.named(found, &mut rest, BinOp::Eq) else { return false };
-        let StmtKind::If { c, .. } = &mut body[at].kind else { unreachable!("it is one") };
-        *c = test;
-        body.truncate(at + 1);
-        body.extend(rest);
-        body.insert(at, named);
+        // Where the value is there.
+        let after = !there && e.is_empty() && diverges(t);
+        let mut within = if there { t.clone() } else { e.clone() };
+        if after {
+            within = body[at + 1..].to_vec();
+        }
+        let mut all = Vec::new();
+        if chain.is_some() {
+            all.push(Stmt { line: c.line, kind: StmtKind::Expr(c.clone()) });
+        }
+        let own = usize::from(matches!(seen, Seen::Value(_)));
+        let more = if chain.is_some() { seen.reads_in(&all) - own } else { 0 };
+        all.extend(within.iter().cloned());
+        if more + seen.reads_in(&within) == 0 {
+            return false;
+        }
+        let Some(get) = self.get(&seen, &all) else { return false };
+        let (name, numbers) = self.name_for(&seen, &get, &mut within);
+        let x = Expr { id: 0, ty: get.ty.clone(), line: get.line, kind: ExprKind::Local(name.clone()) };
+        let null = Expr { id: 0, ty: Type::Null, line: get.line, kind: ExprKind::Null };
+        let op = if there { BinOp::Ne } else { BinOp::Eq };
+        let kind = ExprKind::Binary { op, l: Box::new(x.clone()), r: Box::new(null) };
+        let now = Expr { id: 0, ty: Type::Bool, line: test.line, kind };
+        let mut c = c.clone();
+        *first_test_mut(&mut c) = now;
+        let mut name_it = |e: &mut Expr| {
+            if seen.reads(e) {
+                *e = Expr { ty: e.ty.clone(), line: e.line, ..x.clone() };
+            } else if let Some(ty) = &numbers
+                && is_local(e, &name)
+                && e.id != 0
+            {
+                // The number itself is what is in the box.
+                let held = Expr { id: 0, ty: x.ty.clone(), line: e.line, kind: e.kind.clone() };
+                *e = Expr { ty: ty.clone(), kind: ExprKind::Cast(Box::new(held)), ..*e };
+            }
+        };
+        rewrite(&mut c, &mut name_it);
+        rewrite_stmts(&mut within, &mut name_it);
+        let (t, e) = match (there, after) {
+            (true, _) => (within, e.clone()),
+            (false, false) => (t.clone(), within),
+            (false, true) => {
+                let t = t.clone();
+                body.truncate(at + 1);
+                body.extend(within);
+                (t, Vec::new())
+            }
+        };
+        body[at].kind = StmtKind::If { c, t, e };
+        let kind = StmtKind::Let { name, ty: get.ty.clone(), init: Some(anew(&get)) };
+        body.insert(at, Stmt { line: get.line, kind });
         true
+    }
+
+    /// The name that the statements give to what they read first, or a new one; and the type of the
+    /// number, if the name stood for what is in the box.
+    fn name_for(&mut self, seen: &Seen, get: &Expr, body: &mut Vec<Stmt>) -> (String, Option<Type>) {
+        if let Some(Stmt { kind: StmtKind::Let { name, ty, init: Some(e) }, .. }) = body.first()
+            && !assigns(body, name)
+        {
+            let numbers = ty.is_prim() && !get.ty.is_prim();
+            if seen.reads(if numbers { unboxed(e) } else { e }) {
+                let found = (name.clone(), numbers.then(|| ty.clone()));
+                body.remove(0);
+                return found;
+            }
+        }
+        let name = std::iter::once("found".to_string())
+            .chain((2..).map(|n| format!("found#{n}")))
+            .find(|n| !self.names.contains(n))
+            .expect("there is one");
+        self.names.insert(name.clone());
+        (name, None)
     }
 }
 
-fn diverges(body: &[Stmt]) -> bool {
+/// What a test says to be there: the entry of a key, or what an operation gives.
+enum Seen {
+    Key(Box<(Expr, Expr)>),
+    Value(Box<Expr>),
+}
+
+impl Seen {
+    /// What the test asks for, and whether it is there where the test holds.
+    fn of(test: &Expr) -> Option<(Seen, bool)> {
+        if let Some((at, there)) = asked(test) {
+            return Some((Seen::Key(Box::new((at.0.clone(), at.1.clone()))), there));
+        }
+        let ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } = &test.kind else { return None };
+        let value = if matches!(r.kind, ExprKind::Null) { l } else { r };
+        let null = matches!(r.kind, ExprKind::Null) || matches!(l.kind, ExprKind::Null);
+        let looks = entry("map.get", value).is_some() || entry("match.maybe", value).is_some();
+        (null && looks).then(|| (Seen::Value(value.clone()), *op == BinOp::Ne))
+    }
+
+    fn reads(&self, e: &Expr) -> bool {
+        match self {
+            Seen::Key(at) => entry("map.get", e).is_some_and(|x| same(x, (&at.0, &at.1))),
+            Seen::Value(value) => ["map.get", "match.maybe"]
+                .into_iter()
+                .any(|op| entry(op, e).is_some_and(|x| entry(op, value).is_some_and(|y| same(x, y)))),
+        }
+    }
+
+    fn reads_in(&self, body: &[Stmt]) -> usize {
+        let mut found = 0;
+        walk(body, &mut |e| found += usize::from(self.reads(e)), &mut |_| {});
+        found
+    }
+}
+
+/// The test that is made first, and whether all the others have to hold as well, or one is enough.
+fn first_test(c: &Expr) -> (&Expr, Option<bool>) {
+    let ExprKind::Logic { and, .. } = &c.kind else { return (c, None) };
+    let mut test = c;
+    while let ExprKind::Logic { and: other, l, .. } = &test.kind
+        && other == and
+    {
+        test = l;
+    }
+    (test, Some(*and))
+}
+
+fn first_test_mut(c: &mut Expr) -> &mut Expr {
+    let ExprKind::Logic { and, .. } = c.kind else { return c };
+    let mut test = c;
+    while matches!(&test.kind, ExprKind::Logic { and: other, .. } if *other == and) {
+        let ExprKind::Logic { l, .. } = &mut test.kind else { unreachable!("tested") };
+        test = l;
+    }
+    test
+}
+
+pub fn diverges(body: &[Stmt]) -> bool {
     matches!(
         body.last().map(|s| &s.kind),
         Some(StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_))

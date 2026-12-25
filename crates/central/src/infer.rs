@@ -556,6 +556,11 @@ impl Infer<'_> {
             Type::Random => self.new(Shape::Random, vec![]),
             Type::Input => self.new(Shape::Input, vec![]),
             Type::Lib(name) if name == "Lines" => self.new(Shape::Lines, vec![]),
+            // A pattern has to know the texts that it looks through.
+            Type::Lib(name) if name == "Pattern" => {
+                let text = self.new(Shape::Str, vec![]);
+                self.new(Shape::Lib(name.clone()), vec![text])
+            }
             Type::Lib(name) => self.new(Shape::Lib(name.clone()), vec![]),
             Type::Class(c, _) => self.new(Shape::Class(c.clone()), vec![]),
             Type::Boxed(t) => self.fresh(t),
@@ -2265,6 +2270,44 @@ impl Infer<'_> {
                     }
                 }
                 r
+            }
+            // What a text can have in it, the pattern has to know, and what is found of the text.
+            _ if name.starts_with("regex.") && t.len() > 1 => {
+                let texts = self.arg(t[0], 0);
+                self.edge(t[1].wide, texts.wide);
+                let mut r = out(self);
+                match name {
+                    "regex.is_match" => {}
+                    "regex.replace_all" if matches!(args[2].kind, ExprKind::Lambda { .. }) => {
+                        let found = self.new(Shape::Lib("Captures".into()), vec![]);
+                        self.edge(t[1].wide, found.wide);
+                        let new = self.call(t[2], &[found]);
+                        self.edge(t[1].wide, r.wide);
+                        self.edge(new.wide, r.wide);
+                        self.mark(r.dynamic);
+                    }
+                    "regex.each" | "regex.each_found" | "regex.stream" | "regex.stream_found"
+                    | "regex.split" | "regex.split_limit" => {
+                        let part = self.arg(r, 0);
+                        self.edge(t[1].wide, part.wide);
+                        self.mark(part.dynamic);
+                    }
+                    "regex.find" | "regex.captures" => {
+                        self.edge(t[1].wide, r.wide);
+                        r = self.missing(r);
+                    }
+                    _ => {
+                        t[1..].iter().for_each(|from| self.edge(from.wide, r.wide));
+                        self.mark(r.dynamic);
+                    }
+                }
+                r
+            }
+            "found.text" | "match.text" | "match.maybe" => {
+                let r = out(self);
+                self.edge(t[0].wide, r.wide);
+                self.mark(r.dynamic);
+                if name == "match.maybe" { self.missing(r) } else { r }
             }
             "json.get" | "json.get_at" | "path.parent" => {
                 let r = out(self);

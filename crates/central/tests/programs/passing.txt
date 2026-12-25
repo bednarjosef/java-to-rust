@@ -477,6 +477,8 @@ whole-program/PartsOfArrays
 whole-program/PassedAlong
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal
+whole-program/PatternsInTables
+whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PlacesInDeques
 whole-program/PlansInUse

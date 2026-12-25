@@ -81,6 +81,7 @@ impl Gen<'_> {
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
                 "list.view" | "same_value" => return self.source(&args[0]),
+                "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
                     return Items { strs: true, ..of(self.split(args), elem, Mode::Ref) };
@@ -270,6 +271,7 @@ impl Gen<'_> {
                 self.doing.pop();
                 of(listed.code, elem, Mode::Own)
             }
+            "regex.stream" | "regex.stream_found" => self.regex_items(name, args, elem),
             "stream.same" | "same_value" => self.stream(&args[0]),
             "stream.range" | "stream.range_closed" | "stream.range_by" if self.is_size_type(elem) => {
                 let by = match args.get(2).map(|by| &by.kind) {

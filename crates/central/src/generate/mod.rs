@@ -34,6 +34,7 @@ mod orders;
 pub mod parts;
 mod present;
 mod queues;
+mod regexes;
 pub mod root;
 mod scopes;
 mod shown;
@@ -52,6 +53,7 @@ pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
 pub use ops::{adds, same_value, unwrapped};
+pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
 
 use crate::Refusal;

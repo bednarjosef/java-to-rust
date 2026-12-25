@@ -442,6 +442,11 @@ pub enum ExprKind {
     /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
+    /// | `regex.new` | a pattern of texts, with the sum of its options (`CASE_INSENSITIVE` is 2, `MULTILINE` 8, `DOTALL` 32) if there is a second operand |
+    /// | `matcher.new` | what looks through a text for a pattern, step by step, and knows what it found last |
+    /// | `matcher.matches`, `matcher.begins`, `matcher.find` | whether the whole text matches, its start, or what comes after the last place found |
+    /// | `matcher.group`, `matcher.named`, `matcher.start`, `matcher.end` | a part of what was found, by its number or name, and where it is |
+    /// | `matcher.append`, `matcher.append_rest` | puts the text since the last place into a builder, and what comes in the place; the text after the last |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
     /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
     /// | `int.text_radix`, `int.octal` | the digits of a number in a base |

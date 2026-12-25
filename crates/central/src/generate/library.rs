@@ -43,6 +43,9 @@ impl Gen<'_> {
     pub fn document_items(&mut self, e: &Expr) -> Option<Items> {
         let ExprKind::Op(name, args) = &e.kind else { return None };
         let ty = self.f.of(e);
+        if name == "regex.each" || name == "regex.each_found" {
+            return Some(self.regex_items(name, args, self.f.arg(ty, 0)));
+        }
         if name == "lines.all" || name == "lines.rest" {
             let code = match &args[0].kind {
                 ExprKind::Op(of, _) if of == "lines.of" => self.val(&args[0], false).code,

@@ -1561,7 +1561,12 @@ impl Gen<'_> {
             return (format!("if {} {{\n{a}}}", headed(&test.0)), 0);
         }
         let b = self.block(e, tail);
-        let chained = e.len() == 1 && matches!(e[0].kind, StmtKind::If { .. }) && b.starts_with("if ");
+        // What it looks up first is a part of its test.
+        let tests = e.split_last().is_some_and(|(last, before)| {
+            matches!(last.kind, StmtKind::If { .. })
+                && before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. }))
+        });
+        let chained = tests && b.starts_with("if ");
         if chained {
             return (format!("if {} {{\n{a}}} else {}", headed(&test.0), b.trim_end()), 0);
         }
@@ -2443,7 +2448,7 @@ impl Gen<'_> {
         } else {
             self.local_mark(name, items.elem)
         };
-        let (before, walked) = out_of_head(&walked);
+        let (before, walked) = out_of_head(walked.strip_suffix(".into_iter()").unwrap_or(&walked));
         format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
     }
 

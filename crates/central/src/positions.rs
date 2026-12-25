@@ -11,6 +11,7 @@ mod sizes;
 use crate::facts::{Env, Fact, Line, Needs, Shared, What, is_length, key, mentions};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::matchers::gives_position;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::{Deeds, Touches};
 use hashbrown::{HashMap, HashSet};
@@ -50,7 +51,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
+                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().any(|a| self.natural(a)),
                 "math.min" => args.iter().all(|a| self.natural(a)),
                 _ => false,
@@ -82,7 +83,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
+                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().all(|a| self.short(a)),
                 "math.min" => self.natural(e) && args.iter().any(|a| self.short(a)),
                 _ => false,
@@ -1377,7 +1378,7 @@ impl<'a> Find<'a> {
                 "len" | "array.len" | "str.len" | "int.bit_count" | "enum.ordinal" | "stream.count"
                 | "rand.below" | "int.trailing_zeros" | "int.leading_zeros" | "list.frequency"
                 | "opt.past" => true,
-                _ if crate::missing::searches(name) => true,
+                _ if crate::missing::searches(name) || gives_position(name) => true,
                 "math.max" => args.iter().any(of),
                 "math.min" => args.iter().all(of),
                 // Of the least number it is negative, and that is no index of anything.
@@ -1524,8 +1525,8 @@ impl<'a> Find<'a> {
                 | "str.last_index_of_from"
                 | "list.index_of"
                 | "list.last_index_of" => LENGTH,
-                _ if crate::missing::searches(name) => LENGTH,
                 "opt.past" => LENGTH + of(&args[1]),
+                _ if crate::missing::searches(name) || gives_position(name) => LENGTH,
                 "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros" => 1 << 10,
                 "stream.count" => COUNT,
                 "math.max" => args.iter().map(of).max().unwrap_or(ANY),

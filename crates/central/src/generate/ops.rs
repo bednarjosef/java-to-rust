@@ -1731,6 +1731,7 @@ impl Gen<'_> {
                         parts: Vec::new(),
                     };
                 }
+                "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
                     return Items {
@@ -5430,6 +5431,9 @@ impl Gen<'_> {
             _ if name.starts_with("exc.") => self.exception_op(name, args, ty),
             _ if name.starts_with("json.") => self.json(e, name, args),
             _ if name.starts_with("path.") || name.starts_with("fs.") => self.path(e, name, args),
+            _ if ["regex.", "found.", "match."].iter().any(|of| name.starts_with(of)) => {
+                self.regex(e, name, args)
+            }
             _ if name.starts_with("big.") => self.big(e, name, args),
             "resource" => match &args[0].kind {
                 ExprKind::Str(file) if self.p.resources.contains_key(file) => {
