@@ -856,7 +856,14 @@ impl Apart {
         }
         let locals = locals(&m);
         if let Some(body) = &mut m.body {
-            rewrite_stmts(body, &mut |e| self.expr(p, e, &locals));
+            // Code from a constructor above can still say `this` as one of its class.
+            let own = Type::Class(k.0.clone(), Vec::new());
+            rewrite_stmts(body, &mut |e| {
+                if matches!(e.kind, ExprKind::This) && self.told(&own, &e.ty) {
+                    e.ty = own.clone();
+                }
+                self.expr(p, e, &locals);
+            });
         }
         m
     }
