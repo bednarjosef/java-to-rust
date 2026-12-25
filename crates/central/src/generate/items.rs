@@ -95,6 +95,7 @@ impl Gen<'_> {
                 let family = self.plan.families[i].clone();
                 if self.is_exception(&family.name) {
                     // Written with the kinds of failures, once all of them are known.
+                    self.tell();
                     self.error_names.insert(full);
                     return;
                 }
@@ -310,7 +311,7 @@ impl Gen<'_> {
     fn result_of(&mut self, ty: String) -> String {
         if self.failures.fails.contains(&self.group) {
             self.helpers.insert("Error");
-            format!(" -> Result<{ty}, Error>")
+            format!(" -> Result<{ty}, {}>", self.error_type())
         } else if ty == "()" {
             String::new()
         } else {
@@ -877,12 +878,10 @@ impl Gen<'_> {
                 self.p.created.iter().filter(|c| self.p.extends(c, class)).cloned().collect();
             let value = there(self);
             let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
-            let kinds: Vec<String> = members
-                .iter()
-                .map(|m| format!("ErrorKind::{} {{ {rust}, .. }}", self.kind_variant(m)))
-                .collect();
+            let kinds: Vec<String> =
+                members.iter().map(|m| format!("Error::{} {{ {rust}, .. }}", self.kind_variant(m))).collect();
             let text = format!(
-                "fn {rust}(&self) -> {lent} {{\nmatch &self.kind {{\n{} => {value},\n_ => unreachable!(),\n}}\n}}\n",
+                "fn {rust}(&self) -> {lent} {{\nmatch self {{\n{} => {value},\n_ => unreachable!(),\n}}\n}}\n",
                 kinds.join(" | ")
             );
             self.put(Section::Error, &key, text);
@@ -1497,13 +1496,6 @@ impl Gen<'_> {
             self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
             start.push_str("let _flush = Flush;\n");
         }
-        // A panic ends a Rust program with 101, which says as much as the 1 of others.
-        let hooked = self.guards;
-        let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
-        if hooked && (self.panics || self.guards) {
-            self.helpers.insert(exit);
-            start.push_str("exit_on_panic();\n");
-        }
         if world && (mentions(&main, "world") || !after.is_empty()) {
             start.push_str("let world = &mut World {\n");
             for name in self.pools.values() {
@@ -1515,17 +1507,10 @@ impl Gen<'_> {
             start.push_str("};\n");
             start.push_str(&after);
         }
-        if fails && !hooked {
+        if fails {
             let main = main.trim_end();
-            code.push_str(&format!("fn main() -> Result<(), Error> {{\n{start}{main}\n}}\n"));
-        } else if fails {
-            self.helpers.insert(exit);
-            let world = world && start.contains("let world");
-            let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };
-            code.push_str(&format!("fn run({param}) -> Result<(), Error> {{\n{main}}}\n\nfn main() {{\n{start}if let Err(error) = run({arg}) {{\npanic!(\"{{error}}\");\n}}\n}}\n"));
-            if !start.contains("exit_on_panic") {
-                code = code.replacen("fn main() {\n", "fn main() {\nexit_on_panic();\n", 1);
-            }
+            let error = self.error_type();
+            code.push_str(&format!("fn main() -> Result<(), {error}> {{\n{start}{main}\n}}\n"));
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }

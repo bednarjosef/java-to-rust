@@ -323,6 +323,7 @@ impl Gen<'_> {
                 let c = c.clone();
                 if self.is_exception(&c) {
                     self.helpers.insert("Error");
+                    self.show_errors();
                     return plain(v.code);
                 }
                 let base = tight(&v.code, v.prec, ATOM);
@@ -1018,4 +1019,24 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
+}
+
+/// `format!(..)` for `text`, with each `{}` in it replaced by one of `codes`: by its name inside of
+/// the text, if it is one.
+pub fn told(text: &str, codes: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = Vec::new();
+    let mut parts = text.split("{}");
+    out.push_str(parts.next().unwrap_or_default());
+    for (part, code) in parts.zip(codes) {
+        if is_name(code) {
+            out.push_str(&format!("{{{code}}}"));
+        } else {
+            out.push_str("{}");
+            rest.push(*code);
+        }
+        out.push_str(part);
+    }
+    let rest: String = rest.iter().map(|c| format!(", {c}")).collect();
+    format!("format!(\"{out}\"{rest})")
 }

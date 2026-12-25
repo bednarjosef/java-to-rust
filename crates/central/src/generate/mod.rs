@@ -209,6 +209,11 @@ pub struct Gen<'a> {
     pub cleared: Option<String>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
+    /// The names that the messages of caught failures have where they were taken out of them, and
+    /// whether the message can be missing.
+    pub messages: HashMap<String, (String, bool)>,
+    /// The program shows the text of a failure, which begins with its class.
+    pub errors_shown: bool,
     /// The expressions being written, and which failures of each have a form that was chosen for
     /// what sees them.
     doing: Vec<u32>,
@@ -356,29 +361,9 @@ pub fn shout(name: &str) -> String {
 }
 
 /// Names of types that Rust programs take for granted.
-const TAKEN: [&str; 22] = [
-    "Box",
-    "Vec",
-    "String",
-    "Option",
-    "Some",
-    "None",
-    "Result",
-    "Ok",
-    "Err",
-    "Rc",
-    "HashMap",
-    "HashSet",
-    "BTreeMap",
-    "BTreeSet",
-    "VecDeque",
-    "World",
-    "Error",
-    "ErrorKind",
-    "Self",
-    "Ordering",
-    "Default",
-    "Iterator",
+const TAKEN: [&str; 21] = [
+    "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
+    "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
 ];
 
 impl<'a> Gen<'a> {
@@ -413,6 +398,8 @@ impl<'a> Gen<'a> {
             kinds: BTreeSet::new(),
             cleared: None,
             error_names: BTreeSet::new(),
+            errors_shown: false,
+            messages: HashMap::new(),
             doing: Vec::new(),
             chosen: Default::default(),
             begun: Default::default(),
@@ -532,7 +519,7 @@ impl<'a> Gen<'a> {
     /// The Rust type of a class's objects, not of references to them.
     pub fn type_name(&self, class: &str) -> String {
         if self.is_exception(class) {
-            return "Error".to_string();
+            return self.error_type().to_string();
         }
         // No object of the class is ever made: a type that has no values.
         self.names.get(&self.family_index(class)).cloned().unwrap_or_else(|| "Infallible".to_string())

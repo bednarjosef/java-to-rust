@@ -99,9 +99,19 @@ pub struct Decisions {
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
-    /// Some failure has no message.
-    pub bare_errors: bool,
+    /// What the failures of each class are made with.
+    pub errors: BTreeMap<String, Raised>,
+    /// Something tells the failures apart: they are more than a text.
+    pub kinds: bool,
     pub changed: bool,
+}
+
+/// What the failures of a class are made with: a message and a cause, each as whether some have
+/// one and whether some have none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Raised {
+    pub message: (bool, bool),
+    pub cause: (bool, bool),
 }
 
 impl Decisions {

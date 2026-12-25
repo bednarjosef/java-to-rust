@@ -1156,7 +1156,8 @@ impl Gen<'_> {
         {
             return format!("panic!({code}){}", if tail { "" } else { ";" });
         }
-        format!("panic!(\"{{}}\", {error}){}", if tail { "" } else { ";" })
+        let shown = if self.d.kinds { ":?" } else { "" };
+        format!("panic!(\"{{{shown}}}\", {error}){}", if tail { "" } else { ";" })
     }
 
     // ---- jumps
@@ -2171,7 +2172,8 @@ impl Gen<'_> {
             let around = Around::Block { label: label.clone(), catches: classes };
             let (code, given) = self.attempted(body, around, tail);
             let wrapped = given.done == "Ok(value) => Ok(value),\n";
-            if let Some((call, done)) = first_only(&code, &label, !given.returned, wrapped) {
+            let ends = given.done == "Ok(()) => unreachable!(),\n";
+            if let Some((call, done)) = first_only(&code, &label, !given.returned, wrapped, ends) {
                 (call, done)
             } else {
                 (format!("'{label}: {{\n{code}}}: {}", given.ty), given.done)
@@ -2181,6 +2183,7 @@ impl Gen<'_> {
         };
         // The arms: which failure, then what to do.
         let mut arms = String::new();
+        let mut told = false;
         for c in catches {
             let mine: Vec<String> =
                 left.iter().filter(|k| c.classes.iter().any(|x| self.p.extends(k, x))).cloned().collect();
@@ -2191,17 +2194,38 @@ impl Gen<'_> {
             let ty = self.f.locals[&(self.method.clone(), c.name.clone())];
             let locals = self.locals.clone();
             let rust = self.declare(&c.name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+            // What only asks for the message of one kind takes that alone out of the failure.
+            let alone = match &mine[..] {
+                [kind] if !left.is_empty() && only_message(&c.body, &c.name) => self.message_pattern(kind),
+                _ => None,
+            };
+            if let Some((name, null, _)) = &alone {
+                self.names_used.insert(name.clone());
+                self.messages.insert(c.name.clone(), (name.clone(), *null));
+            }
             let handler = self.block(&c.body, tail);
+            self.messages.remove(&c.name);
             self.locals = locals;
+            if let Some((name, _, pattern)) = alone {
+                self.names_used.remove(&name);
+                if mentions(&handler, &name) {
+                    told = true;
+                    arms.push_str(&format!("Err({pattern}) => {{\n{handler}}}\n"));
+                    continue;
+                }
+            }
             let used = mentions(&handler, &rust);
-            let kinds: Vec<String> = mine.iter().map(|k| self.kind_pattern(k)).collect();
-            let kinds = kinds.join(" | ");
             let word = self.mut_word(&c.name);
-            let pattern = match (left.is_empty(), used) {
-                (true, true) => format!("Err({word}{rust})"),
-                (true, false) => "Err(_)".to_string(),
-                (false, true) => format!("Err({word}{rust}) if matches!({rust}.kind, {kinds})"),
-                (false, false) => format!("Err(Error {{ kind: {kinds}, .. }})"),
+            let pattern = if left.is_empty() {
+                format!("Err({})", if used { format!("{word}{rust}") } else { "_".into() })
+            } else {
+                told = true;
+                let kinds: Vec<String> = mine.iter().map(|k| self.kind_pattern(k)).collect();
+                match (&kinds[..], used) {
+                    (_, false) => format!("Err({})", kinds.join(" | ")),
+                    ([one], true) => format!("Err({word}{rust} @ {one})"),
+                    _ => format!("Err({word}{rust} @ ({}))", kinds.join(" | ")),
+                }
             };
             arms.push_str(&format!("{pattern} => {{\n{handler}}}\n"));
         }
@@ -2214,10 +2238,7 @@ impl Gen<'_> {
             done = "Ok(_) => {}\n".into();
         }
         // Where only a failure asks for something to be done.
-        let one = matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
-            && left.is_empty()
-            && !arms.contains(" if matches!")
-            && !arms.contains("kind: ");
+        let one = matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n") && left.is_empty() && !told;
         let handled = |of: &str| match arms.split_once(" => ") {
             Some((pattern, handler)) if one => format!("if let {pattern} = {of} {handler}"),
             _ => format!("match {of} {{\n{done}{arms}}}"),
@@ -2289,7 +2310,11 @@ impl Gen<'_> {
             } else {
                 ("Ok(())\n", "Ok(()) => {}\n")
             };
-            ("Result<(), Error>".to_string(), format!("'{label}: {{\n{code}{end}}}"), done.to_string())
+            (
+                format!("Result<(), {}>", self.error_type()),
+                format!("'{label}: {{\n{code}{end}}}"),
+                done.to_string(),
+            )
         } else {
             let (subject, done) = self.guarded(inner, catches, &panics, tail);
             (String::new(), subject, done)
@@ -2426,7 +2451,10 @@ impl Gen<'_> {
         } else {
             "Ok(()) => {}\n".to_string()
         };
-        (code, Given { ty: format!("Result<{ty}, Error>"), done, returned: returned.is_some() })
+        (
+            code,
+            Given { ty: format!("Result<{ty}, {}>", self.error_type()), done, returned: returned.is_some() },
+        )
     }
 
     /// What the function that is being written returns.
@@ -2450,6 +2478,8 @@ impl Gen<'_> {
         panics: &BTreeSet<String>,
         tail: &Tail,
     ) -> (String, String) {
+        // What a panic carries is told from the text of one of Rust's own.
+        self.tell();
         self.guards = true;
         self.helpers.insert("guard");
         let kinds = self.guard_kinds(panics);
@@ -2512,7 +2542,9 @@ impl Gen<'_> {
         let mut out = Vec::new();
         let mut known = |g: &mut Self, start: &str, class: &str| {
             let kind = g.kind_variant(class);
-            out.push(format!("(\"{start}\", ErrorKind::{kind})"));
+            let made = g.as_error(class);
+            let made = made.strip_prefix(".map_err(").and_then(|m| m.strip_suffix(')')).unwrap_or(&kind);
+            out.push(format!("(\"{start}\", {made})"));
         };
         let bare = |g: &Self, class: &String| panics.contains(class) && g.failures.bare.contains(class);
         if let Some(class) = self.bare_index().filter(|c| bare(self, c)) {
@@ -3169,9 +3201,26 @@ fn continues(body: &[Stmt], outermost: bool) -> bool {
     })
 }
 
+/// Whether all that `body` does with the exception `name` is to ask for its message.
+fn only_message(body: &[Stmt], name: &str) -> bool {
+    let (mut all, mut asked) = (0, 0);
+    let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    walk(
+        body,
+        &mut |e| {
+            all += usize::from(is(e));
+            asked +=
+                usize::from(matches!(&e.kind, ExprKind::Op(op, args) if op == "exc.message" && is(&args[0])));
+        },
+        &mut |_| {},
+    );
+    all > 0 && all == asked
+}
+
 /// `attempt!('a, f()); rest; Ok(())`, where `rest` cannot fail: the call, and `Ok(()) => { rest }`.
-/// Where the block gives a value (`unit` is false), so does the arm; `wrapped`: in an `Ok`.
-fn first_only(code: &str, label: &str, unit: bool, wrapped: bool) -> Option<(String, String)> {
+/// Where the block gives a value (`unit` is false), so does the arm; `wrapped`: in an `Ok`; `ends`:
+/// nothing comes after `rest`, which leaves the block some other way.
+fn first_only(code: &str, label: &str, unit: bool, wrapped: bool, ends: bool) -> Option<(String, String)> {
     let start = format!("attempt!('{label}, ");
     let (before, after) = code.split_once(&start)?;
     // The end of the call: its closing parenthesis.
@@ -3218,7 +3267,7 @@ fn first_only(code: &str, label: &str, unit: bool, wrapped: bool) -> Option<(Str
         return None;
     }
     if unit {
-        let rest = rest.strip_suffix("Ok(())\n")?;
+        let rest = if ends { rest } else { rest.strip_suffix("Ok(())\n")? };
         return Some((
             call.to_string(),
             if rest.is_empty() {

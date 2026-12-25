@@ -1,8 +1,0 @@
-/// Has a failure that nothing handles end the program with 1.
-pub fn exit_on_panic() {
-    std::panic::set_hook(Box::new(|info| {
-        flush(); // buffered
-        eprintln!("{}", info.payload_as_str().unwrap_or("failed"));
-        std::process::exit(1);
-    }));
-}

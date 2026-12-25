@@ -354,10 +354,6 @@ impl Gen<'_> {
             let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
             return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed: false };
         }
-        let changing = match get {
-            "at" => "at_mut",
-            _ => "item_mut",
-        };
         let (before, at) = if write && conflicts(&a.code, &at) {
             let name = self.free_name("index");
             (format!("let {name} = {at}; "), name)
@@ -369,20 +365,20 @@ impl Gen<'_> {
         // The helper says which index it was.
         let told = self.is_told(&class);
         if told {
-            self.helpers.insert(if write { changing } else { get });
+            self.helpers.insert(if write { "at_mut" } else { "at" });
         }
         let (code, mode) = if !told {
             let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
             (format!("{}.{own}({at})", tight(&a.code, a.prec, ATOM)), mode)
         } else if write {
             let list = if through { format!("&mut {}", a.code) } else { self.adapt_mut(a, false) };
-            (format!("{changing}({list}, {at})"), Mode::Mut)
+            (format!("at_mut({list}, {at})"), Mode::Mut)
         } else {
             let list = if through { format!("&{}", a.code) } else { self.adapt_ref(&a, false) };
-            (format!("{get}({list}, {at})"), Mode::Ref)
+            (format!("at({list}, {at})"), Mode::Ref)
         };
         let code = if told {
-            self.settle(code, fate).0
+            self.settle(code, fate, &class).0
         } else {
             self.or_failure(code, fate, &class, Some("\"an index out of bounds\"".into()))
         };
@@ -1827,7 +1823,7 @@ impl Gen<'_> {
             } else {
                 "it".to_string()
             };
-            let kind = if form == Form::Flat || self.is_exception(class) { ".kind" } else { "" };
+            let kind = if form == Form::Flat { ".kind" } else { "" };
             return (
                 format!(
                     "{}.is_some_and(|it| matches!({inner}{kind}, {pattern}))",
@@ -1845,8 +1841,7 @@ impl Gen<'_> {
             }
             return (format!("matches!({code}.kind, {pattern})"), ATOM);
         }
-        let kind = if self.is_exception(class) { ".kind" } else { "" };
-        (format!("matches!({code}{kind}, {pattern})"), ATOM)
+        (format!("matches!({code}, {pattern})"), ATOM)
     }
 
     fn kind_equal(&mut self, class: &str) {

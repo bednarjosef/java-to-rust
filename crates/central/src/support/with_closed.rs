@@ -6,7 +6,7 @@ pub fn with_closed<T>(
 ) -> Result<T, crate::Error> {
     match (outcome, closed) {
         (Err(mut error), Err(more)) => {
-            error.suppressed.push(more);
+            error.suppressed_mut().push(more);
             Err(error)
         }
         (Ok(_), Err(error)) => Err(error),
