@@ -6,7 +6,7 @@
 use crate::afresh::Links;
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
-use crate::generate::{Gen, Written};
+use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, first, hashes, holders, maker, methods, named, root, stacks, syntax, unfolded,
 };
@@ -24,7 +24,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
 const ROUNDS: usize = 400;
@@ -66,7 +66,7 @@ struct Oracle<'a> {
     checker: Checker,
     /// Whether objects that never change may be shared instead of copied.
     share: Cell<bool>,
-    found: Rc<RefCell<Found>>,
+    found: Arc<Mutex<Found>>,
     /// The decisions of the last draft of a large program, which the next one starts from.
     last: RefCell<Option<Decisions>>,
     /// Who calls what in it.
@@ -124,7 +124,7 @@ pub fn settle(
         open
     };
     let checker = Checker::new(closed)?;
-    let (share, found) = (Cell::new(true), Rc::default());
+    let (share, found) = (Cell::new(true), Arc::default());
     let large = closed.methods.len() > crate::MANY;
     let (explain, last, calls) = (options.explain, RefCell::default(), RefCell::default());
     let oracle = Oracle {
@@ -266,7 +266,8 @@ impl Oracle<'_> {
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
         let last = self.last.take().filter(goes_on).unwrap_or_default();
         let mut before = pools(&repairs);
-        let goes_on = !last.repairs.is_empty() && !found.borrow().wanted.is_empty();
+        let goes_on = !last.repairs.is_empty()
+            && !found.lock().expect("nothing fails while it holds this").wanted.is_empty();
         let mut old = last.clone();
         let mut decisions = Decisions { repairs, share, found, ..last };
         // From the start, but with the repairs.
@@ -279,18 +280,26 @@ impl Oracle<'_> {
         if goes_on && self.large {
             some = links.insert(self.links(&decisions)).affected(&old, &decisions);
         }
+        // Whether writing the functions of the last text has shown nothing new.
+        let mut settled = !self.large || decisions.known().wanted.is_empty();
         for _ in 0..ROUNDS {
-            if let Some(groups) = some.take() {
+            if !settled {
                 old = decisions.clone();
-                Gen::new(self.closed, self.facts, &mut decisions).some(&groups);
+                let groups = some.take();
+                if groups.is_none() {
+                    calls.clear();
+                }
+                let n = together::decide(self.closed, self.facts, &mut decisions, groups.as_ref());
                 decisions.spread_world(&mut calls);
-                crate::passed_step(&format!("  {} functions again", groups.len()));
+                crate::passed_step(&format!("  {n} functions again"));
                 if decisions.changed {
                     let links = links.get_or_insert_with(|| self.links(&decisions));
                     some = links.affected(&old, &decisions);
                 } else if pools(&decisions.repairs) != before {
                     before = pools(&decisions.repairs);
                     decisions = again(decisions);
+                } else {
+                    settled = true;
                 }
                 continue;
             }
@@ -333,6 +342,7 @@ impl Oracle<'_> {
                 return Ok(Draft { repairs, written, support, shares, decisions });
             }
             if self.large {
+                settled = false;
                 some = links.get_or_insert_with(|| self.links(&decisions)).affected(&old, &decisions);
             }
         }

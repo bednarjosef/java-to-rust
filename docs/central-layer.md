@@ -145,8 +145,10 @@ everywhere and copies nothing. Marks in it tie each complaint of the borrow chec
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
 out not to be needed are taken back. In a large program, a decision has only those functions written
-again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), and the ones that rustc
-still refuses after a few rounds without progress become `todo!`s.
+again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
+([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
+what each core found out can be joined. The ones that rustc still refuses after a few rounds without
+progress become `todo!`s.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one

@@ -45,7 +45,7 @@ pub struct Closed {
     kin: Option<Kin>,
     /// The failures of the machine that something catches. In a large program they are looked for
     /// once: there can only be fewer later.
-    pub(crate) machine: std::cell::OnceCell<BTreeSet<&'static str>>,
+    pub(crate) machine: std::sync::OnceLock<BTreeSet<&'static str>>,
 }
 
 /// Which classes extend which: a large program asks it very often.

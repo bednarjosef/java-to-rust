@@ -6,16 +6,14 @@ use crate::specialize::MethodKey;
 use crate::spread::{Set, Thing, spread};
 use crate::touches;
 use hashbrown::{HashMap, HashSet};
-use std::cell::{OnceCell, RefCell};
+use std::sync::OnceLock;
 
 #[derive(Default)]
 pub struct Known {
-    ops: OnceCell<HashSet<String>>,
-    alone: OnceCell<HashSet<MethodKey>>,
-    overloads: OnceCell<HashMap<(String, String), Vec<MethodKey>>>,
-    makes: OnceCell<HashMap<MethodKey, Set<Thing>>>,
-    /// The names of the classes of each family among one another.
-    variants: RefCell<HashMap<usize, HashMap<String, String>>>,
+    ops: OnceLock<HashSet<String>>,
+    alone: OnceLock<HashSet<MethodKey>>,
+    overloads: OnceLock<HashMap<(String, String), Vec<MethodKey>>>,
+    makes: OnceLock<HashMap<MethodKey, Set<Thing>>>,
 }
 
 fn short(method: &str) -> &str {
@@ -38,11 +36,11 @@ impl Gen<'_> {
     /// with: `Node::Add`, not `Node::AddNode`.
     pub fn variant(&self, class: &str) -> String {
         let i = self.family_index(class);
-        let known = self.known.variants.borrow().get(&i).map(|names| names[class].clone());
+        let known = self.variants_known.borrow().get(&i).map(|names| names[class].clone());
         known.unwrap_or_else(|| {
             let names = self.variants(i);
             let mine = names[class].clone();
-            self.known.variants.borrow_mut().insert(i, names);
+            self.variants_known.borrow_mut().insert(i, names);
             mine
         })
     }
