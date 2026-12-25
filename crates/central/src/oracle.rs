@@ -594,7 +594,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
         Repair::Clone(_) => 1,
-        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(_) => 2,
+        Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,
@@ -684,7 +684,9 @@ fn remedy(
         found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
         found.retain(|r| !matches!(r, Repair::Wrap(_)));
     }
-    found.into_iter().min_by_key(|r| cost(r)).cloned()
+    // Of the fields that a match lends, the one that is used where the loan cannot last.
+    let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
+    found.into_iter().min_by_key(|r| (cost(r), !used(r))).cloned()
 }
 
 /// The operation that a complaint names: the one marked where the place starts and where it ends.

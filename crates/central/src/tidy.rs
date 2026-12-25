@@ -12,28 +12,32 @@ pub fn tidy(p: &mut Closed) {
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
-        let mut names: BTreeSet<String> = p.methods[&k].params.iter().map(|p| p.name.clone()).collect();
+        let names = names(&p.methods[&k].params, &body);
         let mut tries = false;
-        walk(&body, &mut |e| names_in(e, &mut names), &mut |s| {
-            tries |= matches!(s.kind, StmtKind::Try { .. })
-        });
-        let mut declared = BTreeSet::new();
-        walk(&body, &mut |_| {}, &mut |s| match &s.kind {
-            StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => {
-                declared.insert(name.clone());
-            }
-            StmtKind::Try { catches, resources, .. } => {
-                declared.extend(catches.iter().map(|c| c.name.clone()));
-                declared.extend(resources.iter().map(|r| r.name.clone()));
-            }
-            _ => {}
-        });
-        names.extend(declared);
+        walk(&body, &mut |_| {}, &mut |s| tries |= matches!(s.kind, StmtKind::Try { .. }));
         rewrite_stmts(&mut body, &mut expr);
         turned(&mut body, false);
         Steps { caught: &caught, names, tries }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
+}
+
+/// The names of all that a method gives a name.
+pub fn names(params: &[Param], body: &[Stmt]) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    let mut declared = BTreeSet::new();
+    walk(body, &mut |e| names_in(e, &mut names), &mut |s| match &s.kind {
+        StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => {
+            declared.insert(name.clone());
+        }
+        StmtKind::Try { catches, resources, .. } => {
+            declared.extend(catches.iter().map(|c| c.name.clone()));
+            declared.extend(resources.iter().map(|r| r.name.clone()));
+        }
+        _ => {}
+    });
+    names.extend(declared);
+    names
 }
 
 /// The names that the expression gives to values.

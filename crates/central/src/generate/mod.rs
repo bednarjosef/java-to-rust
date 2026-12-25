@@ -200,8 +200,6 @@ pub struct Gen<'a> {
     counters: HashMap<String, String>,
     /// Implementations of Rust's traits.
     impls: BTreeMap<(usize, &'static str), String>,
-    /// Flat types with fields that some of their classes do not have.
-    blanks: BTreeSet<usize>,
     /// The body of `main`, and whether it can fail.
     main: Option<(String, bool)>,
     work: Vec<Wanted>,
@@ -413,7 +411,6 @@ impl<'a> Gen<'a> {
             functions: BTreeMap::new(),
             counters: HashMap::new(),
             impls: BTreeMap::new(),
-            blanks: BTreeSet::new(),
             main: None,
             work: Vec::new(),
             seen: HashSet::new(),

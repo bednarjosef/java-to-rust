@@ -13,6 +13,7 @@
 //!    `World`, and a reference is a 4-byte index into it, which is copied freely. This one always
 //!    works, since an index borrows nothing.
 
+use crate::generate::snake;
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
@@ -66,8 +67,8 @@ pub enum Repair {
     Loop(ExprId),
     /// Give the caller a value of its own instead of a loan.
     Return(MethodKey),
-    /// Keep the fields of all classes of the family side by side, not some in its kinds.
-    Level(String),
+    /// Keep a field, by its name in Rust, beside the kind of the family's objects, not in some variants.
+    Level(String, String),
     Pool(String),
     PoolNode(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
@@ -140,6 +141,14 @@ impl Decisions {
 
     pub fn repair(&mut self, r: Repair) {
         self.changed |= self.repairs.insert(r);
+    }
+
+    /// The fields of the family that stay beside the kind, by their names in Rust.
+    pub fn leveled(&self, family: &str) -> impl Iterator<Item = &str> {
+        self.repairs.iter().filter_map(move |r| match r {
+            Repair::Level(of, field) if of == family => Some(field.as_str()),
+            _ => None,
+        })
     }
 }
 
@@ -291,7 +300,7 @@ impl Plan {
             // What only some of the objects have goes into the variants for them.
             let all_have =
                 |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
-            let alike = classes.iter().any(all_have) || d.has(&Repair::Level(named.clone()));
+            let alike = classes.iter().any(all_have) || d.leveled(named).next().is_some();
             let form = if is_enum
                 && members.iter().all(|m| p.classes[m].kind == ClassKind::Enum || enum_body(p, m))
             {
@@ -458,11 +467,7 @@ impl Plan {
     /// Finds the fields that go into the kinds of flat families: those that only a few classes have. What
     /// most of them have stays beside the kind, though some do without it, and so is written once.
     fn varied(&mut self, p: &Closed, d: &Decisions) {
-        let kinds = |x: &&Family| {
-            x.form == Form::Flat
-                && p.classes[&x.name].kind != ClassKind::Exception
-                && !d.has(&Repair::Level(x.name.clone()))
-        };
+        let kinds = |x: &&Family| x.form == Form::Flat && p.classes[&x.name].kind != ClassKind::Exception;
         for family in self.families.iter().filter(kinds) {
             let mut have: HashMap<&str, HashSet<&str>> = HashMap::new();
             for c in &family.classes {
@@ -474,7 +479,8 @@ impl Plan {
             for c in &family.classes {
                 let few = |x: &&Field| {
                     let n = have[x.name.as_str()].len();
-                    n <= FEW && 2 * n <= family.members.len()
+                    let level = || d.leveled(&family.name).any(|f| f == snake(&x.name));
+                    n <= FEW && 2 * n <= family.members.len() && !level()
                 };
                 self.varied
                     .extend(p.classes[c].fields.iter().filter(few).map(|x| (c.clone(), x.name.clone())));

@@ -447,7 +447,7 @@ impl Gen<'_> {
         if !parts.is_empty() {
             let pattern = self.fields_pattern(&self.members_of(&key.0), &fields, &parts);
             let pattern = if pattern.contains(" | ") { format!("({pattern})") } else { pattern };
-            let object = self.kind_of_this(self.family_index(&key.0), loan);
+            let object = self.kind_of_this(self.family_index(&key.0), loan, &lent(&parts));
             body = format!("let {pattern} = {object} else {{\nunreachable!()\n}};\n{body}");
         }
         list.extend(params.iter().map(|p| p.shown(&body)));
@@ -590,7 +590,6 @@ impl Gen<'_> {
         }
         // Java's own first values for the rest, and nothing for what other classes of the type have.
         let family = self.family(&class).clone();
-        let mut missing = false;
         let mut owners = vec![class.clone()];
         let mut at = 0;
         while at < owners.len() {
@@ -609,18 +608,20 @@ impl Gen<'_> {
                 if into.iter().any(|(n, _)| *n == rust) {
                     continue;
                 }
-                if owners.contains(c) {
+                if owners.contains(c) || family.form == Form::Flat {
                     let (t, null) = self.repr_of_field(c, &f.name);
-                    let value = self.empty_value(t, null);
-                    if varied {
-                        inner.push((rust, value));
-                    } else {
-                        entries.push((rust, value));
-                    }
-                } else if family.form == Form::Flat {
-                    missing = true;
+                    into.push((rust, self.empty_value(t, null)));
                 }
             }
+        }
+        // In the order of the struct, but for calls that could tell.
+        let quiet = |v: &str| {
+            !v.contains('(')
+                || [":new()", ".to_string()", ".clone()", ".len()"].iter().any(|e| v.ends_with(e))
+        };
+        if entries.iter().filter(|(_, v)| !quiet(v)).count() < 2 {
+            let order = self.fields_of(&family.classes);
+            entries.sort_by_key(|(n, _)| order.iter().position(|f| f == n));
         }
         // What is moved into a field goes last, so that the others can still read it.
         let moved = |v: &str| v.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -638,11 +639,6 @@ impl Gen<'_> {
         parts.extend(
             first.into_iter().chain(last).map(|(n, v)| if bare(&v) == n { v } else { format!("{n}: {v}") }),
         );
-        if missing {
-            self.blanks.insert(self.family_index(&class));
-            parts.push(format!("..{ty_name}::blank({ty_name}Kind::{})", self.variant(&class)));
-            parts.remove(0);
-        }
         let mut made = match family.form {
             Form::Flat => format!("{ty_name} {{ {} }}", parts.join(", ")),
             _ => self.braced(&class, &self.head(&class), &parts),
@@ -683,6 +679,24 @@ impl Gen<'_> {
         let text = format!("fn {name}({}){result} {{\n{code}\n}}\n", list.join(", "));
         let section = Section::Type(self.family_index(&class));
         self.put(section, key, text);
+    }
+
+    /// The classes in the order in which a struct has their fields: a superclass's first.
+    fn from_above(&self, classes: &[String]) -> Vec<String> {
+        let mut classes = classes.to_vec();
+        classes.sort_by_key(|c| (classes_above(self.p, c), self.p.classes[c].order()));
+        classes
+    }
+
+    /// The names of the fields of a struct for the classes, in its order.
+    fn fields_of(&mut self, classes: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in self.from_above(classes) {
+            for f in &self.p.classes[&c].fields {
+                out.push(self.field_name(&c, &f.name));
+            }
+        }
+        out
     }
 
     // ---- methods that depend on the object's class
@@ -756,9 +770,10 @@ impl Gen<'_> {
     }
 
     /// What a match on the object of the method looks at.
-    fn kind_of_this(&mut self, i: usize, loan: &str) -> String {
+    /// `bound`: the fields that its patterns give names.
+    fn kind_of_this(&mut self, i: usize, loan: &str, bound: &[String]) -> String {
         let class = self.plan.families[i].name.clone();
-        let mark = if loan.is_empty() { String::new() } else { self.level_mark(&class) };
+        let mark = if loan.is_empty() { String::new() } else { self.level_mark(&class, bound) };
         let kind = if self.plan.families[i].form == Form::Flat { ".kind" } else { "" };
         match self.this {
             This::Index => {
@@ -796,6 +811,9 @@ impl Gen<'_> {
     /// How a match on the object of these methods lends the fields that they read, if copies of them
     /// do not do: `&` or `&mut `.
     fn mark_for(&self, methods: &[(MethodKey, &[Stmt])]) -> &'static str {
+        if self.this == This::Copied {
+            return "";
+        }
         let (mut lent, mut changed) = (false, false);
         for (key, body) in methods {
             let mut see = |e: &Expr| {
@@ -913,6 +931,7 @@ impl Gen<'_> {
         let this = self.this.clone();
         let ret = self.ret.clone();
         let mut arms: Vec<(String, String)> = Vec::new();
+        let mut bound: Vec<String> = Vec::new();
         // What a variant holds is there only where the object is matched.
         let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
             let mut size = 0;
@@ -957,6 +976,8 @@ impl Gen<'_> {
             let mut code = self.body_text(&body);
             if family.form == Form::Enum || !fields.is_empty() {
                 let parts = self.fields_bound(&fields, &code);
+                let more: Vec<String> = lent(&parts).into_iter().filter(|f| !bound.contains(f)).collect();
+                bound.extend(more);
                 pattern = self.fields_pattern(classes, &fields, &parts);
             }
             if code.trim().is_empty() {
@@ -1016,7 +1037,7 @@ impl Gen<'_> {
                 .to_string();
         }
         self.this = this;
-        let subject = self.kind_of_this(i, loan);
+        let subject = self.kind_of_this(i, loan, &bound);
         let arms: String = shared.iter().map(|(p, c)| format!("{p} => {c}\n")).collect();
         format!("match {subject} {{\n{arms}}}")
     }
@@ -1461,11 +1482,7 @@ impl Gen<'_> {
                     if flat {
                         fields.push(format!("kind: {name}Kind"));
                     }
-                    let mut classes = family.classes.clone();
-                    classes.sort_by_key(|c| self.p.classes[c].order());
-                    // A superclass's fields first.
-                    classes.sort_by_key(|c| classes_above(self.p, c));
-                    for c in &classes {
+                    for c in &self.from_above(&family.classes) {
                         for f in self.fields_text(c, Some(false)) {
                             if !fields.contains(&f) {
                                 fields.push(f);
@@ -1506,22 +1523,6 @@ impl Gen<'_> {
                 }
             }
             let mut own = String::new();
-            if self.blanks.contains(&i) {
-                let mut classes = family.classes.clone();
-                classes.sort_by_key(|c| (classes_above(self.p, c), self.p.classes[c].order()));
-                let mut list: Vec<String> = vec!["kind".into()];
-                for c in &classes {
-                    for f in self.p.classes[c].fields.clone() {
-                        let rust = self.field_name(c, &f.name);
-                        let (t, null) = self.repr_of_field(c, &f.name);
-                        let entry = format!("{rust}: {}", self.empty_value(t, null));
-                        if !list.contains(&entry) {
-                            list.push(entry);
-                        }
-                    }
-                }
-                own.push_str(&format!("/// One without the fields that belong to some kinds only.\nfn blank(kind: {name}Kind) -> {name} {{\n{name} {{ {} }}\n}}\n\n", list.join(", ")));
-            }
             let functions = self.section(Section::Type(i));
             // Functions that do not run on an object are the type's even where objects are indices.
             if family.storage == Storage::Pooled {
@@ -1920,4 +1921,9 @@ pub fn lineage(p: &Closed, class: &str) -> Vec<String> {
     }
     out.push(class.to_string());
     out
+}
+
+/// The fields that parts of a pattern give names, `age` or `age: age2`.
+fn lent(parts: &[String]) -> Vec<String> {
+    parts.iter().map(|p| p.split(':').next().unwrap_or(p).to_string()).collect()
 }

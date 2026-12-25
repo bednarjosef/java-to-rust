@@ -19,6 +19,8 @@ pub fn simplify(p: &mut Closed) {
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);
         stmts(&mut body);
+        let mut names = crate::tidy::names(&p.methods[&k].params, &body);
+        crate::sunk::sink(&mut body, &mut names);
         Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, named: 0 }.stmts(&mut body);
         crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
@@ -854,6 +856,18 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Le) => Some(ExprKind::Bool(a <= b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Gt) => Some(ExprKind::Bool(a > b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Ge) => Some(ExprKind::Bool(a >= b)),
+            // A product or a shift, like `60 * 60`, says more than what it comes to.
+            (ExprKind::Int(a), ExprKind::Int(b), op) if l.ty == e.ty && r.ty == e.ty => {
+                let n = match op {
+                    BinOp::Add => a.checked_add(*b),
+                    BinOp::Sub => a.checked_sub(*b),
+                    BinOp::Div => a.checked_div(*b),
+                    BinOp::Rem => a.checked_rem(*b),
+                    _ => None,
+                };
+                let fits = |n: &i64| bits(&e.ty).is_some_and(|b| *n == n << (64 - b) >> (64 - b));
+                n.filter(fits).map(ExprKind::Int)
+            }
             _ => None,
         },
         ExprKind::Unary { op: UnOp::Not, e } => match e.kind {

@@ -731,7 +731,7 @@ impl Gen<'_> {
                 }
                 if self.varied(class, name) {
                     let family = self.family(class).name.clone();
-                    self.d.repair(Repair::Level(family));
+                    self.d.repair(Repair::Level(family, snake(name)));
                 }
                 let boxed = self.field_boxed(class, name);
                 let mut base = self.object(obj, class, write);
@@ -745,7 +745,7 @@ impl Gen<'_> {
             Form::Enum | Form::Constants => {
                 if write && form == Form::Enum && self.is_copy(ty) {
                     let family = self.family(class).name.clone();
-                    self.d.repair(Repair::Level(family));
+                    self.d.repair(Repair::Level(family, snake(name)));
                 }
                 if write && form == Form::Enum && !self.is_copy(ty) {
                     let base = self.object(obj, class, true);

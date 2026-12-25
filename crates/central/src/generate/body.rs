@@ -2827,11 +2827,11 @@ impl Gen<'_> {
         held
     }
 
-    /// What rustc finds wrong with a loan of what a kind holds goes away with the fields of all
-    /// kinds side by side.
-    pub fn level_mark(&mut self, class: &str) -> String {
+    /// What rustc finds wrong with a loan of what a kind holds goes away with the field beside the
+    /// kind. `fields`: those that are lent there, by their names in Rust.
+    pub fn level_mark(&mut self, class: &str, fields: &[String]) -> String {
         let family = self.family(class).name.clone();
-        self.mark(Repair::Level(family))
+        fields.iter().map(|f| self.mark(Repair::Level(family.clone(), f.clone()))).collect()
     }
 
     /// The pattern for an object of the class's family from that for its kind, if it is not the
@@ -2916,8 +2916,6 @@ impl Gen<'_> {
         if form == Form::Flat {
             fields.retain(|(c, f)| self.varied(c, &f.name));
         }
-        // Where something else changes the object, a name for what it held goes stale.
-        let mark = if form == Form::Flat { self.level_mark(class) } else { String::new() };
         let mut parts = Vec::new();
         let mut out = HashMap::new();
         for (owner, f) in &fields {
@@ -2929,6 +2927,10 @@ impl Gen<'_> {
             let base = snake(&f.name);
             let rust = self.free_name(&base);
             let copy = self.is_copy(t);
+            // Where something else changes the object, a name for what it held goes stale.
+            let level = form == Form::Flat && !copy;
+            let mark =
+                if level { self.level_mark(class, std::slice::from_ref(&base)) } else { String::new() };
             let by = if copy { String::new() } else { format!("{mark}ref ") };
             parts.push(if rust == base { format!("{by}{base}") } else { format!("{base}: {by}{rust}") });
             let l = self.field_local(&rust, t, null, boxed);
@@ -3058,7 +3060,7 @@ fn assigns_whole(s: &Stmt, n: &str) -> bool {
             StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
                 matches!(&target.kind, ExprKind::Local(m) if m == n) && !mentions_local(value, n)
             }
-            StmtKind::Throw(_) | StmtKind::Return(_) => true,
+            StmtKind::Throw(_) | StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) => true,
             _ => assigns_whole(last, n),
         }
     }
