@@ -170,6 +170,7 @@ features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
 features/HeapArrayBoundsGuards
+features/HeldInBranches
 features/Hello
 features/Identity
 features/IdiomaticBooleans

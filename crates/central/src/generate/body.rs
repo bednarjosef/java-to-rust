@@ -280,6 +280,15 @@ impl Gen<'_> {
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
                 .or_else(|| self.sign(&body[i], rest, tail));
+            // One that is a copy stays what it was in each branch, up to where the branch changes the place.
+            if whole.is_none()
+                && let StmtKind::If { c, .. } = &body[i].kind
+            {
+                let copies =
+                    ended.iter().filter(|(p, l)| self.is_copy(l.ty) && !self.changes(&Then::Expr(c), p));
+                let copies: Vec<_> = copies.cloned().collect();
+                self.aliases.extend(copies);
+            }
             let (code, mut used) = match whole {
                 Some(whole) => whole,
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
@@ -641,21 +650,25 @@ impl Gen<'_> {
             self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
         });
         let region = &body[..end + usize::from(through)];
-        let mut uses = Uses::default();
-        for t in later {
-            walk_expr(t, &mut |e| uses.see(e, place), &mut |_| {});
+        let (mut tests, mut stmts): (Vec<&Expr>, Vec<&Stmt>) = (later.to_vec(), region.iter().collect());
+        if self.is_copy(v.ty) && !through {
+            self.up_to_change(place, &body[end..], &mut tests, &mut stmts);
         }
-        walk(region, &mut |e| uses.see(e, place), &mut |_| {});
+        let each = |f: &mut dyn FnMut(&Expr)| {
+            tests.iter().for_each(|t| walk_expr(t, &mut |e| f(e), &mut |_| {}));
+            stmts.iter().for_each(|s| walk_stmt(s, &mut |e| f(e), &mut |_| {}));
+        };
+        let mut uses = Uses::default();
+        each(&mut |e| uses.see(e, place));
         if uses.reads == 0 || uses.kept {
             return None;
         }
         // These reads are of the name.
-        let mut named = Vec::new();
-        for t in later {
-            walk_expr(t, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
-        }
-        walk(region, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
-        named.into_iter().for_each(|e| self.surely(e));
+        each(&mut |e| {
+            if same_place(e, place) {
+                self.surely(e);
+            }
+        });
         let ty = v.ty;
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -672,6 +685,31 @@ impl Gen<'_> {
         let mark = if mode == Mode::Own { String::new() } else { self.mark(unnamed) };
         self.aliases.push((place.clone(), Local { null: false, ..Local::new(&rust, mode, ty) }));
         Some(format!("let Some({rust}) = {mark}{subject}"))
+    }
+
+    /// What the statements work out before they change the place, in each of the ways through them.
+    fn up_to_change<'b>(
+        &self,
+        place: &Expr,
+        body: &'b [Stmt],
+        tests: &mut Vec<&'b Expr>,
+        stmts: &mut Vec<&'b Stmt>,
+    ) {
+        for s in body {
+            let moves = self.moves_on(place, s);
+            if !moves || self.takes_leave(place, s) {
+                stmts.push(s);
+            } else if let StmtKind::If { c, t, e } = &s.kind
+                && !self.changes(&Then::Expr(c), place)
+            {
+                tests.push(c);
+                self.up_to_change(place, t, tests, stmts);
+                self.up_to_change(place, e, tests, stmts);
+            }
+            if moves {
+                return;
+            }
+        }
     }
 
     /// Whether the statement can change what the place is.
@@ -1288,6 +1326,10 @@ impl Gen<'_> {
             // It ends the program where it fails.
             ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => {
                 format!("let _ = {}", self.val(e, false).code)
+            }
+            // An element that has to be there, and stays where it is.
+            ExprKind::Index { .. } if !self.is_copy(self.f.of(e)) => {
+                format!("let _ = &{}", self.val(e, false).code)
             }
             _ => self.val(e, false).code,
         }
