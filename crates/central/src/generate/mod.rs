@@ -35,6 +35,7 @@ mod tries;
 
 pub use body::frozen;
 pub use expr::mentions;
+pub use given::{closing, split};
 pub use ops::{adds, same_value, unwrapped};
 use tries::{Exit, Exits};
 

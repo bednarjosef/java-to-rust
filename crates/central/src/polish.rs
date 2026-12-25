@@ -1,6 +1,7 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+use crate::generate::{closing, split};
 use serde_json::Value;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -46,8 +47,94 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
         let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
         texts = better;
     }
+    maybe.extend(arrays(&texts.main));
     let maybe = apart(maybe);
     if maybe.is_empty() { None } else { tried(directory, &texts, externs, &maybe) }.unwrap_or(texts)
+}
+
+/// How many elements a local array has at most.
+const FEW: usize = 64;
+
+/// What a slice can do, too.
+const OF_SLICES: [&str; 20] = [
+    "binary_search",
+    "chunks",
+    "concat",
+    "contains",
+    "fill",
+    "first",
+    "get",
+    "is_empty",
+    "iter",
+    "iter_mut",
+    "join",
+    "last",
+    "len",
+    "reverse",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "swap",
+    "windows",
+];
+
+/// `let costs = vec![3, 1, 2];` as an array, where the program only looks into it and lends it.
+fn arrays(main: &str) -> Vec<Change> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (at, _) in main.match_indices(" = vec![") {
+        let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
+        let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
+        let name = name.trim_start_matches("mut ");
+        let start = at + " = vec!".len();
+        let Some(end) = closing(&main[start..]).map(|n| start + n) else { continue };
+        let Some(items) = split(&main[start + 1..end]) else { continue };
+        let rest = &main[end + 1..];
+        // `vec![0; n]` has no commas and is of any length.
+        let several = main[start + 1..end].contains(',') && !items.iter().any(|i| i.contains(';'));
+        if !name.chars().all(is_name) || !several || items.len() > FEW || !rest.starts_with(';') {
+            continue;
+        }
+        let rest = &rest[..block(rest)];
+        let looks = rest.match_indices(name).all(|(i, _)| {
+            let (before, after) = (&rest[..i], &rest[i + name.len()..]);
+            if before.ends_with(is_name) || before.ends_with('.') || after.starts_with(is_name) {
+                return true;
+            }
+            match after.strip_prefix('.') {
+                Some(call) => OF_SLICES.contains(&call.split(|c| !is_name(c)).next().unwrap_or_default()),
+                None => {
+                    after.starts_with('[')
+                        || before.ends_with('&')
+                        || before.ends_with("&mut ")
+                        || before.ends_with(" in ")
+                }
+            }
+        });
+        if looks {
+            out.push(Change(vec![(true, at + " = ".len(), start + 1, "[".into())]));
+        }
+    }
+    out
+}
+
+/// Where the block that the text is in ends.
+fn block(text: &str) -> usize {
+    let mut end = text.len();
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            end = i;
+            break;
+        }
+    }
+    end
 }
 
 /// Whether the expression runs no code of the program's.
