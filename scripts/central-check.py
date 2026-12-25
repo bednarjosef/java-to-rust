@@ -46,7 +46,7 @@ def run(command, **more):
 
 # What rustc says of a text, and that a program passed; and Core. Both depend on the tools.
 TEXTS = CACHE / f"texts-{hashlib.sha256(run(['rustc', '-vV']).stdout).hexdigest()[:8]}"
-CORES = CACHE / "cores"
+CORES = CACHE / f"cores-{hashlib.sha256(run(['javac', '-version']).stdout).hexdigest()[:8]}"
 
 
 def find(patterns):
