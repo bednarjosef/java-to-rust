@@ -33,6 +33,18 @@ pub struct Closed {
     pub needed: HashSet<ExprId>,
     /// The casts to a type variable, which test nothing of what the variable stands for.
     pub untested: HashSet<ExprId>,
+    /// The methods that each class says it has, with code or without, by class and name.
+    pub declared: BTreeSet<(String, String)>,
+    kin: Option<Kin>,
+}
+
+/// Which classes extend which: a large program asks it very often.
+#[derive(Clone, Debug, Default)]
+struct Kin {
+    /// Each class, and all that it extends.
+    above: HashMap<String, HashSet<String>>,
+    /// The classes that objects are made of, by each class that they extend, in their order.
+    made: HashMap<String, Vec<String>>,
 }
 
 pub type MethodKey = (String, String);
@@ -163,12 +175,11 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
             s.body_constructor(&class, &body, &ctor, name)?;
         }
         let calls: Vec<_> = s.virtual_calls.iter().cloned().collect();
-        let created: Vec<_> = s.out.created.iter().cloned().collect();
+        s.out.settle();
+        let kin = s.out.kin.take().unwrap_or_default();
         for (class, method, targs) in &calls {
-            for c in &created {
-                if s.out.extends(c, class)
-                    && let Some(owner) = s.implementation(c, method)
-                {
+            for c in kin.made.get(class).into_iter().flatten() {
+                if let Some(owner) = s.implementation(c, method) {
                     s.reach(&owner, method, targs);
                 }
             }
@@ -178,6 +189,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         }
     }
     s.name_objects();
+    s.out.settle();
     s.complete()?;
     s.inline_accessors();
     s.order_statics();
@@ -210,10 +222,35 @@ fn type_key(t: &Type) -> String {
 
 impl Closed {
     pub fn extends(&self, class: &str, of: &str) -> bool {
+        if let Some(above) = self.kin.as_ref().and_then(|k| k.above.get(class)) {
+            return above.contains(of);
+        }
         class == of
             || self.classes.get(class).is_some_and(|c| {
                 c.supers.iter().any(|s| matches!(s, Type::Class(n, _) if self.extends(n, of)))
             })
+    }
+
+    /// Notes which classes extend which. The classes, and those that are made, stay the same from
+    /// here on.
+    pub fn settle(&mut self) {
+        let mut kin = Kin::default();
+        for c in self.classes.keys() {
+            let mut open = vec![c.as_str()];
+            let mut above = HashSet::new();
+            while let Some(a) = open.pop() {
+                if above.insert(a.to_string()) {
+                    open.extend(self.supers(a));
+                }
+            }
+            if self.created.contains(c) {
+                for a in &above {
+                    kin.made.entry(a.clone()).or_default().push(c.clone());
+                }
+            }
+            kin.above.insert(c.clone(), above);
+        }
+        self.kin = Some(kin);
     }
 
     /// Where a line of the class's code is, for messages.
@@ -237,13 +274,21 @@ impl Closed {
         })
     }
 
+    /// Whether the class itself says that its objects have the method.
+    pub fn declares(&self, class: &str, method: &str) -> bool {
+        // A version for some types is under the method's name and theirs.
+        let of = method.split_once('<').map_or(method, |(of, _)| of);
+        self.declared.contains(&(class.to_string(), of.to_string()))
+            || self.methods.contains_key(&(class.to_string(), method.to_string()))
+    }
+
     /// The implementations that a call of `method` on a `class` can run, by the object's class.
     pub fn targets(&self, class: &str, method: &str) -> Vec<(String, String)> {
-        self.created
-            .iter()
-            .filter(|c| self.extends(c, class))
-            .filter_map(|c| Some((c.clone(), self.implementation(c, method)?)))
-            .collect()
+        let one = |c: &String| Some((c.clone(), self.implementation(c, method)?));
+        match &self.kin {
+            Some(kin) => kin.made.get(class).into_iter().flatten().filter_map(one).collect(),
+            None => self.created.iter().filter(|c| self.extends(c, class)).filter_map(one).collect(),
+        }
     }
 
     pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {
@@ -316,6 +361,10 @@ impl<'a> Specializer<'a> {
             ..c.clone()
         };
         self.out.classes.insert(k.clone(), shell);
+        self.out.declared.extend(c.methods.iter().map(|m| (k.clone(), m.name.clone())));
+        if c.absent {
+            self.out.created.insert(k.clone());
+        }
         let supers = c.supers.iter().map(|s| self.ty(s, &subst)).collect();
         let fields = c
             .fields
@@ -352,6 +401,9 @@ impl<'a> Specializer<'a> {
     fn name_objects(&mut self) {
         for c in self.out.created.clone() {
             let class = &self.out.classes[&c];
+            if class.absent {
+                continue;
+            }
             let constant = class.supers.iter().any(
                 |s| matches!(s, Type::Class(n, _) if self.out.classes.get(n).is_some_and(|k| k.kind == ClassKind::Enum)),
             );
@@ -423,11 +475,12 @@ impl<'a> Specializer<'a> {
     /// Every object has a version of every method that is called on its type. A front end that left
     /// one out would have the call go to another object's version.
     fn complete(&self) -> Result<(), String> {
+        let kin = self.out.kin.clone().unwrap_or_default();
         for (class, method, _) in &self.virtual_calls {
             if matches!(method.as_str(), "toString/0" | "equals/1" | "hashCode/0" | "compareTo/1") {
                 continue;
             }
-            for c in self.out.created.iter().filter(|c| self.out.extends(c, class)) {
+            for c in kin.made.get(class).into_iter().flatten() {
                 if self.implementation(c, method).is_none() {
                     return Err(format!("{c} has no version of {method}, which is called on {class}"));
                 }
@@ -1051,6 +1104,7 @@ impl<'a> Specializer<'a> {
         let ret = self.returned(interface, method, subst);
         let ctor_params = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
         let closed = Class {
+            absent: false,
             source: None,
             name: name.clone(),
             short: format!("{short}{}", self.lambdas),

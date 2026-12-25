@@ -8,6 +8,7 @@
 //! edges are then followed from their sources.
 
 use crate::ir::*;
+use crate::left::Place;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -99,7 +100,7 @@ pub struct Facts {
     pub narrowed: HashSet<ExprId>,
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
-    pub errors: Vec<String>,
+    pub errors: Vec<Place>,
     /// Which whole numbers are positions.
     pub positions: Positions,
     /// The lengths of the arrays that are Rust's own, by their nodes.
@@ -340,7 +341,11 @@ impl Infer<'_> {
             owners.push(class.clone());
             for c in p.classes.keys() {
                 // An interface that has no code of its own still brings its classes together.
-                if p.extends(class, c) && c != class && p.classes[c].kind != ClassKind::Exception {
+                if c != class
+                    && p.declares(c, method)
+                    && p.extends(class, c)
+                    && p.classes[c].kind != ClassKind::Exception
+                {
                     owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
                 }
             }
@@ -510,6 +515,10 @@ impl Infer<'_> {
     }
 
     /// Brings together places that hold unlike values.
+    fn refuse(&mut self, text: String, what: String, line: u32) {
+        self.f.errors.push(Place { text, what, methods: vec![self.method.clone()], line });
+    }
+
     fn mix(&mut self, a: u32, b: u32) {
         let from = self.f.nodes[b as usize].clone();
         let into = self.f.nodes[a as usize].clone();
@@ -519,8 +528,8 @@ impl Infer<'_> {
         {
             let message = format!("one variable holds both {} and {}", describe(x), describe(y));
             let place = self.p.place(&self.method.0, self.line);
-            let at = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
-            self.f.errors.push(at);
+            let text = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
+            self.refuse(text, message, self.line);
         }
         self.f.nodes[b as usize].parent = a;
         let kinds = |n: &Node| {
@@ -840,10 +849,8 @@ impl Infer<'_> {
             }
             ExprKind::Local(n) => {
                 let Some(t) = self.f.locals.get(&(self.method.clone(), n.clone())).copied() else {
-                    self.f.errors.push(format!(
-                        "the local {n} of {} {} is not declared",
-                        self.method.0, self.method.1
-                    ));
+                    let what = format!("the local {n} is not declared");
+                    self.refuse(format!("{what} (in {} {})", self.method.0, self.method.1), what, e.line);
                     return self.fresh(&e.ty);
                 };
                 if self.known.contains(n) {
@@ -859,7 +866,8 @@ impl Infer<'_> {
                 match self.f.fields.get(&(class.clone(), name.clone())).copied() {
                     Some(t) => self.view(t),
                     None => {
-                        self.f.errors.push(format!("{class} has no field {name}"));
+                        let what = format!("{class} has no field {name}");
+                        self.refuse(what.clone(), what, e.line);
                         self.fresh(&e.ty)
                     }
                 }
@@ -2070,7 +2078,8 @@ impl Infer<'_> {
     fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
         let ExprKind::Op(name, args) = &c.kind else {
             let place = self.p.place(&self.method.0, c.line);
-            self.f.errors.push(format!("{place}: a collector that is not named where it is used"));
+            let what = "a collector that is not named where it is used".to_string();
+            self.refuse(format!("{place}: {what}"), what, c.line);
             return self.fresh(&Type::Any);
         };
         let t: Vec<Ty> = args.iter().map(|x| self.f.of(x)).collect();

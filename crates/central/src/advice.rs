@@ -1,6 +1,7 @@
 //! What the command says of a program that it cannot translate, and what to do about it.
 
 use central::Refusal;
+use central::left::Open;
 
 /// What a message has in it, and what the author of the program can do.
 const ADVICE: &[(&[&str], &str)] = &[
@@ -45,6 +46,7 @@ pub fn message(refusal: &Refusal) -> String {
             let mut out = String::new();
             let mut given = Vec::new();
             for place in places.iter().take(SHOWN) {
+                let place = &place.text;
                 out.push_str(&format!("{place}\n"));
                 if let Some(advice) = advice(place).filter(|a| !given.contains(a)) {
                     out.push_str(&format!("    -> {advice}\n"));
@@ -54,7 +56,7 @@ pub fn message(refusal: &Refusal) -> String {
             if places.len() > SHOWN {
                 out.push_str(&format!("and {} more; --survey counts them\n", places.len() - SHOWN));
             }
-            if places.iter().all(|p| p.contains(": error: ")) {
+            if places.iter().all(|p| p.text.contains(": error: ")) {
                 return out + "\njavac does not compile the program.";
             }
             let (these, stand) =
@@ -64,11 +66,25 @@ pub fn message(refusal: &Refusal) -> String {
                  which translates more of Java, into longer Rust."
             )
         }
-        Refusal::Mistake(what) => {
+        Refusal::Mistake(what, _) => {
             format!("{what}\n\nThis is a mistake of the translator, not of the program.")
         }
         Refusal::Around(what) => what.clone(),
     }
+}
+
+/// What the program leaves to do, a line for each place.
+pub fn left(open: &[Open]) -> String {
+    let mut out = String::new();
+    for o in open {
+        let function = o.function.as_ref().map(|f| format!(" (in fn {f})")).unwrap_or_default();
+        out.push_str(&format!("{}: {}{function}\n", o.place, o.what));
+    }
+    let (s, stand) = if open.len() == 1 { ("", "stands") } else { ("s", "stand") };
+    out + &format!(
+        "{} place{s} of the program {stand} as `todo!`, or without what is said here.\n\n",
+        open.len()
+    )
 }
 
 fn advice(place: &str) -> Option<&'static str> {

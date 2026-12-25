@@ -39,6 +39,18 @@ impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
         let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
         let line = self.p.methods.get(key).map_or(u32::MAX, |m| m.line);
+        let text = if self.p.methods.contains_key(key) {
+            let name = text.split_once("fn ").map_or("", |(_, t)| t.split(['(', '<']).next().unwrap_or(""));
+            let name = match section {
+                Section::Type(i) => format!("{}::{name}", self.names[&i]),
+                Section::Error => format!("Error::{name}"),
+                _ => name.to_string(),
+            };
+            self.functions.insert(key.clone(), name);
+            self.here(vec![key.clone()], text)
+        } else {
+            text
+        };
         self.written.insert((section, class, line, key.clone()), text);
     }
 
@@ -61,6 +73,12 @@ impl Gen<'_> {
             };
             self.written.insert(key, text);
         }
+    }
+
+    /// The text, marked as what became of the methods.
+    fn here(&mut self, methods: Vec<MethodKey>, text: String) -> String {
+        let mark = self.mark(Repair::Here(methods));
+        format!("{mark}\n{text}{mark}\n")
     }
 
     pub fn section(&self, section: Section) -> String {
@@ -143,7 +161,26 @@ impl Gen<'_> {
         owner.map_or(Ret::Nothing, |o| Ret::Value(self.f.returns[&(o, method.to_string())]))
     }
 
-    fn put_impl(&mut self, i: usize, what: &'static str, text: String) {
+    fn put_impl(&mut self, i: usize, what: &'static str, mut text: String) {
+        let method = match what {
+            "display" => "toString/0",
+            "order" => "compareTo/1",
+            "equal" => "equals/1",
+            "hash code" => "hashCode/0",
+            _ => "",
+        };
+        let members = &self.plan.families[i].members;
+        let owners: BTreeSet<String> =
+            members.iter().filter_map(|m| self.p.implementation(m, method)).collect();
+        let methods: Vec<MethodKey> = owners.into_iter().map(|o| (o, method.to_string())).collect();
+        if !methods.is_empty() {
+            let word = text.split_once("fn ").and_then(|(_, t)| t.split(['(', '<']).next()).unwrap_or("");
+            let name = format!("{}::{word}", self.names[&i]);
+            for k in &methods {
+                self.functions.insert(k.clone(), name.clone());
+            }
+            text = self.here(methods, text);
+        }
         self.impls.insert((i, what), text);
     }
 
@@ -186,6 +223,7 @@ impl Gen<'_> {
 
     /// Starts a function: nothing of the last one is left.
     fn start(&mut self, key: &MethodKey) {
+        crate::left::at(key);
         self.method = key.clone();
         self.group = self.group_of(key);
         self.begun.insert(key.clone());
@@ -423,6 +461,8 @@ impl Gen<'_> {
                 }
             }
         }
+        self.functions.insert(key.clone(), "main".into());
+        let body = self.here(vec![key.clone()], body);
         self.main = Some((body, !result.is_empty()));
     }
 

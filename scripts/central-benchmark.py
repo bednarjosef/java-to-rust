@@ -99,7 +99,7 @@ def central(name, work):
     front = OUT / "front-end"
     core = OUT / "core"
     core.mkdir(exist_ok=True)
-    made = run(["java", *EXPORTS, "-cp", front, "JavaFrontend", "--batch", core, PROGRAMS / f"{name}.java"])
+    made = run(["java", *EXPORTS, "-cp", front, "JavaFrontend", "--strict", "--batch", core, PROGRAMS / f"{name}.java"])
     if not (core / f"{name}.json").exists():
         return None, None, first((core / f"{name}.err").read_text() or made.stderr)
     crate = work / "central"

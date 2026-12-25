@@ -1,6 +1,7 @@
 //! The Java front end, which the crate carries with it. It is written in Java, because it uses
 //! javac; it is compiled into the user's cache when it is first needed.
 
+use crate::left::Place;
 use crate::{Refusal, cache};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ pub struct Settings {
     pub main: Option<String>,
     pub classpath: Option<String>,
     pub processorpath: Option<String>,
+    /// Refuse what has no counterpart, instead of leaving a marker for it.
+    pub strict: bool,
 }
 
 /// The front end, ready to run.
@@ -60,16 +63,17 @@ impl Java {
         ] {
             command.args(value.iter().flat_map(|v| [name, v]));
         }
+        command.args(settings.strict.then_some("--strict"));
         let run = command.args(paths).stdin(Stdio::null()).output().map_err(|e| format!("java: {e}"))?;
         if run.status.success() {
             return String::from_utf8(run.stdout)
-                .map_err(|e| Refusal::Mistake(format!("the front end: {e}")));
+                .map_err(|e| Refusal::mistake(format!("the front end: {e}")));
         }
         let said = String::from_utf8_lossy(&run.stderr);
         let lines = said.lines().filter(|l| !l.is_empty() && !l.starts_with("Picked up ")).map(String::from);
         match run.status.code() {
-            Some(1) => Err(Refusal::program(lines.collect())),
-            _ => Err(Refusal::Mistake(lines.collect::<Vec<_>>().join("\n"))),
+            Some(1) => Err(Refusal::program(lines.map(Place::from).collect())),
+            _ => Err(Refusal::mistake(lines.collect::<Vec<_>>().join("\n"))),
         }
     }
 

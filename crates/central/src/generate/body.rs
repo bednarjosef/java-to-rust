@@ -160,7 +160,9 @@ pub fn diverges(body: &[Stmt]) -> bool {
             arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Default)))
                 && arms.iter().all(|a| diverges(&a.body))
         }
-        StmtKind::Expr(Expr { kind: ExprKind::Op(name, _), .. }) => name == "sys.exit",
+        StmtKind::Expr(Expr { kind: ExprKind::Op(name, _), .. }) => {
+            matches!(name.as_str(), "sys.exit" | "todo")
+        }
         StmtKind::Try { body, catches, last, .. } => {
             diverges(last) || diverges(body) && catches.iter().all(|c| diverges(&c.body))
         }

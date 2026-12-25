@@ -44,10 +44,44 @@ final class ClassLowering {
         return at == null || unit == null || at.getStartPosition() < 0 ? 0 : unit.lineMap.getLineNumber(at.getStartPosition());
     }
 
-    String unsupported(JCTree at, String what) {
+    private String place(JCTree at) {
         JCCompilationUnit unit = all.unitOf.get(self);
-        JavaFrontend.problem((unit == null ? "" : unit.sourcefile.getName()) + ":" + line(at), what);
-        return expr("\"Null\"", at, "\"Null\"");
+        return (unit == null ? "" : unit.sourcefile.getName()) + ":" + line(at);
+    }
+
+    /** What stands for an expression or a statement that has no counterpart: a marker of its type. */
+    String unsupported(JCTree at, String what) {
+        return unsupported(at, at instanceof JCExpression e && e.type != null ? e.type : JavaFrontend.symbols.voidType, what);
+    }
+
+    String unsupported(JCTree at, Type type, String what) {
+        if (JavaFrontend.strict) {
+            JavaFrontend.problem(place(at), what);
+            return expr("\"Null\"", at, "\"Null\"");
+        }
+        return op(type.hasTag(TypeTag.BOT) ? JavaFrontend.symbols.voidType : type, at, "todo",
+                List.of(expr("\"Str\"", at, Json.tuple("Str", Json.string(JavaFrontend.brief(what))))));
+    }
+
+    /** Says that the program goes without something that no expression stands for. */
+    void leftOut(JCTree at, String what) {
+        JavaFrontend.leftOut(place(at), what);
+    }
+
+    /** Leaves the statement that is being lowered: a part of it has no counterpart. */
+    static final class Open extends RuntimeException {
+        final String what;
+
+        Open(String what) {
+            super(what, null, false, false);
+            this.what = what;
+        }
+    }
+
+    /** What javac says of the member where a marker can stand for what it does, or null. */
+    String error(JCTree member) {
+        List<String> errors = JavaFrontend.strict ? null : all.broken.get(member);
+        return errors == null ? null : errors.getFirst().substring(errors.getFirst().indexOf(": ") + 2).lines().findFirst().orElse("");
     }
 
     /** Whether javac refuses the member, which is then said. */
@@ -55,7 +89,7 @@ final class ClassLowering {
         List<String> errors = all.broken.getOrDefault(member, List.of());
         for (String e : errors) {
             int at = e.indexOf(": ");
-            JavaFrontend.problem(e.substring(0, at), e.substring(at + 2));
+            JavaFrontend.leftOut(e.substring(0, at), e.substring(at + 2));
         }
         return !errors.isEmpty();
     }
@@ -77,8 +111,21 @@ final class ClassLowering {
         return t.tsym.name + (t.tsym.owner instanceof MethodSymbol m ? "." + m.name : "");
     }
 
+    /** A type without a counterpart: a class with nothing in it stands for it. */
+    private String absent(String name, List<Type> given, int count) {
+        if (all.absent.putIfAbsent(name, count) == null) {
+            leftOut(here == null ? tree : here, "the type " + name);
+        }
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            args.add(i < given.size() ? type(given.get(i)) : "\"Any\"");
+        }
+        return Json.tuple("Class", Json.string(name), Json.list(args));
+    }
+
     String type(Type t) {
         switch (t.getTag()) {
+            case ERROR: return JavaFrontend.strict ? "\"Any\"" : absent(t.tsym.name.toString(), List.of(), 0);
             case VOID: return "\"Void\"";
             case BOOLEAN: return "\"Bool\"";
             case BYTE: return "\"I8\"";
@@ -129,8 +176,11 @@ final class ClassLowering {
         }
         String core = JavaOps.type(c.getQualifiedName().toString());
         if (core == null) {
-            unsupported(here == null ? tree : here, "the type " + c.getQualifiedName());
-            return "\"Any\"";
+            if (JavaFrontend.strict) {
+                unsupported(here == null ? tree : here, "the type " + c.getQualifiedName());
+                return "\"Any\"";
+            }
+            return absent(c.getQualifiedName().toString(), t.getTypeArguments(), c.getTypeParameters().size());
         }
         List<Type> args = t.getTypeArguments();
         return switch (core) {
@@ -1057,6 +1107,13 @@ final class ClassLowering {
             with.add(receiver);
         }
         with.addAll(demanded(operation, args, given, with.size()));
+        if ((operation.equals("list.of") || operation.equals("set.of")) && sym.isVarArgs() && given.size() == 1
+                && given.getFirst().type.hasTag(TypeTag.ARRAY) && !JavaFrontend.types.elemtype(given.getFirst().type).isPrimitive()) {
+            // The elements are those of an array that there is already.
+            Type part = JavaFrontend.types.elemtype(given.getFirst().type);
+            with.set(0, op(Json.tuple("List", type(part)), at, "array.to_list", List.of(with.getFirst())));
+            operation = operation.equals("list.of") ? "list.frozen_copy" : "set.frozen_copy";
+        }
         Type character = JavaFrontend.symbols.charType;
         Type code = JavaFrontend.symbols.intType;
         if (name.equals("appendCodePoint") || name.equals("toChars") || name.equals("toString") && owner.type.tsym
@@ -1184,7 +1241,7 @@ final class ClassLowering {
                 return anonymousFunction(n, base, only);
             }
             if (!all.ours(base.tsym) && JavaOps.functional(base) == null && !base.tsym.getQualifiedName().contentEquals("java.lang.Object")) {
-                return unsupported(n, "an anonymous subclass of " + base.tsym.getQualifiedName());
+                return unsupported(n, base, "an anonymous subclass of " + base.tsym.getQualifiedName());
             }
         }
         Type varargs = n.varargsElement;
@@ -1472,7 +1529,7 @@ final class ClassLowering {
             List<String> outer = before;
             before = new ArrayList<>();
             here = s;
-            String text = statement(s);
+            String text = JavaFrontend.strict ? statement(s) : statementOrMarker(s);
             out.addAll(before);
             before = outer;
             if (text != null) {
@@ -1480,6 +1537,24 @@ final class ClassLowering {
             }
         }
         return out;
+    }
+
+    /** The statement, or a marker for all of it where only a part of it has no counterpart. */
+    private String statementOrMarker(JCStatement s) {
+        int loops = targets.size();
+        int values = yields.size();
+        try {
+            return statement(s);
+        } catch (RuntimeException e) {
+            targets.subList(loops, targets.size()).clear();
+            yields.subList(values, yields.size()).clear();
+            before = new ArrayList<>();
+            String what = e instanceof Open o ? o.what : "the front end fails here: " + e;
+            if (s instanceof JCVariableDecl v) {
+                return stmt(v, Json.node("Let", "name", Json.string(declare(v.sym)), "ty", type(v.type), "init", unsupported(v, v.type, what)));
+            }
+            return stmt(s, Json.tuple("Expr", unsupported(s, what)));
+        }
     }
 
     List<String> body(JCStatement s) {
@@ -1849,6 +1924,9 @@ final class ClassLowering {
             }
             case JCAnyPattern a -> "\"Default\"";
             default -> {
+                if (!JavaFrontend.strict) {
+                    throw new Open("the case label " + label);
+                }
                 unsupported(label, "the case label " + label);
                 yield "\"Default\"";
             }
@@ -2006,7 +2084,7 @@ final class ClassLowering {
         boolean runs = all.reached.initialized.contains(self);
         boolean late = all.statics.late(self);
         if (runs && !late && self != all.start && all.start != null && all.statics.seen(self) != null) {
-            unsupported(tree, "the static code of " + self + ", which " + all.statics.seen(self) + ": when it runs can be seen");
+            leftOut(tree, "the static code of " + self + ", which " + all.statics.seen(self) + ": when it runs can be seen");
         }
         // The statics that have no value yet, and those among them that some code has named.
         Map<VarSymbol, JCVariableDecl> open = new LinkedHashMap<>();
@@ -2201,11 +2279,11 @@ final class ClassLowering {
                         n.def == null ? "null" : Json.string(all.name(n.def.sym)), "ctor",
                         Json.string(all.methodName((MethodSymbol) (n.def == null ? n.constructor : superConstructor(n)))), "args",
                         Json.list(arguments(n.args, n.def == null ? n.constructorType : superConstructor(n).type, n.varargsElement, n))));
-            } else if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym) && !broken(v)) {
+            } else if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym) && (error(v) != null || !broken(v))) {
                 reset();
-                String init = v.init == null ? null : value(v.init, v.type);
+                String init = v.init == null ? null : error(v) != null ? unsupported(v.init, v.type, error(v)) : value(v.init, v.type);
                 if (!before.isEmpty()) {
-                    unsupported(v, "a pattern in the initializer of a field");
+                    init = unsupported(v.init, v.type, "a pattern in the initializer of a field");
                 }
                 fields.add(fieldOf(v, init, (v.sym.flags() & Flags.FINAL) != 0, instanceCode.size()));
             } else if (def instanceof JCBlock b && !b.isStatic() && all.reached.constructed.contains(self) && !broken(b)) {
@@ -2220,7 +2298,8 @@ final class ClassLowering {
                 continue;
             }
             here = m;
-            if (broken(m)) {
+            String error = error(m);
+            if (error == null && broken(m)) {
                 continue;
             }
             reset();
@@ -2242,7 +2321,9 @@ final class ClassLowering {
                 params.add(param(declare(p.sym), type(p.type)));
             }
             result = m.sym.getReturnType();
-            if (m.sym.isConstructor()) {
+            if (error != null) {
+                body.add(stmt(m, Json.tuple("Expr", unsupported(m, error))));
+            } else if (m.sym.isConstructor()) {
                 List<String> code = m.body == null ? List.of() : statements(m.body.stats);
                 boolean delegates = m.body != null && !m.body.stats.isEmpty() && m.body.stats.head instanceof JCExpressionStatement x
                         && x.expr instanceof JCMethodInvocation i && TreeInfo.name(i.meth) != null && TreeInfo.name(i.meth).contentEquals("this");
@@ -2339,7 +2420,7 @@ final class ClassLowering {
                 supers.add(type(s));
             } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !self.isAnonymous()
                     && all.reached.created.contains(self)) {
-                unsupported(tree, "a class that extends " + s.tsym.getQualifiedName());
+                leftOut(tree, "a class that extends " + s.tsym.getQualifiedName());
             }
         }
         if (isEnum && self.isAnonymous()) {
@@ -2353,7 +2434,7 @@ final class ClassLowering {
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
                     && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
                     && JavaOps.functional(i) == null && all.reached.created.contains(self)) {
-                unsupported(tree, "a class that implements " + i.tsym.getQualifiedName());
+                leftOut(tree, "a class that implements " + i.tsym.getQualifiedName());
             }
         }
         String kind = Lowering.isException(self.type) ? "Exception" : isEnum && !self.isAnonymous() ? "Enum"

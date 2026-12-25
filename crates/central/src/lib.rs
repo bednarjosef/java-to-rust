@@ -21,6 +21,7 @@ pub mod ir;
 pub mod java;
 mod kinds;
 mod layout;
+pub mod left;
 mod oracle;
 mod passed;
 mod plan;
@@ -28,6 +29,7 @@ mod positions;
 mod printing;
 mod simplify;
 mod specialize;
+mod spread;
 mod support;
 mod there;
 mod tidy;
@@ -36,6 +38,7 @@ mod trim;
 mod unions;
 mod walks;
 
+use left::Place;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -45,28 +48,41 @@ pub struct Options {
     pub explain: bool,
     /// Do not ask rustc: the output may not compile.
     pub unchecked: bool,
+    /// Refuse a program that has something without a counterpart, instead of leaving a `todo!`.
+    pub strict: bool,
 }
 
 /// Why there is no translation.
 #[derive(Debug)]
 pub enum Refusal {
-    /// The places of the program that stand in the way, in order: `FILE:LINE: what is there`.
-    Program(Vec<String>),
-    /// The translator itself fails; the program is not to blame.
-    Mistake(String),
+    /// The places of the program that stand in the way, in order.
+    Program(Vec<Place>),
+    /// The translator itself fails, at these places if it is known; the program is not to blame.
+    Mistake(String, Vec<Place>),
     /// Something around the translator: a file, a tool that is not there.
     Around(String),
 }
 
 impl Refusal {
-    fn program(mut places: Vec<String>) -> Refusal {
+    fn program(mut places: Vec<Place>) -> Refusal {
         places.sort_by_cached_key(|p| {
-            let (file, rest) = p.split_once(':').unwrap_or(("", p));
+            let (file, rest) = p.text.split_once(':').unwrap_or(("", &p.text));
             let line: u32 = rest.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-            (file.to_string(), line, p.clone())
+            (file.to_string(), line, p.text.clone())
         });
-        places.dedup();
+        places.dedup_by(|a, b| a.text == b.text && a.methods == b.methods);
         Refusal::Program(places)
+    }
+
+    fn mistake(what: impl Into<String>) -> Refusal {
+        Refusal::Mistake(what.into(), Vec::new())
+    }
+
+    fn places(&self) -> &[Place] {
+        match self {
+            Refusal::Program(places) | Refusal::Mistake(_, places) => places,
+            Refusal::Around(_) => &[],
+        }
     }
 }
 
@@ -79,8 +95,11 @@ impl From<String> for Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Refusal::Program(places) => f.write_str(&places.join("\n")),
-            Refusal::Mistake(what) | Refusal::Around(what) => f.write_str(what),
+            Refusal::Program(places) => {
+                let texts: Vec<&str> = places.iter().map(|p| p.text.as_str()).collect();
+                f.write_str(&texts.join("\n"))
+            }
+            Refusal::Mistake(what, _) | Refusal::Around(what) => f.write_str(what),
         }
     }
 }
@@ -94,6 +113,8 @@ pub struct Output {
     /// The files that are part of the program, by their paths in the project.
     pub files: Vec<(String, String)>,
     pub overflow_checks: bool,
+    /// What it leaves open, in the order of the source.
+    pub open: Vec<left::Open>,
 }
 
 /// Those of the resources that the text of a program includes.
@@ -184,6 +205,28 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     specialize::open(&mut program);
     let mut closed = specialize::close(&program)?;
+    if options.strict {
+        return written(&program, closed, options);
+    }
+    // What is refused becomes a marker, and all is worked out again without it.
+    loop {
+        match left::guarded(|| written(&program, closed.clone(), options)) {
+            Err(refusal) if left::leave(&mut closed, refusal.places()) => {
+                if options.explain {
+                    eprintln!("left open:\n{refusal}");
+                }
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Writes the program, or says all that stands in the way of that.
+fn written(
+    program: &ir::Program,
+    mut closed: specialize::Closed,
+    options: &Options,
+) -> Result<Output, Refusal> {
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}
@@ -206,5 +249,5 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     facts.positions = positions::find(&closed);
     facts.fixed = layout::fixed(&closed, &facts);
-    oracle::settle(&program, &closed, &facts, options)
+    oracle::settle(program, &closed, &facts, options)
 }

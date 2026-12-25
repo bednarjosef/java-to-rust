@@ -5,6 +5,7 @@
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::spread::{Place, Places, spread};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -13,7 +14,7 @@ pub struct There {
     pub demanded: HashSet<(MethodKey, usize)>,
 }
 
-type FieldKey = (String, String);
+type FieldKey = Place;
 
 pub fn find(p: &Closed) -> There {
     let effects = Effects::new(p);
@@ -30,21 +31,21 @@ pub fn find(p: &Closed) -> There {
 
 /// What running a method, and what it calls, does.
 struct Effects {
-    assigns: HashMap<MethodKey, HashSet<FieldKey>>,
+    assigns: HashMap<MethodKey, Places>,
     /// The fields that code assigns which no call names: functions kept as values, and what
     /// printing and comparing objects runs.
-    unseen: HashSet<FieldKey>,
+    unseen: Places,
     /// The methods that can write something, or end in a failure of the program's own.
     loud: HashSet<MethodKey>,
 }
 
 impl Effects {
     fn new(p: &Closed) -> Effects {
-        let mut calls: HashMap<&MethodKey, HashSet<MethodKey>> = HashMap::new();
-        let mut assigns: HashMap<MethodKey, HashSet<FieldKey>> = HashMap::new();
-        let mut loud: HashSet<MethodKey> = HashSet::new();
+        let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
+        // What each assigns, and whether it is loud.
+        let mut does: HashMap<MethodKey, (Places, bool)> = HashMap::new();
         let mut hidden: Vec<MethodKey> = Vec::new();
-        let mut unseen = HashSet::new();
+        let mut unseen = Places::default();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
             if matches!(
@@ -54,20 +55,20 @@ impl Effects {
                 hidden.push(k.clone());
             }
             let mut called = HashSet::new();
-            let mut assigned = HashSet::new();
+            let mut assigned = Places::default();
             let mut thrown = false;
             let mut noisy = false;
             walk(
                 body,
                 &mut |e| {
                     called.extend(targets(p, e));
-                    assigned.extend(assigned_field(e));
+                    assigned_field(e).into_iter().for_each(|f| assigned.insert(f));
                     noisy |= matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op));
                     if let ExprKind::Lambda { body, .. } = &e.kind {
                         walk(
                             body,
                             &mut |x| {
-                                unseen.extend(assigned_field(x));
+                                assigned_field(x).into_iter().for_each(|f| unseen.insert(f));
                                 hidden.extend(targets(p, x));
                             },
                             &mut |_| {},
@@ -76,40 +77,28 @@ impl Effects {
                 },
                 &mut |s| thrown |= matches!(s.kind, StmtKind::Throw(_)),
             );
-            if noisy || thrown {
-                loud.insert(k.clone());
-            }
-            assigns.insert(k.clone(), assigned);
-            calls.insert(k, called);
+            does.insert(k.clone(), (assigned, noisy || thrown));
+            calls.insert(k.clone(), called);
         }
-        loop {
-            let mut changed = false;
-            for (k, called) in &calls {
-                let mut all = assigns[*k].clone();
-                for c in called {
-                    all.extend(assigns.get(c).into_iter().flatten().cloned());
-                    changed |= loud.contains(c) && loud.insert((*k).clone());
-                }
-                if all.len() != assigns[*k].len() {
-                    changed = true;
-                    assigns.insert((*k).clone(), all);
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        spread(&mut does, &calls, |a, b| {
+            let louder = b.1 && !a.1;
+            a.1 |= b.1;
+            a.0.join(&b.0) || louder
+        });
+        let loud = does.iter().filter(|(_, d)| d.1).map(|(k, _)| k.clone()).collect();
+        let assigns: HashMap<MethodKey, Places> = does.into_iter().map(|(k, d)| (k, d.0)).collect();
         for k in hidden {
-            unseen.extend(assigns.get(&k).into_iter().flatten().cloned());
+            assigns.get(&k).into_iter().for_each(|a| _ = unseen.join(a));
         }
         Effects { assigns, unseen, loud }
     }
 
     /// The fields that `e` alone, without what is in it, assigns.
-    fn assigned(&self, p: &Closed, e: &Expr) -> HashSet<FieldKey> {
-        let mut out: HashSet<FieldKey> = assigned_field(e).into_iter().collect();
+    fn assigned(&self, p: &Closed, e: &Expr) -> Places {
+        let mut out = Places::default();
+        assigned_field(e).into_iter().for_each(|f| out.insert(f));
         for k in targets(p, e) {
-            out.extend(self.assigns.get(&k).into_iter().flatten().cloned());
+            self.assigns.get(&k).into_iter().for_each(|a| _ = out.join(a));
         }
         let given = |args: &[Expr]| args.iter().any(|a| runs(&a.ty));
         if match &e.kind {
@@ -117,7 +106,7 @@ impl Effects {
             ExprKind::Call { .. } | ExprKind::New { .. } => !self.unseen.is_empty(),
             _ => false,
         } {
-            out.extend(self.unseen.iter().cloned());
+            out.join(&self.unseen);
         }
         out
     }
@@ -250,7 +239,7 @@ impl Walker<'_> {
         }
     }
 
-    fn forget(&mut self, fields: &HashSet<FieldKey>, local: Option<&str>, contents: bool) {
+    fn forget(&mut self, fields: &Places, local: Option<&str>, contents: bool) {
         self.known.retain(|f| {
             !(f.fields.iter().any(|x| fields.contains(x))
                 || local.is_some_and(|n| f.locals.iter().any(|l| l == n))
@@ -388,7 +377,7 @@ impl Walker<'_> {
         match &s.kind {
             StmtKind::Let { name, init, .. } => {
                 init.iter().for_each(|e| self.expr(e));
-                self.forget(&HashSet::new(), Some(name), false);
+                self.forget(&Places::default(), Some(name), false);
                 false
             }
             StmtKind::Expr(e) => {
@@ -431,7 +420,7 @@ impl Walker<'_> {
             StmtKind::Each { name, over, body, .. } => {
                 self.expr(over);
                 self.forget_all(body);
-                self.forget(&HashSet::new(), Some(name), false);
+                self.forget(&Places::default(), Some(name), false);
                 let before = self.known.clone();
                 self.stmts(body);
                 self.known = before;
