@@ -6,11 +6,44 @@ use crate::tidy::not;
 
 pub fn early(body: &mut Vec<Stmt>) {
     compared(body);
+    given_back(body);
     for s in body {
         own_bodies(s, &mut early);
         inner_bodies(s, &mut early);
         ends(s);
     }
+}
+
+/// `if (a == null || a.length < 2) return a;` as two tests: only one of them gives something back.
+fn given_back(body: &mut Vec<Stmt>) {
+    let mut at = 0;
+    while at < body.len() {
+        if let StmtKind::If { c, t, .. } = &mut body[at].kind
+            && let [Stmt { kind: StmtKind::Return(Some(Expr { kind: ExprKind::Local(name), .. })), .. }] =
+                &t[..]
+            && let Some(missing) = without_first(c, name)
+        {
+            let kind = StmtKind::If { c: missing, t: t.clone(), e: Vec::new() };
+            let first = Stmt { kind, line: body[at].line };
+            body.insert(at, first);
+            at += 1;
+        }
+        at += 1;
+    }
+}
+
+/// Takes `name == null` out of an `||` that begins with it.
+fn without_first(c: &mut Expr, name: &str) -> Option<Expr> {
+    let ExprKind::Logic { and: false, l, r } = &mut c.kind else { return None };
+    let tests = matches!(&l.kind, ExprKind::Binary { op: BinOp::Eq, l, r }
+        if matches!(&l.kind, ExprKind::Local(n) if n == name) && matches!(r.kind, ExprKind::Null));
+    if !tests {
+        return without_first(l, name);
+    }
+    let nothing = || Expr { id: 0, ty: Type::Bool, line: 0, kind: ExprKind::Bool(false) };
+    let (first, rest) = (std::mem::replace(&mut **l, nothing()), std::mem::replace(&mut **r, nothing()));
+    *c = rest;
+    Some(first)
 }
 
 /// A loop that begins with tests of whether it goes on. One that counts can be a range, and has them

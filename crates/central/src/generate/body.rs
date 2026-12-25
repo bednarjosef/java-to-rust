@@ -1860,7 +1860,8 @@ impl Gen<'_> {
             if used && (l.mode != Mode::Own || self.is_copy(l.ty) || self.bind_by_move(&n)) {
                 let place = local_of(c, &n);
                 let (subject, mode) = self.lent_option(&place, &key);
-                let other = self.block(t, &Tail::None);
+                let nothing = without_missing(t, &n);
+                let other = self.block(nothing.as_deref().unwrap_or(t), &Tail::None);
                 let boxed = mode == Mode::Own && l.boxed;
                 self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
@@ -4225,6 +4226,14 @@ fn let_some(name: &str, value: &str, other: &str) -> String {
         return format!("let {name} = {found};");
     }
     format!("let Some({name}) = {value} else {{\n{other}}};")
+}
+
+/// `return null` for `return name`, where nothing has the name.
+fn without_missing(t: &[Stmt], name: &str) -> Option<Vec<Stmt>> {
+    let [Stmt { kind: StmtKind::Return(Some(e)), line }] = t else { return None };
+    let missing = matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let kind = StmtKind::Return(Some(Expr { kind: ExprKind::Null, ..e.clone() }));
+    missing.then(|| vec![Stmt { kind, line: *line }])
 }
 
 /// What stands before the braces of a loop or a test: `for x in (Row { y }).cells() {`, where an

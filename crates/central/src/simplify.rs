@@ -873,6 +873,14 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             args.truncate(1);
             Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
         }
+        // `new int[][] {null}[0]`
+        ExprKind::Index { array, index }
+            if let (ExprKind::Items(items), ExprKind::Int(at)) = (&array.kind, &index.kind)
+                && items.iter().all(pure)
+                && matches!(items.get(*at as usize), Some(Expr { kind: ExprKind::Null, .. })) =>
+        {
+            Some(ExprKind::Null)
+        }
         // The size of an array that is written out.
         ExprKind::Op(name, args)
             if matches!(name.as_str(), "len" | "array.len")

@@ -512,6 +512,7 @@ whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
 whole-program/FunctionsThatFail
+whole-program/GivenBackOrMissing
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver

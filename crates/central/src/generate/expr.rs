@@ -3638,7 +3638,8 @@ impl Gen<'_> {
 
     /// `id`: of the whole array.
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
-        if let [Expr { kind: ExprKind::Int(0), .. }] = dims
+        if let [Expr { kind: ExprKind::Int(0), .. }, others @ ..] = dims
+            && others.iter().all(crate::infer::pure)
             && self.f.length(ty).is_none()
         {
             return "Vec::new()".to_string();

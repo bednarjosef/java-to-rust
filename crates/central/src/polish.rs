@@ -50,7 +50,7 @@ const MORE: &[&str] = &[
 const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 
 /// What clippy proposes without being sure of it, and what the build settles.
-const MAYBE: &[&str] = &["ptr_arg"];
+const MAYBE: &[&str] = &["ptr_arg", "question_mark"];
 
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
     let mut maybe = Vec::new();
@@ -141,7 +141,10 @@ const OF_SLICES: [&str; 20] = [
 /// `let costs = vec![3, 1, 2];` as an array, where the program only looks into it and lends it.
 fn arrays(main: &str) -> Vec<Change> {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = Vec::new();
+    // `count(&[])` for `count(&Vec::new())`
+    let empty = main.match_indices("&Vec::new()").map(|(at, new)| (at + 1, at + new.len()));
+    let mut out: Vec<Change> =
+        empty.map(|(from, to)| Change(vec![(true, from, to, "[]".to_string())])).collect();
     for (at, _) in main.match_indices(" = vec![") {
         let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
         let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
@@ -209,6 +212,8 @@ fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bo
         "assign_op_pattern" => settled(new),
         // `|a, b| a.max(b)` says more than `std::cmp::Ord::max`.
         "redundant_closure" | "redundant_closure_for_method_calls" => !new.contains("std::cmp::"),
+        // `x; list; i;` for a test that nothing is done with: it can still fail.
+        "unnecessary_operation" => !new.trim_end_matches(';').contains(';'),
         // `if a != b` is as good as `if a == b`.
         "if_not_else" => text[part].starts_with("if !"),
         // The type of a field has its name.

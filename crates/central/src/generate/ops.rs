@@ -754,6 +754,10 @@ impl Gen<'_> {
         if matches!(self.f.shape(x.ty), Shape::Array | Shape::List)
             && a.starts_with('&') != b.starts_with('&')
         {
+            if !x.null && !y.null {
+                let at = |v: &Val| format!("{}.as_ptr()", tight(&v.code, v.prec, ATOM));
+                return (format!("{} {equals} {}", at(x), at(y)), 50);
+            }
             for code in [&mut a, &mut b] {
                 if code.starts_with('&') {
                     code.push_str("[..]");
