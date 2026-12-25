@@ -2216,6 +2216,45 @@ impl Gen<'_> {
         at: &Expr,
         parts: &[&Expr],
     ) -> Option<String> {
+        // Rust lends the receiver of a method once its arguments are there, if it has a name: they can
+        // read it as long as they change nothing. An element is lent before them.
+        if !place.contains(['[', '(']) && !parts.iter().any(|p| self.changes_things(p)) {
+            return None;
+        }
+        self.all_ahead(top, place, args, at, parts)
+    }
+
+    /// Whether working out `e` changes anything that is there before.
+    fn changes_things(&self, e: &Expr) -> bool {
+        let mut found = self.changes_world(e);
+        walk_expr(
+            e,
+            &mut |e| {
+                found |= match &e.kind {
+                    ExprKind::Call { class, method, .. } => {
+                        let group = self.group_of(&(class.clone(), method.clone()));
+                        self.d.mutable_self.contains(&group)
+                            || self.d.mutable_params.iter().any(|(g, _)| *g == group)
+                    }
+                    ExprKind::Op(name, _) => name == "call" || crate::touches::changes(name),
+                    ExprKind::Assign { .. } | ExprKind::Update { .. } => true,
+                    _ => false,
+                }
+            },
+            &mut |_| {},
+        );
+        found
+    }
+
+    /// The same for a method of slices, which a list lends before the arguments too.
+    pub fn all_ahead(
+        &mut self,
+        top: bool,
+        place: &mut String,
+        args: &mut [(String, String)],
+        at: &Expr,
+        parts: &[&Expr],
+    ) -> Option<String> {
         // `x.set(x.get() + 1)` reads `x` while it is lent only where `get` changes nothing.
         let mut changing = false;
         for part in parts {

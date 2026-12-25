@@ -109,6 +109,8 @@ struct Walk<'a> {
     values: HashMap<String, String>,
     /// The fields that the object has itself, with their types.
     own: Vec<(String, String)>,
+    /// The fields of its literal that ask for something that is shared.
+    later: Vec<At>,
     /// The types of the positions in lists of objects.
     ids: HashSet<String>,
     /// The fields of the object that have other names now.
@@ -214,6 +216,7 @@ impl<'a> Walk<'a> {
             fields,
             values: HashMap::new(),
             own,
+            later: Vec::new(),
             ids: HashSet::new(),
             renamed,
             gone,
@@ -505,13 +508,8 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        let is_later = |f: &syn::FieldValue| later.iter().any(|(l, _)| std::ptr::eq(*l, f));
-        match made {
-            Expr::Struct(s) => {
-                s.fields.iter().filter(|f| !is_later(f)).for_each(|f| self.visit_field_value(f));
-            }
-            _ => self.visit_expr(made),
-        }
+        self.later = later.iter().map(|(f, _)| at(*f)).collect();
+        self.visit_expr(made);
         self.created += 1;
         self.here.before = false;
         (self.here.name, self.here.itself) = (name.clone(), true);
@@ -519,9 +517,10 @@ impl<'a> Walk<'a> {
         for (f, first) in &later {
             self.visit_expr(&f.expr);
             let syn::Member::Named(field) = &f.member else { return None };
+            let field = field.to_string();
+            let field = self.renamed.get(&field).unwrap_or(&field);
             after.push_str(&format!("\n{name}.{field} = {};", self.edits.rendered(&at(&f.expr))));
-            let short = f.colon_token.is_none();
-            self.edits.instead(at(&f.expr), if short { format!("{field}: {first}") } else { first.clone() });
+            self.edits.instead(at(*f), format!("{field}: {first}"));
         }
         let mut object = self.edits.rendered(&at(made));
         let more: String = self
@@ -835,6 +834,10 @@ impl<'a> Visit<'a> for Walk<'a> {
             };
             let name = name.to_string();
             if self.gone.contains(&name) && self.is_id(&f.expr) {
+                continue;
+            }
+            if self.later.contains(&at(f)) {
+                left.push(at(f));
                 continue;
             }
             self.visit_expr(&f.expr);

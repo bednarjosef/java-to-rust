@@ -2065,7 +2065,7 @@ impl Gen<'_> {
         let (mut place, first) = self.indexed_first(tight(&m.code, m.prec, ATOM), top);
         let mut list = vec![("key".to_string(), k), ("value".to_string(), v)];
         let parts = [&args[1], &args[2]];
-        let lets = first + &self.ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
+        let lets = first + &self.all_ahead(top, &mut place, &mut list, &args[0], &parts).unwrap_or_default();
         let code = format!("{place}.{method}({}, {})", list[0].1, list[1].1);
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
     }
