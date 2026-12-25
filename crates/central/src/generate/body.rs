@@ -519,7 +519,7 @@ impl Gen<'_> {
         {
             return (self.cursor(core, ty, op, &args[0]), 0);
         }
-        if let Some(code) = self.table(core, e, ty) {
+        if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
             return (code, 0);
         }
         // `T x = m.get(k); if (x == null) { return ..; }`
@@ -1189,6 +1189,9 @@ impl Gen<'_> {
         up: bool,
     ) -> Option<String> {
         let ExprKind::Op(length, args) = &bound.kind else { return None };
+        if self.holds_parts(args.first()?) {
+            return None;
+        }
         if !matches!(start.kind, ExprKind::Int(0)) || by != 1 || !up || length != "str.len" {
             return None;
         }

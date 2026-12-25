@@ -76,6 +76,8 @@ pub struct Local {
     pub declared: bool,
     /// It is an element that a loop could take out of its list.
     pub item: bool,
+    /// It is a list of parts of a text that is there as long: a `Vec<&str>`.
+    pub strs: bool,
 }
 
 impl Local {
@@ -94,6 +96,7 @@ impl Local {
             natural: false,
             declared: false,
             item: false,
+            strs: false,
         }
     }
 }

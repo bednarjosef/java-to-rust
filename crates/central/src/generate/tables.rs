@@ -48,6 +48,40 @@ impl Gen<'_> {
         Some(format!("let {name}{kind} = {code};"))
     }
 
+    /// `let parts: Vec<&str> = line.split(' ').collect();`, where the local is only looked into and
+    /// the text that is split has a place of its own.
+    pub fn parts(&mut self, core: &str, e: &Expr, ty: Ty) -> Option<String> {
+        let ExprKind::Op(op, args) = &e.kind else { return None };
+        let own = Repair::Own(self.method.clone(), core.to_string());
+        if !matches!(op.as_str(), "str.split" | "str.split_limit")
+            || self.assignments.contains_key(core)
+            || self.d.has(&own)
+            || self.f.null(ty)
+            || self.pooled_node(ty)
+            || self.f.null(self.f.arg(ty, 0))
+        {
+            return None;
+        }
+        let body = self.p.methods.get(&self.method)?.body.as_deref()?;
+        if !only_looked_into(body, core, 1, i64::MAX) || self.val(&args[0], false).mode == Mode::Own {
+            return None;
+        }
+        let code = self.val(e, false).code;
+        let code = match code.strip_suffix(".map(String::from).collect::<Vec<_>>()") {
+            Some(parts) => format!("{parts}.collect::<Vec<_>>()"),
+            None => code.strip_prefix("strings(")?.strip_suffix(')')?.to_string(),
+        };
+        let mark = self.mark(own);
+        let local = Local { declared: true, strs: true, ..Local::new("", Mode::Own, ty) };
+        let name = self.declare(core, local);
+        Some(format!("let {name} = {mark}{code};"))
+    }
+
+    /// Whether `e` is a local that holds parts of a text.
+    pub fn holds_parts(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.strs))
+    }
+
     fn table_code(&mut self, e: &Expr, elem: Ty) -> String {
         let ExprKind::Items(items) = &e.kind else { return self.own(e, elem) };
         let items: Vec<String> = items.iter().map(|i| self.table_code(i, elem)).collect();

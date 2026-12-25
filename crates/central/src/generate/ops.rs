@@ -1044,6 +1044,18 @@ impl Gen<'_> {
                 _ => {}
             }
         }
+        if let ExprKind::Local(n) = &e.kind
+            && self.holds_parts(e)
+        {
+            return Items {
+                code: format!("{}.iter().copied()", self.locals[n].rust),
+                elem: self.f.arg(ty, 0),
+                mode: Mode::Ref,
+                temp: false,
+                pair: false,
+                strs: true,
+            };
+        }
         if let ExprKind::Items(items) = &e.kind {
             let elem = self.f.arg(ty, 0);
             let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
@@ -1208,8 +1220,9 @@ impl Gen<'_> {
             }
             "map.put" => {
                 // `m.put(k, m.getOrDefault(k, 0) + 1)` is one step at the entry.
-                if let ExprKind::Binary { op, l, r } = &args[2].kind
-                    && let ExprKind::Op(get, from) = &l.kind
+                let value = unwrapped(&args[2]);
+                if let ExprKind::Binary { op, l, r } = &value.kind
+                    && let ExprKind::Op(get, from) = &unwrapped(l).kind
                     && get == "map.get_or"
                     && same_place(&from[0], &args[0])
                     && same_value(&from[1], &args[1])
@@ -1220,7 +1233,8 @@ impl Gen<'_> {
                     let (kt, vt) = (self.f.arg(m.ty, 0), self.f.arg(m.ty, 1));
                     if !self.f.null(vt)
                         && matches!(self.f.shape(vt), Shape::Prim(p) if p.is_number())
-                        && l.ty == args[2].ty
+                        && l.ty == value.ty
+                        && matches!(self.f.shape(vt), Shape::Prim(p) if *p == value.ty)
                     {
                         let k = self.own(&args[1], kt);
                         let first = self.own(&from[2], vt);
@@ -3974,6 +3988,17 @@ pub fn adds(f: &Expr) -> bool {
 }
 
 /// Whether two expressions are written the same and give the same each time.
+/// The value without what only puts a number into an object or takes it out.
+fn unwrapped(e: &Expr) -> &Expr {
+    fn plain(t: &Type) -> &Type {
+        if let Type::Boxed(t) = t { t } else { t }
+    }
+    match &e.kind {
+        ExprKind::Cast(inner) if plain(&e.ty) == plain(&inner.ty) => unwrapped(inner),
+        _ => e,
+    }
+}
+
 pub fn same_value(a: &Expr, b: &Expr) -> bool {
     fn text(e: &Expr) -> Option<String> {
         Some(match &e.kind {
