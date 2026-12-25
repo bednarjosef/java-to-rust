@@ -495,9 +495,13 @@ impl Gen<'_> {
             tight(&v.code, v.prec, ATOM)
         };
         let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name));
+        let shared = self.is_shared(c);
         let (pattern, subject) = if v.null {
             let mark = if self.is_copy(v.ty) { "" } else { "&" };
-            (format!("Some({mark}{pattern})"), self.adapt_ref(&v, true))
+            let subject = if shared { self.lend_counted(of, v.clone()) } else { self.adapt_ref(&v, true) };
+            (format!("Some({mark}{pattern})"), subject)
+        } else if shared && !flat {
+            (pattern, self.behind_count(of, &v))
         } else if v.mode == Mode::Ref || v.mode == Mode::Mut {
             (pattern, format!("*{base}"))
         } else {
@@ -656,7 +660,9 @@ impl Gen<'_> {
             && let ExprKind::Local(n) = &place.kind
         {
             // What a look-up found, under the local's own name.
-            if self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
+            let taken = self.d.moved_names.contains(&name)
+                && !self.d.has(&Repair::Lend(name.0.clone(), name.1.clone()));
+            if taken || self.d.has(&Repair::Own(self.method.clone(), n.clone())) {
                 let dynamic = self.f.dynamic(v.ty);
                 return (self.to_own(v, None, true, dynamic).0, Mode::Own);
             }
@@ -2576,8 +2582,11 @@ impl Gen<'_> {
             }
             _ => base.clone(),
         };
+        let shared = class.as_ref().is_some_and(|c| self.is_shared(c));
         let text = match (&class, form) {
             (Some(_), Some(Form::Constants)) => v.code.clone(),
+            (Some(_), _) if shared && has_null => self.lend_counted(subject, v.clone()),
+            (Some(_), Some(form)) if shared && form != Form::Flat => self.behind_count(subject, &v),
             (Some(_), Some(Form::Flat)) if !has_null => format!("{object}.kind"),
             (Some(_), _) if has_null => self.adapt_ref(&v, true),
             (Some(_), _) if v.mode == Mode::Ref || v.mode == Mode::Mut => format!("*{base}"),

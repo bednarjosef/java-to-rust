@@ -382,8 +382,9 @@ impl Facts {
         n.kinds.iter().find(|(s, _)| fits(s)).map(|(_, a)| a.clone()).unwrap_or_default()
     }
 
+    /// What a container holds; of something that is left open, no more is known.
     pub fn arg(&self, t: Ty, i: usize) -> Ty {
-        self.node(t).args[i]
+        self.node(t).args.get(i).copied().unwrap_or(t)
     }
 
     pub fn grows(&self, array: Ty) -> bool {
@@ -956,7 +957,7 @@ impl Infer<'_> {
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
-            ExprKind::Op(name, args) => {
+            ExprKind::Op(name, args) if !args.is_empty() => {
                 let held =
                     self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
                 self.view(held)

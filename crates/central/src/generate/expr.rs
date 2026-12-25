@@ -1310,6 +1310,11 @@ impl Gen<'_> {
             }
             e
         });
+        if let Some(Expr { kind: ExprKind::This, .. }) = e
+            && let Some(code) = self.this_counted()
+        {
+            return self.wrap_null(code, ATOM, (false, false), (null, false), v.ty);
+        }
         let base = tight(&v.code, v.prec, ATOM);
         let inner = self.inner(v.ty);
         let opt = self.is_opt(&v);
@@ -1382,9 +1387,11 @@ impl Gen<'_> {
                 (format!("{base}.clone()"), ATOM)
             }
             Mode::Ref | Mode::Mut => {
+                let class = self.shape_of(inner);
+                let counted = class.is_some_and(|c| !self.is_exception(&c) && self.is_shared(&c));
                 if let Some(ExprKind::Local(n)) = e.map(|e| &e.kind)
                     && self.locals.get(n).is_some_and(|l| l.param.is_some() && !l.owned)
-                    && !self.narrow.contains_key(n)
+                    && (counted || !self.narrow.contains_key(n))
                 {
                     self.own_param(n);
                 } else {
@@ -1431,7 +1438,7 @@ impl Gen<'_> {
             self.d.changed |= self.d.unsettled.insert(self.f.root(t.node));
         }
         let Shape::Class(c) = self.f.shape(t) else { return };
-        if self.is_exception(c) {
+        if self.is_exception(c) || self.family(c).shared {
             return;
         }
         if !self.plan.recursive(c) {
@@ -1479,7 +1486,36 @@ impl Gen<'_> {
 
     /// Whether the objects of the class are behind an `Rc` wherever they are.
     pub fn is_shared(&self, class: &str) -> bool {
-        self.d.shared.contains(&self.family(class).name)
+        let family = self.family(class);
+        family.shared || self.d.shared.contains(&family.name)
+    }
+
+    /// Whether the methods of `group` run on the `Rc` of the object, as they give it to others.
+    pub fn by_count(&self, class: &str, group: &MethodKey) -> bool {
+        self.is_shared(class) && self.d.by_place.contains(&(group.clone(), None))
+    }
+
+    /// The object of the method for something that keeps it, where its objects are shared.
+    pub fn this_counted(&mut self) -> Option<String> {
+        let class = self.this_class.clone();
+        if self.is_exception(&class) || !self.is_shared(&class) {
+            return None;
+        }
+        if self.this == This::Borrowed {
+            self.need_place(self.group.clone(), None);
+        } else if !self.family(&class).shared {
+            return None;
+        } else {
+            // It is not whole yet.
+            self.d.changed |= self.d.placed.insert(self.family(&class).name.clone());
+        }
+        Some("Rc::clone(self)".into())
+    }
+
+    /// The object that `v`, the value of `e`, leads to through its `Rc`.
+    pub fn behind_count(&self, e: &Expr, v: &Val) -> String {
+        let lent = matches!(v.mode, Mode::Ref | Mode::Mut) && !self.is_bare_loan(e);
+        format!("{}{}", if lent { "**" } else { "*" }, tight(&v.code, v.prec, UNARY))
     }
 
     /// What objects of the class are held behind, where they lead to others of their kind.
@@ -2206,6 +2242,8 @@ impl Gen<'_> {
             // Never one of a class where it is missing.
             let name = if self.pooled(class) || self.is_copy(v.ty) {
                 v.code.clone()
+            } else if self.is_shared(class) {
+                self.lend_counted(e, v)
             } else {
                 self.adapt_ref(&v, true)
             };
@@ -2225,6 +2263,8 @@ impl Gen<'_> {
                 ),
                 ATOM,
             );
+        } else if form != Form::Flat && self.is_shared(class) {
+            self.behind_count(e, &v)
         } else {
             tight(&v.code, v.prec, ATOM)
         };
@@ -2516,6 +2556,12 @@ impl Gen<'_> {
                 format!("{mark}{place}.{name}")
             }
             Some(r) => {
+                if self.by_count(class, &group) && self.is_bare_loan(r) {
+                    match &r.kind {
+                        ExprKind::Local(n) => self.own_param(n),
+                        _ => self.need_place(self.group.clone(), None),
+                    }
+                }
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
                 let v = self.val(r, write);
                 let v = self.solid(v, write);

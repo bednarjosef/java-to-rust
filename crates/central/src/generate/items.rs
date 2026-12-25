@@ -373,7 +373,11 @@ impl Gen<'_> {
             "self"
         } else {
             self.this = This::Borrowed;
-            if self.d.mutable_self.contains(&self.group) { "&mut self" } else { "&self" }
+            match self.d.mutable_self.contains(&self.group) {
+                true => "&mut self",
+                false if self.by_count(class, &self.group) => "self: &Rc<Self>",
+                false => "&self",
+            }
         }
     }
 
@@ -780,6 +784,9 @@ impl Gen<'_> {
             }
             _ if !kind.is_empty() => format!("{loan}{mark}self{kind}"),
             This::Copied => format!("{mark}self"),
+            _ if self.by_count(&class, &self.group) => {
+                format!("{mark}{}**self", if loan.is_empty() { "" } else { "&" })
+            }
             _ if loan.is_empty() => "*self".to_string(),
             _ => format!("{mark}self"),
         }
@@ -1480,6 +1487,12 @@ impl Gen<'_> {
                         derives.push("Hash");
                     }
                 }
+            }
+            if derived.contains("same") || derived.contains("same Hash") {
+                by_hand.push_str(&format!("impl PartialEq for {name} {{\n/// Each is equal to itself only.\nfn eq(&self, other: &{name}) -> bool {{\nptr::eq(self, other)\n}}\n}}\n\nimpl Eq for {name} {{}}\n\n"));
+            }
+            if derived.contains("same Hash") {
+                by_hand.push_str(&format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nptr::hash(self, state);\n}}\n}}\n\n"));
             }
             let equal = derives.contains(&"Eq");
             if self.plain_order(i) && (equal || !self.impls.contains_key(&(i, "equal"))) {

@@ -210,7 +210,13 @@ impl Oracle<'_> {
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
         let (share, found) = (self.share.get(), self.found.clone());
         // What a repair needs of the other decisions is found again only where few have to be.
-        let last = self.last.take().filter(|_| self.goes_on.get()).unwrap_or_default();
+        // Where other objects are shared than before, what the methods need of them is another matter.
+        let pools = |repairs: &HashSet<Repair>| {
+            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_));
+            repairs.iter().filter(pools).cloned().collect::<HashSet<_>>()
+        };
+        let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
+        let last = self.last.take().filter(goes_on).unwrap_or_default();
         let mut decisions = Decisions { repairs, share, found, ..last };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();

@@ -53,6 +53,8 @@ pub struct Family {
     pub form: Form,
     pub storage: Storage,
     pub copy: bool,
+    /// Its objects never change, and several places hold the same one: each of them has an `Rc`.
+    pub shared: bool,
 }
 
 /// What a place falls back to.
@@ -125,6 +127,8 @@ pub struct Decisions {
     pub shared: HashSet<String>,
     /// Whether objects may be shared like that.
     pub share: bool,
+    /// Families whose objects something else holds before they are whole: they need a place.
+    pub placed: HashSet<String>,
     /// The orders that the queues of each kind are made with, by where they are made.
     pub queues: HashMap<u32, BTreeMap<ExprId, String>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
@@ -416,6 +420,7 @@ impl Plan {
                 form,
                 storage: Storage::Value,
                 copy: form == Form::Constants,
+                shared: false,
             });
         }
         plan.storage(p, f, d);
@@ -455,7 +460,11 @@ impl Plan {
             let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
             let written = family.classes.iter().any(|c| self.written_fields.iter().any(|(w, _)| w == c));
             let identity = family.classes.iter().any(|c| f.identity.contains(c));
-            let storage = if family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone()))) {
+            let asked = family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone())));
+            let shared = asked && !exception && !written && !d.placed.contains(&family.name);
+            let storage = if shared {
+                Storage::Value
+            } else if asked {
                 Storage::Pooled
             } else if exception || !written && !identity {
                 Storage::Value
@@ -466,6 +475,7 @@ impl Plan {
                 Storage::Owned
             };
             self.families[i].storage = storage;
+            self.families[i].shared = shared;
         }
         loop {
             let mut changed = false;
@@ -481,7 +491,9 @@ impl Plan {
                         .all(|x| self.is_value(f, d, f.fields[&(c.clone(), x.name.clone())], 0))
                 });
                 if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
-                    self.families[i].storage = Storage::Owned;
+                    let family = &mut self.families[i];
+                    let shared = std::mem::take(&mut family.shared);
+                    family.storage = if shared { Storage::Pooled } else { Storage::Owned };
                     changed = true;
                 }
             }
@@ -493,7 +505,11 @@ impl Plan {
             let mut changed = false;
             for i in 0..self.families.len() {
                 let family = &self.families[i];
-                if family.copy || family.storage != Storage::Value || family.members.is_empty() {
+                if family.copy
+                    || family.shared
+                    || family.storage != Storage::Value
+                    || family.members.is_empty()
+                {
                     continue;
                 }
                 let fields: Vec<Ty> = family
@@ -638,7 +654,7 @@ impl Plan {
                     if let Shape::Class(k) = f.shape(f.fields[&(c.clone(), x.name.clone())]) {
                         let j = self.family_of[k];
                         let to = &self.families[j];
-                        if to.storage != Storage::Pooled && to.form != Form::Constants {
+                        if to.storage != Storage::Pooled && !to.shared && to.form != Form::Constants {
                             holds.entry(i).or_default().insert(j);
                             direct.push((c.clone(), x.name.clone(), i, j));
                         }
