@@ -36,7 +36,7 @@ const PARTS: &[Part] = &[
     part("with_closed", &["with_closed"], &[], file!("with_closed")),
     part("at", &["at"], &["no_element"], file!("at")),
     part("at_mut", &["at_mut"], &["no_element"], file!("at_mut")),
-    part("no_element", &[], &[], file!("no_element")),
+    part("no_element", &["no_element"], &[], file!("no_element")),
     part("unit", &["unit"], &["no_element", "to_char"], file!("unit")),
     part("part", &["part"], &["substring", "length"], file!("part")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),

@@ -446,10 +446,23 @@ impl Gen<'_> {
         let class = self.failure_class(if get == "at" { "ArrayIndex" } else { "Index" });
         // The helper says which index it was.
         let told = self.is_told(&class);
+        // The helpers take slices, which a `VecDeque` is none of.
+        let deque = told && *self.f.shape(a.ty) == Shape::Deque;
         if told {
-            self.helpers.insert(if write { "at_mut" } else { "at" });
+            self.helpers.insert(match (deque, write) {
+                (true, _) => "no_element",
+                (_, true) => "at_mut",
+                _ => "at",
+            });
         }
-        let (code, mode) = if !told {
+        let (code, mode) = if deque {
+            let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
+            let list = tight(&a.code, a.prec, ATOM);
+            let length = if write { "length".to_string() } else { format!("{list}.len()") };
+            let code = format!("{list}.{own}({at}).ok_or_else(|| no_element({at}, {length}))");
+            let code = if write { format!("{{ let length = {list}.len(); {code} }}") } else { code };
+            (code, mode)
+        } else if !told {
             let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
             (format!("{}.{own}({at})", tight(&a.code, a.prec, ATOM)), mode)
         } else if write {
