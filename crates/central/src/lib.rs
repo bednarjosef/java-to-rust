@@ -9,6 +9,7 @@
 //! 5. [`oracle`] has rustc check the result: what its borrow checker refuses is moved, too.
 
 mod construct;
+mod dissolve;
 mod failures;
 mod fill;
 mod generate;

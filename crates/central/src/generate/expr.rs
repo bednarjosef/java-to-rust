@@ -2120,9 +2120,7 @@ impl Gen<'_> {
     fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize)>> {
         let class = &self.p.classes[&key.0];
         let form = self.family(&key.0).form;
-        if class.kind != ClassKind::Record && form != Form::Enum && !key.0.contains("$Lambda")
-            || form == Form::Flat
-        {
+        if form == Form::Flat || self.family(&key.0).members.len() > 1 && form != Form::Enum {
             return None;
         }
         let m = &self.p.methods[key];
@@ -2210,7 +2208,7 @@ impl Gen<'_> {
                 }
                 self.function_name(&scope, &key, &base, &more)
             }
-            MethodKind::Static if !self.has_type(&k.0) => {
+            MethodKind::Static if self.is_free(k) => {
                 let mut base = snake(&short);
                 if crate::support::helper(&base) {
                     // A name of the support library's: what it works on tells it apart.
@@ -2239,6 +2237,16 @@ impl Gen<'_> {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
         self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of")
+    }
+
+    /// Whether a method without an object is a function of its own: its class has no type to put it
+    /// in, or it has nothing to do with that type.
+    pub fn is_free(&self, k: &MethodKey) -> bool {
+        fn names(t: &Type, class: &str) -> bool {
+            matches!(t, Type::Class(n, _) if n == class) || t.parts().iter().any(|t| names(t, class))
+        }
+        let m = &self.p.methods[k];
+        !self.has_type(&k.0) || !m.params.iter().map(|p| &p.ty).chain([&m.ret]).any(|t| names(t, &k.0))
     }
 
     /// Whether the class has objects, and so a type that its static methods can be in.
