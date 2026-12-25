@@ -124,7 +124,7 @@ public class PatternsOfText {
         for (Token t : tokens("12 + (ab*3) - c")) {
             System.out.println(t.kind() + ": " + t.text() + " " + t);
         }
-        for (String s : new String[] {"Hello", "10.0.0.1", "a@b-c.cz", "a b", ""}) {
+        for (String s : new String[] {"Hello", "10.0.0.1", "a-b@example.com", "a b", ""}) {
             System.out.println(kind(s));
         }
         System.out.println(clean(" --hello, big world!! ") + " " + first("bad Eager") + " " + first("xyz"));
