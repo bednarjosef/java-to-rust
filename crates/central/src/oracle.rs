@@ -6,7 +6,7 @@
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written};
-use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, syntax, unfolded};
+use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, stacks, syntax, unfolded};
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
@@ -504,7 +504,8 @@ impl Oracle<'_> {
                 Ok(main)
             };
         let main = step(main, &|text, refused| narrowed::narrowed(text, &worlds, refused))?;
-        step(main, &|text, refused| narrowed::in_place(text, refused))
+        let main = step(main, &|text, refused| narrowed::in_place(text, refused))?;
+        step(main, &|text, refused| stacks::stacked(text, &refused.keys().cloned().collect()))
     }
 
     /// The accepted program with patterns for its tests of what objects are, in the functions where

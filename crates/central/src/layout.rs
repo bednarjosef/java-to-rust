@@ -607,6 +607,8 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
         f,
         method: MethodKey::default(),
         lengths: HashMap::new(),
+        kept: HashMap::new(),
+        listed: HashSet::new(),
         owners: HashSet::new(),
         most: HashMap::new(),
     };
@@ -631,8 +633,20 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
     }
     let most = a.most;
     let fits = |node, n| most.get(&node).is_none_or(|m| *m < n as i64);
-    let mut out: HashMap<u32, usize> =
-        a.lengths.into_iter().filter_map(|(node, n)| Some((node, n.filter(|n| fits(node, *n))?))).collect();
+    let known = |lengths: HashMap<u32, Option<usize>>| {
+        lengths.into_iter().filter_map(|(node, n)| Some((node, n.filter(|n| fits(node, *n))?)))
+    };
+    // A parameter that takes numbers one after the other takes any number of them.
+    for (k, m) in &p.methods {
+        for q in &m.params {
+            let Some(t) = f.locals.get(&(k.clone(), q.name.clone())) else { continue };
+            if a.listed.contains(&f.root(t.node)) {
+                a.kept.remove(&f.root(t.node));
+            }
+        }
+    }
+    let mut out: HashMap<u32, usize> = known(a.kept).collect();
+    out.extend(known(a.lengths));
     // One of arrays that are no such arrays themselves is a `Vec` like them.
     loop {
         let odd: Vec<u32> = out
@@ -665,11 +679,48 @@ fn length(e: &Expr) -> Option<usize> {
     (1..=32).contains(&n).then_some(n)
 }
 
+/// How many numbers are as well copied as lent.
+pub const FEW: usize = 4;
+
+/// Whether the operation takes and gives arrays as they are, as elements of something or alone.
+fn passes(op: &str) -> bool {
+    matches!(
+        op,
+        "needed"
+            | "array.len"
+            | "list.push"
+            | "list.at"
+            | "list.get"
+            | "list.put"
+            | "list.of"
+            | "deque.push_back"
+            | "deque.push_front"
+            | "deque.offer"
+            | "deque.offer_front"
+            | "deque.first"
+            | "deque.last"
+            | "deque.pop_back"
+            | "deque.pop_front"
+            | "deque.poll_back"
+            | "deque.poll_front"
+            | "deque.peek_back"
+            | "deque.peek_front"
+            | "map.put"
+            | "map.get"
+            | "map.at"
+    )
+}
+
 struct Fixed<'a> {
     f: &'a Facts,
     method: MethodKey,
     /// Of each group of places, the length of all of its arrays, or that it cannot be.
     lengths: HashMap<u32, Option<usize>>,
+    /// The same for the arrays that nothing writes to once they are made: a copy is as good as the
+    /// array.
+    kept: HashMap<u32, Option<usize>>,
+    /// Those that something goes through, or asks for their length.
+    listed: HashSet<u32>,
     /// The largest number that indexes one: rustc refuses one that it sees to be outside.
     most: HashMap<u32, i64>,
     /// The locals that have an array of their own, or are the rows of one.
@@ -681,6 +732,7 @@ impl Fixed<'_> {
         match &s.kind {
             StmtKind::Let { init: Some(init), .. } => self.expr(init, length(init).is_some(), inner),
             StmtKind::Each { over, body, .. } => {
+                self.lists(over);
                 self.expr(over, true, inner);
                 body.iter().for_each(|s| self.stmt(s, inner));
             }
@@ -700,6 +752,7 @@ impl Fixed<'_> {
         if let Some(t) = self.f.exprs[e.id as usize]
             && *self.f.shape(t) == Shape::Array
         {
+            self.keep(e, t);
             let owned = match &e.kind {
                 ExprKind::Local(n) => !inner && self.owners.contains(&(self.method.clone(), n.clone())),
                 ExprKind::Field { .. } | ExprKind::Index { .. } => true,
@@ -741,6 +794,8 @@ impl Fixed<'_> {
                 if let (ExprKind::Int(n), Some(t)) = (&index.kind, self.f.exprs[array.id as usize]) {
                     let most = self.most.entry(self.f.root(t.node)).or_insert(*n);
                     *most = (*most).max(*n);
+                } else {
+                    self.lists(array);
                 }
                 self.expr(array, true, inner);
                 self.expr(index, false, inner);
@@ -751,7 +806,16 @@ impl Fixed<'_> {
                 self.expr(value, fresh, inner);
             }
             ExprKind::Op(op, args) => {
+                if op == "array.len" {
+                    self.lists(&args[0]);
+                }
                 for (i, a) in args.iter().enumerate() {
+                    if let Some(t) = self.f.exprs[a.id as usize]
+                        && *self.f.shape(t) == Shape::Array
+                        && !passes(op)
+                    {
+                        self.kept.insert(self.f.root(t.node), None);
+                    }
                     self.expr(a, i == 0 && matches!(op.as_str(), "array.len" | "array.fill"), inner);
                 }
             }
@@ -763,6 +827,28 @@ impl Fixed<'_> {
                 exprs.into_iter().for_each(|e| self.expr(e, false, inner));
                 stmts.into_iter().for_each(|s| self.stmt(s, inner));
             }
+        }
+    }
+
+    fn lists(&mut self, array: &Expr) {
+        if let Some(t) = self.f.exprs[array.id as usize] {
+            self.listed.insert(self.f.root(t.node));
+        }
+    }
+
+    /// Notes what `e` says of the arrays that nothing writes to.
+    fn keep(&mut self, e: &Expr, t: crate::infer::Ty) {
+        let small =
+            matches!(self.f.shape(self.f.arg(t, 0)), Shape::Prim(_)) && !self.f.null(self.f.arg(t, 0));
+        let n = match &e.kind {
+            _ if self.f.node(t).written || !small => None,
+            ExprKind::NewArray(_) | ExprKind::Items(_) => length(e).filter(|n| *n <= FEW),
+            ExprKind::Op(op, _) if !passes(op) => None,
+            _ => return,
+        };
+        let known = self.kept.entry(self.f.root(t.node)).or_insert(n);
+        if *known != n {
+            *known = None;
         }
     }
 

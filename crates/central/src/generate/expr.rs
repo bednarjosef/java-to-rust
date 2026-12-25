@@ -1547,7 +1547,10 @@ impl Gen<'_> {
             ((true, true), (true, false)) => (format!("{base}.map(|it| *it)"), ATOM),
             ((true, false), (false, true)) => (format!("{new}::new({base}.unwrap())"), ATOM),
             ((true, true), (false, false)) => out(&format!("{base}.unwrap()"), ATOM),
-            ((true, _), (false, _)) => (format!("{base}.unwrap()"), ATOM),
+            ((true, _), (false, _)) => match base.strip_suffix(".map(|it| it.0)") {
+                Some(queued) => (format!("{queued}.unwrap().0"), ATOM),
+                None => (format!("{base}.unwrap()"), ATOM),
+            },
             ((false, true), (false, false)) => out(&code, prec),
             ((false, true), (true, false)) => (format!("Some({})", out(&code, prec).0), ATOM),
             ((false, false), (false, true)) => (format!("{new}::new({code})"), ATOM),

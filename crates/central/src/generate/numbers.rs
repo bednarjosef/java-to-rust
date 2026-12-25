@@ -137,6 +137,14 @@ impl Gen<'_> {
             let v = self.solid(v, false);
             return (format!("{} as usize", tight(&v.code, v.prec, AS)), AS);
         }
+        // A character that is no digit has no position either.
+        if let ExprKind::Op(op, args) = &e.kind
+            && op == "char.number"
+        {
+            let c = self.prim(&args[0]);
+            self.panics = true;
+            return (format!("{}.to_digit(36).unwrap() as usize", tight(&c.0, c.1, ATOM)), AS);
+        }
         // `(n % 10) as i32 as usize`: the rest is small enough for either.
         if let ExprKind::Cast(rest) = &e.kind
             && rest.ty == Type::I64

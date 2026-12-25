@@ -430,11 +430,8 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
         walked: HashMap::new(),
     };
     // Where failures are caught, the program can tell a negative index from one that is too large.
-    for m in p.methods.values() {
-        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-            f.caught |= matches!(&s.kind, StmtKind::Try { catches, .. } if !catches.is_empty());
-        });
-    }
+    let caught = crate::tidy::caught(p);
+    f.caught = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
     for (k, m) in p.methods.iter().filter(|_| !f.caught) {
         let body = m.body.as_deref().unwrap_or_default();
         let first = m.params.iter().filter(|x| is_plain(&x.ty) && indexes_first(body, &x.name));
@@ -2021,16 +2018,13 @@ fn leaves(body: &[Stmt], label: Option<&str>, again: bool) -> bool {
     body.iter().any(|s| stmt(s, label, again, false))
 }
 
-/// Whether the parameter indexes something before anything is done that others can tell: whatever
-/// it is, the program goes on only if it is a position.
+/// Whether the parameter indexes something before anything is done that others can tell, or that
+/// depends on it: whatever it is, the program goes on only if it is a position.
 fn indexes_first(body: &[Stmt], name: &str) -> bool {
     /// Whether it does so in `e`; none if it is still to come.
     fn expr(e: &Expr, name: &str) -> Option<bool> {
         let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-        let index = match &e.kind {
-            ExprKind::Local(n) if n == name => return Some(false),
-            _ => index_in(e),
-        };
+        let index = index_in(e);
         if let Some((container, index)) = index
             && is_it(index)
         {
@@ -2049,12 +2043,11 @@ fn indexes_first(body: &[Stmt], name: &str) -> bool {
         if let Some(found) = parts.into_iter().find_map(|x| expr(x, name)) {
             return Some(found);
         }
-        match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
-                (!matches!(target.kind, ExprKind::Local(_))).then_some(false)
-            }
-            _ => (!crate::infer::pure(e)).then_some(false),
-        }
+        // What the program keeps is lost with it.
+        let keeps =
+            matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. } | ExprKind::Index { .. });
+        let own = matches!(&e.kind, ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } if is_it(target));
+        (own || !keeps && !crate::infer::pure(e)).then_some(false)
     }
     for s in body {
         let found = match &s.kind {

@@ -5,7 +5,7 @@
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::unions::VALUE;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub fn simplify(p: &mut Closed) {
     crate::walks::walks(p);
@@ -18,10 +18,14 @@ pub fn simplify(p: &mut Closed) {
         subjects(&mut body);
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(&mut body);
+        crate::laid::laid(p, &mut body);
         stmts(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
         crate::sunk::sink(&mut body, &mut names);
         Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, named: 0 }.stmts(&mut body);
+        let mut types: HashMap<String, Type> =
+            p.methods[&k].params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
+        one_name(&mut body, &mut types);
         crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
@@ -585,6 +589,112 @@ impl Casts<'_> {
         let throw = Stmt { line, kind: StmtKind::Throw(error) };
         Stmt { line, kind: StmtKind::If { c, t: vec![throw], e: Vec::new() } }
     }
+}
+
+/// `Inner inner = (Inner) at;`, where a test before it says that it is one: the object keeps the name
+/// that the test gave it, for as long as that is the same object.
+fn one_name(body: &mut Vec<Stmt>, types: &mut HashMap<String, Type>) {
+    let mut i = 0;
+    while i < body.len() {
+        let mut inner: Vec<*mut Vec<Stmt>> = Vec::new();
+        match &mut body[i].kind {
+            StmtKind::Let { name, ty, .. } => _ = types.insert(name.clone(), ty.clone()),
+            StmtKind::Each { name, ty, body, .. } => {
+                types.insert(name.clone(), ty.clone());
+                one_name(body, types);
+            }
+            StmtKind::If { t, e, .. } => {
+                one_name(t, types);
+                one_name(e, types);
+            }
+            StmtKind::Loop { body: b, .. } | StmtKind::Block(b) | StmtKind::Labeled { body: b, .. } => {
+                one_name(b, types)
+            }
+            StmtKind::Try { body, catches, last, .. } => {
+                one_name(body, types);
+                catches.iter_mut().for_each(|c| one_name(&mut c.body, types));
+                one_name(last, types);
+            }
+            _ => {}
+        }
+        inner_bodies(&mut body[i], &mut |b| inner.push(std::ptr::from_mut(b)));
+        for b in inner {
+            // SAFETY: each is a body of its own within the statement, and nothing else looks at it.
+            one_name(unsafe { &mut *b }, types);
+        }
+        let known = match &body[i].kind {
+            StmtKind::Let { name, init: Some(of @ Expr { kind: ExprKind::Local(object), .. }), .. }
+                if matches!(of.ty, Type::Class(..))
+                    && types.get(object).is_some_and(|ty| *ty != of.ty)
+                    && !crate::specialize::assigns(&body[i + 1..], name)
+                    && stays(&body[i + 1..], name, object, &mut false) =>
+            {
+                Some((name.clone(), of.clone()))
+            }
+            _ => None,
+        };
+        let Some((name, of)) = known else {
+            i += 1;
+            continue;
+        };
+        body.remove(i);
+        for s in &mut body[i..] {
+            rewrite_stmt(s, &mut |e| {
+                if matches!(&e.kind, ExprKind::Local(n) if *n == name) {
+                    *e = Expr { id: 0, line: e.line, ..of.clone() };
+                }
+            });
+        }
+    }
+}
+
+/// Whether nothing uses `name` once `object` has got another value. `other`: whether it has one.
+fn stays(body: &[Stmt], name: &str, object: &str, other: &mut bool) -> bool {
+    if !crate::specialize::assigns(body, object) {
+        return !*other || !uses(body, name);
+    }
+    let mut kept = false;
+    let mut look = |e: &Expr| {
+        if let ExprKind::Lambda { body, .. } = &e.kind {
+            kept |= uses(body, name);
+        }
+    };
+    walk(body, &mut look, &mut |_| {});
+    if kept {
+        return false;
+    }
+    let one = |e: &Expr| [Stmt { line: 0, kind: StmtKind::Expr(e.clone()) }];
+    for s in body {
+        match &s.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Local(n) if n == object) =>
+            {
+                let value = one(value);
+                if crate::specialize::assigns(&value, object) || *other && uses(&value, name) {
+                    return false;
+                }
+                *other = true;
+            }
+            StmtKind::If { c, t, e } if !crate::specialize::assigns(&one(c), object) => {
+                if *other && uses(&one(c), name) {
+                    return false;
+                }
+                let (mut a, mut b) = (*other, *other);
+                if !stays(t, name, object, &mut a) || !stays(e, name, object, &mut b) {
+                    return false;
+                }
+                *other |= a | b;
+            }
+            _ => {
+                let part = std::slice::from_ref(s);
+                let changes = crate::specialize::assigns(part, object);
+                if (changes || *other) && uses(part, name) {
+                    return false;
+                }
+                *other |= changes;
+            }
+        }
+    }
+    true
 }
 
 /// Whether the value of the expression can be another later on, or something sees when it is made.

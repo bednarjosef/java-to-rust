@@ -23,6 +23,7 @@ type FieldKey = Place;
 pub fn find(p: &Closed) -> There {
     let effects = Effects::new(p);
     let mut out = There::default();
+    let mut found = Vec::new();
     for m in p.methods.values() {
         let mut w = Walker { p, effects: &effects, known: Vec::new(), values: &mut out.values };
         w.stmts(m.body.as_deref().unwrap_or_default());
@@ -43,6 +44,19 @@ pub fn find(p: &Closed) -> There {
                     {
                         out.locals.insert((k.clone(), name.clone()));
                     }
+                    // `root = queue.poll(); root.assign(..)`: a field that is read through at once.
+                    if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+                        && matches!(target.kind, ExprKind::Field { .. } | ExprKind::Static { .. })
+                        && !target.ty.is_prim()
+                        && !matches!(value.kind, ExprKind::Null | ExprKind::Assign { .. })
+                        && let Some(at) = place(target)
+                        && body.get(i + 1).is_some_and(|next| {
+                            let known = &out.demanded;
+                            Demand { p, effects: &effects, name: &at.name, known }.stmt(next) == First::Reads
+                        })
+                    {
+                        found.push(value.id);
+                    }
                 }
             };
             look(body);
@@ -50,6 +64,7 @@ pub fn find(p: &Closed) -> There {
             walk(body, &mut |_| {}, &mut |s| lists(s, &mut look));
         }
     }
+    out.values.extend(found);
     out
 }
 
@@ -211,11 +226,14 @@ struct Fact {
     locals: Vec<String>,
     /// It is about what a container holds, not about the container.
     content: bool,
+    /// How many elements the container has at least, where that is what it is about.
+    least: i64,
 }
 
 /// The place that `e` reads, if it is found without running anything.
 fn place(e: &Expr) -> Option<Fact> {
-    let plain = |name: String| Fact { name, fields: Vec::new(), locals: Vec::new(), content: false };
+    let plain =
+        |name: String| Fact { name, fields: Vec::new(), locals: Vec::new(), content: false, least: 0 };
     Some(match &e.kind {
         ExprKind::Local(n) => Fact { locals: vec![n.clone()], ..plain(n.clone()) },
         ExprKind::This => plain("this".into()),
@@ -234,10 +252,10 @@ fn place(e: &Expr) -> Option<Fact> {
     })
 }
 
-/// That the container is not empty.
-fn filled(container: &Expr) -> Option<Fact> {
-    let of = place(container)?;
-    Some(Fact { name: format!("{}[]", of.name), content: true, ..of })
+/// That the container has so many elements.
+fn filled(container: &Expr, least: i64) -> Option<Fact> {
+    let of = place(container).filter(|_| least > 0)?;
+    Some(Fact { name: format!("{}[]", of.name), content: true, least, ..of })
 }
 
 /// That the map has the key.
@@ -248,6 +266,7 @@ fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
         fields: [m.fields, k.fields].concat(),
         locals: [m.locals, k.locals].concat(),
         content: true,
+        least: 0,
     })
 }
 
@@ -284,7 +303,21 @@ impl Walker<'_> {
                 self.learn_from(r, truth);
             }
             ExprKind::Unary { op: UnOp::Not, e } => self.learn_from(e, !truth),
-            ExprKind::Op(op, args) if op == "is_empty" && !truth => self.learn(filled(&args[0])),
+            ExprKind::Op(op, args) if op == "is_empty" && !truth => self.learn(filled(&args[0], 1)),
+            // `size() > 1`, and the like.
+            ExprKind::Binary { op, l, r } => {
+                let ((ExprKind::Op(len, args), ExprKind::Int(n)), true) = ((&l.kind, &r.kind), truth) else {
+                    return;
+                };
+                let least = match op {
+                    BinOp::Gt => *n + 1,
+                    BinOp::Ge | BinOp::Eq => *n,
+                    _ => 0,
+                };
+                if len == "len" {
+                    self.learn(filled(&args[0], least));
+                }
+            }
             ExprKind::Op(op, args) if op == "map.has" && truth => {
                 self.learn(entry(&args[0], &args[1]));
             }
@@ -302,6 +335,17 @@ impl Walker<'_> {
 
     /// Forgets what `e` itself, once its parts are worked out, can change.
     fn forget_after(&mut self, e: &Expr) {
+        // What takes one element out leaves the others there, also under another name.
+        if let ExprKind::Op(op, _) = &e.kind
+            && matches!(
+                op.as_str(),
+                "deque.poll_front" | "deque.poll_back" | "deque.pop_front" | "deque.pop_back"
+            )
+        {
+            self.known.iter_mut().for_each(|f| f.least -= i64::from(f.name.ends_with("[]")));
+            self.known.retain(|f| f.least > 0 || !f.name.ends_with("[]"));
+            return;
+        }
         let local = match &e.kind {
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
                 ExprKind::Local(n) => Some(n.as_str()),
@@ -330,14 +374,30 @@ impl Walker<'_> {
         }
     }
 
-    /// Forgets what running the statements can change.
+    /// Forgets what running the statements, any number of times, can change.
     fn forget_all(&mut self, body: &[Stmt]) {
-        walk(body, &mut |e| self.forget_after(e), &mut |_| {});
+        let mut taken = false;
+        walk(
+            body,
+            &mut |e| {
+                taken |= matches!(&e.kind, ExprKind::Op(op, _) if op.starts_with("deque.p"));
+                self.forget_after(e);
+            },
+            &mut |_| {},
+        );
+        self.known.retain(|f| !taken || !f.name.ends_with("[]"));
     }
 
     /// Keeps what holds on both ways.
     fn meet(&mut self, other: &[Fact]) {
-        self.known.retain(|f| other.contains(f));
+        for f in &mut self.known {
+            let least = other.iter().filter(|o| o.name == f.name).map(|o| o.least).max();
+            f.least = f.least.min(least.unwrap_or(0));
+        }
+        self.known.retain(|f| {
+            let same = |o: &Fact| o.name == f.name && o.fields == f.fields && o.locals == f.locals;
+            (f.least > 0 || !f.name.ends_with("[]")) && other.iter().any(same)
+        });
     }
 
     fn expr(&mut self, e: &Expr) {
@@ -375,7 +435,9 @@ impl Walker<'_> {
                     a.guard.iter().for_each(|g| self.expr(g));
                     let ends = self.stmts(&a.body);
                     if !ends {
-                        after.retain(|f| self.known.contains(f));
+                        std::mem::swap(&mut self.known, &mut after);
+                        self.meet(&after.clone());
+                        std::mem::swap(&mut self.known, &mut after);
                     }
                 }
                 self.known = after;
@@ -405,7 +467,7 @@ impl Walker<'_> {
                             "deque.poll_front" | "deque.poll_back" | "deque.peek_front" | "deque.peek_back"
                         ) =>
                     {
-                        self.knows(&filled(&args[0]))
+                        self.knows(&filled(&args[0], 1))
                     }
                     _ => false,
                 };
@@ -552,7 +614,9 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
             }
         }
         // One that overrides another is called in its place.
-        for k in p.methods.keys() {
+        for (k, _) in
+            p.methods.iter().filter(|(_, m)| !matches!(m.kind, MethodKind::Ctor | MethodKind::Static))
+        {
             for (class, _) in p.classes.iter().filter(|(c, _)| p.extends(&k.0, c)) {
                 let all: Vec<MethodKey> =
                     p.targets(class, &k.1).into_iter().map(|(_, o)| (o, k.1.clone())).collect();
@@ -671,7 +735,16 @@ struct Demand<'a> {
 
 impl Demand<'_> {
     fn is(&self, e: &Expr) -> bool {
-        matches!(&e.kind, ExprKind::Local(n) if n == self.name)
+        match &e.kind {
+            ExprKind::Local(n) => n == self.name,
+            ExprKind::Field { .. } | ExprKind::Static { .. } => place(e).is_some_and(|p| p.name == self.name),
+            _ => false,
+        }
+    }
+
+    /// Whether it is a field, which other code can change.
+    fn is_field(&self) -> bool {
+        self.name.contains(['.', ':'])
     }
 
     fn all(&self, parts: &[&Expr]) -> First {
@@ -718,7 +791,7 @@ impl Demand<'_> {
                     });
                     if passed {
                         First::Reads
-                    } else if to.iter().any(|t| self.effects.loud.contains(t)) {
+                    } else if self.is_field() || to.iter().any(|t| self.effects.loud.contains(t)) {
                         First::Other
                     } else {
                         First::Nothing
@@ -726,7 +799,13 @@ impl Demand<'_> {
                 })
             }
             ExprKind::New { args, .. } => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
-                if targets(self.p, e).iter().any(|t| self.effects.loud.contains(t)) {
+                let to = targets(self.p, e);
+                let passed = |(i, a): (usize, &Expr)| {
+                    self.is(a) && !to.is_empty() && to.iter().all(|t| self.known.contains(&(t.clone(), i)))
+                };
+                if args.iter().enumerate().any(passed) {
+                    First::Reads
+                } else if self.is_field() || to.iter().any(|t| self.effects.loud.contains(t)) {
                     First::Other
                 } else {
                     First::Nothing

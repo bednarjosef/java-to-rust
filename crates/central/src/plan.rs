@@ -541,6 +541,10 @@ impl Plan {
                 family.copy || family.storage == Storage::Pooled
             }
             Shape::Opt | Shape::Entry => n.args.iter().all(|a| self.is_copy(f, d, *a)),
+            // One that nothing writes to: a second one is as good as the first.
+            Shape::Array if !n.written && f.length(t).is_some_and(|n| n <= crate::layout::FEW) => {
+                matches!(f.shape(n.args[0]), Shape::Prim(_)) && !f.null(n.args[0])
+            }
             Shape::Array
             | Shape::List
             | Shape::Deque

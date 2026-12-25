@@ -2974,9 +2974,6 @@ impl Gen<'_> {
                 } else {
                     self.take_code(name, &v)
                 };
-                if top && let Some(code) = code.strip_suffix(".map(|it| it.0)") {
-                    return out!("{code}");
-                }
                 if name.contains("poll") {
                     if self.f.null(elem) {
                         return Val { null: true, ..self.own_val(format!("{code}.flatten()"), ATOM, elem) };

@@ -1136,7 +1136,17 @@ impl Gen<'_> {
         match &e.kind {
             ExprKind::Assign { target, value } => self.assign(target, value),
             ExprKind::Update { target, op, value, at, .. } => self.update(target, *op, value, at),
-            ExprKind::Op(name, args) => self.op_effect(e, name, args),
+            ExprKind::Op(name, args) => {
+                let code = self.op_effect(e, name, args);
+                // Nothing has what is made.
+                if code.strip_suffix("::new()").is_some_and(|of| of.chars().all(char::is_alphanumeric))
+                    && name.ends_with(".new")
+                {
+                    return String::new();
+                }
+                // Nothing looks at what is taken out of a queue.
+                code.strip_suffix(".map(|it| it.0)").map(str::to_string).unwrap_or(code)
+            }
             ExprKind::Cond { c, t, e: other } => {
                 let c = self.cond(c, t);
                 let a = self.effect(t);
@@ -1472,7 +1482,7 @@ impl Gen<'_> {
                 let b = self.block(e, tail);
                 self.leave(test.1);
                 let a = self.block(t, tail);
-                return (format!("if {} {{\n{b}}} else {{\n{a}}}", test.0), 0);
+                return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test.0)), 0);
             }
             self.leave(test.1);
         }
@@ -1490,14 +1500,14 @@ impl Gen<'_> {
             return (code.trim_end().to_string(), after);
         }
         if e.is_empty() {
-            return (format!("if {} {{\n{a}}}", test.0), 0);
+            return (format!("if {} {{\n{a}}}", headed(&test.0)), 0);
         }
         let b = self.block(e, tail);
         let chained = e.len() == 1 && matches!(e[0].kind, StmtKind::If { .. }) && b.starts_with("if ");
         if chained {
-            return (format!("if {} {{\n{a}}} else {}", test.0, b.trim_end()), 0);
+            return (format!("if {} {{\n{a}}} else {}", headed(&test.0), b.trim_end()), 0);
         }
-        (format!("if {} {{\n{a}}} else {{\n{b}}}", test.0), 0)
+        (format!("if {} {{\n{a}}} else {{\n{b}}}", headed(&test.0)), 0)
     }
 
     // ---- loops
@@ -1582,7 +1592,7 @@ impl Gen<'_> {
             self.pre = outer;
             let (name, code) = self.looped(label, &[cond], body, update);
             self.leave(test.1);
-            format!("{name}while {} {{\n{code}}}", test.0)
+            format!("{name}while {} {{\n{code}}}", headed(&test.0))
         };
         self.leave(known);
         code
@@ -1944,7 +1954,7 @@ impl Gen<'_> {
         let (mark, code) = self.looped(label, &[start, bound], body, &[]);
         self.chars.pop();
         self.names_used.remove(&c);
-        Some(format!("{mark}for {pattern} in {items} {{\n{code}}}"))
+        Some(format!("{mark}for {pattern} in {} {{\n{code}}}", headed(&items)))
     }
 
     /// Whether running `body` leaves the value of `e` as it is.
@@ -2179,7 +2189,7 @@ impl Gen<'_> {
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
             let (tag, code) = self.looped(label, &[over], body, &[]);
             let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
-            return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
+            return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
         let mut items = self.items(over, write);
         if let ExprKind::Items(list) = &over.kind
@@ -2286,7 +2296,7 @@ impl Gen<'_> {
             self.local_mark(name, items.elem)
         };
         let (before, walked) = out_of_head(&walked);
-        format!("{before}{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
+        format!("{before}{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
@@ -2506,7 +2516,7 @@ impl Gen<'_> {
         let (tag, code) = if gathered { Default::default() } else { self.looped(label, &[over], body, &[]) };
         self.names_used.remove(&kn);
         self.names_used.remove(&vn);
-        Some(format!("{tag}for {pattern} in {mark}{items} {{\n{code}}}"))
+        Some(format!("{tag}for {pattern} in {mark}{} {{\n{code}}}", headed(&items)))
     }
 
     // ---- failures
@@ -3465,4 +3475,36 @@ fn let_some(name: &str, value: &str, other: &str) -> String {
         return format!("let {plain} = {value};\nlet Some({name}) = {plain} else {{\n{other}}};");
     }
     format!("let Some({name}) = {value} else {{\n{other}}};")
+}
+
+/// What stands before the braces of a loop or a test: `for x in (Row { y }).cells() {`, where an
+/// object that is made in it would take the braces for its own.
+fn headed(code: &str) -> String {
+    let made = code.contains(" { ") && syn::parse_str::<syn::Expr>(&format!("if {code} {{}}")).is_err();
+    if !made {
+        return code.to_string();
+    }
+    let Ok(e) = syn::parse_str::<syn::Expr>(code) else { return code.to_string() };
+    struct Found(Vec<super::edits::At>);
+    impl<'a> syn::visit::Visit<'a> for Found {
+        fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
+            self.0.push(super::edits::at(e));
+        }
+        // What is in brackets of any kind is no matter.
+        fn visit_expr_paren(&mut self, _: &'a syn::ExprParen) {}
+        fn visit_expr_block(&mut self, _: &'a syn::ExprBlock) {}
+        fn visit_expr_call(&mut self, e: &'a syn::ExprCall) {
+            self.visit_expr(&e.func);
+        }
+        fn visit_expr_method_call(&mut self, e: &'a syn::ExprMethodCall) {
+            self.visit_expr(&e.receiver);
+        }
+    }
+    let mut found = Found(Vec::new());
+    syn::visit::Visit::visit_expr(&mut found, &e);
+    let mut edits = super::edits::Edits::new(code);
+    for part in found.0 {
+        edits.put(part.clone(), format!("({})", &code[part]));
+    }
+    edits.rendered(&(0..code.len()))
 }

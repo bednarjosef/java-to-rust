@@ -32,6 +32,7 @@ pub mod ir;
 pub mod java;
 mod keyed;
 mod kinds;
+mod laid;
 mod layout;
 pub mod left;
 mod missing;

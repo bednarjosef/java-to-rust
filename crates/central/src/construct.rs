@@ -101,7 +101,6 @@ fn stays(e: &Expr, later: &[Part]) -> bool {
 /// be locals until the object is made.
 fn only_fields(s: &Stmt, fields: &[String]) -> bool {
     let mut ok = true;
-    let mut returns = false;
     let mut objects = 0;
     let mut through = 0;
     walk_stmt(
@@ -116,9 +115,9 @@ fn only_fields(s: &Stmt, fields: &[String]) -> bool {
             ExprKind::Lambda { .. } => ok &= !uses_this(e),
             _ => {}
         },
-        &mut |s| returns |= matches!(s.kind, StmtKind::Return(_)),
+        &mut |_| {},
     );
-    ok && !returns && objects == through
+    ok && !returns(s) && objects == through
 }
 
 /// Whether the code names the field `name` of the object.
@@ -185,9 +184,21 @@ fn uses_this(e: &Expr) -> bool {
 }
 
 fn touches_object(s: &Stmt) -> bool {
-    let (mut this, mut returns) = (false, false);
-    walk_stmt(s, &mut |e| this |= matches!(e.kind, ExprKind::This), &mut |s| {
-        returns |= matches!(s.kind, StmtKind::Return(_))
-    });
-    this || returns
+    let mut this = false;
+    walk_stmt(s, &mut |e| this |= matches!(e.kind, ExprKind::This), &mut |_| {});
+    this || returns(s)
+}
+
+/// Whether the constructor can end in the statement. What a function in it gives is the function's.
+fn returns(s: &Stmt) -> bool {
+    fn of(e: &Expr) -> bool {
+        let (mut inside, mut parts) = (false, false);
+        if !matches!(e.kind, ExprKind::Lambda { .. }) {
+            children(e, &mut |x| parts |= of(x), &mut |s| inside |= returns(s));
+        }
+        inside || parts
+    }
+    let (mut inside, mut parts) = (matches!(s.kind, StmtKind::Return(_)), false);
+    stmt_children(s, &mut |e| parts |= of(e), &mut |s| inside |= returns(s));
+    inside || parts
 }

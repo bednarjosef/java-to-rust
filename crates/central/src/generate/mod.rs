@@ -38,6 +38,7 @@ pub mod root;
 mod scopes;
 mod shown;
 mod signed;
+pub mod stacks;
 mod streams;
 pub mod syntax;
 mod tables;
