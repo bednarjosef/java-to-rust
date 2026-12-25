@@ -341,6 +341,9 @@ impl Gen<'_> {
 
     /// `e + by` as the end of a range: nothing where that is less than zero.
     fn end(&mut self, e: &Expr, by: i64) -> (String, u8) {
+        if let ExprKind::Int(n @ 0..) = e.kind {
+            return ((n + by).max(0).to_string(), ATOM);
+        }
         if self.leaves(e).0 > 0
             && let Some(s) = self.sum(e)
         {

@@ -344,11 +344,12 @@ pub fn snake(name: &str) -> String {
     match out.as_str() {
         "" => "unnamed".into(),
         "type" => "kind".into(),
+        "move" => "mv".into(),
         "self" => "this_".into(),
         "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut" | "pub"
-        | "ref" | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use"
-        | "where" | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
+        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
+        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
+        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
         | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
         _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
         _ => out,

@@ -836,6 +836,8 @@ pub struct Letters<'a> {
     /// Up to this one, and whether with it.
     pub last: &'a Expr,
     pub whole: bool,
+    pub up: bool,
+    pub by: i64,
     pub step: ExprId,
     pub label: Option<&'a str>,
     pub body: &'a [Stmt],
@@ -851,19 +853,34 @@ pub fn letters(body: &[Stmt]) -> Option<Letters<'_>> {
         return None;
     };
     let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
-    let ExprKind::Update { target, op: BinOp::Add, value, .. } = &step.kind else { return None };
-    let ExprKind::Binary { op: test @ (BinOp::Lt | BinOp::Le), l, r } = &cond.kind else { return None };
+    let ExprKind::Update { target, op, value, .. } = &step.kind else { return None };
+    let ExprKind::Binary { op: test, l, r } = &cond.kind else { return None };
+    let up = match (op, test) {
+        (BinOp::Add, BinOp::Lt | BinOp::Le) => true,
+        (BinOp::Sub, BinOp::Ge) => false,
+        _ => return None,
+    };
     let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-    let (ExprKind::Cast(it), ExprKind::Cast(last)) = (&l.kind, &r.kind) else { return None };
+    fn char_of(e: &Expr) -> Option<&Expr> {
+        match &e.kind {
+            ExprKind::Cast(c) if c.ty == Type::Char => Some(c),
+            _ if e.ty == Type::Char => Some(e),
+            _ => None,
+        }
+    }
+    let (it, last) = (char_of(l)?, char_of(r)?);
     let given = matches!(last.kind, ExprKind::Char(0..128)) && !crate::specialize::assigns(body, name);
-    if !given || !is_it(it) || !is_it(target) || !matches!(value.kind, ExprKind::Int(1)) {
+    let ExprKind::Int(by @ 1..) = value.kind else { return None };
+    if !given || !is_it(it) || !is_it(target) {
         return None;
     }
     Some(Letters {
         name,
         first,
         last,
-        whole: *test == BinOp::Le,
+        whole: *test != BinOp::Lt,
+        up,
+        by,
         step: step.id,
         label: label.as_deref(),
         body,

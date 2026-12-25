@@ -1571,15 +1571,23 @@ impl Gen<'_> {
             let ty = self.f.locals[&(self.method.clone(), l.name.to_string())];
             let locals = self.locals.clone();
             let rust = self.declare(l.name, Local { declared: true, ..Local::new("", Mode::Own, ty) });
-            let to = if l.whole { format!("={to}") } else { to };
-            let round = format!("{from}..{to}");
+            let round = match (l.up, l.whole) {
+                (true, true) => format!("{from}..={to}"),
+                (true, false) => format!("{from}..{to}"),
+                _ => format!("({to}..={from}).rev()"),
+            };
+            let round = match l.by {
+                1 => round,
+                by if l.up => format!("({round}).step_by({by})"),
+                by => format!("{round}.step_by({by})"),
+            };
             if self.gathered(&Round { pattern: &rust, items: &round, mode: Mode::Own, copy: true }, l.body) {
                 return Some(String::new());
             }
             let (mark, code) = self.looped(l.label, &[l.first, l.last], l.body, &[]);
             self.locals = locals;
             let rust = if uses(l.body, l.name) { rust } else { "_".to_string() };
-            return Some(format!("{mark}for {rust} in {from}..{to} {{\n{code}}}"));
+            return Some(format!("{mark}for {rust} in {round} {{\n{code}}}"));
         }
         let c = counted(body)?;
         if !self.steady(c.bound, c.body) {
@@ -2103,29 +2111,36 @@ impl Gen<'_> {
             let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
             return format!("{tag}for {shown} in {mark}{walked} {{\n{code}}}");
         }
-        let items = self.items(over, write);
+        let mut items = self.items(over, write);
         let mark = if items.temp { String::new() } else { self.mark(Repair::ByIndex(over.id)) };
         let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
         let copy = self.is_copy(items.elem);
+        let plain = element.is_none() && counter.is_none() && !owned && self.f.null(items.elem);
+        let there = if plain { only_there(body, name) } else { None };
+        if there.is_some() {
+            items.code = format!("{}.flatten()", stepped(items.code, items.mode));
+        }
+        let null = self.f.null(items.elem) && there.is_none();
+        let body = there.as_deref().unwrap_or(body);
         let (pattern, mode) = if items.mode == Mode::Own {
             ("", Mode::Own)
         } else if copy && (!write || items.mode == Mode::Ref) {
             ("&", Mode::Own)
-        } else if self.f.null(items.elem) {
+        } else if null {
             // The name is a loan of the whole `Option`, not an `Option` of a loan.
             ("", Mode::Place)
         } else {
             ("", items.mode)
         };
         // The loan of an element that can be missing is one of the `Option` itself, as of a field.
-        let lent = mode == Mode::Ref && !items.strs && self.f.null(items.elem);
+        let lent = mode == Mode::Ref && !items.strs && null;
         let mut again = String::new();
         let item = matches!(over.kind, ExprKind::Local(_))
             && matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array | Shape::Deque);
         let rust = self.declare(
             name,
             Local {
-                null: self.f.null(items.elem),
+                null: null,
                 declared: true,
                 item,
                 ..Local::new(
@@ -3192,8 +3207,20 @@ fn numbered(
     if position.is_none() && first == 0 {
         return (shown, walked);
     }
+    let mut items = stepped(walked, mode);
+    if position.is_some() {
+        items += ".enumerate()";
+    }
+    if first > 0 {
+        items += &format!(".skip({first})");
+    }
+    (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
+}
+
+/// The iterator over what a loop walks.
+fn stepped(walked: String, mode: Mode) -> String {
     let ended = [".iter()", ".iter_mut()", ".into_iter()", ".rev()", ".values()", ".values_mut()"];
-    let mut items = if let Some(list) = walked.strip_prefix("&mut ") {
+    if let Some(list) = walked.strip_prefix("&mut ") {
         format!("{list}.iter_mut()")
     } else if let Some(list) = walked.strip_prefix('&') {
         format!("{list}.iter()")
@@ -3207,14 +3234,48 @@ fn numbered(
         };
         let name = walked.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
         format!("{}.{how}()", tight(&walked, if name { ATOM } else { 0 }, ATOM))
+    }
+}
+
+/// What the body of a loop does with the elements that are there, if it does nothing with others.
+fn only_there(body: &[Stmt], name: &str) -> Option<Vec<Stmt>> {
+    let tests = |e: &Expr, with: BinOp| match &e.kind {
+        ExprKind::Binary { op, l, r } if *op == with => {
+            matches!(&l.kind, ExprKind::Local(n) if n == name) && matches!(r.kind, ExprKind::Null)
+        }
+        _ => false,
     };
-    if position.is_some() {
-        items += ".enumerate()";
+    /// The test without its first part, if that says that the element is there.
+    fn rest(c: &Expr, is: &dyn Fn(&Expr) -> bool) -> Option<Option<Expr>> {
+        if is(c) {
+            return Some(None);
+        }
+        let ExprKind::Logic { and: true, l, r } = &c.kind else { return None };
+        Some(Some(match rest(l, is)? {
+            None => (**r).clone(),
+            Some(l) => {
+                Expr { kind: ExprKind::Logic { and: true, l: Box::new(l), r: r.clone() }, ..c.clone() }
+            }
+        }))
     }
-    if first > 0 {
-        items += &format!(".skip({first})");
+    match body {
+        [Stmt { kind: StmtKind::If { c, t, e }, line }] if e.is_empty() => {
+            Some(match rest(c, &|e| tests(e, BinOp::Ne))? {
+                None => t.clone(),
+                Some(c) => {
+                    vec![Stmt { line: *line, kind: StmtKind::If { c, t: t.clone(), e: Vec::new() } }]
+                }
+            })
+        }
+        [Stmt { kind: StmtKind::If { c, t, e }, .. }, after @ ..]
+            if e.is_empty()
+                && tests(c, BinOp::Eq)
+                && matches!(&t[..], [Stmt { kind: StmtKind::Continue(None), .. }]) =>
+        {
+            Some(after.to_vec())
+        }
+        _ => None,
     }
-    (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }
 
 /// What is in a block that is a statement of its own, where the block does nothing: no name in it
