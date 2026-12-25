@@ -63,8 +63,10 @@ features/CastOfVariableBeforeItsUpdate
 features/CastReceiverMessages
 features/CastsUnderEveryCreatedClass
 features/CaughtToStringFailures
+features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
+features/CharactersInPairs
 features/CheckedBoxesInConditions
 features/ClassCastCaught
 features/ClassNumberTests

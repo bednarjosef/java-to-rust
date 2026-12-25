@@ -9,6 +9,7 @@ import com.sun.tools.javac.code.TypeTag;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
+import com.sun.tools.javac.tree.TreeScanner;
 import java.util.*;
 import java.util.stream.*;
 
@@ -184,6 +185,9 @@ final class ClassLowering {
             return Json.tuple("Class", Json.string(all.name(c)), "[]");
         }
         String core = JavaOps.type(c.getQualifiedName().toString());
+        if (core == null && c.getQualifiedName().contentEquals("java.lang.Appendable") && all.reached.builds()) {
+            return "\"Builder\"";
+        }
         if (core == null) {
             if (JavaFrontend.strict) {
                 unsupported(here == null ? tree : here, "the type " + c.getQualifiedName());
@@ -689,6 +693,15 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.lang.System") && v.name.contentEquals("in")) {
                 // What reads it is what the program has of it.
                 return expr("\"Str\"", at, Json.tuple("Str", Json.string("")));
+            }
+            if (owner.type.tsym == JavaFrontend.symbols.stringType.tsym && v.name.contentEquals("CASE_INSENSITIVE_ORDER")) {
+                List<String> texts = Stream.of("a", "b").map(n -> expr("\"Str\"", at, Json.tuple("Local", Json.string(n)))).toList();
+                return expr(type(v.type), at, Json.node("Lambda", "params", Json.list(List.of(Json.object("name", "\"a\"", "ty", "\"Str\""),
+                        Json.object("name", "\"b\"", "ty", "\"Str\""))), "body", Json.list(List.of(stmt(at, Json.tuple("Return",
+                        op("\"I32\"", at, "str.compare_ignore_case", texts)))))));
+            }
+            if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
+                return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
             }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
@@ -1221,6 +1234,19 @@ final class ClassLowering {
             return op(result, at, name.equals("append") ? "sb.push" : "sb.insert",
                     chars == 0 ? List.of(receiver, text) : List.of(receiver, args.get(0), text));
         }
+        if (owner.type.tsym == JavaFrontend.types.boxedClass(JavaFrontend.symbols.charType) && (given == null || given.stream().allMatch(this::looks))) {
+            // A character is a whole one here, never a half of a pair.
+            switch (name) {
+                case "isSurrogate", "isHighSurrogate", "isLowSurrogate", "isSurrogatePair" -> {
+                    return expr(type(result), at, Json.tuple("Bool", "false"));
+                }
+                case "charCount" -> {
+                    return literal(1, result, at);
+                }
+                default -> {
+                }
+            }
+        }
         // A class of the program that inherits the method from a library class or `Object`.
         String operation = JavaOps.operation(sym);
         if (operation == null && !sym.isStatic() && siteType != null) {
@@ -1289,6 +1315,41 @@ final class ClassLowering {
             with.add(literal(1, sym.type.getParameterTypes().head, at));
         }
         return chain(result, at, operation, with);
+    }
+
+    /** Whether computing the value only looks at things. */
+    private boolean looks(JCExpression e) {
+        boolean[] acts = {false};
+        new TreeScanner() {
+            @Override
+            public void visitAssign(JCAssign tree) {
+                acts[0] = true;
+            }
+
+            @Override
+            public void visitAssignop(JCAssignOp tree) {
+                acts[0] = true;
+            }
+
+            @Override
+            public void visitUnary(JCUnary tree) {
+                acts[0] |= !(tree.getTag() == JCTree.Tag.NEG || tree.getTag() == JCTree.Tag.NOT || tree.getTag() == JCTree.Tag.COMPL);
+                super.visitUnary(tree);
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass tree) {
+                acts[0] = true;
+            }
+
+            @Override
+            public void visitApply(JCMethodInvocation tree) {
+                acts[0] |= !Set.of("charAt", "codePointAt", "length", "get", "size").contains(TreeInfo.name(tree.meth).toString())
+                        || all.classes.containsKey(TreeInfo.symbol(tree.meth).owner);
+                super.visitApply(tree);
+            }
+        }.scan(e);
+        return !acts[0];
     }
 
     /** The classes of the program that objects of the class have fields of, or null where one has more than its own. */
