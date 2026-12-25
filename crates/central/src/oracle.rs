@@ -251,10 +251,10 @@ impl Oracle<'_> {
                 break;
             }
             let less = |main: bool, text: &str| {
-                let unused = checked.unused.iter().filter(|u| u.0 == main).map(|u| {
-                    let (start, end) = trim::item(text, u.1);
-                    Fix { main, start, end, text: String::new() }
-                });
+                let unused = checked.unused.iter().filter(|u| u.0 == main);
+                let unused = unused
+                    .flat_map(|u| std::iter::once(trim::item(text, u.1)).chain(trim::blocks_of(text, u.1)))
+                    .map(|(start, end)| Fix { main, start, end, text: String::new() });
                 let imports = checked.imports.iter().filter(|u| u.0 == main).map(|u| {
                     let (start, end) = trim::import(text, u.1, u.2);
                     Fix { main, start, end, text: String::new() }
@@ -573,6 +573,12 @@ fn function_around(text: &str, at: usize) -> (usize, usize) {
 }
 
 fn apply(text: &str, mut fixes: Vec<Fix>) -> String {
+    // What takes out a block stands for all that is changed inside it.
+    let whole: Vec<(usize, usize)> =
+        fixes.iter().filter(|f| f.text.is_empty()).map(|f| (f.start, f.end)).collect();
+    let inside =
+        |f: &Fix| whole.iter().any(|w| w.0 <= f.start && f.end <= w.1 && (w.0, w.1) != (f.start, f.end));
+    fixes.retain(|f| !inside(f));
     fixes.sort_by_key(|f| std::cmp::Reverse((f.start, f.end)));
     let mut out = text.to_string();
     let mut limit = usize::MAX;
