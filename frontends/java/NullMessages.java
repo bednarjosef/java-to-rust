@@ -168,6 +168,10 @@ final class NullMessages {
                 case JCIdent id when id.sym instanceof VarSymbol v && v.owner.kind == Kind.TYP ->
                         (v.isStatic() ? shown(self.flatName().toString()) : "this") + "." + v.name;
                 case JCIdent id when id.sym instanceof VarSymbol v -> local(v);
+                // A step of a local is an instruction apart from the one that has its value.
+                case JCUnary u when u.arg instanceof JCIdent id && id.sym instanceof VarSymbol v && v.owner.kind != Kind.TYP
+                        && v.type.hasTag(TypeTag.INT) && (u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC)
+                        || u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.PREDEC)) -> local(v);
                 case JCFieldAccess s when s.sym instanceof VarSymbol v && v.isStatic() ->
                         shown(types.erasure(s.selected.type).tsym.flatName().toString()) + "." + v.name;
                 case JCFieldAccess s when s.sym instanceof VarSymbol v && v != symbols.lengthVar -> {

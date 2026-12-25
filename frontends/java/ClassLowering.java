@@ -205,6 +205,12 @@ final class ClassLowering {
         return expr(type(e.type), e, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
     }
 
+    /** The value of a parameter that is not written down, where Java fails without a message if there is none. */
+    private String expected(String core, Type type, JCTree at) {
+        String text = expr("\"Null\"", at, "\"Null\"");
+        return expr(type(type), at, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
+    }
+
     /** The arguments of a library operation, of which its code needs some at once. */
     private List<String> demanded(String operation, List<String> args, List<JCExpression> given, int first) {
         if (given == null || given.size() != args.size()) {
@@ -238,7 +244,10 @@ final class ClassLowering {
         Type fromPrimitive = from.isPrimitive() ? from : JavaFrontend.types.unboxedType(from);
         if (to.isPrimitive()) {
             if (!from.isPrimitive() && !fromPrimitive.hasTag(TypeTag.NONE)) {
-                e = cast(at instanceof JCExpression x && x.type == from ? needed(e, x) : e, type(fromPrimitive), at);
+                // The class that the JVM makes for a method reference has no messages.
+                String there = at instanceof JCMemberReference ? expected(e, from, at)
+                        : at instanceof JCExpression x && x.type == from ? needed(e, x) : e;
+                e = cast(there, type(fromPrimitive), at);
             }
             return fromPrimitive.getTag() == to.getTag() ? e : cast(e, type(to), at);
         }
@@ -1001,9 +1010,8 @@ final class ClassLowering {
             if (!sym.isStatic()) {
                 if (r.kind == JCMemberReference.ReferenceKind.UNBOUND) {
                     receiver = args.remove(0);
-                    if (given.get(0).isPrimitive()) {
-                        receiver = convert(receiver, given.get(0), site, r);
-                    }
+                    receiver = given.get(0).isPrimitive() ? convert(receiver, given.get(0), site, r)
+                            : expected(receiver, given.get(0), r);
                     rest = given.subList(1, given.size());
                     if (!site.isParameterized() && !site.tsym.type.getTypeArguments().isEmpty()) {
                         site = given.get(0);
@@ -1179,8 +1187,19 @@ final class ClassLowering {
                 return null;
             case JCClassDecl c:
                 return null;
-            case JCSynchronized y:
-                return stmt(y, Json.tuple("Block", Json.list(statements(y.body.stats))));
+            case JCSynchronized y: {
+                // One thread needs no lock, but the object has to be there.
+                List<String> body = new ArrayList<>();
+                JCExpression lock = TreeInfo.skipParens(y.lock);
+                boolean there = lock instanceof JCFieldAccess a && a.name.contentEquals("class")
+                        || TreeInfo.name(lock) != null && TreeInfo.name(lock).contentEquals("this")
+                        || TreeInfo.symbol(lock) instanceof VarSymbol v && v.owner.kind == Kind.TYP && (v.flags() & Flags.FINAL) != 0;
+                if (!there) {
+                    body.add(stmt(y, Json.tuple("Expr", op("\"Void\"", y, "lock", List.of(needed(value(lock), lock))))));
+                }
+                body.addAll(statements(y.body.stats));
+                return stmt(y, Json.tuple("Block", Json.list(body)));
+            }
             default:
                 return stmt(s, Json.tuple("Expr", unsupported(s, "the statement " + s.getKind())));
         }

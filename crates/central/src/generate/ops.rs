@@ -1332,6 +1332,9 @@ impl Gen<'_> {
                 self.panics = true;
                 format!("panic!(\"{class}\")")
             }
+            // One thread needs no lock, but the object has to be there.
+            "lock" if crate::failures::absent(self.p, self.f, &args[0]) => self.insisted(&args[0]).code,
+            "lock" => self.effect(&args[0]),
             "out.println" | "out.print" | "err.println" | "err.print" => {
                 let print = match name {
                     "out.println" => "println!",

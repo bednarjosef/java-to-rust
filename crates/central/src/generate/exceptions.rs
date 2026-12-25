@@ -457,6 +457,12 @@ impl Gen<'_> {
         let base = tight(&v.code, v.prec, ATOM);
         self.helpers.insert("Error");
         match name {
+            "exc.add_suppressed"
+                if super::expr::same_place(&args[0], &args[1]) || matches!(args[1].kind, ExprKind::Null) =>
+            {
+                let code = self.error("an exception that suppresses itself, or null");
+                self.own_val(code, ATOM, ty)
+            }
             // Nothing asks for them.
             "exc.add_suppressed" if !self.asks("exc.suppressed") => self.own_val("()", ATOM, ty),
             "exc.add_suppressed" => {

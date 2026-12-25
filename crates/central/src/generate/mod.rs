@@ -226,8 +226,9 @@ pub struct Gen<'a> {
     this_class: String,
     ret: body::Ret,
     around: Vec<Around>,
-    /// The matches around that give a value: the label, whether it is used, and the type.
-    yields: Vec<(String, bool, Ty)>,
+    /// The matches around that give a value: the label, whether it is used, the type, and how much
+    /// is around the match.
+    yields: Vec<(String, bool, Ty, usize)>,
     /// Texts whose characters a loop walks: the text, the position, and the character there.
     chars: Vec<(Expr, String, Local)>,
     /// What the counters of the loops around keep to.

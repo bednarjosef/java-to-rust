@@ -1,6 +1,7 @@
 import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Symbol.MethodSymbol;
 import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.TypeTag;
 import java.util.*;
 
 /**
@@ -53,6 +54,7 @@ final class JavaOps {
         for (String name : List.of("array.fill", "array.fill_range", "array.sort", "array.sort_by", "array.sort_range")) {
             out.put(name + " 0", array.formatted("a"));
         }
+        out.put("exc.add_suppressed 1", "Cannot suppress a null exception.");
         out.put("array.copy 0", null);
         out.put("array.copy 2", null);
         return out;
@@ -287,6 +289,11 @@ final class JavaOps {
         if (n == 1 && m.name.contentEquals("remove") && m.type.getParameterTypes().head.isPrimitive()
                 && OPS.containsKey(key + "1i")) {
             return OPS.get(key + "1i");
+        }
+        // The character with that number, not the text of the number.
+        if (owner.equals("java.lang.Character") && m.name.contentEquals("toString") && n == 1
+                && m.type.getParameterTypes().head.hasTag(TypeTag.INT)) {
+            return null;
         }
         // `EnumSet.of(a, b)`; everywhere else `of` takes any number.
         String exact = OPS.get(key + n);

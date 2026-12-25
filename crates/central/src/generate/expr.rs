@@ -277,8 +277,31 @@ impl Gen<'_> {
                 self.made_as(code, BLOCK, ty, self.f.null(ty))
             }
             ExprKind::NewArray(dims) => {
-                let code = self.new_array(dims, ty);
-                self.made(code, ty)
+                // Java has all sizes, the outer one first, before it makes anything.
+                let ordered = dims.iter().filter(|d| !crate::infer::pure(d)).count() > 1;
+                if !ordered {
+                    let code = self.new_array(dims, ty);
+                    return self.made(code, ty);
+                }
+                let mut before = String::new();
+                let mut names = Vec::new();
+                let mut sizes = dims.clone();
+                for (i, d) in sizes.iter_mut().enumerate() {
+                    let rust = self.free_name("size");
+                    before.push_str(&format!("let {rust} = {};\n", self.prim(d).0));
+                    self.names_used.insert(rust.clone());
+                    let core = format!("(size {i})");
+                    let t = self.f.of(d);
+                    self.locals
+                        .insert(core.clone(), Local { declared: true, ..Local::new(&rust, Mode::Own, t) });
+                    d.kind = ExprKind::Local(core);
+                    names.push(rust);
+                }
+                let code = self.new_array(&sizes, ty);
+                names.iter().for_each(|n| {
+                    self.names_used.remove(n);
+                });
+                self.made(format!("{{\n{before}{code}\n}}"), ty)
             }
             ExprKind::Items(items) => {
                 let elem = self.f.arg(ty, 0);
@@ -1824,6 +1847,16 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
+            let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, class)).collect();
+            if !made.is_empty() {
+                // An enum has the method from its library class.
+                let enums = made.iter().all(|c| self.p.classes[*c].kind == ClassKind::Enum);
+                if let Some(recv) = recv.filter(|_| enums && method == "name/0") {
+                    return self.op(e, "enum.name", std::slice::from_ref(recv), false);
+                }
+                let code = self.error("a method of an interface that a library class gives its objects");
+                return self.own_val(code, ATOM, ty);
+            }
             // No object of the class is ever made.
             self.panics = true;
             return self.own_val("unreachable!()", ATOM, ty);
@@ -2398,6 +2431,27 @@ impl Gen<'_> {
             let name = l.rust.clone();
             return format!("{name} {}= {}", sign(op), self.index(value));
         }
+        // Java has the old value before it works the other one out, and Rust after.
+        if self.plan.touches.overtakes(self.p, value, target) {
+            let (first, v) = match &target.kind {
+                ExprKind::Index { array, index } if !matches!(index.kind, ExprKind::Int(_)) => {
+                    let (name, i) = (self.free_name("at"), self.index(index));
+                    let a = self.container(array, false);
+                    let elem = self.f.arg(a.ty, 0);
+                    let code = format!("{}[{name}]", tight(&a.code, a.prec, ATOM));
+                    let v = self.own_val(code, ATOM, elem);
+                    (format!("let {name} = {i}; "), Val { null: self.f.null(elem), ..v })
+                }
+                _ => (String::new(), self.val_as_is(target, true)),
+            };
+            if v.null || !ty.is_prim() {
+                return self.error("an object changed by a value that changes it while it is worked out");
+            }
+            let before = self.free_name("before");
+            let r = self.prim(value);
+            let code = self.combined(&before, op, r, value, at, &ty);
+            return format!("{{ {first}let {before} = {0}; {0} = {code}; }}", v.code);
+        }
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.index_fate("ArrayIndex", true).0;
             if !matches!(fate, Fate::Bare | Fate::End) {
@@ -2470,7 +2524,21 @@ impl Gen<'_> {
                 return format!("{place} {}= {}", sign(op), r.0);
             }
         }
-        // Worked out in a wider type and cut back: `b += 1` on a byte, `n *= 0.5` on an int.
+        let code = self.combined(place, op, r, value, at, ty);
+        format!("{place} = {code}")
+    }
+
+    /// What a place gets that holds `before`: worked out in a wider type and cut back, as `b += 1`
+    /// on a byte and `n *= 0.5` on an int are.
+    fn combined(
+        &mut self,
+        before: &str,
+        op: BinOp,
+        r: (String, u8),
+        value: &Expr,
+        at: &Type,
+        ty: &Type,
+    ) -> String {
         let wide = |code: &str, prec: u8| {
             if at == ty {
                 (code.to_string(), prec)
@@ -2480,17 +2548,16 @@ impl Gen<'_> {
         };
         let old = Expr { id: 0, ty: at.clone(), line: self.line, kind: ExprKind::Null };
         let t = self.f.of(value);
-        let left = wide(place, if place.starts_with('*') { UNARY } else { ATOM });
+        let left = wide(before, if before.starts_with('*') { UNARY } else { ATOM });
         let v = self.arithmetic(op, left, r, at, value, &old, t);
-        let code = if at == ty {
+        if at == ty {
             v.code
         } else if *ty == Type::Char {
             self.helpers.insert("to_char");
             format!("to_char({})", v.code)
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
-        };
-        format!("{place} = {code}")
+        }
     }
 }
 

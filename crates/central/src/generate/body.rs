@@ -204,12 +204,12 @@ impl Gen<'_> {
                 if let Tail::Yield(to) = tail {
                     self.top = true;
                     self.own(e, *to)
-                } else if let Some((label, used, to)) = self.yields.last_mut() {
+                } else if let Some((label, used, to, depth)) = self.yields.last_mut() {
                     *used = true;
-                    let (label, to) = (label.clone(), *to);
+                    let (label, to, depth) = (label.clone(), *to, *depth);
                     self.top = true;
                     let v = self.own(e, to);
-                    format!("break '{label} {v};")
+                    self.yielded(&label, v, depth)
                 } else {
                     self.error("a value for no match")
                 }
@@ -914,6 +914,32 @@ impl Gen<'_> {
             i += 1;
         }
         name
+    }
+
+    /// Leaves a match with its value, after what has to run first. `depth`: what is around the match.
+    fn yielded(&mut self, label: &str, v: String, depth: usize) -> String {
+        let inside = &self.around[depth.min(self.around.len())..];
+        if inside.iter().any(|a| matches!(a, Around::Closure { .. })) {
+            return self
+                .error("a yield out of a try that catches a failure of the machine, such as an index");
+        }
+        let last: Vec<Vec<Stmt>> = inside
+            .iter()
+            .rev()
+            .filter_map(|a| if let Around::Finally(f) = a { Some(f.clone()) } else { None })
+            .collect();
+        if last.is_empty() {
+            return format!("break '{label} {v};");
+        }
+        let saved = self.around.clone();
+        let mut before = String::new();
+        for f in &last {
+            while !matches!(self.around.pop(), Some(Around::Finally(_)) | None) {}
+            before.push_str(&self.block(f, &Tail::None));
+        }
+        self.around = saved;
+        let name = self.free_name("result");
+        format!("let {name} = {v};\n{before}break '{label} {name};")
     }
 
     fn jump(&mut self, label: Option<&str>, again: bool) -> String {
@@ -1840,7 +1866,7 @@ impl Gen<'_> {
             && !diverges(last)
         {
             let label = self.fresh_label("value");
-            self.yields.push((label.clone(), false, ty));
+            self.yields.push((label.clone(), false, ty, self.around.len()));
             let (locals, narrow, aliases) = (self.locals.clone(), self.narrow.clone(), self.aliases.clone());
             let code = self.block(&inner, &Tail::Yield(ty));
             let used = self.yields.pop().is_some_and(|y| y.1);
@@ -2182,7 +2208,7 @@ impl Gen<'_> {
 
     pub fn match_value(&mut self, _e: &Expr, subject: &Expr, arms: &[Arm], ty: Ty) -> String {
         let label = self.fresh_label("value");
-        self.yields.push((label, false, ty));
+        self.yields.push((label, false, ty, self.around.len()));
         let code = self.match_(subject, arms, &Tail::Yield(ty), true);
         self.yields.pop();
         code
@@ -2337,8 +2363,15 @@ impl Gen<'_> {
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
         if open && !all {
-            let exhaustive = value || !matches!(tail, Tail::None | Tail::Assign(_));
-            code.push_str(if exhaustive { "_ => unreachable!(),\n" } else { "_ => {}\n" });
+            if value || !matches!(tail, Tail::None | Tail::Assign(_) | Tail::Return) {
+                code.push_str("_ => unreachable!(),\n");
+            } else if matches!(tail, Tail::Return) && !matches!(self.ret, Ret::Nothing) {
+                code.push_str("_ => unreachable!(),\n");
+            } else {
+                // The program goes on after the match, which can be the end of the function.
+                let end = self.block(&[], tail);
+                code.push_str(&format!("_ => {{{}}}\n", end.trim_end()));
+            }
         }
         if pre.is_empty() {
             format!("match {text} {{\n{code}}}")
