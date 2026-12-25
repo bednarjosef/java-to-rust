@@ -381,7 +381,7 @@ impl Gen<'_> {
                 // Java has all sizes, the outer one first, before it makes anything.
                 let ordered = dims.iter().filter(|d| !crate::infer::pure(d)).count() > 1;
                 if !ordered {
-                    let code = self.new_array(dims, ty);
+                    let code = self.new_array(e.id, dims, ty);
                     return self.made(code, ty);
                 }
                 let mut before = String::new();
@@ -398,7 +398,7 @@ impl Gen<'_> {
                     d.kind = ExprKind::Local(core);
                     names.push(rust);
                 }
-                let code = self.new_array(&sizes, ty);
+                let code = self.new_array(e.id, &sizes, ty);
                 names.iter().for_each(|n| {
                     self.names_used.remove(n);
                 });
@@ -2900,29 +2900,35 @@ impl Gen<'_> {
         !self.family(class).members.is_empty() && !self.is_exception(class)
     }
 
-    fn new_array(&mut self, dims: &[Expr], ty: Ty) -> String {
-        let elem = self.f.arg(ty, 0);
-        let mut n = self.index(&dims[0]);
+    /// The size of a new array, which fails if it is negative.
+    pub fn array_size(&mut self, size: &Expr) -> String {
+        let n = self.index(size);
+        if self.natural(size) {
+            return n;
+        }
         let class = self.failure_class("Size");
         let fate = self.fate(&class, true);
-        if !self.natural(&dims[0]) {
-            match fate {
-                Fate::End => self.panics = true,
-                fate => {
-                    let code = self.prim(&dims[0]).0;
-                    let told = self.is_told(&class) && crate::infer::pure(&dims[0]);
-                    let message = match (told, &dims[0].kind) {
-                        (true, ExprKind::Int(n)) => format!("\"{n}\""),
-                        (true, _) => format!("({code}).to_string()"),
-                        _ => "\"a negative size\"".to_string(),
-                    };
-                    let size = format!("usize::try_from({code}).ok()");
-                    n = self.or_failure(size, fate, &class, Some(message));
-                }
-            }
+        if matches!(fate, Fate::End) {
+            self.panics = true;
+            return n;
         }
+        let code = self.prim(size).0;
+        let told = self.is_told(&class) && crate::infer::pure(size);
+        let message = match (told, &size.kind) {
+            (true, ExprKind::Int(n)) => format!("\"{n}\""),
+            (true, _) => format!("({code}).to_string()"),
+            _ => "\"a negative size\"".to_string(),
+        };
+        let size = format!("usize::try_from({code}).ok()");
+        self.or_failure(size, fate, &class, Some(message))
+    }
+
+    /// `id`: of the whole array.
+    fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
+        let elem = self.f.arg(ty, 0);
+        let n = self.array_size(&dims[0]);
         let first = if dims.len() > 1 {
-            let inner = self.new_array(&dims[1..], elem);
+            let inner = self.new_array(id, &dims[1..], elem);
             if self.pooled_node(elem) {
                 let row = self.container_ty(elem);
                 self.world(2);
@@ -2934,6 +2940,10 @@ impl Gen<'_> {
                 };
             }
             if self.f.null(elem) { format!("Some({inner})") } else { inner }
+        } else if let Some((_, x, made)) = self.even.as_mut().filter(|(new, ..)| *new == id) {
+            *made = true;
+            let x = x.clone();
+            self.own(&x, elem)
         } else {
             self.empty_value(elem, self.f.null(elem))
         };

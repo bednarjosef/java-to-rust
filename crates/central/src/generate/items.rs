@@ -51,6 +51,45 @@ fn taken_apart(params: &mut [Parameter], body: &mut String) {
 /// How many statements a method can have and still be written where its call is dispatched.
 const SHORT: usize = 14;
 
+/// Values that only wait in a local for the field that they go into are worked out there: the last
+/// ones in `code`, if nothing else in the struct could tell. `inner`: the fields of its kind.
+fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(String, String)]) {
+    let calm = |v: &str| {
+        let v = v.strip_suffix(".to_string()").or(v.strip_suffix("::new()")).unwrap_or(v);
+        v.chars().all(|c| c.is_alphanumeric() || "_.:".contains(c))
+    };
+    let mut moved: Vec<usize> = Vec::new();
+    loop {
+        let text = code.trim_end();
+        let start = text.rfind('\n').map_or(0, |i| i + 1);
+        let line = &text[start..];
+        let Some((name, value)) = line
+            .strip_prefix("let ")
+            .and_then(|l| l.strip_suffix(';')?.split_once(" = "))
+            .map(|(name, value)| (name.split(':').next().unwrap_or(name), value))
+        else {
+            return;
+        };
+        let whole = value.len() < 90 && !value.contains(';');
+        let named: Vec<usize> = (0..entries.len()).filter(|&i| mentions(&entries[i].1, name)).collect();
+        let [at] = named[..] else { return };
+        if inner.iter().any(|(_, v)| mentions(v, name) || !calm(bare(v))) {
+            return;
+        }
+        let others = (0..entries.len()).filter(|i| *i != at && !moved.contains(i));
+        if !whole
+            || moved.last().is_some_and(|last| at > *last)
+            || bare(&entries[at].1) != name
+            || !others.into_iter().all(|i| calm(bare(&entries[i].1)))
+        {
+            return;
+        }
+        entries[at].1 = value.to_string();
+        moved.push(at);
+        code.truncate(start);
+    }
+}
+
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
         let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
@@ -511,7 +550,8 @@ impl Gen<'_> {
         self.this = This::Fields;
         self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
-        let plan = construct::plan(&body);
+        let mut plan = construct::plan(&body);
+        let even = plan.even();
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
         // What the variant of the kind holds.
@@ -534,14 +574,26 @@ impl Gen<'_> {
         }
         for (i, part) in plan.parts.iter().enumerate() {
             match part {
-                Part::Code(s) => code.push_str(&self.stmts(std::slice::from_ref(s), &Tail::None)),
+                Part::Code(_) if i > 0 && matches!(plan.parts[i - 1], Part::Code(_)) => {}
+                Part::Code(_) => {
+                    let run = plan.parts[i..].iter().map_while(|p| match p {
+                        Part::Code(s) => Some((*s).clone()),
+                        Part::Field(..) => None,
+                    });
+                    code.push_str(&self.stmts(&run.collect::<Vec<_>>(), &Tail::None));
+                }
                 Part::Field(name, e) => {
                     self.line = e.line;
                     let owner = self.p.declaring(&class, name).expect("a field of the class").to_string();
                     let (t, null) = self.repr_of_field(&owner, name);
                     let boxed = self.field_boxed(&owner, name);
                     self.top = true;
+                    let outer = std::mem::replace(
+                        &mut self.even,
+                        even.iter().find(|(n, _)| n == name).map(|(_, x)| (e.id, (*x).clone(), false)),
+                    );
                     let mut value = self.own_there(e, t, null, boxed).0;
+                    self.even = outer;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     let rust = self.field_name(&owner, name);
@@ -641,6 +693,7 @@ impl Gen<'_> {
             let order = self.fields_of(&family.classes);
             entries.sort_by_key(|(n, _)| order.iter().position(|f| f == n));
         }
+        into_fields(&mut code, &mut entries, &inner);
         // What is moved into a field goes last, so that the others can still read it.
         let moved = |v: &str| v.chars().all(|c| c.is_alphanumeric() || c == '_');
         let (last, first): (Vec<_>, Vec<_>) = entries.iter().cloned().partition(|(n, v)| {

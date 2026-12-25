@@ -2,6 +2,7 @@
 //! never seen missing. Written as an empty array that the loop pushes to, it says so: nothing has
 //! to hold a `None` that no one ever finds.
 
+use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, assigns};
 
@@ -49,26 +50,11 @@ impl Fill<'_> {
             }
         }
         for s in body {
-            let mut inside: Vec<*mut Vec<Stmt>> = Vec::new();
-            match &mut s.kind {
-                StmtKind::If { t, e, .. } => inside.extend([std::ptr::from_mut(t), std::ptr::from_mut(e)]),
-                StmtKind::Loop { body, .. }
-                | StmtKind::Each { body, .. }
-                | StmtKind::Block(body)
-                | StmtKind::Labeled { body, .. } => inside.push(body),
-                StmtKind::Try { body, catches, last, .. } => {
-                    inside.push(body);
-                    inside.extend(catches.iter_mut().map(|c| std::ptr::from_mut(&mut c.body)));
-                    inside.push(last);
-                }
-                _ => {}
-            }
             // What catches a failure in a constructor could find the array half filled.
             let whole = self.constructor;
             self.constructor &= !matches!(s.kind, StmtKind::Try { .. });
-            for b in inside {
-                // SAFETY: the bodies in a statement are apart from one another.
-                self.stmts(unsafe { &mut *b });
+            for inside in bodies_mut(s) {
+                self.stmts(inside);
             }
             self.constructor = whole;
         }
@@ -77,7 +63,7 @@ impl Fill<'_> {
     /// The loop that pushes the elements, for one that gives each of them its value in turn.
     fn filled(&mut self, place: &Expr, ty: &Type, dims: &[Expr], next: &Stmt) -> Option<Stmt> {
         let Type::Array(element) = ty else { return None };
-        if element.is_prim() || self.weightless(element) || !dims.iter().all(steady) {
+        if self.weightless(element) || !dims.iter().all(steady) {
             return None;
         }
         let StmtKind::Block(block) = &next.kind else { return None };
@@ -88,12 +74,32 @@ impl Fill<'_> {
         else {
             return None;
         };
-        let ExprKind::Binary { op: BinOp::Lt, l, r } = &cond.kind else { return None };
+        let ExprKind::Binary { op: test @ (BinOp::Lt | BinOp::Le), l, r } = &cond.kind else { return None };
         let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
         let ExprKind::Update { target, op: BinOp::Add, value: by, .. } = &step.kind else { return None };
         let is_i = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == i);
-        let whole = same(r, &dims[0])
-            || matches!(&r.kind, ExprKind::Op(op, args) if matches!(op.as_str(), "len" | "array.len") && same(&args[0], place));
+        // Numbers have a value before the loop, which is no trouble. What the loop does with them has
+        // to be plain enough for a chain: `(0..n).map(|i| i * i).collect()`.
+        if element.is_prim() {
+            let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }), .. }] =
+                &body[..]
+            else {
+                return None;
+            };
+            if !calm(value) || matches!(dims[0].kind, ExprKind::Int(_)) || pure(value) && !uses(value, i) {
+                return None;
+            }
+        } else if !dims.iter().all(plain) {
+            return None;
+        }
+        // `i <= n` goes through `n + 1` of them.
+        let more = |size: &Expr| {
+            matches!(&size.kind, ExprKind::Binary { op: BinOp::Add, l, r: one }
+                if matches!(one.kind, ExprKind::Int(1)) && same_size(r, l))
+        };
+        let whole = if *test == BinOp::Le { more(&dims[0]) } else { same_size(r, &dims[0]) }
+            || *test == BinOp::Lt
+                && matches!(&r.kind, ExprKind::Op(op, args) if matches!(op.as_str(), "len" | "array.len") && same(&args[0], place));
         let mut leaves = false;
         walk(body, &mut |_| {}, &mut |s| {
             leaves |= matches!(
@@ -180,9 +186,12 @@ impl Fill<'_> {
                 kind: ExprKind::Op("array.push".into(), vec![place.clone(), value]),
             }),
         });
-        let count = Expr {
-            kind: ExprKind::Binary { op: BinOp::Lt, l: l.clone(), r: Box::new(dims[0].clone()) },
-            ..cond.clone()
+        let count = match test {
+            BinOp::Le => cond.clone(),
+            _ => Expr {
+                kind: ExprKind::Binary { op: BinOp::Lt, l: l.clone(), r: Box::new(dims[0].clone()) },
+                ..cond.clone()
+            },
         };
         let mut block = block.clone();
         block[1].kind = StmtKind::Loop {
@@ -238,8 +247,52 @@ fn empty(new: &Expr, size: &Expr) -> Expr {
 }
 
 /// A size that is the same each time it is worked out, as long as no local in it changes.
-fn steady(e: &Expr) -> bool {
+fn plain(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Int(_) | ExprKind::Local(_))
+}
+
+/// Whether working it out gives nothing a new value.
+fn calm(e: &Expr) -> bool {
+    let mut calm = true;
+    walk_expr(
+        e,
+        &mut |e| {
+            calm &=
+                !matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. } | ExprKind::Match { .. })
+        },
+        &mut |_| {},
+    );
+    calm
+}
+
+/// The same for a loop that changes nothing but the array.
+fn steady(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, l, r } => steady(l) && steady(r),
+        ExprKind::Op(op, args) if is_length(op) => pure(&args[0]),
+        ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::This),
+        _ => plain(e),
+    }
+}
+
+fn is_length(op: &str) -> bool {
+    matches!(op, "len" | "array.len" | "str.len")
+}
+
+pub fn same_size(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Op(x, a), ExprKind::Op(y, b)) => x == y && is_length(x) && same(&a[0], &b[0]),
+        (ExprKind::Binary { op: o, l: a, r: b }, ExprKind::Binary { op: p, l: c, r: d }) => {
+            o == p && same_size(a, c) && same_size(b, d)
+        }
+        _ => same(a, b),
+    }
+}
+
+fn uses(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+    found
 }
 
 pub fn same(a: &Expr, b: &Expr) -> bool {

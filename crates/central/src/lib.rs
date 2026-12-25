@@ -15,12 +15,14 @@
 
 mod ahead;
 mod among;
+mod apart;
 mod bounds;
 mod constants;
 mod construct;
 mod dissolve;
 mod elements;
 mod endings;
+mod even;
 mod facts;
 mod failures;
 mod fill;

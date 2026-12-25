@@ -19,6 +19,27 @@ pub struct Plan<'a> {
     pub rest: &'a [Stmt],
 }
 
+impl<'a> Plan<'a> {
+    /// Takes the statements out that only give all elements of a new array the same value: of which
+    /// field, and the value.
+    pub fn even(&mut self) -> Vec<(&'a str, &'a Expr)> {
+        let mut found = Vec::new();
+        let mut i = 1;
+        while i < self.parts.len() {
+            if let (Part::Field(name, new), Part::Code(s)) = (&self.parts[i - 1], &self.parts[i])
+                && let ExprKind::NewArray(dims) = &new.kind
+                && let Some(x) = crate::even::value(s, &|e| is_field(e, name), dims.len())
+            {
+                found.push((*name, x));
+                self.parts.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        found
+    }
+}
+
 pub fn plan(body: &[Stmt]) -> Plan<'_> {
     let mut parts: Vec<Part> = Vec::new();
     let mut fields: Vec<String> = Vec::new();

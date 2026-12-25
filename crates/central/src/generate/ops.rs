@@ -2939,7 +2939,7 @@ impl Gen<'_> {
             // ---- lists
             "list.new" => self.made("Vec::new()".into(), ty),
             "array.empty" => {
-                let n = self.index(&args[0]);
+                let n = self.array_size(&args[0]);
                 self.made(if n == "0" { "Vec::new()".into() } else { format!("Vec::with_capacity({n})") }, ty)
             }
             "deque.new" => {
@@ -3398,10 +3398,16 @@ impl Gen<'_> {
             }
             // ---- arrays
             "array.fill" => {
-                let (b, t) = base!(&args[0], true);
+                let (mut b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
-                let x = self.own(&args[1], elem);
-                out!("{b}.fill({x})")
+                let mut list = vec![("value".to_string(), self.own(&args[1], elem))];
+                let lets = self.all_ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
+                let code = format!("{b}.fill({})", list[0].1);
+                if lets.is_empty() {
+                    self.own_val(code, ATOM, ty)
+                } else {
+                    self.own_val(format!("{{ {lets}{code} }}"), BLOCK, ty)
+                }
             }
             "array.fill_range" => {
                 let (b, t) = base!(&args[0], true);

@@ -632,6 +632,24 @@ pub fn stmt_children<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a Expr), g: &mut dyn F
 }
 
 /// Walks every expression and statement under `body`, outermost first.
+/// The lists of statements that are right in the statement.
+pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
+    match &mut s.kind {
+        StmtKind::If { t, e, .. } => vec![t, e],
+        StmtKind::Loop { body, .. }
+        | StmtKind::Each { body, .. }
+        | StmtKind::Block(body)
+        | StmtKind::Labeled { body, .. } => vec![body],
+        StmtKind::Try { body, catches, last, .. } => {
+            let mut all = vec![body];
+            all.extend(catches.iter_mut().map(|c| &mut c.body));
+            all.push(last);
+            all
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn walk<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     for s in body {
         walk_stmt(s, f, g);

@@ -255,6 +255,9 @@ pub struct Gen<'a> {
     pub kinds: BTreeSet<String>,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
+    /// The value that the next statement gives all elements of the array that this one makes: the
+    /// expression that makes it, the value, and whether the array has it already.
+    pub even: Option<(u32, Expr, bool)>,
     /// Which names of a failure's class the program asks for: the short one (false), the whole one.
     pub error_names: BTreeSet<bool>,
     /// The names that the messages of caught failures have where they were taken out of them, and
@@ -485,6 +488,7 @@ impl<'a> Gen<'a> {
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             cleared: None,
+            even: None,
             error_names: BTreeSet::new(),
             errors_shown: false,
             messages: HashMap::new(),

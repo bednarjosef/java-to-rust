@@ -385,7 +385,11 @@ fn change(e: &Expr, own: &HashSet<&str>, deeds: &mut Deeds) {
 /// Whether it makes a container that nothing else has.
 fn fresh(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, _) => name.contains(".new") || name.contains(".copy") || name == "sb.from",
+        ExprKind::Op(name, _) => {
+            name.contains(".new")
+                || name.contains(".copy")
+                || matches!(name.as_str(), "sb.from" | "array.empty" | "list.sized")
+        }
         ExprKind::NewArray(_) | ExprKind::Items(_) => true,
         _ => false,
     }
@@ -393,8 +397,9 @@ fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 42] = [
+    const READERS: [&str; 44] = [
         "array.copy",
+        "array.empty",
         "array.len",
         "array.text",
         "array.to_list",
@@ -425,6 +430,7 @@ pub fn reads(op: &str) -> bool {
         "list.of",
         "list.with",
         "list.at",
+        "list.sized",
         "list.slice",
         "map.contains",
         "map.get",

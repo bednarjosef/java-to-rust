@@ -224,7 +224,9 @@ fn new(e: &Expr) -> bool {
         ExprKind::NewArray(_) | ExprKind::Items(_) => true,
         ExprKind::Op(name, _) => {
             matches!(name.as_str(), "array.clone" | "str.chars" | "str.split" | "str.split_limit")
-                || name.split('.').nth(1).is_some_and(|n| n.starts_with("new") || n.starts_with("copy"))
+                || name.split('.').nth(1).is_some_and(|n| {
+                    n.starts_with("new") || n.starts_with("copy") || matches!(n, "sized" | "empty")
+                })
         }
         _ => false,
     }

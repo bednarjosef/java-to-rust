@@ -66,6 +66,8 @@ enum End<'a> {
         value: &'a Expr,
     },
     Collect(&'a Expr),
+    /// The same, of lists that a loop of their own fills: the `let` of one, and that loop.
+    Rows(&'a [Stmt]),
 }
 
 fn is_local(e: &Expr, name: &str) -> bool {
@@ -152,8 +154,21 @@ fn compared<'a>(test: &'a Expr, best: &str) -> Option<(BinOp, &'a Expr, &'a Expr
 fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> {
     let mut steps = Vec::new();
     let mut rest = body;
+    let mut rows = None;
     loop {
         rest = match rest {
+            [
+                Stmt { kind: StmtKind::Let { name: row, init: Some(new), .. }, .. },
+                _,
+                Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(push, args), .. }), .. },
+            ] if matches!(push.as_str(), "list.push" | "array.push")
+                && is_local(&args[1], row)
+                && (crate::infer::fresh_empty(new) || sized(new).is_some())
+                && looped(&rest[1]).is_some() =>
+            {
+                rows = Some(&rest[..2]);
+                &rest[2..]
+            }
             [Stmt { kind: StmtKind::Let { name, init: Some(init), .. }, .. }, more @ ..]
                 if !more.is_empty() =>
             {
@@ -176,7 +191,11 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
             _ => break,
         }
     }
-    let end = ending(goal, rest, &mut steps)?;
+    let mut end = ending(goal, rest, &mut steps)?;
+    if let Some(rows) = rows {
+        let End::Collect(_) = end else { return None };
+        end = End::Rows(rows);
+    }
     // The names that the steps give have to be read only by those after them.
     let mut calm = true;
     let mut look = |e: &Expr| {
@@ -197,6 +216,10 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
     }
     match end {
         End::Sum(_, e) | End::First(e) | End::Collect(e) | End::Extreme { value: e, .. } => look(e),
+        End::Rows(two) => {
+            let list = goal.local.as_ref().map_or("", |(l, _)| l);
+            calm &= !super::body::uses(two, list);
+        }
         End::Count(_) | End::Any(_) => {}
     }
     calm.then_some((steps, end))
@@ -295,15 +318,22 @@ fn ending<'a>(goal: &Goal, body: &'a [Stmt], steps: &mut Vec<Step<'a>>) -> Optio
             })
         }
         ExprKind::Op(name, args)
-            if (name == "list.push" || name == "set.add")
+            if matches!(name.as_str(), "list.push" | "array.push" | "set.add")
                 && is_local(&args[0], local)
                 && !ends
-                && crate::infer::fresh_empty(start) =>
+                && (crate::infer::fresh_empty(start) || sized(start).is_some()) =>
         {
             Some(End::Collect(&args[1]))
         }
         _ => None,
     }
+}
+
+/// The size of a new container that has nothing in it yet, but room.
+fn sized(e: &Expr) -> Option<&Expr> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    let sized = matches!(name.as_str(), "list.sized" | "array.empty") && crate::infer::pure(&args[0]);
+    sized.then(|| &args[0])
 }
 
 /// A list that a loop walks, and where it starts in it.
@@ -443,7 +473,7 @@ pub fn marked(code: &str) -> (&str, &str) {
 /// What a loop walks, as an iterator.
 fn iterator(items: &str, mode: Mode) -> String {
     let (marks, items) = marked(items);
-    let simple = |s: &str| s.chars().all(|c| c.is_alphanumeric() || "_.".contains(c));
+    let simple = |s: &str| s.chars().all(|c| c.is_alphanumeric() || "_.".contains(c)) && !s.contains("..");
     let code = if let Some(list) = items.strip_prefix("&mut ").filter(|l| simple(l)) {
         format!("{list}.iter_mut()")
     } else if let Some(list) = items.strip_prefix('&').filter(|l| simple(l)) {
@@ -539,14 +569,23 @@ impl Gen<'_> {
         let goal = Goal { local, otherwise, first };
         let (steps, end) = parse(&goal, body)?;
         if let Some((n, _)) = &goal.local
-            && !matches!(end, End::Collect(_))
+            && !matches!(end, End::Collect(_) | End::Rows(_))
             && !self.reads.contains(n)
         {
+            return None;
+        }
+        // There is no room for a negative number of elements, which nothing would say then.
+        let room = goal.local.as_ref().and_then(|(_, start)| sized(start));
+        if room.is_some_and(|n| !self.natural(n)) {
             return None;
         }
         let id = match (steps.first(), end) {
             (Some(Step::Test(e, _) | Step::Name(_, e)), _) => e.id,
             (_, End::Sum(_, e) | End::First(e) | End::Collect(e) | End::Extreme { value: e, .. }) => e.id,
+            (_, End::Rows(two)) => match &two[0].kind {
+                StmtKind::Let { init: Some(new), .. } => new.id,
+                _ => return None,
+            },
             (_, End::Count(_) | End::Any(_)) => return None,
         };
         let plain = Repair::Loop(id);
@@ -578,7 +617,7 @@ impl Gen<'_> {
         let ty = self.f.locals[&(self.method.clone(), name.clone())];
         let size = self.is_position(name);
         let l = Local { null: worth.null, size, declared: true, ..Local::new("", worth.mode, ty) };
-        let inside = usize::from(!matches!(end, End::Collect(_)));
+        let inside = usize::from(!matches!(end, End::Collect(_) | End::Rows(_)));
         if let Some(e) = next
             && self.assignments.get(name).copied().unwrap_or(0) == inside
             && direct(e, name)
@@ -814,17 +853,23 @@ impl Gen<'_> {
                 Worth { mode, null, ..own(chain.code.clone(), ATOM) }
             }
             End::First(value) => return self.first_worth(goal, chain, value, &before),
+            End::Rows(two) => {
+                chain.filter()?;
+                let ty = ty.filter(|t| self.collects(*t) && !self.f.null(self.f.arg(*t, 0)))?;
+                let (row, _) = self.chain(&two[0], &two[1..], &Tail::None)?;
+                let (head, row) = row.strip_suffix(';')?.split_once(" = ")?;
+                let (_, of) = head.split_once(": ")?;
+                chain.map(&within(row.to_string()));
+                let kind = self.ty(ty);
+                let (head, _) = kind.split_once('<')?;
+                let (first, last) = chain.code.rsplit_once(".collect()")?;
+                let of = of.split_once('<')?.0;
+                let code = format!("{first}.collect::<{of}<_>>(){last}.collect::<{head}<_>>()");
+                Worth { said: Some((kind, format!("{}.collect()", chain.code))), ..own(code, ATOM) }
+            }
             End::Collect(value) => {
                 chain.filter()?;
-                let ty = ty?;
-                let plain = match self.f.shape(ty) {
-                    Shape::List => self.f.length(ty).is_none(),
-                    Shape::Set => self.map_kind(ty) != MapKind::Linked,
-                    _ => false,
-                };
-                if !plain || self.f.null(ty) {
-                    return None;
-                }
+                let ty = ty.filter(|t| self.collects(*t))?;
                 let code = self.own(value, self.f.arg(ty, 0));
                 let elem = chain.pattern.trim_start_matches('&').to_string();
                 if code == format!("{elem}.clone()") && before.is_empty() && chain.mode == Mode::Ref {
@@ -840,6 +885,16 @@ impl Gen<'_> {
             }
         };
         (!chain.broken).then_some(worth)
+    }
+
+    /// Whether what a chain gives can be collected into a container of the type.
+    fn collects(&mut self, ty: Ty) -> bool {
+        !self.f.null(ty)
+            && match self.f.shape(ty) {
+                Shape::List | Shape::Array => self.f.length(ty).is_none(),
+                Shape::Set => self.map_kind(ty) != MapKind::Linked,
+                _ => false,
+            }
     }
 
     /// The first element that goes on, or what the program gives if there is none.

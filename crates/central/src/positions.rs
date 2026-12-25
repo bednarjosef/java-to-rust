@@ -1235,7 +1235,7 @@ impl<'a> Find<'a> {
                 (e, vec![from(0)])
             }
             "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
-            _ if name.contains(".new") => return,
+            _ if name.contains(".new") || matches!(name, "array.empty" | "list.sized") => return,
             _ => {
                 if let Some((to, ty)) = self.elements(e) {
                     self.flow(to, &ty, Flow::Unknown);
@@ -2201,8 +2201,8 @@ fn carries(op: &str) -> bool {
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
-        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
-        | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
+        "list.push" | "array.push" | "list.push_first" | "deque.push_front" | "deque.push_back"
+        | "deque.offer" | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
         "list.insert" | "list.set" => Some(2),
         "array.fill_range" => Some(3),
         _ => None,
@@ -2255,6 +2255,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "list.get"
                     | "list.set"
                     | "list.push"
+                    | "array.push"
                     | "list.insert"
                     | "list.first"
                     | "list.last"

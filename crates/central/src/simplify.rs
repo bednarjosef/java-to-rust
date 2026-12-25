@@ -27,7 +27,13 @@ pub fn simplify(p: &mut Closed) {
         let mut types: HashMap<String, Type> =
             p.methods[&k].params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
         one_name(&mut body, &mut types);
-        crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
+        let constructor = p.methods[&k].kind == MethodKind::Ctor;
+        let mut names = crate::tidy::names(&p.methods[&k].params, &body);
+        crate::apart::apart(constructor, &mut names, &mut body);
+        crate::fill::fill(p, constructor, &mut body);
+        if constructor {
+            crate::apart::fields(&mut names, &mut body);
+        }
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     crate::tidy::tidy(p);

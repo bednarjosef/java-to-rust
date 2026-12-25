@@ -405,6 +405,7 @@ whole-program/FieldNamedKind
 whole-program/FieldsThatNothingReads
 whole-program/FieldsWithOneValue
 whole-program/FilledThenGiven
+whole-program/FilledWhereTheyAreMade
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
@@ -483,6 +484,7 @@ whole-program/SudokuSolver
 whole-program/SwitchOnBoxes
 whole-program/TestsForThere
 whole-program/TextLayout
+whole-program/TheSameEverywhere
 whole-program/TreesAndPatterns
 whole-program/UnboxedMethodReferenceResult
 whole-program/ValueTestedByAMethod

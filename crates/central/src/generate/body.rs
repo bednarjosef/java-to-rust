@@ -225,6 +225,13 @@ impl Gen<'_> {
                 .and_then(emptied)
                 .filter(|n| matches!(&body[i].kind, StmtKind::Expr(e) if crate::infer::mentions_once(e, n)));
             self.cleared = cleared.map(str::to_string);
+            let outer_even = self.even.take();
+            self.even = rest.first().and_then(|next| {
+                let (place, new) = crate::even::set(&body[i])?;
+                let ExprKind::NewArray(dims) = &new.kind else { return None };
+                let x = crate::even::value(next, &|e| crate::fill::same(e, &place), dims.len())?;
+                Some((new.id, x.clone(), false))
+            });
             let known: Vec<(String, String)> =
                 self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
             // A name for what a place holds ends where the place changes.
@@ -240,6 +247,9 @@ impl Gen<'_> {
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
             self.emptied = emptied;
+            if std::mem::replace(&mut self.even, outer_even).is_some_and(|(_, _, made)| made) {
+                used = used.max(1);
+            }
             self.aliases.retain(|(p, _)| !ended.iter().any(|(k, _)| same_place(k, p)));
             // What the statement assigned, in one of its branches too, can be missing again.
             for (n, rust) in known {
