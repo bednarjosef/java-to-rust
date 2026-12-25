@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, certain, first, hashes, holders, maker, methods, named, outright, root, stacks, syntax,
-    unfolded, usual, whole,
+    alike, arms, certain, direct, first, hashes, holders, maker, methods, named, outright, root, stacks,
+    steady, syntax, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -246,13 +246,18 @@ pub fn settle(
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
-    let (main, support) = match oracle.at_once(&main, &support, &[certain, made, usual, whole])? {
+    let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+    let direct: Step = &|main, support| Some((direct::direct(main)?, support));
+    let steps = [certain, made, usual, whole, steady, direct];
+    let (main, support) = match oracle.at_once(&main, &support, &steps)? {
         Some(done) => done,
         None => {
             let main = oracle.by_function(main, &support, &certain::certain)?;
             let main = oracle.made(main, &support)?;
             let (main, support) = oracle.accepted(usual(&main, support.clone()), main, support)?;
-            oracle.accepted(whole(&main, support.clone()), main, support)?
+            let (main, support) = oracle.accepted(whole(&main, support.clone()), main, support)?;
+            let main = oracle.by_function(main, &support, &steady::steady)?;
+            oracle.accepted(direct(&main, support.clone()), main, support)?
         }
     };
     passed_step("names and constructors");
@@ -1635,9 +1640,8 @@ fn declared<'a>(
         if e.spans.iter().any(|(s, _)| (*to..=end).contains(s)) {
             return Some(r);
         }
-        if [" = vec![", " = None;"].iter().any(|v| head[length..].starts_with(v))
-            || head[length..].lines().next().is_some_and(|l| l.ends_with("::new();"))
-        {
+        let first = head[length..].lines().next().unwrap_or_default();
+        if first.starts_with(" = vec![") || first.contains("::new()") || first.contains("None") {
             lists.push((&head[..length], r));
         }
     }
