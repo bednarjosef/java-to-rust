@@ -1147,6 +1147,8 @@ impl<'a> Specializer<'a> {
                 let function = Expr { id: self.next, ty, line: args[0].line, kind };
                 ExprKind::Op(name.clone(), std::iter::once(function).chain(given).collect())
             }
+            // `type.cast(x)` is tested, whatever the type variable stands for.
+            ExprKind::Op(name, args) if name == "class.cast" => ExprKind::Cast(b(self, &args[0])),
             ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
             ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),

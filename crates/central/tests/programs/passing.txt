@@ -512,6 +512,7 @@ whole-program/ItselfOrAnother
 whole-program/JdkToStrings
 whole-program/KeptButNotRead
 whole-program/KeptByChains
+whole-program/KeptClasses
 whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
@@ -642,6 +643,7 @@ whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
+whole-program/StreamsOfWalks
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun

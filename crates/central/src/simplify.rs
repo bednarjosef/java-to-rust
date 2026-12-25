@@ -389,6 +389,7 @@ impl Casts<'_> {
             }
             _ => {}
         }
+        let through: Vec<(String, String)> = let_through(e).into_iter().collect();
         let mut parts = Vec::new();
         let mut bodies = Vec::new();
         children_mut(e, &mut |e| parts.push(std::ptr::from_mut(e)), &mut |b| {
@@ -398,8 +399,13 @@ impl Casts<'_> {
         let mut first = first;
         for (i, x) in parts.iter().enumerate() {
             let before = self.checks.len();
+            let known = self.known.len();
+            self.known.extend(through.iter().filter(|_| i == 1).cloned());
             // SAFETY: the parts of `e` are apart from one another, and nothing else looks at them.
             self.expr(unsafe { &mut **x }, first);
+            if i == 1 && !through.is_empty() {
+                self.known.truncate(known);
+            }
             if place && i == 0 {
                 first &= crate::infer::pure(unsafe { &**x });
             }
@@ -484,6 +490,35 @@ impl Casts<'_> {
         let error = make(failure, ExprKind::New { ctor: "library".into(), args: vec![text] });
         let throw = Stmt { line, kind: StmtKind::Throw(error) };
         Stmt { line, kind: StmtKind::If { c, t: vec![throw], e: Vec::new() } }
+    }
+}
+
+/// The parameter of a function on the elements of a stream, and the class that a filter just before
+/// it lets through: `filter(x -> x instanceof Leaf).map(x -> ((Leaf) x).size)`.
+fn let_through(e: &Expr) -> Option<(String, String)> {
+    let ExprKind::Op(_, args) = &e.kind else { return None };
+    let [stream, Expr { kind: ExprKind::Lambda { params, .. }, .. }, ..] = &args[..] else { return None };
+    let (name, of) = match &stream.kind {
+        ExprKind::Op(name, of) if name == "needed" => match &of[0].kind {
+            ExprKind::Op(name, of) => (name, of),
+            _ => return None,
+        },
+        ExprKind::Op(name, of) => (name, of),
+        _ => return None,
+    };
+    let ([_, Expr { kind: ExprKind::Lambda { params: tested, body, .. }, .. }], [param]) =
+        (&of[..], &params[..])
+    else {
+        return None;
+    };
+    let ([test], [one]) = (&body[..], &tested[..]) else { return None };
+    match &test.kind {
+        StmtKind::Return(Some(Expr { kind: ExprKind::Is { e, class: Type::Class(class, _) }, .. }))
+            if name == "stream.filter" && matches!(&e.kind, ExprKind::Local(x) if *x == one.name) =>
+        {
+            Some((param.name.clone(), class.clone()))
+        }
+        _ => None,
     }
 }
 

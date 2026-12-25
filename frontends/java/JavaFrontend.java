@@ -391,6 +391,8 @@ final class Lowering {
     final Map<ClassSymbol, String> names = new LinkedHashMap<>();
     final Reachability reached;
     final StaticCode statics = new StaticCode(this);
+    /** The classes that the program keeps in variables. */
+    final ClassValues values = new ClassValues(this);
     /** The class with the program's {@code main}: its static code runs first. */
     ClassSymbol start;
 
@@ -766,16 +768,21 @@ final class Lowering {
         implemented();
         // A class gets into the program when code of another names it.
         Map<ClassSymbol, String> lowered = new HashMap<>();
+        List<String> kept = new ArrayList<>();
         for (boolean more = true; more; ) {
             more = false;
+            kept.clear();
             for (ClassSymbol c : List.copyOf(names.keySet())) {
                 if (classes.containsKey(c) && !lowered.containsKey(c)) {
                     lowered.put(c, new ClassLowering(this, c, classes.get(c)).lower());
                     more = true;
                 }
             }
+            // It names classes of its own.
+            values.emit(kept);
         }
         List<String> output = new ArrayList<>(classes.keySet().stream().filter(lowered::containsKey).map(lowered::get).toList());
+        output.addAll(kept);
         // The exceptions that Core's own operations raise, by Core's names for them.
         List<String> failures = new ArrayList<>();
         Map<String, String> raised = new TreeMap<>(JavaOps.FAILURES);

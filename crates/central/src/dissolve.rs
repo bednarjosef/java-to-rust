@@ -867,6 +867,7 @@ fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
     let filling = filling(p, &targets);
+    let given = crate::drained::goes_on(p);
     let mut few: BTreeMap<MethodKey, Few> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -876,7 +877,7 @@ fn in_place(p: &mut Closed) -> bool {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
-        // Nor has a stream that goes on as it is asked a place to be kept.
+        // Nor has a stream that goes on as it is asked a place to be kept, unless the method can give it.
         let stream = matches!((m.ret.clone(), body.last()), (Type::Stream(_), Some(Stmt { kind: StmtKind::Return(Some(e)), .. }))
             if crate::drained::stays(e));
         // What it does with a function that it is given is the caller's own business.
@@ -885,7 +886,7 @@ fn in_place(p: &mut Closed) -> bool {
         let once = sites.get(k) == Some(&1);
         let straight = |s: &Stmt| matches!(s.kind, StmtKind::Let { .. } | StmtKind::Return(_));
         if empty
-            || stream && body.iter().all(straight)
+            || stream && body.iter().all(straight) && !given.contains(k)
             || (once || runs && body.len() == 1) && is_brief(body)
             || once && filling.contains(k)
         {
@@ -898,7 +899,9 @@ fn in_place(p: &mut Closed) -> bool {
         .iter()
         .filter(|(_, one)| {
             let mut found = false;
-            walk(&one.body, &mut |e| found |= targets.of(e).iter().any(|k| few.contains_key(k)), &mut |_| {});
+            walk(&one.body, &mut |_| {}, &mut |s| {
+                found |= call_in(s).is_some_and(|(e, _)| targets.of(e).iter().any(|k| few.contains_key(k)));
+            });
             found
         })
         .map(|(k, _)| k.clone())
@@ -1075,16 +1078,9 @@ fn streamed(e: &Expr) -> usize {
     }
 }
 
-/// What `s` does with the statements of the method that it calls in the place of the call.
-fn run_here(
-    p: &Closed,
-    targets: &Targets,
-    few: &BTreeMap<MethodKey, Few>,
-    numbers: &mut Numbers,
-    again: &HashSet<String>,
-    s: &Stmt,
-) -> Option<Vec<Stmt>> {
-    let call = match &s.kind {
+/// The call that a statement begins with, if other statements can take its place, and how far in it is.
+fn call_in(s: &Stmt) -> Option<(&Expr, usize)> {
+    let mut call = match &s.kind {
         StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
             if matches!(target.kind, ExprKind::Local(_)) =>
         {
@@ -1094,10 +1090,22 @@ fn run_here(
         StmtKind::Each { over, .. } if streamed(over) > 0 => over,
         _ => return None,
     };
-    let mut call = call;
     // A stream is worked out before what the statement does with it.
     let depth = streamed(call);
     (0..depth).for_each(|_| call = first_part(call).expect("a part"));
+    Some((call, depth))
+}
+
+/// What `s` does with the statements of the method that it calls in the place of the call.
+fn run_here(
+    p: &Closed,
+    targets: &Targets,
+    few: &BTreeMap<MethodKey, Few>,
+    numbers: &mut Numbers,
+    again: &HashSet<String>,
+    s: &Stmt,
+) -> Option<Vec<Stmt>> {
+    let (call, depth) = call_in(s)?;
     let to = targets.of(call);
     let (params, body, recv, args) = match (&call.kind, &to[..]) {
         // A function that runs where it is written.

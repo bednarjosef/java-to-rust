@@ -101,6 +101,16 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         };
     }
 
+    /** Whether a {@code Class<T>} of the program can be a class below {@code T}. */
+    boolean loose() {
+        return kinds.loose;
+    }
+
+    /** Whether the program sets properties of the JVM. */
+    boolean sets() {
+        return sets || everything;
+    }
+
     /** Whether everything that is written to as an {@code Appendable} is a text in the making. */
     boolean builds() {
         return !everything && kinds.only("java.lang.Appendable", Set.of("java.lang.StringBuilder", "java.lang.StringBuffer"));

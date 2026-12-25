@@ -196,6 +196,26 @@ impl Gen<'_> {
         if null { format!("{code}.map(Some)") } else { code }
     }
 
+    /// A stream that goes to the caller as what it is. What its steps look at comes with it.
+    pub fn stream_given(&mut self, e: &Expr, ty: Ty) -> String {
+        if self.fails_here() {
+            return self.error("a stream whose steps can fail, given to the caller");
+        }
+        let elem = self.f.arg(ty, 0);
+        let items = self.stream(e);
+        let code = self.owned_items(items, elem);
+        // What its steps change is gone from the caller.
+        let changed = |i: &usize| self.d.mutable_params.contains(&(self.group.clone(), i.to_string()));
+        let held: Vec<String> = self
+            .locals
+            .iter()
+            .filter(|(_, l)| l.param.as_ref().is_some_and(changed) && mentions(&code, &l.rust))
+            .map(|(n, _)| n.clone())
+            .collect();
+        held.iter().for_each(|n| self.own_param(n));
+        super::steps::moving(&code)
+    }
+
     /// The first of several functions, of the type that all of them have.
     fn as_function(&mut self, code: String, ty: Ty) -> String {
         match self.f.shape(ty) {
@@ -279,6 +299,10 @@ impl Gen<'_> {
             parts: Vec::new(),
         };
         let ty = self.f.of(e);
+        if matches!((&e.kind, self.f.shape(ty)), (ExprKind::Call { .. }, Shape::Stream)) {
+            let v = self.val(e, false);
+            return of(v.code, self.f.arg(ty, 0), Mode::Own);
+        }
         let ExprKind::Op(name, args) = &e.kind else {
             let code = self.error("a stream that is kept in a variable");
             return of(code, ty, Mode::Own);
