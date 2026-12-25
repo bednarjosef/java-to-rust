@@ -8,7 +8,7 @@
 //! into that class wherever they go to a place for any object of the interface.
 
 use crate::ir::*;
-use crate::specialize::Closed;
+use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The enums that need such a class, and the interfaces that they share with classes.
@@ -46,6 +46,62 @@ pub fn find(p: &Closed) -> Among {
     }
     out.interfaces.retain(|i| out.enums.iter().any(|e| p.extends(e, i)));
     out
+}
+
+/// The classes that the program also uses by themselves, and not only as one of the kinds of objects
+/// of an interface: `Version[] versions` where a `Version` is also one of the things with a label.
+/// Such a class is a struct of its own, and the enum for the interface holds one.
+pub fn alone(p: &Closed) -> Vec<Among> {
+    let named = |t: &Type, f: &mut dyn FnMut(&str)| {
+        fn go(t: &Type, f: &mut dyn FnMut(&str)) {
+            if let Type::Class(c, _) = t {
+                f(c);
+            }
+            match t {
+                Type::Fn(p, r) => p.iter().chain([&**r]).for_each(|t| go(t, f)),
+                t => t.parts().iter().for_each(|t| go(t, f)),
+            }
+        }
+        go(t, f);
+    };
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut see = |t: &Type| named(t, &mut |c| _ = used.insert(c.to_string()));
+    p.classes.values().flat_map(|c| &c.fields).for_each(|f| see(&f.ty));
+    p.statics.iter().for_each(|s| see(&s.ty));
+    for m in p.methods.values() {
+        m.params.iter().for_each(|x| see(&x.ty));
+        if m.kind != MethodKind::Ctor {
+            see(&m.ret);
+        }
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Let { ty, init: Some(e), .. } if !matches!(ty, Type::Class(..)) => {
+                see(ty);
+                see(&e.ty);
+            }
+            StmtKind::Each { ty, .. } => see(ty),
+            _ => {}
+        });
+    }
+    let plain = |c: &String| {
+        let c = &p.classes[c];
+        !c.absent
+            && !c.fields.iter().any(|f| !f.is_static)
+            && matches!(c.kind, ClassKind::Interface | ClassKind::Class)
+    };
+    let fits = |name: &&String| {
+        let c = &p.classes[*name];
+        let above = above(p, name);
+        let kin = |k: &&String| *k != *name;
+        matches!(c.kind, ClassKind::Class | ClassKind::Record)
+            && !c.absent
+            && !above.is_empty()
+            && above.iter().all(plain)
+            && c.fields.iter().any(|f| !f.is_static)
+            && !p.created.iter().filter(kin).any(|k| p.extends(k, name))
+            && p.created.iter().filter(kin).any(|k| above.iter().any(|a| p.extends(k, a)))
+    };
+    let held = p.created.iter().filter(|c| used.contains(*c)).filter(fits);
+    held.map(|c| Among { enums: [c.clone()].into(), interfaces: above(p, c) }).collect()
 }
 
 /// The classes that `class` extends or implements, directly or not.
@@ -126,11 +182,25 @@ pub fn holder(p: &Closed, e: &str) -> String {
 }
 
 /// Adds the classes that hold the constants, and takes the enums from their interfaces.
-pub fn declare(p: &mut Closed, among: &Among, value: &str) {
+/// `missing`: whether a method of theirs can return nothing.
+pub fn declare(p: &mut Closed, among: &Among, value: &str, missing: &dyn Fn(&MethodKey) -> bool) {
     let expr = |ty: &Type, kind| Expr { id: 0, ty: ty.clone(), line: 0, kind };
     let stmt = |kind| Stmt { line: 0, kind };
+    // What the calls that go to any object of an interface get.
+    let mut asked: BTreeMap<MethodKey, Type> = BTreeMap::new();
+    for m in p.methods.values() {
+        let mut see = |x: &Expr| {
+            if let ExprKind::Call { class, method, .. } = &x.kind
+                && among.interfaces.contains(class)
+            {
+                asked.insert((class.clone(), method.clone()), x.ty.clone());
+            }
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    }
     for e in &among.enums {
         let name = holder(p, e);
+        let above = above(p, e);
         // What nothing asks of an object of the interface goes again.
         let methods: BTreeMap<String, Method> = p
             .methods
@@ -168,6 +238,7 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str) {
             let this = expr(&own, ExprKind::This);
             expr(&of, ExprKind::Field { obj: Box::new(this), class: name.clone(), name: value.into() })
         };
+        let made = |of| expr(&own, ExprKind::New { ctor: "<init>/1".into(), args: vec![of] });
         let mut add = |key: &str, kind, params, ret, does| {
             let short = key.split('/').next().unwrap_or(key).to_string();
             let body = Some(vec![stmt(does)]);
@@ -188,12 +259,24 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str) {
                 targs: Vec::new(),
             };
             let call = expr(&m.ret, kind);
+            // One that returns more of what the object is than the interface says.
+            let said = above.iter().filter_map(|i| asked.get(&(i.clone(), key.clone())));
+            let ret = said.into_iter().find(|r| **r != m.ret).cloned().unwrap_or(m.ret.clone());
+            let call = if ret == m.ret || m.ret != of {
+                call
+            } else if missing(&(e.clone(), key.clone())) {
+                crate::unions::mapped(call, ret.clone(), |of| made(of))
+            } else {
+                made(call)
+            };
             let does = if m.ret == Type::Void { StmtKind::Expr(call) } else { StmtKind::Return(Some(call)) };
-            add(&key, MethodKind::Instance, m.params.clone(), m.ret.clone(), does);
+            add(&key, MethodKind::Instance, m.params.clone(), ret, does);
         }
-        let given = expr(&of, ExprKind::Local(value.into()));
+        let one = crate::generate::snake(&p.classes[e].short);
+        let given = expr(&of, ExprKind::Local(one.clone()));
         let set = expr(&of, ExprKind::Assign { target: Box::new(held()), value: Box::new(given) });
-        let params = vec![Param { name: value.into(), ty: of.clone() }];
+        let params = vec![Param { name: one, ty: of.clone() }];
         add("<init>/1", MethodKind::Ctor, params, own.clone(), StmtKind::Expr(set));
     }
+    p.settle();
 }

@@ -61,7 +61,7 @@ pub fn hold_constants(p: &Closed, f: &Facts, among: &Among) -> Result<Closed, Ve
     u.all.push(Union { class: String::new(), members });
     u.own = among.interfaces.iter().map(|i| (i.clone(), 0)).collect();
     let (_, mut out) = u.done()?;
-    among::declare(&mut out, among, VALUE);
+    among::declare(&mut out, among, VALUE, &|k| f.returns.get(k).is_some_and(|t| f.null(*t)));
     crate::simplify::simplify(&mut out);
     Ok(out)
 }
@@ -81,7 +81,7 @@ fn nothing() -> Expr {
 }
 
 /// What `f` makes of the value of `of`, or nothing where that is missing.
-fn mapped(of: Expr, ty: Type, f: impl FnOnce(Expr) -> Expr) -> Expr {
+pub fn mapped(of: Expr, ty: Type, f: impl FnOnce(Expr) -> Expr) -> Expr {
     let line = of.line;
     let from = of.ty.clone();
     let name = match &of.kind {

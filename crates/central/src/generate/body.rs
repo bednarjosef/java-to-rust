@@ -3000,7 +3000,7 @@ impl Gen<'_> {
             let (t, null) = self.repr_of_field(owner, &f.name);
             let boxed = self.field_boxed(owner, &f.name);
             let base = snake(&f.name);
-            let rust = self.free_name(&base);
+            let rust = self.free_name(&self.bound_name(owner, &f.name));
             let copy = self.is_copy(t);
             // Where something else changes the object, a name for what it held goes stale.
             let level = form == Form::Flat && !copy;

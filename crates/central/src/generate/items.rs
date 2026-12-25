@@ -889,7 +889,7 @@ impl Gen<'_> {
         for (c, f) in &fields {
             let (t, null) = self.repr_of_field(c, f);
             let boxed = self.field_boxed(c, f);
-            let rust = self.free_name(&snake(f));
+            let rust = self.free_name(&self.bound_name(c, f));
             let l = if loan == "&mut " || loan == "&" && (null || self.is_copy(t)) {
                 Local { null, boxed, declared: true, ..Local::new(&format!("*{rust}"), Mode::Place, t) }
             } else {

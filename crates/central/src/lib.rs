@@ -241,7 +241,62 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
 
 /// Writes the program, or says all that stands in the way of that.
 fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
-    let mut first = improved(closed)?;
+    let first = improved(closed)?;
+    // With the classes that are used by themselves as structs that the enums hold, if that is nicer.
+    let apart = parted(&first, options.explain).and_then(|p| {
+        let done = left::guarded(|| accepted(program, p, options));
+        if let (Err(refusal), true) = (&done, options.explain) {
+            eprintln!("with structs of their own:\n{refusal}");
+        }
+        done.ok()
+    });
+    let as_it_is = accepted(program, first, options);
+    match (as_it_is, apart) {
+        (Ok(one), Some(other)) if !is_nicer(&other, &one) => Ok(one),
+        (_, Some(other)) => Ok(other),
+        (one, None) => one,
+    }
+}
+
+/// Whether the first of two ways to write a program is the one that a person would choose.
+fn is_nicer(one: &Output, other: &Output) -> bool {
+    let count = |of: &Output, what: &str| of.main.matches(what).count();
+    let ids = |of: &Output| count(of, "(usize);") + count(of, "unreachable!()");
+    let length = |of: &Output| of.main.chars().filter(|c| !c.is_whitespace()).count();
+    ids(one) <= ids(other) && length(one) * 10 <= length(other) * 11
+}
+
+/// The program with a struct of its own for each class that is used by itself, and that is also one
+/// of the kinds of objects of an interface.
+fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
+    let mut out: Option<specialize::Closed> = None;
+    for among in among::alone(p) {
+        let from = out.as_ref().unwrap_or(p);
+        let with = left::guarded(|| {
+            let apart = among::apart(from, &among)?;
+            let held = unions::hold_constants(&apart, &infer::infer(&apart), &among);
+            held.map_err(Refusal::program)
+        });
+        match with {
+            Ok(mut with) if infer::infer(&with).errors.is_empty() => {
+                specialize::dissolved(&mut with);
+                out = Some(with);
+            }
+            Err(refusal) if explain => {
+                eprintln!("{:?} has no struct of its own:\n{refusal}", among.enums);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The program in the first way to keep its objects that Rust accepts.
+fn accepted(
+    program: &ir::Program,
+    mut first: specialize::Closed,
+    options: &Options,
+) -> Result<Output, Refusal> {
     let mut tries = other::Tries::default();
     let mut closed = first.clone();
     loop {

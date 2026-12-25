@@ -2059,6 +2059,16 @@ impl Gen<'_> {
         format!("{head}({})", parts.iter().map(bare).collect::<Vec<_>>().join(", "))
     }
 
+    /// What a pattern calls a field: an object that is all that a variant holds by what it is.
+    pub fn bound_name(&self, class: &str, name: &str) -> String {
+        let c = &self.p.classes[class];
+        let field = c.fields.iter().find(|f| f.name == name && name == VALUE && c.source.is_some());
+        match field.map(|f| &f.ty) {
+            Some(Type::Class(of, _)) => self.p.classes.get(of).map_or(snake(name), |c| snake(&c.short)),
+            _ => snake(name),
+        }
+    }
+
     /// The constants of an enum whose class is `member`.
     pub fn constants_of(&self, member: &str) -> Vec<String> {
         let family = self.family(member);
