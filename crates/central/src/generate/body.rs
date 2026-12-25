@@ -1830,6 +1830,9 @@ impl Gen<'_> {
             let elem = self.f.arg(v.ty, 0);
             let copy = self.is_copy(elem);
             let own = copy || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+            if own {
+                self.taken_from(elem);
+            }
             let mode = if own {
                 Mode::Own
             } else if self.f.null(elem) {
@@ -1924,6 +1927,7 @@ impl Gen<'_> {
         );
         let word = self.mut_word(name);
         if owned && mode != Mode::Own {
+            self.taken_from(items.elem);
             let how = if self.is_text(items.elem) { "to_string" } else { "clone" };
             again = format!("let {word}{rust} = {rust}.{how}();\n");
         }
@@ -1974,6 +1978,16 @@ impl Gen<'_> {
         format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
+    /// The program copies an element out of a container that keeps it. Where the two could be told
+    /// apart, both have to be the same object.
+    fn taken_from(&mut self, t: Ty) {
+        if !self.is_value(t)
+            && let Some(r) = self.sharing(t)
+        {
+            self.d.repair(r);
+        }
+    }
+
     /// Whether the loop can take the list that it walks out of the field that holds it: running its
     /// body never comes back to that field, and always comes back to the loop.
     fn liftable(&self, over: &Expr, body: &[Stmt]) -> bool {
@@ -2009,6 +2023,9 @@ impl Gen<'_> {
         self.names_used.insert(lifted.clone());
         let elem = self.f.arg(v.ty, 0);
         let owned = self.assigned(name) || self.d.has(&Repair::Own(self.method.clone(), name.to_string()));
+        if owned {
+            self.taken_from(elem);
+        }
         let mode = match (owned, write) {
             (true, _) => Mode::Own,
             (_, true) => Mode::Mut,
