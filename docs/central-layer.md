@@ -178,9 +178,11 @@ and what an object is given right after that goes into it at once: `Self { side:
 functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
 until something else needs the list
-([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). Each
-step is kept only where rustc takes it: it is asked about several at once, and about each only if it has
-something against them together. rustfmt and clippy's own suggestions come last, if they are installed.
+([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). A choice within a test is one
+more test, and a turn or a block that ends by itself does not say so
+([`tails.rs`](../crates/central/src/generate/tails.rs)). Rustc is asked about what comes of all steps
+at once. Only the functions that it does not take like that go through the steps one by one, without
+those that it refuses there. rustfmt and clippy's own suggestions come last, if they are installed.
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,

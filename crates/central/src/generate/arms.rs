@@ -96,6 +96,25 @@ impl Functions {
         Functions(all.collect())
     }
 
+    /// The program `new` with the functions of `old` that have the names.
+    pub fn kept(old: &str, new: &str, names: &HashSet<String>) -> String {
+        if names.is_empty() {
+            return new.to_string();
+        }
+        let (from, to) = (Functions::of(old), Functions::of(new));
+        let named = |all: &Functions, name: &str| -> Vec<At> {
+            all.0.iter().filter(|(_, n)| n == name).map(|(at, _)| at.clone()).collect()
+        };
+        let mut edits = Edits::new(new);
+        for name in names {
+            let (from, to) = (named(&from, name), named(&to, name));
+            if from.len() == to.len() {
+                from.into_iter().zip(to).for_each(|(from, to)| edits.put(to, &old[from]));
+            }
+        }
+        edits.rendered(&(0..new.len()))
+    }
+
     /// The function that has the place in it.
     pub fn at(&self, place: usize) -> Option<String> {
         let found = self.0.iter().find(|(range, _)| range.start <= place && place <= range.end);
@@ -569,10 +588,10 @@ impl Function<'_> {
                 if let (Pat::Ident(i), Some(init)) = (&l.pat, &l.init)
                     && i.ident == self.name
                 {
-                    self.found = Some(!matches!(
-                        &*init.expr,
-                        Expr::Index(_) | Expr::Field(_) | Expr::Call(_) | Expr::Struct(_)
-                    ));
+                    self.found = Some(match &*init.expr {
+                        Expr::MethodCall(c) => c.method != "clone",
+                        e => !matches!(e, Expr::Index(_) | Expr::Field(_) | Expr::Call(_) | Expr::Struct(_)),
+                    });
                 }
                 visit::visit_local(self, l);
             }

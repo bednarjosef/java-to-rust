@@ -68,6 +68,7 @@ features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
 features/CheckedBoxesInConditions
+features/ChosenThenTested
 features/ClassCastCaught
 features/ClassNumberTests
 features/CloneCloneable
@@ -496,6 +497,7 @@ whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
 whole-program/HeldTwice
+whole-program/HitsThatWait
 whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
