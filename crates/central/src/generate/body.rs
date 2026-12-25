@@ -1643,35 +1643,49 @@ impl Gen<'_> {
     fn drain(&mut self, label: Option<&str>, cond: &Expr, update: &[Stmt], body: &[Stmt]) -> Option<String> {
         let ExprKind::Unary { op: UnOp::Not, e } = &cond.kind else { return None };
         let ExprKind::Op(name, args) = &e.kind else { return None };
-        let [Stmt { kind: StmtKind::Let { name: x, init: Some(init), .. }, .. }, rest @ ..] = body else {
+        if name != "is_empty" || !update.is_empty() {
             return None;
+        }
+        let queue = &args[0];
+        let first = body.first()?;
+        let init = taken_first(first, queue)?;
+        let elem = self.f.arg(self.f.of(queue), 0);
+        if self.f.null(elem) {
+            return None;
+        }
+        let ExprKind::Op(take, _) = &init.kind else { return None };
+        // What is taken out has a name already, or gets one.
+        let named = match &first.kind {
+            StmtKind::Let { name: x, init: Some(whole), .. } if !self.assigned(x) => {
+                let ty = self.f.locals[&(self.method.clone(), x.clone())];
+                let unboxed = matches!(&whole.kind, ExprKind::Cast(e) if e.id == init.id)
+                    && self.is_copy(elem)
+                    && self.ty(ty) == self.ty(elem);
+                (whole.id == init.id || unboxed).then_some((x, ty))
+            }
+            _ => None,
         };
-        let ExprKind::Op(take, from) = &init.kind else { return None };
-        let takes = matches!(
-            take.as_str(),
-            "deque.poll_front"
-                | "deque.pop_front"
-                | "deque.poll_back"
-                | "deque.pop_back"
-                | "list.remove_last"
-        );
-        if name != "is_empty"
-            || !takes
-            || !same_place(&args[0], &from[0])
-            || self.assigned(x)
-            || !update.is_empty()
-        {
-            return None;
-        }
-        let ty = self.f.locals[&(self.method.clone(), x.clone())];
-        if self.f.null(self.f.arg(self.f.of(&args[0]), 0)) {
-            return None;
-        }
-        let q = self.container(&args[0], true);
+        self.surely(init);
+        let q = self.container(queue, true);
         let code = self.take_code(take, &q);
         let locals = self.locals.clone();
-        let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
-        let word = self.mut_word(x);
+        let mut using = Vec::new();
+        let (name, word, rest) = if let Some((x, ty)) = named {
+            let name = self.declare(x, Local { declared: true, ..Local::new("", Mode::Own, ty) });
+            (name, self.mut_word(x), &body[1..])
+        } else {
+            let (id, core) = (init.id, "(taken)".to_string());
+            let name = self.element_name(queue, elem);
+            let name = self.free_name(&name);
+            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&name, Mode::Own, elem) });
+            using.extend_from_slice(body);
+            crate::ir::rewrite_stmt(&mut using[0], &mut |x| {
+                if x.id == id {
+                    x.kind = ExprKind::Local(core.clone());
+                }
+            });
+            (name, "", &using[..])
+        };
         let (mark, code) = (self.looped(label, &[cond, init], rest, &[]), code);
         self.locals = locals;
         let mut found = format!("{word}{name}");
@@ -3586,4 +3600,47 @@ fn headed(code: &str) -> String {
         edits.put(part.clone(), format!("({})", &code[part]));
     }
     edits.rendered(&(0..code.len()))
+}
+
+/// The element that the statement takes out of the queue before it does anything else.
+fn taken_first<'e>(s: &'e Stmt, queue: &Expr) -> Option<&'e Expr> {
+    fn seek<'e>(e: &'e Expr, queue: &Expr) -> Result<Option<&'e Expr>, ()> {
+        let mut parts: Vec<&Expr> = Vec::new();
+        match &e.kind {
+            ExprKind::Op(name, args)
+                if matches!(
+                    name.as_str(),
+                    "deque.poll_front"
+                        | "deque.pop_front"
+                        | "deque.poll_back"
+                        | "deque.pop_back"
+                        | "list.remove_last"
+                ) && same_place(&args[0], queue) =>
+            {
+                return Ok(Some(e));
+            }
+            ExprKind::Lambda { .. } | ExprKind::Match { .. } => return Err(()),
+            ExprKind::Logic { l, .. } => parts.push(l),
+            ExprKind::Cond { c, .. } => parts.push(c),
+            _ => crate::ir::children(e, &mut |x| parts.push(x), &mut |_| {}),
+        }
+        for x in parts {
+            if let Some(found) = seek(x, queue)? {
+                return Ok(Some(found));
+            }
+        }
+        // What runs before it must not be able to tell, nor see the queue.
+        let mut sees = false;
+        crate::ir::walk_expr(e, &mut |x| sees |= same_place(x, queue), &mut |_| {});
+        if sees || !crate::infer::pure(e) { Err(()) } else { Ok(None) }
+    }
+    let e = match &s.kind {
+        StmtKind::Let { init: Some(e), .. } | StmtKind::If { c: e, .. } | StmtKind::Return(Some(e)) => e,
+        // Nobody looks at what is taken out.
+        StmtKind::Expr(e) if !matches!(&e.kind, ExprKind::Op(_, args) if args.first().is_some_and(|q| same_place(q, queue))) => {
+            e
+        }
+        _ => return None,
+    };
+    seek(e, queue).ok()?
 }

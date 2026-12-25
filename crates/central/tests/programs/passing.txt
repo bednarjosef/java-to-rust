@@ -492,6 +492,7 @@ whole-program/TextLayout
 whole-program/TheSameEverywhere
 whole-program/TreesAndPatterns
 whole-program/UnboxedMethodReferenceResult
+whole-program/UntilNothingIsLeft
 whole-program/ValueTestedByAMethod
 whole-program/ValuesOrFailures
 whole-program/ValuesThatAreThere

@@ -203,9 +203,12 @@ impl Gen<'_> {
         let place_ = place.strip_prefix('*').map_or(place.to_string(), str::to_string);
         if let [one] = parts {
             let t = self.f.of(one);
-            if one.ty == Type::Char {
+            let boxed = matches!(&one.ty, Type::Boxed(t) if **t == Type::Char);
+            if one.ty == Type::Char || boxed && !self.val(one, false).null {
                 let c = self.prim(one).0;
-                return format!("{place_}.push({c})");
+                if !conflicts(&place_, &c) {
+                    return format!("{place_}.push({c})");
+                }
             }
             if self.is_text(t) && !self.f.null(t) && !matches!(one.kind, ExprKind::Concat(_)) {
                 if let ExprKind::Op(name, args) = &one.kind
