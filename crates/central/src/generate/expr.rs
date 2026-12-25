@@ -524,6 +524,12 @@ impl Gen<'_> {
             let ty = self.f.locals[&(self.method.clone(), n.to_string())];
             return self.own_val(code, ATOM, ty);
         };
+        if let Some((k, v)) = &l.entry {
+            let mut part =
+                |l: &Local| if self.is_copy(l.ty) { l.rust.clone() } else { self.cloned(&l.rust, l.ty) };
+            let code = format!("({}, {})", part(k), part(v));
+            return self.own_val(code, ATOM, self.f.locals[&(self.method.clone(), n.to_string())]);
+        }
         if write && !self.is_copy(l.ty) {
             self.touch_local(n);
         }

@@ -514,6 +514,15 @@ impl Gen<'_> {
                 let b = self.ordering(other);
                 (format!("if {} {{ {} }} else {{ {} }}", c.0, a.0, b.0), BLOCK)
             }
+            // `a - b` is how some compare numbers.
+            ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() => {
+                if self.natural(l) && self.natural(r) {
+                    let (a, b) = (self.index_code(l), self.index_code(r));
+                    return (format!("{}.cmp(&{})", tight(&a.0, a.1, ATOM), tight(&b.0, b.1, UNARY)), ATOM);
+                }
+                let (a, b) = (self.val(l, false), self.val(r, false));
+                self.compare_vals(a, b)
+            }
             _ => {
                 let v = self.prim(e);
                 (format!("{}.cmp(&0)", tight(&v.0, v.1, ATOM)), ATOM)
@@ -1151,6 +1160,18 @@ impl Gen<'_> {
             };
         }
         let v = self.container(e, write);
+        if self.is_queue(v.ty) {
+            let base = tight(&v.code, v.prec, ATOM);
+            let own = v.mode == Mode::Own;
+            let code = match (own, self.queue_of(v.ty).is_empty()) {
+                (true, true) => v.code,
+                (true, false) => format!("{base}.into_iter().map(|it| it.0)"),
+                _ => self.queue_iter(v.ty, &base),
+            };
+            let elem = self.f.arg(v.ty, 0);
+            let mode = if own { Mode::Own } else { Mode::Ref };
+            return Items { code, elem, mode, temp: own, pair: false, strs: false };
+        }
         let elem = self.f.arg(v.ty, 0);
         let base = tight(&v.code, v.prec, ATOM);
         let write = write && !self.is_copy(elem);
@@ -1199,7 +1220,8 @@ impl Gen<'_> {
         let list = matches!(node.shape, Shape::List | Shape::Array);
         let front = op.ends_with("front") || op.ends_with("first");
         match (heap, list, front) {
-            (true, ..) => format!("{base}.pop()"),
+            (true, ..) if self.queue_of(q.ty).is_empty() => format!("{base}.pop()"),
+            (true, ..) => format!("{base}.pop().map(|it| it.0)"),
             (_, true, false) => format!("{base}.pop()"),
             (_, true, true) => format!("(!{base}.is_empty()).then(|| {base}.remove(0))"),
             (_, _, true) => format!("{base}.pop_front()"),
@@ -1720,10 +1742,7 @@ impl Gen<'_> {
                 format!("{place}.insert({x})")
             }
             (Shape::Deque, _) if node.made.contains(&Made::Heap) => {
-                if !node.by {
-                    self.need_heap(elem);
-                }
-                format!("{place}.push({x})")
+                format!("{place}.push({})", self.queued(t, x))
             }
             (Shape::Deque, true) => format!("{place}.push_front({x})"),
             (Shape::Deque, false) => format!("{place}.push_back({x})"),
@@ -1731,10 +1750,6 @@ impl Gen<'_> {
             _ => format!("{place}.push({x})"),
         };
         if lets.is_empty() { code } else { format!("{{ {lets}{code} }}") }
-    }
-
-    fn need_heap(&mut self, elem: Ty) {
-        let _ = elem;
     }
 
     /// `|it| it == x`, for elements that are lent to it.
@@ -1888,11 +1903,20 @@ impl Gen<'_> {
                     _ if self.is_copy(elem) && !self.f.null(elem) => {
                         self.need_eq(elem);
                         let k = self.own_as(&args[1], false, false).0;
+                        if self.is_queue(v.ty) {
+                            let items = self.queue_iter(v.ty, &b);
+                            return out!("{items}.any(|it| *it == {k})");
+                        }
                         out!("{b}.contains(&{k})")
                     }
                     _ => {
                         let test = self.equals_element(&args[1], elem);
-                        out!("{b}.iter().any({test})")
+                        let items = if self.is_queue(v.ty) {
+                            self.queue_iter(v.ty, &b)
+                        } else {
+                            format!("{b}.iter()")
+                        };
+                        out!("{items}.any({test})")
                     }
                 }
             }
@@ -1911,14 +1935,17 @@ impl Gen<'_> {
                     if from.mode == Mode::Own { "&" } else { "" }
                 )
             }
-            "add_all" => {
+            "add_all" | "list.push_all" => {
                 let from = self.stream_of(&args[1]);
                 let (b, t) = base!(&args[0], true);
                 if *self.f.shape(t) == Shape::Set {
                     self.need_key(t);
                 }
                 let elem = self.f.arg(t, 0);
-                let code = self.owned_items(from, elem);
+                let mut code = self.owned_items(from, elem);
+                if self.is_queue(t) {
+                    code = self.all_queued(t, &code);
+                }
                 let code = code.strip_suffix(".into_iter()").map_or(code.clone(), str::to_string);
                 if top || !mentions(&code, root(&b)) {
                     if conflicts(&b, &code) {
@@ -1953,6 +1980,10 @@ impl Gen<'_> {
                 }
                 self.need_eq(elem);
                 let not = if name == "remove_all" { "!" } else { "" };
+                if self.is_queue(t) {
+                    let code = self.error("removeAll on a queue");
+                    return self.own_val(code, ATOM, ty);
+                }
                 if top {
                     return out!("{b}.retain(|it| {not}{o}.contains(it))");
                 }
@@ -1977,7 +2008,12 @@ impl Gen<'_> {
                 }
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
-                let test = self.negated_inline(&args[1], elem);
+                let mut test = self.negated_inline(&args[1], elem);
+                if self.is_queue(t)
+                    && let Some((p, rest)) = test.strip_prefix('|').and_then(|t| t.split_once('|'))
+                {
+                    test = format!("|{}|{rest}", self.queued_name(t, p));
+                }
                 if e.ty == Type::Void || top {
                     return out!("{b}.retain({test})");
                 }
@@ -2046,20 +2082,17 @@ impl Gen<'_> {
             }
             "deque.new" => {
                 let code = if self.f.node(ty).made.contains(&Made::Heap) {
-                    "Heap::new()"
+                    "BinaryHeap::new()"
                 } else {
                     "VecDeque::new()"
                 };
                 self.made(code.into(), ty)
             }
             "heap.new" | "heap.new_by" => {
-                self.helpers.insert("Heap");
-                let elem = self.f.arg(ty, 0);
-                let code = self.heap_order(args.last(), elem);
-                self.made(format!("Heap::new({code})"), ty)
+                self.made_queue(e.id, args.last(), ty);
+                self.made("BinaryHeap::new()".into(), ty)
             }
             "heap.copy" => {
-                self.helpers.insert("Heap");
                 let elem = self.f.arg(ty, 0);
                 let source = self.f.of(&args[0]);
                 if self.f.node(source).made.contains(&Made::Heap) {
@@ -2072,12 +2105,9 @@ impl Gen<'_> {
                 }
                 let from = self.stream_of(&args[0]);
                 let items = self.owned_items(from, elem);
-                let items = match items.strip_suffix(".into_iter()") {
-                    Some(items) => items.to_string(),
-                    None => format!("{items}.collect::<Vec<_>>()"),
-                };
-                let order = self.heap_order(None, elem);
-                self.made(format!("Heap::of({items}, {order})"), ty)
+                self.made_queue(e.id, None, ty);
+                let items = self.all_queued(ty, &items);
+                self.made(format!("{items}.collect::<BinaryHeap<_>>()"), ty)
             }
             "list.view" | "non_null" | "same_value" | "str.same" | "stream.iter_next" => {
                 let v = self.val(&args[0], write);
@@ -2240,10 +2270,12 @@ impl Gen<'_> {
                     (_, true) => "first",
                     _ => "last",
                 };
-                let deque = node.shape == Shape::Deque;
                 let suffix = if write && !self.is_copy(elem) { "_mut" } else { "" };
-                let _ = deque;
-                let found = self.lent(format!("{b}.{part}{suffix}()"), elem, write);
+                let mut code = format!("{b}.{part}{suffix}()");
+                if self.is_queue(v.ty) && !self.queue_of(v.ty).is_empty() {
+                    code = format!("{b}.peek().map(|it| &it.0)");
+                }
+                let found = self.lent(code, elem, write);
                 if name.contains("peek") {
                     return found;
                 }
@@ -2289,6 +2321,9 @@ impl Gen<'_> {
                 } else {
                     self.take_code(name, &v)
                 };
+                if top && let Some(code) = code.strip_suffix(".map(|it| it.0)") {
+                    return out!("{code}");
+                }
                 if name.contains("poll") {
                     if self.f.null(elem) {
                         return Val { null: true, ..self.own_val(format!("{code}.flatten()"), ATOM, elem) };
@@ -2304,6 +2339,14 @@ impl Gen<'_> {
                 let elem = self.f.arg(v.ty, 0);
                 let test = self.equals_element(&args[1], elem);
                 let i = self.free_name("i");
+                if self.is_queue(v.ty) {
+                    let items = self.free_name("items");
+                    let iter = self.queue_iter(v.ty, &items);
+                    let code = format!(
+                        "{{ let mut {items} = std::mem::take(&mut {b}).into_vec(); let {i} = {iter}.position({test}); {i}.map(|{i}| {items}.swap_remove({i})); {b} = {items}.into(); {i}.is_some() }}"
+                    );
+                    return self.own_val(code, BLOCK, ty);
+                }
                 out!("{b}.iter().position({test}).map(|{i}| {b}.remove({i})).is_some()")
             }
             "set.remove" => {
@@ -3051,25 +3094,6 @@ impl Gen<'_> {
         let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
         let code = self.comparator(by.unwrap_or(&null), elem);
         format!("sort_by({code})")
-    }
-
-    /// The test that says which of two elements a heap gives first, by a comparator or their own order.
-    fn heap_order(&mut self, by: Option<&Expr>, elem: Ty) -> String {
-        let null = Expr { id: 0, ty: Type::Null, line: self.line, kind: ExprKind::Null };
-        let by = by.unwrap_or(&null);
-        if matches!(by.kind, ExprKind::Null)
-            && matches!(self.f.shape(elem), Shape::Prim(Type::I32 | Type::I64 | Type::Char) | Shape::Str)
-        {
-            return "|a, b| a < b".to_string();
-        }
-        let code = self.comparator(by, elem);
-        let (params, body) = code.split_once("| ").expect("a closure has parameters");
-        let body = if body.starts_with('{') || body.starts_with("if ") {
-            format!("({body})")
-        } else {
-            body.to_string()
-        };
-        format!("{params}| {body}.is_lt()")
     }
 
     fn negated_inline(&mut self, f: &Expr, elem: Ty) -> String {

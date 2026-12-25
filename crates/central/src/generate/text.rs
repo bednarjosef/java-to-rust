@@ -256,6 +256,13 @@ impl Gen<'_> {
                 let piece = self.piece(Val { code, prec: ATOM, mode: Mode::Own, ..v });
                 out.push(piece);
             }
+            ExprKind::Local(n) if self.locals.get(n).is_some_and(|l| l.entry.is_some()) => {
+                let Some((k, v)) = self.locals[n].entry.clone() else { unreachable!("checked") };
+                let (k, v) = (self.local_val(&k), self.local_val(&v));
+                out.extend(self.text_parts(k));
+                out.push(Piece::Text("=".into()));
+                out.extend(self.text_parts(v));
+            }
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -508,7 +515,11 @@ impl Gen<'_> {
         // What was only just collected is written as it comes.
         let new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own);
         let base = tight(&v.code, v.prec, ATOM);
-        let items = new.map_or_else(|| format!("{base}.iter()"), str::to_string);
+        let items = match new {
+            Some(items) => items.to_string(),
+            None if self.is_queue(v.ty) => self.queue_iter(v.ty, &base),
+            None => format!("{base}.iter()"),
+        };
         let text = |t: &str| Piece::Text(t.into());
         let whole = |code: String| Piece::Code(code, String::new());
         let part = |g: &mut Self, name: &str, t: Ty| {

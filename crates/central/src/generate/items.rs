@@ -122,7 +122,7 @@ impl Gen<'_> {
         owner.map_or(Ret::Nothing, |o| Ret::Value(self.f.returns[&(o, method.to_string())]))
     }
 
-    fn put_impl(&mut self, i: usize, what: &'static str, text: String) {
+    pub fn put_impl(&mut self, i: usize, what: &'static str, text: String) {
         self.impls.insert((i, what), text);
     }
 
@@ -1487,6 +1487,7 @@ impl Gen<'_> {
                 code.push_str(t);
             }
         }
+        code.push_str(&self.queue_types());
         if self.helpers.contains("Error") || !self.kinds.is_empty() {
             let rest = format!("{code}{free}{main}");
             let error = self.error_types(&rest);
@@ -1539,7 +1540,7 @@ impl Gen<'_> {
     fn uses(&self, code: &str) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
-        for c in ["BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque"] {
+        for c in ["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"] {
             if mentions(code, c) {
                 collections.push(c);
             }

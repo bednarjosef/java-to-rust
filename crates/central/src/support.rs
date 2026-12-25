@@ -55,7 +55,6 @@ const PARTS: &[Part] = &[
     part("LinkedSet", &["LinkedSet"], &["LinkedMap"], file!("linked_set")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
-    part("Heap", &["Heap"], &[], file!("heap")),
     part("Random", &["Random"], &[], file!("random")),
     part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
     part("Input", &["Input"], &["is_space"], file!("input")),

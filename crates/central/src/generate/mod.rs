@@ -9,6 +9,7 @@ mod items;
 mod moves;
 mod numbers;
 mod ops;
+mod queues;
 mod scopes;
 mod streams;
 mod tables;
@@ -265,6 +266,8 @@ pub struct Gen<'a> {
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
     given_later: HashSet<String>,
+    /// The types that wrap the elements of queues, by the element and the order.
+    queued: BTreeMap<(String, String), String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
     top: bool,
     /// Those statements.
@@ -450,6 +453,7 @@ impl<'a> Gen<'a> {
             names_used: HashSet::new(),
             buffered: crate::printing::much(p),
             given_later: HashSet::new(),
+            queued: BTreeMap::new(),
             top: false,
             pre: String::new(),
             reads: HashSet::new(),
@@ -685,10 +689,11 @@ impl<'a> Gen<'a> {
                 Some(n) => format!("[{}; {n}]", args[0]),
                 None => format!("Vec<{}>", args[0]),
             },
-            Shape::Deque if n.made.contains(&Made::Heap) => {
-                self.helpers.insert("Heap");
-                format!("Heap<{}>", args[0])
-            }
+            Shape::Deque if n.made.contains(&Made::Heap) => match self.queue_of(t).as_str() {
+                "" => format!("BinaryHeap<{}>", args[0]),
+                "Reverse" => format!("BinaryHeap<Reverse<{}>>", args[0]),
+                wrap => format!("BinaryHeap<{wrap}>"),
+            },
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;

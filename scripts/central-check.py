@@ -16,7 +16,7 @@ directory), and so is, for half a day, what else depends on nothing but its inpu
 program from one front end, what rustc says of a text, and that a Rust program did as Java does.
 A program counts as ALIKE, and its first line that differs is shown, if its output means the same
 as Java's: numbers written another way or with another last digit, such as `10000000.0` for `1.0E7`,
-and another order of what comes out of a hash map or set.
+and another order of what comes out of a hash map or set, or of what is equal in a priority queue.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
@@ -86,6 +86,33 @@ def kept(key):
     return None
 
 
+def compiled(file, classes):
+    """The name of the program's main class, whose classes are made; None if javac refuses it."""
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir(parents=True)
+    if run(["javac", "-nowarn", "-d", classes, *sources(file)]).returncode:
+        return None
+    if file.is_dir():
+        return file.joinpath("main").read_text().strip()
+    package = re.search(r"^package ([\w.]+);", file.read_text(), re.M)
+    return (package.group(1) + "." if package else "") + file.stem
+
+
+def with_rusts_queue(file, work):
+    """What Java prints where its priority queue gives equal elements in the order of Rust's."""
+    if not any("PriorityQueue" in f.read_text(errors="replace") for f in sources(file)):
+        return None
+    queues = work / "queues"
+    source = ROOT / "scripts/queues"
+    run(["javac", "-nowarn", "--patch-module", f"java.base={source}", "-d", queues, *source.rglob("*.java")])
+    main = compiled(file, work / "classes")
+    command = ["java", "--patch-module", f"java.base={queues}", "-cp", work / "classes", main, *arguments(file)]
+    try:
+        return run(command, stdin=given(file), timeout=30).stdout
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def java(file, work):
     """What Java prints for the program, and its exit code."""
     expected = file.with_suffix(".expected")
@@ -95,16 +122,9 @@ def java(file, work):
     key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in sources(file))).hexdigest()[:32]
     if not key.exists():
         classes = work / "classes"
-        shutil.rmtree(classes, ignore_errors=True)
-        classes.mkdir(parents=True)
-        made = run(["javac", "-nowarn", "-d", classes, *sources(file)])
-        if made.returncode:
+        main = compiled(file, classes)
+        if main is None:
             return None
-        if file.is_dir():
-            main = file.joinpath("main").read_text().strip()
-        else:
-            package = re.search(r"^package ([\w.]+);", file.read_text(), re.M)
-            main = (package.group(1) + "." if package else "") + file.stem
         try:
             r = run(["java", "-cp", classes, main, *arguments(file)], stdin=given(file), timeout=30)
         except subprocess.TimeoutExpired:
@@ -217,7 +237,10 @@ def check(file, central, again):
         diff = run(["diff", work / "expected", work / "stdout"]).stdout.decode(errors="replace").splitlines()[:6]
         first = (r.stderr.decode(errors="replace").splitlines() or [""])[0]
         hashed = any(HASHED.search(f.read_text(errors="replace")) for f in sources(file))
-        if code != expected[1] or not alike(expected[0], r.stdout, hashed):
+        same = code == expected[1] and alike(expected[0], r.stdout, hashed)
+        if not same and code == expected[1] and (other := with_rusts_queue(file, work)) is not None:
+            same = alike(other, r.stdout, hashed)
+        if not same:
             return "DIFF", f"exit {r.returncode}, Java {expected[1]}; {first}\n" + "\n".join(diff)
         shown = [next((l for l in diff if l.startswith(c)), "") for c in "<>"]
         kind, note = "ALIKE", f"{note}  {'  '.join(shown)}"
