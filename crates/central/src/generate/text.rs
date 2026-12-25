@@ -299,14 +299,13 @@ impl Gen<'_> {
             _ => {
                 // `a.length()` prints the same without the way through `i32`.
                 if let Some((mut code, _)) = self.plain_size(e) {
-                    if matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Index { .. })
-                    {
+                    if matches!(
+                        e.kind,
+                        ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Index { .. }
+                    ) {
                         let copy = Repair::Clone(e.id);
-                        code = if self.d.has(&copy) {
-                            format!("{{ {code} }}")
-                        } else {
-                            self.mark(copy) + &code
-                        };
+                        code =
+                            if self.d.has(&copy) { format!("{{ {code} }}") } else { self.mark(copy) + &code };
                     }
                     out.push(Piece::Code(code, String::new()));
                     return;

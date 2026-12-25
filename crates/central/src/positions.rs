@@ -259,6 +259,8 @@ const ANY: i128 = i64::MAX as i128 + 1;
 /// them go: no container is so large that twice a position in it has no place in 32 bits.
 const LENGTH: i128 = 1 << 15;
 const COUNT: i128 = 1 << 20;
+/// What a sum of many small numbers comes to at most.
+const FAR: i128 = 1 << 28;
 /// How often the limit of a place is raised until it is taken to have none.
 const ROUNDS: u32 = 80;
 /// Two of them, and a little more, stay in range.
@@ -512,8 +514,7 @@ impl<'a> Find<'a> {
             StmtKind::Let { name, ty, init } => {
                 if let Some(e) = init {
                     self.expr(e);
-                    let flow =
-                        if self.checked.contains(&e.id) { Flow::Checked } else { self.value(e) };
+                    let flow = if self.checked.contains(&e.id) { Flow::Checked } else { self.value(e) };
                     self.flow(self.local(name), ty, flow);
                     self.gets(name, e);
                     if let ExprKind::Op(op, _) = &e.kind
@@ -1160,7 +1161,7 @@ impl<'a> Find<'a> {
         let of = |e: &Expr| self.natural(m, e, env);
         let bits = if *plain(&e.ty) == Type::I64 { 64 } else { 32 };
         match op {
-            BinOp::And => of(l) || of(r),
+            BinOp::And => of(l) || of(r) || self.is_mask(m, l, env) || self.is_mask(m, r, env),
             BinOp::Rem | BinOp::Shr => of(l),
             BinOp::UShr => of(l) || matches!(r.kind, ExprKind::Int(n) if n % bits != 0),
             BinOp::Div | BinOp::Or | BinOp::Xor => of(l) && of(r),
@@ -1176,6 +1177,13 @@ impl<'a> Find<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `e` is `size - 1`, which cuts numbers down to positions where `size` is a power of
+    /// two: nothing has the size 0 there.
+    fn is_mask(&self, m: &MethodKey, e: &Expr, env: bool) -> bool {
+        matches!(&e.kind, ExprKind::Binary { op: BinOp::Sub, l, r }
+            if matches!(r.kind, ExprKind::Int(1)) && self.natural(m, l, env))
     }
 
     /// Whether the sum is what the program works out: nothing in it is so large that it wraps.
@@ -1262,6 +1270,12 @@ impl<'a> Find<'a> {
             ExprKind::Binary { op, l, r } => self.most_op(m, (*op, l, r), env),
             ExprKind::Op(name, args) => match name.as_str() {
                 "len" | "array.len" | "str.len" | "list.frequency" => LENGTH,
+                "str.index_of"
+                | "str.last_index_of"
+                | "str.index_of_from"
+                | "str.last_index_of_from"
+                | "list.index_of"
+                | "list.last_index_of" => LENGTH,
                 "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros" => 1 << 10,
                 "stream.count" => COUNT,
                 "math.max" => args.iter().map(of).max().unwrap_or(ANY),
@@ -1428,21 +1442,24 @@ impl<'a> Find<'a> {
     }
 
     fn stays(&self, p: &Place) -> bool {
-        self.indexing.contains(p)
-            || self.flows[p].iter().all(|f| match f {
-                Flow::Unknown => false,
-                Flow::Checked => true,
-                Flow::Value(m, e) => self.natural(m, e, true),
-                Flow::Update(m, e) => match &e.kind {
-                    ExprKind::Update { target, op, value, .. } => {
-                        step(*op, value).is_some() || self.natural_op(m, e, (*op, target, value), true)
-                    }
-                    _ => false,
-                },
-                // Each round has passed the test.
-                Flow::Down(m, _, to) => self.natural(m, to, true),
-                Flow::From(p) => self.known.natural.contains(p) || !self.flows.contains_key(p),
-            })
+        self.indexing.contains(p) || self.flows[p].iter().all(|f| self.stays_flow(f))
+    }
+
+    fn stays_flow(&self, f: &Flow) -> bool {
+        match f {
+            Flow::Unknown => false,
+            Flow::Checked => true,
+            Flow::Value(m, e) => self.natural(m, e, true),
+            Flow::Update(m, e) => match &e.kind {
+                ExprKind::Update { target, op, value, .. } => {
+                    step(*op, value).is_some() || self.natural_op(m, e, (*op, target, value), true)
+                }
+                _ => false,
+            },
+            // Each round has passed the test.
+            Flow::Down(m, _, to) => self.natural(m, to, true),
+            Flow::From(p) => self.known.natural.contains(p) || !self.flows.contains_key(p),
+        }
     }
 
     /// The most that each place can be, given what is natural: the least numbers that hold together.
@@ -1455,7 +1472,7 @@ impl<'a> Find<'a> {
                     continue;
                 }
                 let new = if self.indexing.contains(p) { LENGTH } else { self.most_in(flows) };
-                if new > old {
+                if new > old && !(old == FAR && new - old <= LENGTH) {
                     next.push((p.clone(), new));
                 }
             }
@@ -1463,10 +1480,16 @@ impl<'a> Find<'a> {
                 return;
             }
             for (p, new) in next {
-                // What still grows does so with each round of a loop.
+                // What still grows does so with each round of a loop: by a little, it never gets far.
                 let times = raised.entry(p.clone()).or_insert(0);
                 *times += 1;
-                self.most.insert(p, if *times > ROUNDS { ANY } else { new });
+                let old = self.most[&p];
+                let new = match *times > ROUNDS {
+                    true if new - old <= LENGTH && old < FAR => FAR,
+                    true => ANY,
+                    false => new,
+                };
+                self.most.insert(p, new);
             }
         }
     }
@@ -1578,9 +1601,7 @@ impl<'a> Find<'a> {
                 Place::Field(class, name) => {
                     plain(class) && there(self.facts.fields.get(&(class.clone(), name.clone())))
                 }
-                Place::Static(class, name) => {
-                    there(self.facts.statics.get(&(class.clone(), name.clone())))
-                }
+                Place::Static(class, name) => there(self.facts.statics.get(&(class.clone(), name.clone()))),
                 Place::Elements(node) => there(self.facts.nodes[*node as usize].args.first()),
                 Place::Value(_) => false,
             }
@@ -1746,8 +1767,15 @@ fn index_in(e: &Expr) -> Option<(&Expr, &Expr)> {
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
-        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
-        | "deque.offer_front" | "deque.push_back_value" | "set.add" | "array.fill" => Some(1),
+        "list.push"
+        | "list.push_first"
+        | "deque.push_front"
+        | "deque.push_back"
+        | "deque.offer"
+        | "deque.offer_front"
+        | "deque.push_back_value"
+        | "set.add"
+        | "array.fill" => Some(1),
         "list.insert" | "list.set" => Some(2),
         "array.fill_range" => Some(3),
         _ => None,

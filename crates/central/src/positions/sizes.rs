@@ -203,7 +203,9 @@ impl Wishes<'_, '_> {
                 vec![(l, index), (r, index)]
             }
             ExprKind::Binary {
-                op: BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Shr | BinOp::UShr, l, r
+                op: BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Shr | BinOp::UShr,
+                l,
+                r,
             } => {
                 vec![(l, false), (r, false)]
             }
