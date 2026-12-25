@@ -123,6 +123,10 @@ impl Touches {
         if matches!(one.kind, ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Null) {
             return false;
         }
+        if matches!(one.kind, ExprKind::Local(_)) && one.ty.is_prim() {
+            // Nothing else can reach a number that a local has.
+            return assigns_local_of(other, one);
+        }
         let of = |e: &Expr| self.deeds(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }]);
         let (a, b) = (of(one), of(other));
         if assigns_local_of(one, other) || assigns_local_of(other, one) {
@@ -386,7 +390,7 @@ fn change(e: &Expr, own: &HashSet<&str>, deeds: &mut Deeds) {
 }
 
 /// Whether it makes a container that nothing else has.
-fn fresh(e: &Expr) -> bool {
+pub fn fresh(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Op(name, _) => {
             name.contains(".new")

@@ -799,7 +799,8 @@ impl Gen<'_> {
                 let elem = self.f.arg(to, 0);
                 let code = self.owned_items(s, elem);
                 match code.strip_suffix(".into_iter()") {
-                    Some(code) if code.starts_with("{ let mut sorted") => code.to_string(),
+                    // `group`: the vector that the elements of one key are in already.
+                    Some(code) if code.starts_with("{ let mut sorted") || code == "group" => code.to_string(),
                     _ => format!("{code}.collect::<Vec<_>>()"),
                 }
             }
@@ -909,16 +910,7 @@ impl Gen<'_> {
                 let copy = self.is_copy(vt);
                 let old = if old == "_" { "old".to_string() } else { old };
                 let value = if new_name == "_" { "value".to_string() } else { new_name };
-                let code = if copy {
-                    super::ops::replace_word(
-                        &made.code.replace(&format!("{old}."), &format!("(*{old}).")),
-                        &old,
-                        &format!("*{old}"),
-                    )
-                    .replace("(**", "(*")
-                } else {
-                    made.code
-                };
+                let code = if copy { super::ops::reached(&made.code, &old) } else { made.code };
                 let lend = if copy { String::new() } else { format!("let {value} = &{value}; ") };
                 let keep = if copy { value.clone() } else { format!("{value}.clone()") };
                 format!(

@@ -95,7 +95,8 @@ final class JavaOps {
                 "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
         types("Set", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet",
                 "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet");
-        types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry");
+        types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
+                "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
         types("Iter", "java.util.Iterator", "java.util.ListIterator");
         types("Stream", "java.util.stream.Stream");
@@ -193,7 +194,7 @@ final class JavaOps {
             toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
             expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
         String collection = """
-            size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all removeIf/1=remove_if
+            size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all addAll/2=list.insert_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
             containsAll/1=has_all toString/0=text equals/1=equals hashCode/0=hash toArray/1=to_array toArray/0=to_array""";
         ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue",
@@ -233,7 +234,7 @@ final class JavaOps {
             of/v=map.of entry/2=entry.new copyOf/1=map.frozen_copy toString/0=text equals/1=equals hashCode/0=hash
             replaceAll/1=map.replace_all headMap/2=map.head tailMap/2=map.tail subMap/2=map.range subMap/4=map.range
             navigableKeySet/0=map.keys lowerEntry/1=map.lower_entry higherEntry/1=map.higher_entry pollLastEntry/0=map.poll_last""");
-        ops("java.util.Map.Entry java.util.AbstractMap.SimpleEntry", """
+        ops("java.util.Map.Entry java.util.AbstractMap.SimpleEntry java.util.AbstractMap.SimpleImmutableEntry", """
             getKey/0=entry.key getValue/0=entry.value setValue/1=entry.set comparingByKey/0=cmp.by_key
             comparingByValue/0=cmp.by_value comparingByValue/1=cmp.by_value_with comparingByKey/1=cmp.by_key_with
             toString/0=text equals/1=equals hashCode/0=hash""");

@@ -452,6 +452,7 @@ whole-program/LoopsOverElements
 whole-program/LoopsOverWhatChanges
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
+whole-program/MadeEntries
 whole-program/MadeWhereMissing
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
@@ -514,6 +515,7 @@ whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
 whole-program/SudokuSolver
+whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TestsForThere
 whole-program/TextLayout
