@@ -631,20 +631,7 @@ pub fn fixed(p: &Closed, f: &Facts) -> HashMap<u32, usize> {
     }
     let most = a.most;
     let fits = |node, n| most.get(&node).is_none_or(|m| *m < n as i64);
-    let mut fixed: HashMap<u32, usize> = a
-        .lengths
-        .into_iter()
-        .filter_map(|(node, n)| n.filter(|n| fits(node, *n)).map(|n| (node, n)))
-        .collect();
-    // Rust repeats rows that it can copy, not vectors: all levels are fixed, or the outer is not.
-    loop {
-        let rows_are_not = |node: &u32| {
-            let row = f.arg(f.whole(*node), 0);
-            *f.shape(row) == Shape::Array && (f.null(row) || !fixed.contains_key(&f.root(row.node)))
-        };
-        let Some(node) = fixed.keys().copied().find(rows_are_not) else { return fixed };
-        fixed.remove(&node);
-    }
+    a.lengths.into_iter().filter_map(|(node, n)| n.filter(|n| fits(node, *n)).map(|n| (node, n))).collect()
 }
 
 /// The length of a new array, if it is a number in the program.
@@ -710,7 +697,7 @@ impl Fixed<'_> {
                 for d in &dims[1..] {
                     row = self.f.arg(row, 0);
                     let n = match d.kind {
-                        ExprKind::Int(n @ 1..=32) if self.holds(row) => Some(n as usize),
+                        ExprKind::Int(n @ 1..=32) => Some(n as usize),
                         _ => None,
                     };
                     let root = self.f.root(row.node);
