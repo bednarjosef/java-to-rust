@@ -8,6 +8,7 @@
 //! edges are then followed from their sources.
 
 use crate::ir::*;
+use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -95,6 +96,8 @@ pub struct Facts {
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
     pub errors: Vec<String>,
+    /// Which whole numbers are positions.
+    pub positions: Positions,
 }
 
 struct Infer<'a> {
@@ -121,6 +124,7 @@ pub fn infer(p: &Closed) -> Facts {
         narrowed: HashSet::new(),
         identity: HashSet::new(),
         errors: Vec::new(),
+        positions: Positions::default(),
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
@@ -145,7 +149,7 @@ pub fn infer(p: &Closed) -> Facts {
     for s in &p.statics {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
-        if s.init.is_none() && !matches!(s.ty, Type::Array(_)) || s.init.is_none() {
+        if s.init.is_none() && !s.ty.is_prim() {
             i.mark(ty.null);
         }
     }
@@ -208,6 +212,11 @@ impl Facts {
 
     pub fn node(&self, t: Ty) -> &Node {
         &self.nodes[self.root(t.node) as usize]
+    }
+
+    /// The type of what the node is, for one that nothing is asked of but its node.
+    pub fn whole(&self, node: u32) -> Ty {
+        Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
     }
 
     pub fn shape(&self, t: Ty) -> &Shape {
@@ -376,6 +385,10 @@ impl Infer<'_> {
             Type::Stream(t) => one(self, Shape::Stream, t),
             Type::Map(k, v) => two(self, Shape::Map, k, v),
             Type::Entry(k, v) => two(self, Shape::Entry, k, v),
+            Type::Tuple(parts) => {
+                let args = parts.iter().map(|t| self.fresh(t)).collect();
+                self.new(Shape::Entry, args)
+            }
             Type::Collector(k, v) => two(self, Shape::Collector, k, v),
             Type::Fn(p, r) => {
                 let mut args: Vec<Ty> = p.iter().map(|t| self.fresh(t)).collect();

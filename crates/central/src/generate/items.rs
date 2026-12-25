@@ -239,8 +239,16 @@ impl Gen<'_> {
             } else {
                 Mode::Ref
             };
-            let shown = if copy || owned { self.ty(ty) } else { self.param_ty(ty, exclusive) };
+            let size = self.f.positions.size(key, &p.name);
+            let shown = if size {
+                "usize".to_string()
+            } else if copy || owned {
+                self.ty(ty)
+            } else {
+                self.param_ty(ty, exclusive)
+            };
             let l = Local {
+                size,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -414,7 +422,7 @@ impl Gen<'_> {
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
                     if boxed {
-                        value = box_it(value, null);
+                        value = box_it(value, null, self.pointer(&owner));
                     }
                     let rust = self.field_name(&owner, name);
                     let later = &plan.parts[i + 1..];
@@ -424,8 +432,12 @@ impl Gen<'_> {
                     });
                     let changed =
                         later.iter().any(|p| matches!(p, Part::Code(s) if construct::sets_field(s, name)));
-                    let place = self.f.node(t).written
-                        && later.iter().any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
+                    let place =
+                        self.d.mutable_locals.contains(&(self.method.clone(), format!("this.{name}")))
+                            || self.f.node(t).written
+                                && later
+                                    .iter()
+                                    .any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
                     let ordered = later.iter().any(|p| matches!(p, Part::Code(_)))
                         && !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_));
                     if read || ordered {
@@ -1220,7 +1232,7 @@ impl Gen<'_> {
             let (t, null) = self.repr_of_field(class, &f.name);
             let mut ty = self.ty_with(t, false);
             if self.plan.boxed.contains(&(class.to_string(), f.name.clone())) {
-                ty = format!("Box<{ty}>");
+                ty = format!("{}<{ty}>", self.pointer(class));
             }
             let ty = if null { format!("Option<{ty}>") } else { ty };
             out.push(format!("{}: {ty}", self.field_name(class, &f.name)));
@@ -1358,8 +1370,9 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
         if self.panics || self.guards {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
@@ -1374,7 +1387,7 @@ impl Gen<'_> {
             start.push_str(&after);
         }
         if fails {
-            self.helpers.insert("exit_on_panic");
+            self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };
             code.push_str(&format!("fn run({param}) -> Result<(), Error> {{\n{main}}}\n\nfn main() {{\n{start}if let Err(error) = run({arg}) {{\npanic!(\"{{error}}\");\n}}\n}}\n"));
@@ -1421,6 +1434,9 @@ impl Gen<'_> {
         }
         if code.contains("Bound::") {
             out.push_str("use std::ops::Bound;\n");
+        }
+        if mentions(code, "panic_any") {
+            out.push_str("use std::panic::panic_any;\n");
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");

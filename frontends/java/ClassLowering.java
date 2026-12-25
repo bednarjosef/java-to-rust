@@ -172,6 +172,36 @@ final class ClassLowering {
         return expr(type, at, Json.tuple("Op", Json.string(name), Json.list(args)));
     }
 
+    /** {@code core}, the value of {@code e}, where Java fails if there is none, with what the JVM then says. */
+    String needed(String core, JCExpression e) {
+        return needed(core, e, false);
+    }
+
+    /** {@code silent}: javac tests for the value itself, and its exception has no message. */
+    String needed(String core, JCExpression e, boolean silent) {
+        JCExpression bare = TreeInfo.skipParens(e);
+        while (bare instanceof JCTypeCast c && !c.type.isPrimitive()) {
+            bare = TreeInfo.skipParens(c.expr);
+        }
+        boolean there = switch (bare) {
+            case JCNewClass n -> true;
+            case JCNewArray n -> true;
+            case JCLambda l -> true;
+            case JCMemberReference r -> true;
+            case JCBinary b -> true;
+            case JCLiteral l -> !l.type.hasTag(TypeTag.BOT);
+            default -> TreeInfo.name(bare) != null && (TreeInfo.name(bare).contentEquals("this") || TreeInfo.name(bare).contentEquals("super"));
+        };
+        if (there || e.type == null || e.type.isPrimitive() || e.type.constValue() != null) {
+            return core;
+        }
+        JCCompilationUnit unit = all.unitOf.get(self);
+        String says = unit == null ? null : NullMessages.of(all.nullMessages, unit, bare);
+        String text = silent ? expr("\"Null\"", e, "\"Null\"")
+                : expr("\"Str\"", e, Json.tuple("Str", Json.string(says == null ? "" : says)));
+        return expr(type(e.type), e, Json.tuple("Op", Json.string("needed"), Json.list(List.of(core, text))));
+    }
+
     String cast(String e, String to, JCTree at) {
         return expr(to, at, Json.tuple("Cast", e));
     }
@@ -184,7 +214,7 @@ final class ClassLowering {
         Type fromPrimitive = from.isPrimitive() ? from : JavaFrontend.types.unboxedType(from);
         if (to.isPrimitive()) {
             if (!from.isPrimitive() && !fromPrimitive.hasTag(TypeTag.NONE)) {
-                e = cast(e, type(fromPrimitive), at);
+                e = cast(at instanceof JCExpression x && x.type == from ? needed(e, x) : e, type(fromPrimitive), at);
             }
             return fromPrimitive.getTag() == to.getTag() ? e : cast(e, type(to), at);
         }
@@ -313,7 +343,7 @@ final class ClassLowering {
             case JCTypeCast c -> c.expr.type.isPrimitive() || c.type.isPrimitive() ? value(c.expr, c.type)
                     : cast(value(c.expr), type(c.type), c);
             case JCInstanceOf i -> instance(i);
-            case JCArrayAccess a -> expr(type(a.type), a, Json.node("Index", "array", value(a.indexed), "index",
+            case JCArrayAccess a -> expr(type(a.type), a, Json.node("Index", "array", needed(value(a.indexed), a.indexed), "index",
                     value(a.index, JavaFrontend.symbols.intType)));
             case JCMethodInvocation m -> call(m);
             case JCNewClass n -> create(n);
@@ -341,13 +371,13 @@ final class ClassLowering {
             return receiver((ClassSymbol) s.selected.type.tsym, s);
         }
         if (s.name.contentEquals("length") && s.selected.type.hasTag(TypeTag.ARRAY)) {
-            return op(s.type, s, "array.len", List.of(value(s.selected)));
+            return op(s.type, s, "array.len", List.of(needed(value(s.selected), s.selected)));
         }
         if (s.name.contentEquals("class")) {
             return op("\"Any\"", s, "class_of", List.of(expr("\"Str\"", s, Json.tuple("Str", Json.string(type(s.selected.type))))));
         }
         if (s.sym instanceof VarSymbol v) {
-            return field(v, v.isStatic() ? null : value(s.selected), s);
+            return field(v, v.isStatic() ? null : needed(value(s.selected), s.selected), s);
         }
         return unsupported(s, "the name " + s);
     }
@@ -621,7 +651,7 @@ final class ClassLowering {
         }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
         String receiver = sym.isStatic() ? null
-                : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : value(site);
+                : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
         return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
@@ -743,7 +773,7 @@ final class ClassLowering {
         List<String> out = new ArrayList<>();
         if (all.classes.containsKey(c)) {
             if (all.usesOuter(c)) {
-                out.add(encl != null ? value(encl) : receiver((ClassSymbol) Lowering.enclosingClass(c), at));
+                out.add(encl != null ? needed(value(encl), encl, true) : receiver((ClassSymbol) Lowering.enclosingClass(c), at));
             }
             for (VarSymbol v : all.captures(c)) {
                 out.add(local(v, at));
@@ -973,7 +1003,7 @@ final class ClassLowering {
                         site = given.get(0);
                     }
                 } else {
-                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : value(r.expr);
+                    receiver = r.kind == JCMemberReference.ReferenceKind.SUPER ? self(r) : needed(value(r.expr), r.expr, true);
                 }
                 formals = JavaFrontend.types.memberType(site, sym).getParameterTypes();
             }
@@ -1113,7 +1143,7 @@ final class ClassLowering {
             case JCYield y:
                 return stmt(y, Json.tuple("Yield", value(y.value, yields.getLast())));
             case JCThrow t:
-                return stmt(t, Json.tuple("Throw", value(t.expr)));
+                return stmt(t, Json.tuple("Throw", needed(value(t.expr), t.expr)));
             case JCBlock b:
                 return stmt(b, Json.tuple("Block", Json.list(statements(b.stats))));
             case JCLabeledStatement l: {
@@ -1220,7 +1250,7 @@ final class ClassLowering {
         Type iterator = JavaFrontend.types.memberType(iterable, member(iterable.tsym, "iterator")).getReturnType();
         String it = fresh("iterator");
         String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
-        String make = invoke(at, member(iterable.tsym, "iterator"), member(iterable.tsym, "iterator").type, value(over), t, null,
+        String make = invoke(at, member(iterable.tsym, "iterator"), member(iterable.tsym, "iterator").type, needed(value(over), over), t, null,
                 List.of(), null, iterator, false);
         String more = invoke(at, member(iterator.tsym, "hasNext"), member(iterator.tsym, "hasNext").type, local, iterator, null,
                 List.of(), null, JavaFrontend.symbols.booleanType, false);
@@ -1241,7 +1271,7 @@ final class ClassLowering {
                 return body;
             });
         }
-        String over = value(f.expr);
+        String over = needed(value(f.expr), f.expr);
         Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
         String name = declare(f.var.sym);
         List<String> body = loopBody(f, f.body);
@@ -1359,6 +1389,16 @@ final class ClassLowering {
 
     String match(JCTree at, JCExpression selector, List<JCCase> cases, Type type) {
         String subject = value(TreeInfo.skipParens(selector));
+        boolean[] pattern = {false, false};
+        for (JCCase c : cases) {
+            for (JCCaseLabel l : c.labels) {
+                pattern[0] |= l instanceof JCPatternCaseLabel;
+                pattern[1] |= l instanceof JCConstantCaseLabel k && k.expr.type.hasTag(TypeTag.BOT);
+            }
+        }
+        if (!pattern[1]) {
+            subject = needed(subject, selector, pattern[0]);
+        }
         Type on = TreeInfo.skipParens(selector).type;
         if (type != null) {
             yields.add(type);
