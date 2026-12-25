@@ -387,6 +387,129 @@ pub fn meant(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k != ANY && !all(k) && (p.extends(class, k) || p.extends(k, class)))
 }
 
+/// The failures of the machine.
+const MACHINE: [&str; 7] = ["ArrayIndex", "Index", "TextIndex", "Arithmetic", "Null", "Cast", "Size"];
+
+/// The failures of the machine that something in the program catches: a handler that is there for
+/// them, or one for all kinds of failures near a place that can have one.
+pub fn of_machine(p: &Closed) -> BTreeSet<&'static str> {
+    let mut out: BTreeSet<&'static str> =
+        MACHINE.into_iter().filter(|k| !p.failures.contains_key(*k)).collect();
+    let mut functions: Option<Reach> = None;
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            let StmtKind::Try { resources, body, catches, last } = &s.kind else { return };
+            let mut around: Set = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
+            if !last.is_empty() || !resources.is_empty() {
+                around.insert(ANY.to_string());
+            }
+            let class = |k: &str| p.failures.get(k).map_or("", String::as_str);
+            out.extend(MACHINE.into_iter().filter(|k| meant(p, class(k), &around)));
+            let left: Vec<&'static str> =
+                MACHINE.into_iter().filter(|k| !out.contains(*k) && observes(p, class(k), &around)).collect();
+            if left.is_empty() {
+                return;
+            }
+            let mut reach = Reach::default();
+            reach.stmts(p, body);
+            for r in resources {
+                reach.expr(&r.init);
+            }
+            reach.settle(p);
+            if reach.unknown {
+                reach.join(functions.get_or_insert_with(|| Reach::functions(p)));
+            }
+            if reach.methods.len() <= NEAR {
+                out.extend(left.into_iter().filter(|k| reach.kinds.contains(k)));
+            }
+        });
+    }
+    out
+}
+
+/// What running some statements can come to.
+#[derive(Default)]
+struct Reach {
+    methods: HashSet<MethodKey>,
+    work: Vec<MethodKey>,
+    kinds: BTreeSet<&'static str>,
+    /// It runs a function value.
+    unknown: bool,
+}
+
+impl Reach {
+    fn stmts(&mut self, p: &Closed, body: &[Stmt]) {
+        walk(body, &mut |e| self.expr(e), &mut |_| {});
+        walk(
+            body,
+            &mut |e| {
+                if p.needed.contains(&e.id) {
+                    self.kinds.insert("Null");
+                }
+            },
+            &mut |_| {},
+        );
+        for k in crate::touches::direct_calls(p, body) {
+            if self.methods.insert(k.clone()) {
+                self.work.push(k);
+            }
+        }
+    }
+
+    /// What the expression itself does.
+    fn expr(&mut self, e: &Expr) {
+        self.kinds.extend(apart_from_null(e));
+        match &e.kind {
+            ExprKind::Cast(_) if matches!(e.ty, Type::Class(..)) => {
+                self.kinds.insert("Cast");
+            }
+            ExprKind::Op(name, _) => self.unknown |= name == "call",
+            _ => {}
+        }
+    }
+
+    /// Follows the calls, as long as they are few.
+    fn settle(&mut self, p: &Closed) {
+        while let Some(k) = self.work.pop() {
+            if self.methods.len() > NEAR {
+                return;
+            }
+            if k == crate::touches::unsaid() {
+                for u in p.unsaid() {
+                    if self.methods.insert(u.clone()) {
+                        self.work.push(u.clone());
+                    }
+                }
+            } else if let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_deref()) {
+                self.stmts(p, body);
+            }
+        }
+    }
+
+    /// The same for all the function values of the program.
+    fn functions(p: &Closed) -> Reach {
+        let mut out = Reach::default();
+        for m in p.methods.values() {
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let ExprKind::Lambda { body, .. } = &e.kind {
+                        out.stmts(p, body);
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        out.settle(p);
+        out
+    }
+
+    fn join(&mut self, other: &Reach) {
+        self.methods.extend(other.methods.iter().cloned());
+        self.kinds.extend(&other.kinds);
+    }
+}
+
 /// Whether anyone could tell that the code ran if the program ended right after it.
 pub fn shows(last: &[Stmt]) -> bool {
     let shows = std::cell::Cell::new(false);

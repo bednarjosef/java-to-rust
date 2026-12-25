@@ -78,6 +78,15 @@ impl Gen<'_> {
         (near, all, function, handler)
     }
 
+    /// Whether something around takes this failure of the machine here.
+    pub fn caught_here(&self, kind: &str) -> bool {
+        let all = self.catches().1;
+        self.p.failures.get(kind).is_none_or(|class| {
+            self.failures.tested.contains(&self.group) && crate::failures::observes(self.p, class, &all)
+                || self.failures.sees(self.p, &self.group, class, &all)
+        })
+    }
+
     /// What a failure of this class becomes here. `machine`: one that Rust has as a panic.
     pub fn fate(&self, class: &str, machine: bool) -> Fate {
         if let Some(e) = self.doing.last() {

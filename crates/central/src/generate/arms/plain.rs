@@ -23,6 +23,7 @@ const TAKES: [&str; 8] = ["map", "all", "any", "for_each", "filter_map", "flat_m
 impl Function<'_> {
     pub fn plainer(&self, item: Item) -> Option<String> {
         self.unblocked(item)
+            .or_else(|| self.assigned(item))
             .or_else(|| self.given(item))
             .or_else(|| self.with_value(item))
             .or_else(|| self.in_place(item))
@@ -62,6 +63,26 @@ impl Function<'_> {
                 let mut edits = Edits::new(&self.text);
                 edits.instead(at(s), inside);
                 return self.edited(&edits);
+            }
+        }
+        None
+    }
+
+    /// `match kind { A => x = 1, B => x = 2 }`, and the same of an `if`: one assignment.
+    fn assigned(&self, item: Item) -> Option<String> {
+        for (block, _) in self.blocks(item) {
+            for s in &block.stmts {
+                let Stmt::Expr(e @ (Expr::Match(_) | Expr::If(_)), semi) = s else { continue };
+                let mut all = Assigned { of: self, to: None, times: 0, edits: Edits::new(&self.text) };
+                if !all.leaf(e) || all.times == 0 {
+                    continue;
+                }
+                let to = all.to.expect("it is assigned");
+                all.edits.put(at(e).start..at(e).start, format!("{to} = "));
+                if semi.is_none() {
+                    all.edits.put(at(e).end..at(e).end, ";");
+                }
+                return self.edited(&all.edits);
             }
         }
         None
@@ -262,6 +283,56 @@ impl Function<'_> {
             return self.edited(&edits);
         }
         None
+    }
+}
+
+/// What the branches of a statement give a value to, and the changes that leave only the value.
+struct Assigned<'f, 'k> {
+    of: &'f Function<'k>,
+    to: Option<String>,
+    times: usize,
+    edits: Edits<'f>,
+}
+
+impl Assigned<'_, '_> {
+    /// Whether the branch ends with an assignment to the same place as the others, or leaves.
+    fn leaf(&mut self, e: &Expr) -> bool {
+        match e {
+            Expr::Assign(a) => self.value(a, at(a)),
+            Expr::Block(b) => b.label.is_none() && b.attrs.is_empty() && self.block(&b.block),
+            Expr::Match(m) => m.arms.iter().all(|a| self.leaf(&a.body)),
+            Expr::If(i) => {
+                self.block(&i.then_branch) && i.else_branch.as_ref().is_some_and(|(_, e)| self.leaf(e))
+            }
+            e => super::leaves_expr(e),
+        }
+    }
+
+    fn block(&mut self, b: &syn::Block) -> bool {
+        if super::leaves(b) {
+            return true;
+        }
+        let Some(last) = b.stmts.last() else { return false };
+        let mut names = HashSet::new();
+        b.stmts.iter().for_each(|s| bound_in(s, &mut names));
+        let done = match last {
+            Stmt::Expr(Expr::Assign(a), _) => self.value(a, at(last)),
+            Stmt::Expr(e @ (Expr::Match(_) | Expr::If(_)), semi) => {
+                if let Some(semi) = semi {
+                    self.edits.put(at(semi), "");
+                }
+                self.leaf(e)
+            }
+            _ => false,
+        };
+        done && self.to.as_ref().is_none_or(|to| !names.iter().any(|n| to.split(['.', '*']).any(|w| w == n)))
+    }
+
+    fn value(&mut self, a: &syn::ExprAssign, whole: At) -> bool {
+        let to = self.of.at(&*a.left).to_string();
+        self.edits.instead(whole, self.of.at(&*a.right));
+        self.times += 1;
+        super::is_place(&a.left) && !to.contains('[') && *self.to.get_or_insert_with(|| to.clone()) == to
     }
 }
 

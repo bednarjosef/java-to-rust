@@ -59,21 +59,7 @@ fn names_in(e: &Expr, names: &mut BTreeSet<String>) {
 
 /// The failures of the machine that something in the program catches.
 pub fn caught(p: &Closed) -> BTreeSet<&'static str> {
-    let mut around: BTreeSet<String> = BTreeSet::new();
-    for m in p.methods.values() {
-        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-            if let StmtKind::Try { catches, last, resources, .. } = &s.kind {
-                around.extend(catches.iter().flat_map(|c| c.classes.iter().cloned()));
-                if !last.is_empty() || !resources.is_empty() {
-                    around.insert(failures::ANY.to_string());
-                }
-            }
-        });
-    }
-    ["ArrayIndex", "Index", "TextIndex", "Arithmetic", "Null"]
-        .into_iter()
-        .filter(|f| p.failures.get(*f).is_none_or(|class| failures::observes(p, class, &around)))
-        .collect()
+    failures::of_machine(p)
 }
 
 fn is_char(e: &Expr) -> Option<&Expr> {

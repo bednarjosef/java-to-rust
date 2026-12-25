@@ -936,7 +936,7 @@ impl Gen<'_> {
                 }
             }
         }
-        if crate::simplify::caught(self.p, "Null") {
+        if self.caught_here("Null") {
             return false;
         }
         let (mut named, mut needed) = (0, 0);
@@ -2290,9 +2290,13 @@ impl Gen<'_> {
 
     /// Whether the program catches a failure of the machine anywhere: an index, a division.
     pub fn catches_machine(&self) -> bool {
-        self.failures.observed.values().any(|around| {
+        self.failures.observed.iter().any(|(m, around)| {
             ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
-                self.p.failures.get(*k).is_some_and(|c| crate::failures::observes(self.p, c, around))
+                let sees = |c: &String| {
+                    self.failures.tested.contains(m) && crate::failures::observes(self.p, c, around)
+                        || self.failures.sees(self.p, m, c, around)
+                };
+                self.p.failures.get(*k).is_some_and(sees)
             })
         })
     }

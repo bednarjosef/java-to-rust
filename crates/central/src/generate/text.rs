@@ -601,13 +601,21 @@ impl Gen<'_> {
 
     /// The text of a container: `[a, b]`, `{k=v}`, `k=v`.
     fn parts_of(&mut self, v: &Val) -> Vec<Piece> {
-        // What was only just collected is written as it comes, unless that is what sorts it.
-        let sorts =
-            matches!(self.f.shape(v.ty), Shape::Map | Shape::Set) && self.map_kind(v.ty) == MapKind::Tree;
-        let new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own && !sorts);
+        // What was only just collected is written as it comes, sorted if that is what it is for.
+        let mut new = v.code.strip_suffix(".collect()").filter(|_| v.mode == Mode::Own).map(str::to_string);
+        let sets = matches!(self.f.shape(v.ty), Shape::Map | Shape::Set);
+        if let Some(code) = &mut new
+            && sets
+            && self.map_kind(v.ty) == MapKind::Tree
+            && !code.contains(".range")
+            && !code.contains("::ALL")
+        {
+            code.push_str(SORTED[usize::from(*self.f.shape(v.ty) == Shape::Set)]);
+            code.push_str(".into_iter()");
+        }
         let base = tight(&v.code, v.prec, ATOM);
-        let items = match new {
-            Some(items) => items.to_string(),
+        let items = match &new {
+            Some(items) => items.clone(),
             None if SORTED.iter().any(|s| v.code.ends_with(s)) => format!("{base}.into_iter()"),
             None if self.is_queue(v.ty) => self.queue_iter(v.ty, &base),
             None => format!("{base}.iter()"),
