@@ -265,26 +265,20 @@ pub fn item(text: &str, place: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// The blocks with the functions of the type whose name is at `place`, and its implementations of
-/// traits. There are none where the name is not that of a type.
-pub fn blocks_of(text: &str, place: usize) -> Vec<(usize, usize)> {
+/// What goes with the item whose name is at `place`: the item, and what implements traits for it.
+pub fn dead(text: &str, place: usize) -> Vec<(usize, usize)> {
+    let mut out = vec![item(text, place)];
     let line = text[..place].rfind('\n').map_or(0, |i| i + 1);
-    if text[line..place].starts_with(' ')
-        || !text[line..place].ends_with("struct ") && !text[line..place].ends_with("enum ")
-    {
-        return Vec::new();
-    }
-    let name = first_name(&text[place..]);
-    let mut out = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        let Some(rest) = line.strip_prefix("impl") else { continue };
-        let head = after_generics(rest);
-        let on = head.split_once(" for ").map_or(head, |x| x.1).trim_start();
-        if on.starts_with(is_name) && first_name(on) == name {
-            out.push(item(text, start));
+    if ["struct ", "enum ", "trait "].iter().any(|w| text[line..place].ends_with(w)) {
+        let name = first_name(&text[place..]);
+        let mut at = 0;
+        while let Some(i) = text[at..].find("\nimpl") {
+            let start = at + i + 1;
+            at = start;
+            let head = &text[start..];
+            if mentions(&head[..head.find('{').unwrap_or(head.len())], name) {
+                out.push(item(text, start));
+            }
         }
     }
     out
@@ -323,7 +317,7 @@ pub fn without_empty(mut text: String) -> String {
 }
 
 /// The end of the item that starts at `start`, with the empty line after it.
-fn end_of(text: &str, start: usize) -> usize {
+pub fn end_of(text: &str, start: usize) -> usize {
     let bytes = text.as_bytes();
     let mut depth = 0;
     let mut i = start;

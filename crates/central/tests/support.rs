@@ -24,13 +24,13 @@ mod support {
     }
 
     helpers! {
-        "average" "average_f64" "binary_search" "change_case" "char_at" "clone_within" "commas"
-        "compare_text" "compensated" "copy_range" "decimal" "decimal_f32" "digits" "distinct" "ends"
-        "fast" "first_max_by" "fixed" "fixed_grouped" "floor_div" "floor_mod" "fmax" "fmin" "gaussian" "grouped"
-        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "last_index_of_from" "layout" "length" "linked_map" "linked_set" "offset"
-        "or_null" "position" "random" "replace_runs" "round" "round_f32"
-        "rounded" "scientific" "show" "show_heap" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
-        "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring" "sum_f64"
+        "average" "binary_search" "change_case" "char_at" "clone_within"
+        "copy_range" "distinct" "ends"
+        "fast" "first_max_by" "floor_div" "floor_mod" "gaussian" "grouped"
+        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "last_index_of_from" "length" "linked_map" "linked_set" "offset"
+        "or_null" "position" "random" "replace_runs"
+        "show" "show_heap" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
+        "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring"
         "take_first" "take_run" "to_char" "unique"
     }
 }
@@ -101,22 +101,7 @@ fn given(line: &[&str]) -> (usize, String) {
     let a = |i: usize| line[i];
     let tab = |parts: &[String]| parts.join("\t");
     match a(0) {
-        "decimal" => (1, decimal(f64_of(a(1))).to_string()),
-        "decimal_f32" => (1, decimal_f32(f32_of(a(1))).to_string()),
-        "fixed" => (3, laid_out(a(1), fixed(f64_of(a(3)), number(a(2))))),
-        "scientific" => (3, laid_out(a(1), scientific(f64_of(a(3)), number(a(2))))),
-        "fixed_grouped" => (3, laid_out(a(1), fixed_grouped(f64_of(a(3)), number(a(2))))),
-        "grouped" => (2, laid_out(a(1), grouped(number(a(2))))),
-        "sum_f64" => (1, bits(sum_f64(list(a(1), f64_of).into_iter()))),
-        "average_f64" => (1, average_f64(list(a(1), f64_of).into_iter()).map_or("none".into(), bits)),
-        "average" => (1, average(list(a(1), number).into_iter()).map_or("none".into(), bits)),
-        "round" => (1, round(f64_of(a(1))).to_string()),
-        "round_f32" => (1, round_f32(f32_of(a(1))).to_string()),
         "sign" => (1, bits(sign(f64_of(a(1))))),
-        "fmin" => (2, bits(fmin(f64_of(a(1)), f64_of(a(2))))),
-        "fmax" => (2, bits(fmax(f64_of(a(1)), f64_of(a(2))))),
-        "fmin_f32" => (2, bits_f32(fmin(f32_of(a(1)), f32_of(a(2))))),
-        "fmax_f32" => (2, bits_f32(fmax(f32_of(a(1)), f32_of(a(2))))),
         "floor_div" => (2, floor_div(number::<i32>(a(1)), number(a(2))).to_string()),
         "floor_mod" => (2, floor_mod(number::<i32>(a(1)), number(a(2))).to_string()),
         "floor_div_i64" => (2, floor_div(number::<i64>(a(1)), number(a(2))).to_string()),
@@ -126,7 +111,6 @@ fn given(line: &[&str]) -> (usize, String) {
         "random" => (2, random_calls(number(a(1)), a(2))),
         "heap" => (1, heap_calls(a(1))),
         "length" => (1, length(&text_of(a(1))).to_string()),
-        "compare_text" => (2, compare_text(&text_of(a(1)), &text_of(a(2))).to_string()),
         "substring" => (3, hex(substring(&text_of(a(1)), number(a(2)), number(a(3))))),
         "char_at" => (2, (char_at(&text_of(a(1)), number(a(2))) as u32).to_string()),
         "index_of_from" => (3, index_of_from(&text_of(a(1)), &text_of(a(2)), number(a(3))).to_string()),

@@ -59,6 +59,37 @@ fn walk_then<'a>(then: &Then<'a>, f: &mut dyn FnMut(&'a Expr)) {
     }
 }
 
+/// How some code uses a place that a name could stand for.
+#[derive(Default)]
+struct Uses {
+    /// How often it reads the place, and how often only to read a field of what is there.
+    reads: usize,
+    fields: Vec<(String, ExprId)>,
+    /// A function that it makes reads the place, and can still run when the name is gone.
+    kept: bool,
+}
+
+impl Uses {
+    fn see(&mut self, e: &Expr, place: &Expr) {
+        self.reads += usize::from(same_place(e, place));
+        match &e.kind {
+            ExprKind::Field { obj, name, .. } if same_place(obj, place) => {
+                self.fields.push((name.clone(), e.id));
+            }
+            ExprKind::Lambda { body, .. } => {
+                walk(body, &mut |x| self.kept |= same_place(x, place), &mut |_| {})
+            }
+            _ => {}
+        }
+    }
+
+    /// The reads of the fields that are read once.
+    fn once(&self) -> impl Iterator<Item = ExprId> + '_ {
+        let single = |n: &str| self.fields.iter().filter(|(m, _)| m == n).count() == 1;
+        self.fields.iter().filter(move |(n, _)| single(n)).map(|(_, id)| *id)
+    }
+}
+
 /// Whether the code after `body` is never reached.
 pub fn diverges(body: &[Stmt]) -> bool {
     body.last().is_some_and(|s| match &s.kind {
@@ -149,7 +180,7 @@ impl Gen<'_> {
     }
 
     pub fn stmts(&mut self, body: &[Stmt], tail: &Tail) -> String {
-        let mut out = String::new();
+        let mut parts: Vec<(String, String, BTreeSet<String>)> = Vec::new();
         let mut i = 0;
         while i < body.len() {
             let rest = &body[i + 1..];
@@ -163,10 +194,16 @@ impl Gen<'_> {
             self.cleared = cleared.map(str::to_string);
             let known: Vec<(String, String)> =
                 self.narrow.iter().map(|(n, l)| (n.clone(), l.rust.clone())).collect();
+            // A name for what a place holds ends where the place changes.
+            let (kept, ended): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.aliases).into_iter().partition(|(p, _)| !self.moves_on(p, &body[i]));
+            let last_use = ended.iter().filter(|(p, _)| self.takes_leave(p, &body[i])).cloned();
+            self.aliases = kept.iter().cloned().chain(last_use).collect();
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
             let (code, mut used) = self.stmt(&body[i], rest, if last { tail } else { &Tail::None });
             self.emptied = emptied;
+            self.aliases.retain(|(p, _)| !ended.iter().any(|(k, _)| same_place(k, p)));
             // What the statement assigned, in one of its branches too, can be missing again.
             for (n, rust) in known {
                 if self.narrow.get(&n).is_some_and(|l| l.rust == rust)
@@ -179,12 +216,23 @@ impl Gen<'_> {
                 used += 1;
             }
             let pre = std::mem::replace(&mut self.pre, outer);
-            out.push_str(&pre);
-            out.push_str(&code);
-            if !code.is_empty() && !code.ends_with('\n') {
-                out.push('\n');
-            }
+            // What a block could hide by its names, were it not one.
+            let around = if code.starts_with('{') {
+                let known = [&self.locals, &self.narrow, &self.built].into_iter();
+                known.flat_map(|l| l.values()).map(|l| l.rust.clone()).collect()
+            } else {
+                BTreeSet::new()
+            };
+            parts.push((pre, code, around));
             i += 1 + used;
+        }
+        let mut out = String::new();
+        for (pre, code, around) in parts.into_iter().rev() {
+            let mut text = pre + unwrapped(&code, &around, &out).unwrap_or(&code);
+            if !code.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            out.insert_str(0, &text);
         }
         out
     }
@@ -387,20 +435,81 @@ impl Gen<'_> {
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
                 Some(format!("let Some({word}{name}) = {subject}"))
             }
-            ExprKind::Field { class, name, .. } if crate::infer::pure(place) => {
-                let v = self.val(place, false);
-                if !v.null || self.alias(place).is_some() || self.changes(then, class, name) {
+            ExprKind::Field { .. } => {
+                if later.iter().any(|t| self.changes(&Then::Expr(t), place)) {
                     return None;
                 }
-                let ty = v.ty;
-                let (subject, mode) = self.lent_option(place, &format!("{}?", path_key(place)));
-                let rust = self.free_name(&snake(name));
-                let l = Local { null: false, ..Local::new(&rust, mode, ty) };
-                self.aliases.push((place.clone(), l));
-                Some(format!("let Some({rust}) = {subject}"))
+                match then {
+                    // The name is there for the body alone.
+                    Then::Body(b) | Then::Loop(b, []) => self.name_field(place, b, later),
+                    _ if self.changes(then, place) => None,
+                    Then::Loop(b, _) => self.name_field(place, b, later),
+                    Then::Expr(e) => self.name_field(place, &[], &[later, &[e]].concat()),
+                }
             }
             _ => None,
         }
+    }
+
+    /// `let Some(name) = place`, where `body` runs next and reads the place before it changes it.
+    fn name_field(&mut self, place: &Expr, body: &[Stmt], later: &[&Expr]) -> Option<String> {
+        let ExprKind::Field { name, .. } = &place.kind else { return None };
+        let key = format!("{}?", path_key(place));
+        let unnamed = Repair::Unnamed(self.method.clone(), key.clone());
+        if !crate::infer::pure(place) || self.alias(place).is_some() || self.d.has(&unnamed) {
+            return None;
+        }
+        let v = self.val(place, false);
+        if !v.null {
+            return None;
+        }
+        let end = body.iter().position(|s| self.moves_on(place, s)).unwrap_or(body.len());
+        let taken =
+            later.is_empty() && body.get(end).is_some_and(|s| self.leaves_for_good(place, &body[..end], s));
+        let through = body.get(end).is_some_and(|s| {
+            self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
+        });
+        let region = &body[..end + usize::from(through)];
+        let mut uses = Uses::default();
+        for t in later {
+            walk_expr(t, &mut |e| uses.see(e, place), &mut |_| {});
+        }
+        walk(region, &mut |e| uses.see(e, place), &mut |_| {});
+        if uses.reads == 0 || uses.kept {
+            return None;
+        }
+        let ty = v.ty;
+        let rust = self.free_name(&snake(name));
+        if taken {
+            let word = self.mut_word(&key);
+            let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };
+            self.aliases.push((place.clone(), l));
+            self.parting.extend(uses.once());
+            return Some(format!("let Some({word}{rust}) = {}.take()", tight(&v.code, v.prec, ATOM)));
+        }
+        let (subject, mode) = self.lent_option(place, &key);
+        let mark = if mode == Mode::Own { String::new() } else { self.mark(unnamed) };
+        self.aliases.push((place.clone(), Local { null: false, ..Local::new(&rust, mode, ty) }));
+        Some(format!("let Some({rust}) = {mark}{subject}"))
+    }
+
+    /// Whether the statement can change what the place is.
+    fn moves_on(&self, place: &Expr, s: &Stmt) -> bool {
+        self.changes(&Then::Body(std::slice::from_ref(s)), place)
+    }
+
+    /// Whether the statement reads the place, if at all, before it changes it: `place = place.next;`.
+    fn takes_leave(&self, place: &Expr, s: &Stmt) -> bool {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else {
+            return false;
+        };
+        let mut on_the_way = false;
+        walk_expr(place, &mut |x| on_the_way |= same_place(x, target), &mut |_| {});
+        on_the_way && !matches!(value.kind, ExprKind::Concat(_)) && !self.changes(&Then::Expr(value), place)
+    }
+
+    fn refills_itself(&self, place: &Expr, s: &Stmt) -> bool {
+        matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) if self.refills(place, value))
     }
 
     fn other_name(&mut self, ty: Ty) -> String {
@@ -442,25 +551,36 @@ impl Gen<'_> {
         }
     }
 
-    /// Whether running `then` can assign the field.
-    fn changes(&self, then: &Then, class: &str, name: &str) -> bool {
-        let key = (class.to_string(), name.to_string());
+    /// Whether running `then` can assign the place, or something on the way to it.
+    fn changes(&self, then: &Then, place: &Expr) -> bool {
+        let mut fields = HashSet::new();
+        let mut locals = HashSet::new();
+        walk_expr(
+            place,
+            &mut |e| match &e.kind {
+                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                    fields.insert((class.clone(), name.clone()));
+                }
+                ExprKind::Local(n) => {
+                    locals.insert(n.clone());
+                }
+                _ => {}
+            },
+            &mut |_| {},
+        );
         let mut found = false;
-        walk_then(then, &mut |e| match &e.kind {
-            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
-                found |= matches!(&target.kind, ExprKind::Field { class: c, name: n, .. } if c == class && n == name);
-            }
-            ExprKind::Call { class: c, method, direct, .. } => {
-                let targets: Vec<String> = if *direct {
-                    vec![c.clone()]
-                } else {
-                    self.p.targets(c, method).into_iter().map(|(_, o)| o).collect()
-                };
-                found |= targets.iter().any(|o| {
-                    self.plan.assigns.get(&(o.clone(), method.clone())).is_some_and(|a| a.contains(&key))
-                });
-            }
-            _ => {}
+        walk_then(then, &mut |e| {
+            let unseen = match &e.kind {
+                ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                    found |= matches!(&target.kind, ExprKind::Local(n) if locals.contains(n));
+                    false
+                }
+                ExprKind::Op(name, args) => crate::plan::opaque(self.p, self.f, name, args),
+                ExprKind::Concat(args) => crate::plan::opaque(self.p, self.f, "concat", args),
+                _ => false,
+            };
+            found |= !fields.is_disjoint(&self.plan.assigned_by(self.p, e))
+                || unseen && !fields.is_disjoint(&self.plan.unseen_assigns);
         });
         found
     }
@@ -819,7 +939,11 @@ impl Gen<'_> {
         let Some(e) = e else { return self.leave_with(if made { "this" } else { "" }, tail) };
         let value = self.ret_value(e);
         if self.last_steps().is_empty() {
-            return self.leave_with(&value, tail);
+            return match self.handed_on(e, &value) {
+                Some(call) if tail => call.to_string(),
+                Some(call) => format!("return {call};"),
+                None => self.leave_with(&value, tail),
+            };
         }
         let name = self.free_name("result");
         self.names_used.insert(name.clone());
@@ -1035,6 +1159,23 @@ impl Gen<'_> {
                 self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
                 return (format!("let Some({word}{}) = {subject} else {{\n{other}}};", l.rust), 0);
+            }
+        }
+        if e.is_empty()
+            && diverges(t)
+            && let ExprKind::Binary { op: BinOp::Eq, l, r } = &c.kind
+            && let (place @ Expr { kind: ExprKind::Field { .. }, .. }, Expr { kind: ExprKind::Null, .. })
+            | (Expr { kind: ExprKind::Null, .. }, place @ Expr { kind: ExprKind::Field { .. }, .. }) =
+                (&**l, &**r)
+        {
+            let before = self.aliases.clone();
+            if !rest.is_empty()
+                && let Some(code) = self.name_field(place, rest, &[])
+            {
+                let after = std::mem::replace(&mut self.aliases, before);
+                let other = self.block(t, &Tail::None);
+                self.aliases = after;
+                return (format!("{code} else {{\n{other}}};"), 0);
             }
         }
         // With both branches, the one where the value is there goes first.
@@ -1407,7 +1548,7 @@ impl Gen<'_> {
             e,
             &mut |x| match &x.kind {
                 ExprKind::Local(n) => ok &= !crate::specialize::assigns(body, n),
-                ExprKind::Field { class, name, .. } => ok &= !self.changes(&Then::Body(body), class, name),
+                ExprKind::Field { .. } => ok &= !self.changes(&Then::Body(body), x),
                 ExprKind::Static { class, name } => {
                     let key = (class.clone(), name.clone());
                     let is_final =
@@ -1588,7 +1729,7 @@ impl Gen<'_> {
         let copy = self.is_copy(items.elem);
         let (pattern, mode) = if items.mode == Mode::Own {
             ("", Mode::Own)
-        } else if copy && !write {
+        } else if copy && (!write || items.mode == Mode::Ref) {
             ("&", Mode::Own)
         } else {
             ("", items.mode)
@@ -1641,7 +1782,12 @@ impl Gen<'_> {
         } else {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
-        format!("{tag}for {shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", items.code)
+        // The items of a literal need no vector to be walked.
+        let walked = match items.code.strip_prefix("vec!") {
+            Some(literal) if super::expr::is_literal(over) => literal,
+            _ => &items.code,
+        };
+        format!("{tag}for {shown} in {mark}{inner_mark}{walked} {{\n{again}{code}}}")
     }
 
     /// Whether the loop can take the list that it walks out of the field that holds it: running its
@@ -1899,24 +2045,25 @@ impl Gen<'_> {
             let again = self.raise("e".to_string(), None, fate, false);
             arms.push_str(&format!("Err(e) => {{ {again} }}\n"));
         }
+        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
+            done = "Ok(_) => {}\n".into();
+        }
+        // Where only a failure asks for something to be done.
+        let one = matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
+            && left.is_empty()
+            && !arms.contains(" if matches!")
+            && !arms.contains("kind: ");
+        let handled = |of: &str| match arms.split_once(" => ") {
+            Some((pattern, handler)) if one => format!("if let {pattern} = {of} {handler}"),
+            _ => format!("match {of} {{\n{done}{arms}}}"),
+        };
         // A block with a label needs its type said.
         if let Some(rest) = subject.strip_prefix('\'') {
             let (code, ty) = rest.rsplit_once("}: ").expect("written above");
             let name = self.free_name("outcome");
-            return format!("let {name}: {ty} = '{code}}};\nmatch {name} {{\n{done}{arms}}}");
+            return format!("let {name}: {ty} = '{code}}};\n{}", handled(&name));
         }
-        if done == "Ok(()) => {}\n" && subject.starts_with("guard(") {
-            done = "Ok(_) => {}\n".into();
-        }
-        if matches!(done.as_str(), "Ok(_) => {}\n" | "Ok(()) => {}\n")
-            && left.is_empty()
-            && !arms.contains(" if matches!")
-            && !arms.contains("kind: ")
-            && let Some((pattern, handler)) = arms.split_once(" => ")
-        {
-            return format!("if let {pattern} = {subject} {handler}");
-        }
-        format!("match {subject} {{\n{done}{arms}}}")
+        handled(&subject)
     }
 
     /// `last` runs after `inner`, whatever happens in there.
@@ -2300,8 +2447,11 @@ impl Gen<'_> {
         let mut open = true;
         // Nothing is matched by an arm that came before.
         let mut missing = false;
-        for a in arms {
-            let default = a.pats.iter().any(|p| matches!(p, Pat::Default));
+        // The default takes what no other arm does, wherever it is written.
+        let is_default = |a: &Arm| a.pats.iter().any(|p| matches!(p, Pat::Default));
+        let (last, first): (Vec<&Arm>, Vec<&Arm>) = arms.iter().partition(|a| is_default(a));
+        for a in first.into_iter().chain(last) {
+            let default = is_default(a);
             if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
                 continue;
             }
@@ -2373,7 +2523,12 @@ impl Gen<'_> {
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
         if open && !all {
-            let exhaustive = value || !matches!(tail, Tail::None | Tail::Assign(_));
+            let exhaustive = value
+                || match tail {
+                    Tail::None | Tail::Assign(_) => false,
+                    Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
+                    Tail::Yield(_) => true,
+                };
             code.push_str(if exhaustive { "_ => unreachable!(),\n" } else { "_ => {}\n" });
         }
         if pre.is_empty() {
@@ -2914,4 +3069,34 @@ pub fn frozen(f: &Facts, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// What is in a block that is a statement of its own, where the block does nothing: no name in it
+/// hides one from `around` it or what `after` it calls, and none holds a loan while it is there.
+fn unwrapped<'c>(code: &'c str, around: &BTreeSet<String>, after: &str) -> Option<&'c str> {
+    let code = code.trim_end();
+    let mut inside = code.strip_prefix('{')?.strip_suffix('}')?;
+    if crate::trim::end_of(code, 0) != code.len() {
+        return None;
+    }
+    let whole = inside.trim_start();
+    while !inside.trim().is_empty() {
+        inside = inside.trim_start();
+        let end = crate::trim::end_of(inside, 0);
+        if let Some(rest) = inside[..end].strip_prefix("let ") {
+            let (names, value) = rest.split_once('=').unwrap_or((rest, ""));
+            let called = |n: &str| {
+                after.match_indices(&format!("{n}(")).any(|(i, _)| {
+                    !after[..i].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '!'))
+                })
+            };
+            let mut names =
+                names.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|n| !n.is_empty());
+            if value.contains("iter") || names.any(|n| around.contains(n) || called(n)) {
+                return None;
+            }
+        }
+        inside = &inside[end..];
+    }
+    Some(whole)
 }
