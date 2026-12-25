@@ -398,6 +398,7 @@ features/WhileNegatedPattern
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
+features/WrittenInto
 features/YieldThroughFinally
 whole-program/AddedLists
 whole-program/ArrayCopyAfterRequireNonNull
