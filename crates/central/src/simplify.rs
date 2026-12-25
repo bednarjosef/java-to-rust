@@ -16,6 +16,7 @@ pub fn simplify(p: &mut Closed) {
         chains(&mut body);
         stmts(&mut body);
         Casts { p, known: Vec::new(), there: None, checks: Vec::new() }.stmts(&mut body);
+        crate::fill::fill(p, p.methods[&k].kind == MethodKind::Ctor, &mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     crate::tidy::tidy(p);

@@ -5,6 +5,7 @@ mod body;
 mod exceptions;
 mod expr;
 mod items;
+mod moves;
 mod numbers;
 mod ops;
 mod scopes;
@@ -244,6 +245,9 @@ pub struct Gen<'a> {
     function: Option<u32>,
     /// Whether the elements of the stream at hand are pairs of loans.
     pair: bool,
+    /// Places that are given their next value before anything looks at them again: what the
+    /// statement at hand reads of them, it can move out.
+    emptied: Vec<Expr>,
     /// The lists that explicit iterators walk.
     cursors: HashMap<String, Expr>,
 }
@@ -409,6 +413,7 @@ impl<'a> Gen<'a> {
             function: None,
             pair: false,
             cursors: HashMap::new(),
+            emptied: Vec::new(),
         };
         g.name_families();
         g
@@ -584,6 +589,9 @@ impl<'a> Gen<'a> {
 
     pub fn ty_with(&mut self, t: Ty, null: bool) -> String {
         let inner = self.ty_there(t);
+        if self.in_box(t, null) {
+            return format!("Option<{}<{inner}>>", self.pointer_to(t));
+        }
         if null { format!("Option<{inner}>") } else { inner }
     }
 

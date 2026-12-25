@@ -680,7 +680,9 @@ impl Infer<'_> {
                     inside = narrows(c, true);
                 }
                 self.scope(body, &inside);
-                self.stmts(update);
+                // The steps run where the test held and the body has not changed what it showed.
+                inside.retain(|n| !crate::specialize::assigns(body, n));
+                self.scope(update, &inside);
                 cond.is_none() && !breaks(body)
             }
             StmtKind::Each { name, ty, over, body, .. } => {
@@ -1281,7 +1283,7 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)
@@ -1343,6 +1345,7 @@ impl Infer<'_> {
                 r
             }
             "list.push"
+            | "array.push"
             | "list.push_first"
             | "deque.push_front"
             | "deque.push_back"
