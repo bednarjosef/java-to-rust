@@ -1,6 +1,7 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod inferred;
 mod lifetimes;
 
 use crate::generate::{closing, split};
@@ -63,7 +64,33 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     if !maybe.is_empty() {
         texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
     }
+    let texts = inferred::fewer(directory, texts, externs);
     lifetimes::shorter(directory, texts, externs)
+}
+
+/// Where in the program each error of a report is, the place itself first, and what is said of it.
+fn errors(report: &str) -> Vec<Vec<(usize, String)>> {
+    let known: Vec<Value> = report.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let errors = known.iter().filter(|d| d["level"] == "error");
+    let mut out: Vec<Vec<(usize, String)>> = Vec::new();
+    let mut other = false;
+    for d in errors {
+        let mut all: Vec<&Value> = d["spans"].as_array().into_iter().flatten().collect();
+        // Those without a place count the others.
+        if all.is_empty() {
+            other = true;
+            continue;
+        }
+        all.sort_by_key(|s| s["is_primary"] != true);
+        let main =
+            all.into_iter().filter(|s| s["file_name"].as_str().is_some_and(|f| f.ends_with("main.rs")));
+        let label = |s: &Value| s["label"].as_str().unwrap_or_default().to_string();
+        out.push(main.filter_map(|s| Some((s["byte_start"].as_u64()? as usize, label(s)))).collect());
+    }
+    if out.is_empty() && other {
+        out.push(Vec::new());
+    }
+    out
 }
 
 /// How many elements a local array has at most.

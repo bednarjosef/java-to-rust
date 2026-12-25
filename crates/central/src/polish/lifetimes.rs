@@ -1,9 +1,8 @@
 //! Texts that a function only looks at are `&str`: that they last as long as the program is for
 //! what the program keeps.
 
-use super::{Change, Texts, changed, report};
+use super::{Change, Texts, changed, look, report};
 use crate::generate::closing;
-use serde_json::Value;
 use std::ops::Range;
 use std::path::Path;
 
@@ -25,12 +24,27 @@ struct Function {
 /// The program with the lifetimes away that it builds without.
 pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
     // Within a function, the compiler finds out how long a text lasts.
+    if !texts.main.contains(STATIC) {
+        return texts;
+    }
     let inside: Vec<Range<usize>> = functions(&texts.main).into_iter().map(|f| f.body).collect();
     let inside = |at: usize| inside.iter().any(|b| b.contains(&at));
-    let known = texts.main.match_indices(STATIC).map(|(at, _)| at).filter(|at| inside(*at));
+    // What a closure is given can come from outside.
+    let outside = |at: usize| {
+        let line = texts.main[..at].rfind('\n').map_or(0, |n| n + 1);
+        texts.main[line..at].contains('|')
+    };
+    let known = texts.main.match_indices(STATIC).map(|(at, _)| at);
+    let known: Vec<usize> = known.filter(|at| inside(*at) && !outside(*at)).collect();
     let part = |at| (true, at, at + STATIC.len(), String::new());
-    let known = Change(known.map(part).collect());
-    let texts = changed(&texts, &[known]);
+    let least = changed(&texts, &[Change(known.into_iter().map(part).collect())]);
+    let least = if look(directory, &least, externs).is_some_and(|s| s.builds) { least } else { texts };
+    params(directory, least, externs)
+}
+
+/// The program with the lifetimes away from the parameters of its functions.
+fn params(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
+    let part = |at| (true, at, at + STATIC.len(), String::new());
     let mut functions = functions(&texts.main);
     for _ in 0..12 {
         functions.retain(|f| !f.params.is_empty());
@@ -47,15 +61,13 @@ pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         let Some(report) = report(directory, &better, externs) else { return texts };
         // A place of the new text, in the one before.
         let before = |at: usize| gone.iter().fold(at, |at, g| if *g <= at { at + STATIC.len() } else { at });
-        let mut wrong = false;
-        for line in report.lines() {
-            let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
-            if d["level"] != "error" {
-                continue;
-            }
-            let spans: Vec<(usize, &str)> = spans(&d).into_iter().map(|(at, l)| (before(at), l)).collect();
-            let Some((at, _)) = spans.first() else { continue };
-            wrong = true;
+        let errors = super::errors(&report);
+        if errors.is_empty() {
+            return better;
+        }
+        for spans in &errors {
+            let spans: Vec<(usize, &String)> = spans.iter().map(|(at, l)| (before(*at), l)).collect();
+            let Some((at, _)) = spans.first() else { return texts };
             let Some(f) = functions.iter_mut().find(|f| f.all.contains(at)) else { return texts };
             let returned = spans.iter().any(|(_, l)| l.starts_with("returning this value"));
             if returned && !f.given && f.borrowed == 1 && !f.result.is_empty() {
@@ -68,20 +80,8 @@ pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
                 f.params.clear();
             }
         }
-        if !wrong {
-            return better;
-        }
     }
     texts
-}
-
-/// Where in the program something went wrong, the place itself first, and what is said of it.
-fn spans(d: &Value) -> Vec<(usize, &str)> {
-    let mut all: Vec<&Value> = d["spans"].as_array().into_iter().flatten().collect();
-    all.sort_by_key(|s| s["is_primary"] != true);
-    let main = all.into_iter().filter(|s| s["file_name"].as_str().is_some_and(|f| f.ends_with("main.rs")));
-    main.filter_map(|s| Some((s["byte_start"].as_u64()? as usize, s["label"].as_str().unwrap_or_default())))
-        .collect()
 }
 
 fn functions(main: &str) -> Vec<Function> {
