@@ -58,7 +58,7 @@ pub struct Seen {
 /// Core's name of the failure that an operation raises when it cannot do its work.
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
-        "int.parse" | "int.parse_radix" | "float.parse" | "big.parse" => "Number",
+        "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
         "enum.value_of" => "Argument",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_lines" | "fs.write_text"
         | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
@@ -69,9 +69,8 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "map.at" | "map.take" | "set.take_out" => "Key",
         "list.place_of" | "str.place_of" | "list.take_out" | "or_empty" | "float.in_domain" => "Argument",
         "math.floor_div" | "math.floor_mod" | "float.quotient" | "int.quotient" | "math.add_exact"
-        | "math.mul_exact" | "math.sub_exact" | "math.neg_exact" | "math.abs_exact" | "math.narrow_exact" => {
-            "Arithmetic"
-        }
+        | "math.mul_exact" | "big.exact_i32" | "big.exact_i64" | "math.sub_exact" | "math.neg_exact"
+        | "math.abs_exact" | "math.narrow_exact" => "Arithmetic",
         "input.next_i32" | "input.next_f64" | "input.next_i64" => "Mismatch",
         "input.next_line" | "input.next_word" => "Missing",
         "iter.remove" | "iter.set" => "State",
@@ -113,6 +112,9 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             }
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
+                out.push("Arithmetic")
+            }
             "math.floor_mod" | "math.floor_div" if e.ty.is_int() && zero(&args[1]) => out.push("Arithmetic"),
             _ => out.extend(ranges(name)),
         },
@@ -135,7 +137,11 @@ fn counts(e: &Expr) -> bool {
 pub fn ranges(op: &str) -> &'static [&'static str] {
     match op {
         "list.sub" => &["Index", "Argument"],
-        "array.fill_range" | "array.sort_range" | "array.copy_range" => &["ArrayIndex", "Argument"],
+        "array.fill_range"
+        | "array.sort_range"
+        | "array.sort_range_by"
+        | "array.copy_range"
+        | "list.binary_search_range" => &["ArrayIndex", "Argument"],
         "array.copy" => &["ArrayIndex"],
         "array.copy_of" => &["Size"],
         "sb.insert" | "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => &["TextIndex"],

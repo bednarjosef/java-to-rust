@@ -321,7 +321,7 @@ class Calls:
 
     def deque_append(self, e, node, effect):
         x, = self.one(node)
-        return self.op(NONE, "deque.push_back_value", e, self.expr_for(x, self.item(e), x))
+        return self.op(NONE, "deque.push_back", e, self.expr_for(x, self.item(e), x))
 
     def deque_appendleft(self, e, node, effect):
         x, = self.one(node)

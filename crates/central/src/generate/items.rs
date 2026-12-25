@@ -1693,11 +1693,26 @@ impl Gen<'_> {
         out
     }
 
+    /// A static that another one is made of is used too.
+    fn use_what_statics_need(&mut self) {
+        for s in self.p.statics.iter().rev() {
+            if s.ty == Type::Void || self.statics_used.contains(&(s.class.clone(), s.name.clone())) {
+                let mut see = |e: &Expr| {
+                    if let ExprKind::Static { class, name } = &e.kind {
+                        self.statics_used.insert((class.clone(), name.clone()));
+                    }
+                };
+                s.init.iter().for_each(|e| walk_expr(e, &mut see, &mut |_| {}));
+            }
+        }
+    }
+
     /// The statics that the program changes, or that are not plain constants: `(name, type, value)`.
     fn statics(&mut self) -> (String, Vec<(String, String, String)>, String) {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
+        self.use_what_statics_need();
         // The code that runs before the static at hand has its value.
         let mut earlier: Vec<Stmt> = Vec::new();
         for s in self.p.statics.clone() {
@@ -1944,7 +1959,7 @@ impl Gen<'_> {
                 out = format!("use num_traits::{named};\n{out}");
             }
         }
-        if code.contains(".mod_floor(") {
+        if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
         if mentions(code, "BigInt") {

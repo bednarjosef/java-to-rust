@@ -1,6 +1,7 @@
 package library.java.util;
 
 import java.util.Arrays;
+import java.util.stream.IntStream;
 
 /** A set of small numbers, one bit for each. */
 public class BitSet {
@@ -15,6 +16,26 @@ public class BitSet {
             throw new NegativeArraySizeException("nbits < 0: " + size);
         }
         words = new long[(size + 63) / 64];
+    }
+
+    /** The set of the bits that are set in the numbers, 64 of each. */
+    public static BitSet valueOf(long[] words) {
+        int count = words.length;
+        while (count > 0 && words[count - 1] == 0) {
+            count--;
+        }
+        BitSet set = new BitSet(0);
+        set.words = Arrays.copyOf(words, count);
+        return set;
+    }
+
+    /** The same for bytes, the lowest first. */
+    public static BitSet valueOf(byte[] bytes) {
+        long[] words = new long[(bytes.length + 7) / 8];
+        for (int i = 0; i < bytes.length; i++) {
+            words[i / 8] |= (bytes[i] & 0xffL) << (i % 8 * 8);
+        }
+        return valueOf(words);
     }
 
     private static void check(int i) {
@@ -57,6 +78,14 @@ public class BitSet {
             set(i);
         } else {
             clear(i);
+        }
+    }
+
+    public void set(int from, int to, boolean value) {
+        if (value) {
+            set(from, to);
+        } else {
+            clear(from, to);
         }
     }
 
@@ -129,6 +158,14 @@ public class BitSet {
         return i;
     }
 
+    public int previousSetBit(int from) {
+        int i = Math.min(from, words.length * 64 - 1);
+        while (i >= 0 && !get(i)) {
+            i--;
+        }
+        return i;
+    }
+
     public int cardinality() {
         int count = 0;
         for (long word : words) {
@@ -145,6 +182,32 @@ public class BitSet {
             }
         }
         return 0;
+    }
+
+    /** For how many numbers there is room. */
+    public int size() {
+        return words.length * 64;
+    }
+
+    public long[] toLongArray() {
+        return Arrays.copyOf(words, (length() + 63) / 64);
+    }
+
+    public byte[] toByteArray() {
+        byte[] bytes = new byte[(length() + 7) / 8];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) (words[i / 8] >>> (i % 8 * 8));
+        }
+        return bytes;
+    }
+
+    /** The numbers in the set, the least first. */
+    public IntStream stream() {
+        return IntStream.range(0, words.length * 64).filter(i -> get(i));
+    }
+
+    public Object clone() {
+        return valueOf(words);
     }
 
     public boolean isEmpty() {

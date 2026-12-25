@@ -475,8 +475,8 @@ impl<'a> Find<'a> {
             "stream.zip" => {
                 Item { least: ANY, parts: args.iter().map(|a| self.item_of(m, a, here)).collect() }
             }
-            "stream" | "stream.filter" | "stream.reversed" | "stream.sorted" | "stream.sorted_by"
-            | "stream.limit" | "stream.skip" => self.item_of(m, &args[0], here),
+            "stream" | "stream.filter" | "stream.there" | "stream.reversed" | "stream.sorted"
+            | "stream.sorted_by" | "stream.limit" | "stream.skip" => self.item_of(m, &args[0], here),
             "stream.map" => match &args[1].kind {
                 ExprKind::Lambda { params, body, .. } if params.len() == 1 => match &body[..] {
                     [Stmt { kind: StmtKind::Return(Some(e)), .. }] => self.item(m, e, here),

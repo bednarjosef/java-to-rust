@@ -424,7 +424,18 @@ impl Steps<'_> {
                 statement = true;
                 e
             }
-            StmtKind::Throw(e) | StmtKind::Yield(e) | StmtKind::Return(Some(e)) => e,
+            StmtKind::Return(Some(e)) => {
+                // `return ++i`: nothing sees the local any more.
+                if let ExprKind::Update { target, op, value, at, post: false } = &e.kind
+                    && matches!(target.kind, ExprKind::Local(_))
+                    && target.ty == *at
+                    && !self.tries
+                {
+                    e.kind = ExprKind::Binary { op: *op, l: target.clone(), r: value.clone() };
+                }
+                e
+            }
+            StmtKind::Throw(e) | StmtKind::Yield(e) => e,
             StmtKind::If { c, .. } => c,
             StmtKind::Each { over, .. } => over,
             _ => return Default::default(),

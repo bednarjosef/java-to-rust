@@ -465,19 +465,33 @@ final class Lowering {
             return name;
         }
         int same = 0;
+        boolean alike = false;
+        String shown = parameters(root, false);
         for (Symbol s : ((ClassSymbol) root.owner).members().getSymbolsByName(root.name)) {
             if (s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()) {
                 same++;
+                alike |= o != root && parameters(o, false).equals(shown);
             }
         }
         boolean hiding = hiding().contains(root);
         if (same > 1 || hiding) {
-            name += ":" + root.type.getParameterTypes().stream()
-                    .map(t -> JavaFrontend.types.erasure(t).tsym.getSimpleName().toString()
-                            + (t.hasTag(TypeTag.ARRAY) ? "[]" : "")).collect(Collectors.joining(","));
+            name += ":" + (alike ? parameters(root, true) : shown);
         }
         // Another class's method can have the very same signature.
         return hiding && (root.isStatic() || root.isPrivate()) ? name + "@" + name((ClassSymbol) root.owner) : name;
+    }
+
+    /** The types of the method's parameters, by their simple names unless `whole`. */
+    private static String parameters(MethodSymbol m, boolean whole) {
+        return m.type.getParameterTypes().stream().map(t -> parameter(JavaFrontend.types.erasure(t), whole))
+                .collect(Collectors.joining(","));
+    }
+
+    private static String parameter(Type t, boolean whole) {
+        if (t instanceof Type.ArrayType a) {
+            return parameter(a.elemtype, whole) + "[]";
+        }
+        return (whole ? t.tsym.getQualifiedName() : t.tsym.getSimpleName()).toString();
     }
 
     /** The first method that `m` overrides, or `m`. */
@@ -689,6 +703,7 @@ final class Lowering {
             start = (ClassSymbol) main.owner;
             entry = Json.list(List.of(Json.string(name((ClassSymbol) main.owner)), Json.string(methodName(main))));
         }
+        JavaOps.stacks = reached.stacks;
         implemented();
         // A class gets into the program when code of another names it.
         Map<ClassSymbol, String> lowered = new HashMap<>();
@@ -704,7 +719,11 @@ final class Lowering {
         List<String> output = new ArrayList<>(classes.keySet().stream().filter(lowered::containsKey).map(lowered::get).toList());
         // The exceptions that Core's own operations raise, by Core's names for them.
         List<String> failures = new ArrayList<>();
-        for (var f : JavaOps.FAILURES.entrySet()) {
+        Map<String, String> raised = new TreeMap<>(JavaOps.FAILURES);
+        if (reached.stacks) {
+            raised.putAll(Map.of("list.remove_last", "java.util.EmptyStackException", "list.last", "java.util.EmptyStackException"));
+        }
+        for (var f : raised.entrySet()) {
             ClassSymbol c = JavaFrontend.elements.getTypeElement(f.getValue());
             failures.add(f.getKey());
             failures.add(Json.string(name(c)));

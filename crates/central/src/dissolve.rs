@@ -16,19 +16,100 @@ pub fn dissolve(p: &mut Closed) -> bool {
     steps.iter().fold(false, |any, step| step(p) | any)
 }
 
-/// The values that Java fails without, where the program catches that failure: what one of them is
-/// in stays, though nothing takes what it gives.
-fn wanted(p: &Closed) -> HashSet<ExprId> {
-    if crate::tidy::caught(p).contains("Null") { p.needed.clone() } else { HashSet::new() }
+/// What can be told of a value that nothing takes.
+struct Wanted {
+    /// The values that Java fails without, where the program catches that failure: what one of them
+    /// is in stays, though nothing takes what it gives.
+    needed: HashSet<ExprId>,
+    /// The constructors that do nothing but give their object its fields.
+    makers: HashSet<MethodKey>,
+    /// Whether the program catches the failure to make an array of a negative size.
+    sizes: bool,
+}
+
+impl Wanted {
+    fn contains(&self, e: &ExprId) -> bool {
+        self.needed.contains(e)
+    }
+}
+
+fn wanted(p: &Closed) -> Wanted {
+    let caught = crate::tidy::caught(p);
+    let needed = if caught.contains("Null") { p.needed.clone() } else { HashSet::new() };
+    let mut out = Wanted { needed, makers: HashSet::new(), sizes: caught.contains("Size") };
+    let mut left: Vec<&MethodKey> =
+        p.methods.keys().filter(|k| p.methods[*k].kind == MethodKind::Ctor).collect();
+    loop {
+        let before = left.len();
+        let found: Vec<&MethodKey> = left
+            .extract_if(.., |k| p.methods[*k].body.iter().flatten().all(|s| only_fills(s, &out)))
+            .collect();
+        out.makers.extend(found.into_iter().cloned());
+        if left.len() == before {
+            return out;
+        }
+    }
+}
+
+/// Whether the statement of a constructor only gives the new object something.
+fn only_fills(s: &Stmt, wanted: &Wanted) -> bool {
+    match &s.kind {
+        StmtKind::Let { init, .. } => init.as_ref().is_none_or(|e| idle(e, wanted)),
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
+            matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This))
+                && idle(value, wanted)
+        }
+        StmtKind::Expr(e) => idle(e, wanted),
+        StmtKind::If { c, t, e } => idle(c, wanted) && t.iter().chain(e).all(|s| only_fills(s, wanted)),
+        StmtKind::Fields => true,
+        _ => false,
+    }
 }
 
 /// Whether nothing is lost without `e`.
-fn idle(e: &Expr, wanted: &HashSet<ExprId>) -> bool {
-    let mut found = false;
-    if !wanted.is_empty() {
-        walk_expr(e, &mut |e| found |= wanted.contains(&e.id), &mut |_| {});
-    }
-    !found && pure(e)
+fn idle(e: &Expr, wanted: &Wanted) -> bool {
+    !wanted.contains(&e.id)
+        && match &e.kind {
+            ExprKind::New { ctor, args } => {
+                matches!(&e.ty, Type::Class(c, _) if wanted.makers.contains(&(c.clone(), ctor.clone())))
+                    && args.iter().all(|a| idle(a, wanted))
+            }
+            ExprKind::NewArray(dims) => dims
+                .iter()
+                .all(|d| idle(d, wanted) && (!wanted.sizes || matches!(d.kind, ExprKind::Int(0..)))),
+            ExprKind::Items(items) => items.iter().all(|i| idle(i, wanted)),
+            // An array of a type variable's values is made as one of any values.
+            ExprKind::Cast(made) if matches!(made.kind, ExprKind::NewArray(_) | ExprKind::Items(_)) => {
+                idle(made, wanted)
+            }
+            ExprKind::Op(name, args) if made_empty(name) => args.iter().all(|a| idle(a, wanted)),
+            _ => {
+                let mut all = pure(e);
+                if all && !wanted.needed.is_empty() {
+                    walk_expr(e, &mut |e| all &= !wanted.contains(&e.id), &mut |_| {});
+                }
+                all
+            }
+        }
+}
+
+/// Whether the operation makes a new container and does nothing else.
+fn made_empty(name: &str) -> bool {
+    matches!(
+        name,
+        "list.new"
+            | "list.of"
+            | "deque.new"
+            | "heap.new"
+            | "sb.new"
+            | "map.new_hash"
+            | "map.new_linked"
+            | "map.new_concurrent"
+            | "map.new_tree"
+            | "set.new_hash"
+            | "set.new_linked"
+            | "set.new_tree"
+    )
 }
 
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
@@ -126,7 +207,7 @@ pub struct Numbers {
     needed: HashSet<ExprId>,
     untested: HashSet<ExprId>,
     /// Those of the needed ones whose lack is a failure that the program catches.
-    wanted: HashSet<ExprId>,
+    wanted: Wanted,
 }
 
 impl Numbers {
@@ -167,7 +248,7 @@ impl Numbers {
             self.needed.insert(to);
         }
         if self.wanted.contains(&from) {
-            self.wanted.insert(to);
+            self.wanted.needed.insert(to);
         }
         if self.untested.contains(&from) {
             self.untested.insert(to);
@@ -393,7 +474,7 @@ fn is_access(m: &Method, value: &Expr) -> bool {
 }
 
 /// Whether the value goes on only if there is something in the local.
-fn needs(value: &Expr, name: &str, wanted: &HashSet<ExprId>) -> bool {
+fn needs(value: &Expr, name: &str, wanted: &Wanted) -> bool {
     let mut found = false;
     walk_expr(
         value,
@@ -561,12 +642,7 @@ fn is_const(a: &Expr) -> bool {
 
 /// Whether the arguments can go where the parameters are in `value`: each is worked out once, or is
 /// a name, and nothing changes places that could tell. `again` are the names that get other values.
-fn can_replace(
-    value: &Expr,
-    given: &[(String, Expr)],
-    again: &HashSet<String>,
-    wanted: &HashSet<ExprId>,
-) -> bool {
+fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, wanted: &Wanted) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
     let quiet = given.iter().all(|(_, a)| pure(a));
@@ -876,6 +952,7 @@ fn run_here(
         }
         receiver = Some((**r).clone());
     }
+    let mut made = Vec::new();
     for (a, q) in args.iter().zip(params) {
         let uses = uses(&q.name);
         if uses == 0 && idle(a, &numbers.wanted) {
@@ -884,6 +961,9 @@ fn run_here(
         let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
         if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
+            if matches!(a.kind, ExprKind::New { .. }) {
+                made.push((&q.name, &a.ty));
+            }
             continue;
         }
         let name = numbers.name(&q.name);
@@ -904,6 +984,14 @@ fn run_here(
         });
         names.insert(own.into(), r.kind);
     }
+    // A new object is of its own class, whatever the parameter is of.
+    rewrite_stmts(&mut body, &mut |x| {
+        if let ExprKind::Local(n) = &x.kind
+            && let Some((_, ty)) = made.iter().find(|m| m.0 == n)
+        {
+            x.ty = (*ty).clone();
+        }
+    });
     rename(&mut body, &names);
     rewrite_stmts(&mut body, &mut |x| {
         numbers.next += 1;
@@ -1677,7 +1765,7 @@ fn results(p: &mut Closed) -> bool {
 }
 
 /// Leaves the values of the returns out.
-fn no_result(body: &mut Vec<Stmt>, wanted: &HashSet<ExprId>) {
+fn no_result(body: &mut Vec<Stmt>, wanted: &Wanted) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
         if let StmtKind::Return(value) = &mut s.kind

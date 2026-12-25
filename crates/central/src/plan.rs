@@ -104,6 +104,14 @@ pub enum Repair {
     Here(Vec<MethodKey>),
 }
 
+/// The order of a queue: the code that compares `self` with `other`, and what comes along with the
+/// elements for it, as code and type.
+#[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QueueOrder {
+    pub code: String,
+    pub keys: Vec<(String, String)>,
+}
+
 #[derive(Default, Debug)]
 pub struct Decisions {
     pub repairs: HashSet<Repair>,
@@ -138,7 +146,7 @@ pub struct Decisions {
     /// Families whose objects something else holds before they are whole: they need a place.
     pub placed: HashSet<String>,
     /// The orders that the queues of each kind are made with, by where they are made.
-    pub queues: HashMap<u32, BTreeMap<ExprId, String>>,
+    pub queues: HashMap<u32, BTreeMap<ExprId, QueueOrder>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
     pub waiting: HashMap<String, (BTreeMap<ExprId, String>, bool)>,
     /// What the failures of each class are made with.
@@ -975,7 +983,7 @@ pub fn resizes(op: &str) -> bool {
             | "deque.push_back"
             | "deque.offer"
             | "deque.offer_front"
-            | "deque.push_back_value"
+            | "list.push_value"
             | "set.add"
             | "list.insert"
             | "list.remove_at"

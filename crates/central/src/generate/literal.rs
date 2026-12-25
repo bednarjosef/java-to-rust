@@ -59,7 +59,7 @@ impl Gen<'_> {
             let inner = self.container_ty(v.ty);
             let pool = self.pool(&inner);
             self.world(1);
-            Val { code: Self::slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
+            Val { code: self.made_slot(&pool, &v.code, v.prec), prec: ATOM, mode: Mode::Place, ..v }
         } else {
             v
         };

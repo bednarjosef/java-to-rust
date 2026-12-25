@@ -560,7 +560,10 @@ impl Casts<'_> {
         let ty = e.ty.clone();
         let mut inner =
             std::mem::replace(inner.as_mut(), Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null });
-        inner.ty = ty;
+        // A new object is of the class that it is made of.
+        if !matches!(inner.kind, ExprKind::New { .. }) {
+            inner.ty = ty;
+        }
         *e = inner;
     }
 
@@ -903,6 +906,18 @@ fn names(e: &Expr, place: &Expr) -> bool {
     found
 }
 
+/// Whether the function only tells whether what it is given is there.
+fn tests_there(f: &Expr) -> bool {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else { return false };
+    let [Stmt { kind: StmtKind::Return(Some(test)), .. }] = &body[..] else { return false };
+    let of = match &test.kind {
+        ExprKind::Op(name, args) if name == "non_null_test" => &args[0],
+        ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => &**l,
+        _ => return false,
+    };
+    matches!(&of.kind, ExprKind::Local(n) if *n == params[0].name)
+}
+
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -914,6 +929,19 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
+        // `filter(x -> x != null)` lets those through that are there.
+        ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
+            args.truncate(1);
+            Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
+        }
+        // The size of an array that is written out.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "len" | "array.len")
+                && matches!(&args[0].kind, ExprKind::Items(items) if items.iter().all(pure)) =>
+        {
+            let ExprKind::Items(items) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(items.len() as i64))
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"

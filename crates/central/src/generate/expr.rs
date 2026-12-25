@@ -38,6 +38,17 @@ pub fn tight(code: &str, prec: u8, least: u8) -> String {
     if prec < least { format!("({code})") } else { code.to_string() }
 }
 
+/// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
+/// arguments of a type.
+pub fn ends_as_type(code: &str, prec: u8) -> bool {
+    prec == AS
+        || prec < AS
+            && code.rsplit_once(" as ").is_some_and(|(_, last)| {
+                last.starts_with(|c: char| c.is_ascii_lowercase())
+                    && last.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+}
+
 /// Whether `code` names `word` on its own.
 pub fn mentions(code: &str, word: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -455,10 +466,23 @@ impl Gen<'_> {
         let class = self.failure_class(if get == "at" { "ArrayIndex" } else { "Index" });
         // The helper says which index it was.
         let told = self.is_told(&class);
+        // The helpers take slices, which a `VecDeque` is none of.
+        let deque = told && *self.f.shape(a.ty) == Shape::Deque;
         if told {
-            self.helpers.insert(if write { "at_mut" } else { "at" });
+            self.helpers.insert(match (deque, write) {
+                (true, _) => "no_element",
+                (_, true) => "at_mut",
+                _ => "at",
+            });
         }
-        let (code, mode) = if !told {
+        let (code, mode) = if deque {
+            let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
+            let list = tight(&a.code, a.prec, ATOM);
+            let length = if write { "length".to_string() } else { format!("{list}.len()") };
+            let code = format!("{list}.{own}({at}).ok_or_else(|| no_element({at}, {length}))");
+            let code = if write { format!("{{ let length = {list}.len(); {code} }}") } else { code };
+            (code, mode)
+        } else if !told {
             let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
             (format!("{}.{own}({at})", tight(&a.code, a.prec, ATOM)), mode)
         } else if write {
@@ -536,15 +560,11 @@ impl Gen<'_> {
         if !through {
             return v;
         }
-        self.reach(v, write)
-    }
-
-    fn reach(&mut self, v: Val, write: bool) -> Val {
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
         self.world(if write { 2 } else { 1 });
         Val {
-            code: Self::slot(&pool, &v.code, v.prec),
+            code: self.in_pool(&pool, (v.code, v.prec), e, write),
             prec: ATOM,
             mode: Mode::Place,
             null: false,
@@ -694,7 +714,7 @@ impl Gen<'_> {
     /// changes the world, or looks into a pool that is lent to be changed, it goes before the loan.
     pub fn in_pool(&mut self, pool: &str, index: (String, u8), e: &Expr, write: bool) -> String {
         let (index, prec) = index;
-        let within = write && index.contains(&format!("world.{pool}["));
+        let within = write && (index.contains(&format!("world.{pool}[")) || whole(&index, "world"));
         if !within && (!mentions(&index, "world") || !index.contains('(') || !self.changes_world(e)) {
             return Self::slot(pool, &index, prec);
         }
@@ -961,7 +981,7 @@ impl Gen<'_> {
     /// Whether a static is a constant of the program, and if so, whether it is an array.
     pub fn constant(&self, class: &str, name: &str) -> Option<bool> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
-        let init = s.init.as_ref()?;
+        let init = &*self.with_constants(s.init.as_ref()?);
         if !s.is_final
             && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
         {
@@ -1011,7 +1031,8 @@ impl Gen<'_> {
             }
             elem = self.f.arg(elem, 0);
         }
-        (!self.f.null(elem) && self.is_copy(elem) && all_literal(init)).then_some(true)
+        let table = !self.f.null(elem) && self.is_copy(elem) && all_literal(init);
+        (table && self.rows_stay(class, name, init)).then_some(true)
     }
 
     // ---- forms
@@ -1258,11 +1279,17 @@ impl Gen<'_> {
             _ => {}
         }
         let v = self.val(e, false);
+        if let Some(depth) = self.constant_part(e)
+            && v.mode == Mode::Place
+        {
+            let code = super::tables::lists(&v.code, depth);
+            return self.wrap_null(code, ATOM, (false, false), (null, boxed), v.ty);
+        }
         self.to_own_in(v, Some(e), null, boxed, dynamic)
     }
 
     /// Whether the code of `e` is a local that the value can be moved out of.
-    fn movable(&self, e: Option<&Expr>, v: &Val) -> bool {
+    pub fn movable(&self, e: Option<&Expr>, v: &Val) -> bool {
         match e.map(|e| &e.kind) {
             Some(ExprKind::Local(_)) => v.mode == Mode::Place,
             Some(ExprKind::Cast(inner)) => self.movable(Some(inner), v),
@@ -1775,6 +1802,18 @@ impl Gen<'_> {
                 return self.own_val(v.0, v.1, ty);
             }
         }
+        // `n.signum() < 0` is `n < 0`.
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+            && matches!(r.kind, ExprKind::Int(0))
+            && let ExprKind::Op(name, args) = &l.kind
+            && name == "big.sign"
+        {
+            let a = self.val(&args[0], false);
+            let a = self.solid(a, false);
+            let loan = if a.mode == Mode::Ref { "*" } else { "" };
+            let a = tight(&a.code, a.prec, 50);
+            return self.own_val(format!("{loan}{a} {} BigInt::ZERO", sign(op)), 50, ty);
+        }
         // `compare(a, b) < 0` is `a < b`.
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
             && matches!(r.kind, ExprKind::Int(0))
@@ -1912,7 +1951,8 @@ impl Gen<'_> {
         let level = level(op);
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
-        let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
+        let generic = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) && ends_as_type(&a.0, a.1);
+        let left = if generic { ATOM } else { left };
         let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
         let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
         self.own_val(code, level, ty)
@@ -2795,7 +2835,7 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         let key = (class.clone(), ctor.to_string());
-        let m = &self.p.methods[&key];
+        let m = self.p.methods.get(&key).unwrap_or_else(|| panic!("{class} has no {ctor}"));
         let mut codes: Vec<(String, String)> = Vec::new();
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
@@ -3034,12 +3074,13 @@ impl Gen<'_> {
                 let row = self.container_ty(elem);
                 self.world(2);
                 let (push, id) = self.add_to_pool(&row, &inner);
+                let id = if self.f.null(elem) { format!("Some({id})") } else { id };
                 return match self.f.length(ty) {
                     Some(n) => format!("std::array::from_fn::<_, {n}, _>(|_| {{ {push}{id} }})"),
                     None => format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()"),
                 };
             }
-            inner
+            if self.f.null(elem) { format!("Some({inner})") } else { inner }
         } else {
             self.empty_value(elem, self.f.null(elem))
         };
@@ -3086,6 +3127,7 @@ impl Gen<'_> {
             Shape::Prim(Type::Char) => "'\\0'".into(),
             Shape::Prim(Type::I32 | Type::Size) => "0".into(),
             Shape::Prim(p) => format!("0{}", prim(p)),
+            Shape::Random => format!("{}::new(0)", self.ty(t)),
             Shape::Str if !self.f.dynamic(t) => "\"\"".into(),
             Shape::Str | Shape::Builder => "String::new()".into(),
             Shape::Class(c) if self.pooled(c) => {
@@ -3106,7 +3148,6 @@ impl Gen<'_> {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
-            | Shape::Random
             | Shape::Input
             | Shape::Lines
                 if self.is_copy(t) =>

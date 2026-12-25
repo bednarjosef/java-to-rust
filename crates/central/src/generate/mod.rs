@@ -59,7 +59,7 @@ use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::left::Place;
-use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage, User};
+use crate::plan::{Decisions, Family, Form, Plan, QueueOrder, Repair, Storage, User};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
@@ -247,6 +247,8 @@ pub struct Gen<'a> {
     ids: BTreeMap<String, String>,
     pub derives: BTreeMap<usize, BTreeSet<&'static str>>,
     pub statics_used: BTreeSet<(String, String)>,
+    /// Whether the constant tables that were looked at can be arrays of arrays.
+    pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
@@ -319,7 +321,9 @@ pub struct Gen<'a> {
     /// The sorted copies that need no more than loans of what they sort.
     lent_copies: HashSet<ExprId>,
     /// The types that wrap the elements of queues, by the element and the order.
-    queued: BTreeMap<(String, String), String>,
+    queued: BTreeMap<(String, QueueOrder), String>,
+    /// The order of a queue is written: what its elements are compared by comes along with them.
+    queues_order: bool,
     /// The elements of which streams around here make streams of their own.
     flattened: Vec<String>,
     /// Whether what is written now is all of a statement, so that others can go before it.
@@ -480,6 +484,7 @@ impl<'a> Gen<'a> {
             ids: BTreeMap::new(),
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
+            tables: Default::default(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             cleared: None,
@@ -520,6 +525,7 @@ impl<'a> Gen<'a> {
             given_later: HashSet::new(),
             lent_copies: HashSet::new(),
             queued: BTreeMap::new(),
+            queues_order: false,
             flattened: Vec::new(),
             top: false,
             pre: String::new(),
@@ -790,6 +796,16 @@ impl<'a> Gen<'a> {
         let index = index.strip_prefix('*').filter(|_| prec == UNARY).unwrap_or(index);
         let prec = if prec == UNARY && !index.starts_with(['&', '*', '-', '!']) { ATOM } else { prec };
         format!("world.{pool}[{}.0]", expr::tight(index, prec, ATOM))
+    }
+
+    /// The same where the index may be what a function gives that changes the world: that runs
+    /// before the pool is lent.
+    pub fn made_slot(&mut self, pool: &str, index: &str, prec: u8) -> String {
+        if !index.ends_with(", world)") && !index.ends_with("(world)") {
+            return Self::slot(pool, index, prec);
+        }
+        let name = self.free_name("made");
+        format!("{{ let {name} = {index}; &world.{pool}[{name}.0] }}")
     }
 
     /// What puts an object into the pool of its type, and the place that it has there then.

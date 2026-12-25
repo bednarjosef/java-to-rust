@@ -2103,6 +2103,7 @@ fn same_stream(op: &str) -> bool {
     matches!(
         op,
         "stream.filter"
+            | "stream.there"
             | "stream.take_while"
             | "stream.drop_while"
             | "stream.peek"
@@ -2180,15 +2181,8 @@ fn carries(op: &str) -> bool {
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
-        "list.push"
-        | "list.push_first"
-        | "deque.push_front"
-        | "deque.push_back"
-        | "deque.offer"
-        | "deque.offer_front"
-        | "deque.push_back_value"
-        | "set.add"
-        | "array.fill" => Some(1),
+        "list.push" | "list.push_first" | "deque.push_front" | "deque.push_back" | "deque.offer"
+        | "deque.offer_front" | "list.push_value" | "set.add" | "array.fill" => Some(1),
         "list.insert" | "list.set" => Some(2),
         "array.fill_range" => Some(3),
         _ => None,
@@ -2204,8 +2198,17 @@ pub fn indexes_of(op: &str) -> &'static [usize] {
         "list.copies" | "array.empty" => &[0],
         "str.starts_with_from" => &[2],
         "sb.push_range" => &[2, 3],
-        "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub" | "array.fill_range"
-        | "array.copy_range" | "array.sort_range" | "str.from_range" => &[1, 2],
+        "str.sub"
+        | "list.swap"
+        | "sb.delete"
+        | "sb.replace"
+        | "list.sub"
+        | "array.fill_range"
+        | "array.copy_range"
+        | "array.sort_range"
+        | "array.sort_range_by"
+        | "list.binary_search_range"
+        | "str.from_range" => &[1, 2],
         "array.copy" => &[1, 3, 4],
         _ => &[],
     }
@@ -2248,7 +2251,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "array.clone"
                     | "deque.push_front"
                     | "deque.push_back"
-                    | "deque.push_back_value"
+                    | "list.push_value"
                     | "deque.offer"
                     | "deque.offer_front"
                     | "deque.poll_front"
@@ -2321,6 +2324,7 @@ fn keeps_elements(op: &str) -> bool {
                 | "array.sort"
                 | "array.sort_by"
                 | "array.sort_range"
+                | "array.sort_range_by"
                 | "array.equals"
                 | "array.stream"
                 | "array.copy"
@@ -2338,6 +2342,7 @@ fn keeps_elements(op: &str) -> bool {
                 | "list.position"
                 | "list.rposition"
                 | "list.binary_search"
+                | "list.binary_search_range"
                 | "list.reserve"
                 | "list.trim"
                 | "list.frequency"

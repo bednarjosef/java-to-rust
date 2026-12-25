@@ -688,6 +688,9 @@ impl Infer<'_> {
             return;
         }
         for (x, y) in x.args.iter().zip(&y.args) {
+            // What can be missing in one is an `Option` in the other as well.
+            self.edge(x.null, y.null);
+            self.edge(y.null, x.null);
             self.alike(*x, *y);
         }
     }
@@ -957,7 +960,10 @@ impl Infer<'_> {
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
-            ExprKind::Op(name, args) if !args.is_empty() => {
+            ExprKind::Op(name, args)
+                if matches!(name.as_str(), "map.get" | "map.known")
+                    || name.starts_with("deque.p") && !name.starts_with("deque.push") =>
+            {
                 let held =
                     self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
                 self.view(held)
@@ -1010,8 +1016,8 @@ impl Infer<'_> {
                 }
             }
             ExprKind::Static { class, name } => {
-                let t = self.f.statics[&(class.clone(), name.clone())];
-                self.view(t)
+                let known = self.f.statics.get(&(class.clone(), name.clone())).copied();
+                self.view(known.unwrap_or_else(|| panic!("no static {name} in {class}")))
             }
             ExprKind::Index { array, index } => {
                 let a = self.expr(array);
@@ -1479,7 +1485,7 @@ impl Infer<'_> {
             | "array.clone" => {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
-                self.flow(from, to);
+                self.copied(&args[0], from, to);
                 self.node(t[0]).ordered = true;
                 self.order_of_views(&args[0]);
                 if name == "stream.to_frozen_list" {
@@ -1564,15 +1570,8 @@ impl Infer<'_> {
                 self.flow(t[1], to);
                 r
             }
-            "list.push"
-            | "array.push"
-            | "list.push_first"
-            | "deque.push_front"
-            | "deque.push_back"
-            | "deque.offer"
-            | "deque.offer_front"
-            | "deque.push_back_value"
-            | "set.add" => {
+            "list.push" | "array.push" | "list.push_first" | "deque.push_front" | "deque.push_back"
+            | "deque.offer" | "deque.offer_front" | "list.push_value" | "set.add" => {
                 if name == "array.push" {
                     self.f.growing.push(t[0].node);
                 }
@@ -1651,9 +1650,9 @@ impl Infer<'_> {
                 let found = out(self);
                 self.missing(found)
             }
-            "list.binary_search" | "list.binary_search_by" => {
+            "list.binary_search" | "list.binary_search_by" | "list.binary_search_range" => {
                 let a = self.arg(t[0], 0);
-                match t.get(2) {
+                match t.get(2).filter(|_| name == "list.binary_search_by") {
                     Some(by) => _ = self.call(*by, &[a, a]),
                     None => self.node(a).ordered = true,
                 }
@@ -1664,6 +1663,14 @@ impl Infer<'_> {
                 let a = self.arg(t[0], 0);
                 if !matches!(args[1].kind, ExprKind::Null) {
                     self.call(t[1], &[a, a]);
+                }
+                out(self)
+            }
+            "array.sort_range_by" => {
+                self.write(&args[0], t[0]);
+                let a = self.arg(t[0], 0);
+                if !matches!(args[3].kind, ExprKind::Null) {
+                    self.call(t[3], &[a, a]);
                 }
                 out(self)
             }
@@ -1689,7 +1696,7 @@ impl Infer<'_> {
                 let r = out(self);
                 let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
                 self.flow(from, to);
-                if !matches!(self.f.shape(to), Shape::Prim(_)) {
+                if !matches!(self.f.shape(to), Shape::Prim(_)) && !no_longer(&args[0], &args[1]) {
                     self.mark(to.null);
                 }
                 r
@@ -1892,6 +1899,12 @@ impl Infer<'_> {
                 self.flow(from, to);
                 r
             }
+            "opt.stream" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                self.flow(from, to);
+                r
+            }
             "opt.get" | "opt.need" | "opt.or_else_throw" => {
                 if t.len() > 1 {
                     self.call(t[1], &[]);
@@ -1969,6 +1982,13 @@ impl Infer<'_> {
                 let a = self.arg(t[0], 0);
                 self.call(t[1], &[a]);
                 if e.ty == Type::Bool { out(self) } else { self.view(t[0]) }
+            }
+            "stream.there" => {
+                let r = out(self);
+                let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                let there = self.present(from);
+                self.flow(there, to);
+                r
             }
             "stream.map" => {
                 let r = out(self);
@@ -2197,7 +2217,7 @@ impl Infer<'_> {
                 self.mark(r.null);
                 r
             }
-            "equals" | "compare" => {
+            "equals" | "array.equals" | "compare" => {
                 let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
                 if a == Shape::Unknown || b == Shape::Unknown || a == b {
                     self.alike(t[0], t[1]);
@@ -2401,6 +2421,18 @@ fn labelled_breaks(body: &[Stmt]) -> bool {
     let mut found = false;
     walk(body, &mut |_| {}, &mut |s| found |= matches!(&s.kind, StmtKind::Break(Some(_))));
     found
+}
+
+/// Whether a copy of the array with `n` elements has no more than the array has.
+pub fn no_longer(array: &Expr, n: &Expr) -> bool {
+    match &n.kind {
+        ExprKind::Op(op, of) => op == "array.len" && crate::generate::same_place(&of[0], array),
+        ExprKind::Binary { op: BinOp::Sub, l, r } => {
+            matches!(r.kind, ExprKind::Int(0..)) && no_longer(array, l)
+        }
+        ExprKind::Int(0) => true,
+        _ => false,
+    }
 }
 
 /// Whether evaluating `e` does nothing but give its value, by its form alone.
