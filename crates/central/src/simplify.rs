@@ -31,17 +31,32 @@ pub fn simplify(p: &mut Closed) {
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     crate::tidy::tidy(p);
+    number(p);
+    prune(p);
+}
+
+/// Gives each expression a number of its own: new ones have none, and a copy has that of the one it
+/// was made from, of which other things can be known where that is.
+fn number(p: &mut Closed) {
     let mut next = p.exprs;
+    let mut taken = vec![false; next as usize + 1];
+    taken[0] = true;
+    let (needed, untested) = (&mut p.needed, &mut p.untested);
     for m in p.methods.values_mut() {
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
-            if e.id == 0 {
-                next += 1;
-                e.id = next;
+            if !std::mem::replace(&mut taken[e.id as usize], true) {
+                return;
             }
+            next += 1;
+            for marked in [&mut *needed, &mut *untested] {
+                if marked.contains(&e.id) {
+                    marked.insert(next);
+                }
+            }
+            e.id = next;
         });
     }
     p.exprs = next + 1;
-    prune(p);
 }
 
 /// `if (level() instanceof Server s && ..)` tests an object that has no name before it has its

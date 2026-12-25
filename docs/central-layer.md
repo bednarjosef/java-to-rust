@@ -91,7 +91,8 @@ used with.
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
-that nothing reads, classes that hold one thing. Loops and tests take the shape that Rust has a word
+that nothing reads, classes that hold one thing, and what is only done for objects that the program
+has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
@@ -103,6 +104,9 @@ builds, written out, `Self { radius, ..base }` where the builder starts with ano
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
+of an object that is asked for again and again gets a name
+([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list

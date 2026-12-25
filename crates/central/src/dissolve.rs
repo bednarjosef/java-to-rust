@@ -12,7 +12,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
-    let steps = [applied, inline, in_place, literals, parameters, constants, fields, results, receivers];
+    let steps = [
+        crate::nobody::without,
+        applied,
+        inline,
+        in_place,
+        literals,
+        parameters,
+        constants,
+        fields,
+        results,
+        receivers,
+    ];
     steps.iter().fold(false, |any, step| step(p) | any)
 }
 

@@ -16,6 +16,7 @@
 mod afresh;
 mod ahead;
 mod among;
+mod asked;
 mod bounds;
 mod built;
 mod constants;
@@ -38,10 +39,12 @@ mod laid;
 mod layout;
 pub mod left;
 mod missing;
+mod nobody;
 mod only;
 mod opened;
 mod oracle;
 mod other;
+mod parts;
 mod passed;
 mod plan;
 mod polish;
@@ -452,7 +455,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [passed::improve, layout::improve] {
+    for improve in [passed::improve, layout::improve, asked::improve, parts::improve] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
         {
@@ -463,7 +466,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    passed_step("  passed, layout");
+    passed_step("  passed, layout, asked, parts");
     let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
     passed_step("  missing");
     simplify::there_first(&mut out);

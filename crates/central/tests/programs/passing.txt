@@ -372,6 +372,7 @@ features/YieldThroughFinally
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
+whole-program/AskedAnyway
 whole-program/AssignedCastCompared
 whole-program/BankOfAccounts
 whole-program/BigNumberBits
@@ -445,6 +446,7 @@ whole-program/NamesInSets
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NestedNamesThatJoin
+whole-program/NobodyListens
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
@@ -459,6 +461,7 @@ whole-program/OrderKept
 whole-program/OrdersOfFields
 whole-program/OutOfField
 whole-program/OverloadsByArrays
+whole-program/PartsNamed
 whole-program/PartsOfArrays
 whole-program/PassedAlong
 whole-program/PatternMatcher
