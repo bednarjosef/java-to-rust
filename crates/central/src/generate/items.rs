@@ -741,7 +741,10 @@ impl Gen<'_> {
             }
             if code.trim().is_empty() {
                 code = "{}".into();
-            } else if code.trim_end().lines().count() == 1 && !code.trim_end().ends_with(';') {
+            } else if code.trim_end().lines().count() == 1
+                && !code.trim_end().ends_with(';')
+                && crate::trim::end_of(&code, 0) >= code.trim_end().len()
+            {
                 code = format!("{},", code.trim_end());
             } else {
                 code = format!("{{\n{code}}}");
