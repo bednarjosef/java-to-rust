@@ -316,7 +316,25 @@ impl Wishes<'_, '_> {
                 self.value(m, array);
                 return self.position(m, index);
             }
-            ExprKind::Op(name, args) => return self.operation(m, name, args),
+            ExprKind::Op(name, args) => {
+                if let (Some(r), Some((to, ty))) = (range(e), self.find.elements(e))
+                    && !same_stream(name)
+                {
+                    self.flow(m, to.clone(), &ty, r.first);
+                    self.flow(m, to, &ty, r.last);
+                    return args.iter().skip(2).for_each(|by| self.value(m, by));
+                }
+                // `enumerate` counts in `usize`: that is worth some conversions.
+                if name == "stream.counted"
+                    && matches!(args[1].kind, ExprKind::Int(0))
+                    && let Some((place, _)) =
+                        self.find.type_of(e).and_then(|ty| self.find.first_part(self.find.facts.arg(ty, 0)))
+                    && let Kind::Open(v) = self.kind(&place)
+                {
+                    self.cut.join(SIZE, v, (2 * TO_SIZE, 0));
+                }
+                return self.operation(m, name, args);
+            }
             ExprKind::Concat(parts) => return parts.iter().for_each(|p| self.either(m, p)),
             ExprKind::Cast(inner) if e.ty == Type::Index && whole(&inner.ty) => {
                 return self.position(m, inner);

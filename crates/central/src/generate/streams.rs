@@ -5,7 +5,7 @@ use super::expr::*;
 use super::ops::{Inline, Items};
 use super::text::Piece;
 use super::*;
-use crate::positions::Numbers;
+use crate::positions::{Counted, Numbers};
 
 /// What a collector makes: the code that makes it empty, and the code that adds one element.
 struct Sink {
@@ -238,6 +238,27 @@ impl Gen<'_> {
                 of(listed.code, elem, Mode::Own)
             }
             "stream.same" | "same_value" => self.stream(&args[0]),
+            "stream.range" | "stream.range_closed" | "stream.range_by" if self.is_size_type(elem) => {
+                let by = match args.get(2).map(|by| &by.kind) {
+                    Some(ExprKind::Int(by)) => *by,
+                    _ => 1,
+                };
+                let test = if name.ends_with("closed") { BinOp::Le } else { BinOp::Lt };
+                let counted = Counted {
+                    name: "",
+                    start: &args[0],
+                    bound: &args[1],
+                    test,
+                    by,
+                    up: true,
+                    step: 0,
+                    label: None,
+                    body: &[],
+                };
+                let range = self.size_range(&counted, false);
+                let by = if by == 1 { String::new() } else { format!(".step_by({by})") };
+                of(format!("({range}){by}"), elem, Mode::Own)
+            }
             "stream.range" | "stream.range_closed" => {
                 let (a, b) = (self.prim(&args[0]), self.prim(&args[1]));
                 let dots = if name.ends_with("closed") { "..=" } else { ".." };
@@ -539,7 +560,13 @@ impl Gen<'_> {
 
     /// The texts of the elements, with `sep` between them.
     pub fn joined(&mut self, s: Items, sep: &str) -> String {
-        let whole = |items: String| format!("{items}.collect::<Vec<_>>().join({sep})");
+        let whole = |items: String| match sep {
+            "\"\"" => format!("{items}.collect::<String>()"),
+            _ => format!("{items}.collect::<Vec<_>>().join({sep})"),
+        };
+        if sep == "\"\"" && *self.f.shape(s.elem) == Shape::Prim(Type::Char) && !self.f.null(s.elem) {
+            return whole(s.code);
+        }
         if self.is_text(s.elem) && !self.f.null(s.elem) {
             return whole(match s.mode {
                 Mode::Own => s.code,
@@ -666,6 +693,16 @@ impl Gen<'_> {
                     return out!("{}.map(|(k, v)| ({k}, {x}))", v.code);
                 }
                 Val { ty, null: false, ..v }
+            }
+            "stream.collect"
+                if let (ExprKind::Op(from, list), ExprKind::Op(into, seps)) =
+                    (&args[0].kind, &args[1].kind)
+                    && from == "stream"
+                    && into == "into.text"
+                    && let [sep] = &seps[..]
+                    && !matches!(list[0].kind, ExprKind::Op(..) | ExprKind::Items(_)) =>
+            {
+                self.join(sep, &list[0], ty)
             }
             "stream.collect" => {
                 let s = self.stream(&args[0]);

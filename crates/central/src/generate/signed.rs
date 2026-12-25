@@ -825,7 +825,7 @@ impl Gen<'_> {
                 self.or_else(v, &args[1], ty, write, top)
             }
             "or_empty" => {
-                let v = self.val(&args[0], false);
+                let v = self.val_there(&args[0], false);
                 let option = tight(&v.code, v.prec, ATOM);
                 let code = self.or_stop(name, &option, Some(&args[1]));
                 Val { code, prec: ATOM, null: false, ..v }

@@ -150,61 +150,6 @@ impl Count {
                 }
                 Some(block(start.clone(), end.clone(), by, name, body.clone()))
             }
-            // `for i, x in enumerate(xs):`
-            ("stream.counted", [items, first]) => {
-                let ExprKind::Op(op, list) = &items.kind else { return None };
-                let (list, first) = (
-                    list.first().filter(|_| op == "stream")?,
-                    matches!(first.kind, ExprKind::Int(_)).then_some(first)?,
-                );
-                let Type::Tuple(parts) = ty else { return None };
-                let [number, item] = &parts[..] else { return None };
-                if !matches!(list.ty, Type::List(_))
-                    || !self.steady_length(list, body)
-                    || in_function(body, name)
-                {
-                    return None;
-                }
-                let at = |i: i64| {
-                    move |e: &Expr| {
-                        matches!(&e.kind, ExprKind::Op(op, args) if op == "tuple.get"
-                        && matches!(&args[0].kind, ExprKind::Local(n) if n == name)
-                        && matches!(args[1].kind, ExprKind::Int(n) if n == i))
-                    }
-                };
-                let (mut named, mut read) = (0, 0);
-                walk(
-                    body,
-                    &mut |e| {
-                        named += u32::from(matches!(&e.kind, ExprKind::Local(n) if n == name));
-                        read += u32::from(at(0)(e) || at(1)(e));
-                    },
-                    &mut |_| {},
-                );
-                if named != read {
-                    return None;
-                }
-                let position = new(number.clone(), ExprKind::Local(name.clone()));
-                let counted = match first.kind {
-                    ExprKind::Int(0) => position.kind.clone(),
-                    _ => ExprKind::Binary {
-                        op: BinOp::Add,
-                        l: Box::new(position.clone()),
-                        r: Box::new(first.clone()),
-                    },
-                };
-                let element = ExprKind::Op("list.get".into(), vec![list.clone(), position]);
-                let mut body = body.clone();
-                rewrite_stmts(&mut body, &mut |e| {
-                    if at(0)(e) {
-                        e.kind = counted.clone();
-                    } else if at(1)(e) {
-                        (e.kind, e.ty) = (element.clone(), item.clone());
-                    }
-                });
-                let end = new(number.clone(), ExprKind::Op("len".into(), vec![list.clone()]));
-                Some(block(new(number.clone(), ExprKind::Int(0)), end, 1, name, body))
-            }
             _ => None,
         }
     }

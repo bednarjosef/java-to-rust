@@ -10,7 +10,7 @@ use crate::positions::{Counted, Numbers, Sum, is_plain, whole};
 impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size),
+            ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size || self.is_size_type(l.ty)),
             _ => self.f.exprs.get(e.id as usize).copied().flatten().is_some_and(|t| self.is_size_type(t)),
         }
     }
@@ -216,7 +216,7 @@ impl Gen<'_> {
             return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
         }
         match &e.kind {
-            ExprKind::Local(n) => (self.locals[n].rust.clone(), ATOM),
+            ExprKind::Local(n) if self.locals[n].mode == Mode::Own => (self.locals[n].rust.clone(), ATOM),
             _ if self.is_size(e) => {
                 let v = self.val_there(e, false);
                 let v = self.solid(v, false);

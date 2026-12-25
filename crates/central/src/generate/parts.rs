@@ -216,27 +216,15 @@ impl Gen<'_> {
             Part { ty: items.elem, mode: items.mode, parts: items.parts.clone() }
         };
         let mut found = Vec::new();
-        // Positions that only choose elements are counted as such.
-        let counts = start.as_ref().is_some_and(|s| s == "0")
-            && want
-                .parts
-                .get(&0)
-                .and_then(|w| w.local.clone())
-                .is_some_and(|n| !self.assigned(&n) && super::body::only_positions(rest, &n));
+        let sizes = start.is_some() && self.is_size_type(self.f.arg(part.ty, 0));
         let mut pattern = self.unpack(&part, Some(&want), 0, &[], &mut found);
         let mut code = items.code;
         if let Some(start) = start {
-            if counts {
-                let n = want.parts[&0].local.clone().expect("checked");
-                let l = self.locals.get_mut(&n).expect("declared above");
-                l.size = true;
-                l.natural = true;
-                for (way, l) in &mut found {
-                    if way[..] == [0] {
-                        l.size = true;
-                    }
-                }
+            let used = want.parts.get(&0).is_some_and(|w| w.uses > 0);
+            if used && sizes && start == "0" {
                 code = format!("{}.enumerate()", iterator(&code));
+            } else if used && sizes {
+                code = format!("({start}..).zip({code})");
             } else if want.parts.get(&0).is_none_or(|w| w.uses == 0) {
                 pattern =
                     pattern.trim_start_matches("(_, ").strip_suffix(')').unwrap_or(&pattern).to_string();
@@ -363,10 +351,15 @@ impl Gen<'_> {
                 let s = self.stream_of(&args[0]);
                 let start = self.prim(&args[1]);
                 let start = tight(&start.0, start.1, 36);
-                let start =
-                    if start.chars().all(|c| c.is_ascii_digit()) { format!("{start}_i64") } else { start };
                 let i = Part { ty: self.f.arg(elem, 0), mode: Mode::Own, parts: Vec::new() };
-                let code = format!("({start}..).zip({})", s.code);
+                let code = if !self.is_size_type(i.ty) {
+                    let kind = if start.chars().all(|c| c.is_ascii_digit()) { "_i64" } else { "" };
+                    format!("({start}{kind}..).zip({})", s.code)
+                } else if start == "0" {
+                    format!("{}.enumerate()", s.code)
+                } else {
+                    format!("({start}..).zip({})", s.code)
+                };
                 Some(Items { parts: vec![i, part(&s)], ..Items::own(code, elem) })
             }
             "stream.zip" => {

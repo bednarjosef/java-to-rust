@@ -1369,7 +1369,9 @@ impl Gen<'_> {
                     return self.source(e);
                 }
                 "stream.collect" => {}
-                _ if name.starts_with("stream") => {
+                _ if name.starts_with("stream")
+                    || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all") =>
+                {
                     return self.stream(e);
                 }
                 _ => {}
@@ -3997,7 +3999,7 @@ impl Gen<'_> {
                 )
             }
             "str.chars" => out!("{}.chars().collect::<Vec<char>>()", text!(0)),
-            "str.join" => self.join(args, ty),
+            "str.join" => self.join(&args[0], &args[1], ty),
             "str.equals_ignore_case" if self.f.null(self.f.of(&args[1])) => {
                 // Nothing is equal to a missing text. What the text itself does comes first.
                 let v = self.val(&args[1], false);
@@ -4786,9 +4788,9 @@ impl Gen<'_> {
         }
     }
 
-    fn join(&mut self, args: &[Expr], ty: Ty) -> Val {
-        let sep = self.text_of(&args[0]);
-        let of = &args[1];
+    /// The texts of `of` with `sep` between them.
+    pub fn join(&mut self, sep: &Expr, of: &Expr, ty: Ty) -> Val {
+        let sep = self.text_of(sep);
         if let ExprKind::Items(items) = &of.kind {
             let items: Vec<String> = items.iter().map(|i| self.text_of(i)).collect();
             return self.own_val(format!("[{}].join({sep})", items.join(", ")), ATOM, ty);
@@ -4801,7 +4803,8 @@ impl Gen<'_> {
             && !matches!(of.kind, ExprKind::Op(..))
         {
             let v = self.container(of, false);
-            return self.own_val(format!("{}.join({sep})", tight(&v.code, v.prec, ATOM)), ATOM, ty);
+            let how = if sep == "\"\"" { "concat()".to_string() } else { format!("join({sep})") };
+            return self.own_val(format!("{}.{how}", tight(&v.code, v.prec, ATOM)), ATOM, ty);
         }
         let s = self.stream_of(of);
         let code = self.joined(s, &sep);

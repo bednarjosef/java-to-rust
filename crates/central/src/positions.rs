@@ -9,7 +9,7 @@
 mod sizes;
 
 use crate::facts::{Env, Fact, Line, Needs, Shared, What, is_length, key, mentions};
-use crate::infer::{Facts, Shape};
+use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::{Deeds, Touches};
@@ -191,6 +191,8 @@ enum Flow<'a> {
     /// It counts down in a `for` that becomes a range, from the first to the second.
     Down(Method, &'a Expr, &'a Expr),
     From(Place),
+    /// It is less than this one, or no more.
+    Below(Method, &'a Expr),
     /// It ends the program right there if it is negative: it is an index first of all.
     Checked,
     Unknown,
@@ -320,6 +322,9 @@ struct Find<'a> {
     matches: Vec<ExprId>,
     /// The steps of loops that become ranges.
     ranged: HashSet<ExprId>,
+    /// The parameters of functions that a stream gives its numbers to, and the range that those
+    /// are from.
+    walked: HashMap<&'a str, (Place, Option<Range<'a>>)>,
 }
 
 /// The view of one method once it is known what holds.
@@ -371,6 +376,7 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
         inner: true,
         matches: Vec::new(),
         ranged: HashSet::new(),
+        walked: HashMap::new(),
     };
     // Where failures are caught, the program can tell a negative index from one that is too large.
     for m in p.methods.values() {
@@ -487,7 +493,10 @@ impl<'a> Find<'a> {
         while *self.facts.shape(ty) == Shape::Opt {
             ty = self.facts.arg(ty, 0);
         }
-        if !matches!(self.facts.shape(ty), Shape::Array | Shape::List | Shape::Deque | Shape::Set) {
+        if !matches!(
+            self.facts.shape(ty),
+            Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Stream
+        ) {
             return None;
         }
         let node = self.facts.root(ty.node);
@@ -495,6 +504,21 @@ impl<'a> Find<'a> {
             Shape::Prim(t) if whole(t) => Some((Place::Elements(node), t.clone())),
             _ => None,
         }
+    }
+
+    /// The place of the first part of the tuple of type `ty`, if that is a whole number.
+    fn first_part(&self, ty: Ty) -> Option<(Place, Type)> {
+        if *self.facts.shape(ty) != Shape::Entry {
+            return None;
+        }
+        match self.facts.shape(*self.facts.node(ty).args.first()?) {
+            Shape::Prim(t) if whole(t) => Some((Place::Elements(self.facts.root(ty.node)), t.clone())),
+            _ => None,
+        }
+    }
+
+    fn type_of(&self, e: &Expr) -> Option<Ty> {
+        self.facts.exprs.get(e.id as usize).copied().flatten()
     }
 
     // ---- what flows where, and what is known on the way
@@ -881,10 +905,21 @@ impl<'a> Find<'a> {
                 return self.note(e);
             }
             ExprKind::Lambda { params, body, .. } => {
-                let env = std::mem::take(&mut self.env);
+                let env = self.env.clone();
                 let inner = std::mem::replace(&mut self.inner, true);
                 let matches = std::mem::take(&mut self.matches);
-                params.iter().for_each(|p| self.unknown(&p.name, &p.ty));
+                // What a stream calls runs right there, and again; other functions run any time.
+                if params.first().is_some_and(|p| self.walked.contains_key(&*p.name)) {
+                    self.forget(&self.changes(body));
+                } else {
+                    self.env = Env::default();
+                }
+                for p in params {
+                    match self.walked.remove(&*p.name) {
+                        Some((from, range)) => self.walk_through(p, from, range, body),
+                        None => self.unknown(&p.name, &p.ty),
+                    }
+                }
                 self.block(body);
                 (self.env, self.inner, self.matches) = (env, inner, matches);
                 return self.forget(&self.changes(body));
@@ -956,6 +991,7 @@ impl<'a> Find<'a> {
                     None => self.after(e),
                 };
             }
+            ExprKind::Op(name, args) if name.starts_with("stream.") => self.walks(name, args),
             _ => {}
         }
         self.parts(e);
@@ -1001,6 +1037,41 @@ impl<'a> Find<'a> {
         self.note(e);
     }
 
+    /// Notes which functions the numbers of a stream are given to.
+    fn walks(&mut self, name: &str, args: &'a [Expr]) {
+        let [items, f, ..] = args else { return };
+        if !hands_on(name) {
+            return;
+        }
+        let Some((place, _)) = self.elements(items) else { return };
+        let f = match &f.kind {
+            ExprKind::Op(by, args) if by == "cmp.by" => &args[0],
+            _ => f,
+        };
+        if let ExprKind::Lambda { params, .. } = &f.kind {
+            for p in params {
+                self.walked.insert(&p.name, (place.clone(), range(items)));
+            }
+        }
+    }
+
+    /// Each number of a stream becomes the parameter.
+    fn walk_through(&mut self, p: &'a Param, from: Place, range: Option<Range<'a>>, body: &'a [Stmt]) {
+        self.together.push((self.local(&p.name), from.clone()));
+        self.flow(self.local(&p.name), &p.ty, Flow::From(from));
+        self.env.forget(&|t| t.what.mentions(&p.name));
+        let Some(range) = range else { return };
+        let changes = self.changes(body);
+        let line = |e| Line::of(e).filter(|l| !l.terms.iter().any(|(t, _)| changes.touch(&t.what)));
+        let (first, last, one) = (line(range.first), line(range.last), Line::local(&p.name));
+        if let Some(first) = first {
+            self.env.least(&one, &first, 0);
+        }
+        if let Some(last) = last {
+            self.env.least(&last, &one, -i64::from(!range.closed));
+        }
+    }
+
     fn parts(&mut self, e: &'a Expr) {
         self.check_index(e);
         let mut parts = Vec::new();
@@ -1029,6 +1100,18 @@ impl<'a> Find<'a> {
 
     /// What an operation of the library puts into containers.
     fn operation(&mut self, e: &'a Expr, name: &str, args: &'a [Expr]) {
+        if name == "stream.counted" {
+            let of = self.type_of(e).map(|ty| self.facts.arg(ty, 0));
+            if let Some((place, ty)) = of.and_then(|of| self.first_part(of)) {
+                let short = matches!(args[1].kind, ExprKind::Int(n) if (0..1024).contains(&n));
+                self.flow(place, &ty, if short { Flow::Checked } else { Flow::Unknown });
+            }
+            return;
+        }
+        // Tuples that are made in any other way.
+        if !hands_on(name) || name.ends_with("map") {
+            self.fix_only(e, &|s| *s == Shape::Entry);
+        }
         if matches!(name, "list.get" | "list.set" | "str.char_at") {
             self.inside(&args[0], &args[1]);
         }
@@ -1040,6 +1123,11 @@ impl<'a> Find<'a> {
         }
         let from = |n: usize| self.elements(&args[n]).map_or(Flow::Unknown, |(p, _)| Flow::From(p));
         let (to, flows) = match name {
+            _ if let Some(r) = range(e) => {
+                (e, vec![self.value(r.first), Flow::Below(self.method.clone(), r.last)])
+            }
+            // The same stream still.
+            _ if same_stream(name) => return,
             "array.copy" => (&args[2], vec![from(0)]),
             "add_all" => (&args[0], vec![from(1)]),
             "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy" => {
@@ -1071,6 +1159,9 @@ impl<'a> Find<'a> {
         match &e.kind {
             ExprKind::Index { array, .. } => self.elements(array).map(|(p, _)| p),
             ExprKind::Op(name, args) if takes_element(name) => self.elements(&args[0]).map(|(p, _)| p),
+            ExprKind::Op(name, args) if name == "tuple.get" && matches!(args[1].kind, ExprKind::Int(0)) => {
+                self.first_part(self.type_of(&args[0])?).map(|(p, _)| p)
+            }
             ExprKind::Match { .. } => Some(Place::Value(e.id)),
             _ => place(m, e),
         }
@@ -1078,13 +1169,20 @@ impl<'a> Find<'a> {
 
     /// Notes that the library knows what is in the containers that `e` is and holds.
     fn fix(&mut self, e: &Expr) {
+        self.fix_only(e, &|_| true);
+    }
+
+    /// The same for those of one shape.
+    fn fix_only(&mut self, e: &Expr, which: &dyn Fn(&Shape) -> bool) {
         let Some(ty) = self.facts.exprs.get(e.id as usize).copied().flatten() else { return };
         let mut next = vec![ty];
         let mut seen = HashSet::new();
         while let Some(ty) = next.pop() {
             let node = self.facts.root(ty.node);
             if seen.insert(node) && !matches!(self.facts.shape(ty), Shape::Class(_) | Shape::Fn) {
-                self.fixed.insert(Place::Elements(node));
+                if which(self.facts.shape(ty)) {
+                    self.fixed.insert(Place::Elements(node));
+                }
                 next.extend(&self.facts.node(ty).args);
             }
         }
@@ -1093,6 +1191,7 @@ impl<'a> Find<'a> {
     /// The place that `e` reads: that of what a call gives, too.
     fn holder(&self, m: &MethodKey, e: &Expr) -> Option<Place> {
         match &e.kind {
+            ExprKind::Op(name, args) if name == "or_empty" => self.holder(m, &args[0]),
             ExprKind::Call { class, method, direct, .. } => {
                 self.targets(class, method, *direct).into_iter().next().map(Place::Return)
             }
@@ -1146,7 +1245,7 @@ impl<'a> Find<'a> {
                 // Of the least number it is negative, and that is no index of anything.
                 "math.abs" => true,
                 "math.floor_mod" => of(&args[1]),
-                "same_value" | "non_null" | "num.to_i32" | "num.to_i64" => {
+                "same_value" | "non_null" | "or_empty" | "num.to_i32" | "num.to_i64" => {
                     of(&args[0]) && self.most(m, &args[0], env) <= limit(&e.ty)
                 }
                 _ => self.holds(m, e, &self.known.natural),
@@ -1288,7 +1387,7 @@ impl<'a> Find<'a> {
                 "math.floor_mod" => of(&args[1]) - 1,
                 "rand.below" => args.get(1).map_or(ANY, |n| of(n) - 1),
                 "math.abs" => limit(&e.ty),
-                "same_value" | "non_null" | "num.to_i32" | "num.to_i64" => of(&args[0]),
+                "same_value" | "non_null" | "or_empty" | "num.to_i32" | "num.to_i64" => of(&args[0]),
                 _ => self.most_of(m, e),
             },
             _ => self.most_of(m, e),
@@ -1453,7 +1552,7 @@ impl<'a> Find<'a> {
     fn stays_flow(&self, f: &Flow) -> bool {
         match f {
             Flow::Unknown => false,
-            Flow::Checked => true,
+            Flow::Checked | Flow::Below(..) => true,
             Flow::Value(m, e) => self.natural(m, e, true),
             Flow::Update(m, e) => match &e.kind {
                 ExprKind::Update { target, op, value, .. } => {
@@ -1521,7 +1620,7 @@ impl<'a> Find<'a> {
                         None => self.most_op(m, (*op, target, value), true),
                     }
                 }
-                Flow::Down(m, from, _) => self.most(m, from, true),
+                Flow::Down(m, from, _) | Flow::Below(m, from) => self.most(m, from, true),
                 Flow::From(p) => self.most.get(p).copied().unwrap_or(0),
             });
         }
@@ -1769,6 +1868,61 @@ fn index_in(e: &Expr) -> Option<(&Expr, &Expr)> {
     }
 }
 
+/// The whole numbers from `first` to `last`, which is one of them if it is `closed`.
+struct Range<'a> {
+    first: &'a Expr,
+    last: &'a Expr,
+    closed: bool,
+}
+
+/// The range that a stream walks, or some numbers of.
+fn range(e: &Expr) -> Option<Range<'_>> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    match (name.as_str(), &args[..]) {
+        ("stream.range" | "stream.range_closed", [first, last]) => {
+            Some(Range { first, last, closed: name.ends_with("closed") })
+        }
+        ("stream.range_by", [first, last, by]) if matches!(by.kind, ExprKind::Int(1..)) => {
+            Some(Range { first, last, closed: false })
+        }
+        (name, [of, ..]) if same_stream(name) => range(of),
+        _ => None,
+    }
+}
+
+/// Whether the operation gives elements of the stream that is its first operand.
+fn same_stream(op: &str) -> bool {
+    matches!(
+        op,
+        "stream.filter"
+            | "stream.take_while"
+            | "stream.drop_while"
+            | "stream.peek"
+            | "stream.limit"
+            | "stream.skip"
+            | "stream.reversed"
+            | "needed"
+    )
+}
+
+/// Whether the operation gives the elements of the stream that is its first operand only to
+/// functions, or as one that it gives itself.
+fn hands_on(op: &str) -> bool {
+    same_stream(op)
+        || matches!(
+            op,
+            "stream.map"
+                | "stream.flat_map"
+                | "stream.any"
+                | "stream.all"
+                | "stream.none"
+                | "stream.for_each"
+                | "stream.count"
+                | "stream.max_by"
+                | "stream.min_by"
+        )
+}
+
 /// Which operand the operation makes an element of its first one.
 fn added(op: &str) -> Option<usize> {
     match op {
@@ -1794,6 +1948,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
         || op == "text"
         || op.starts_with("out.print")
         || op.starts_with("err.print")
+        || i == 0 && (hands_on(op) || op == "tuple.get")
         || i == 0
             && matches!(
                 op,
@@ -1861,12 +2016,15 @@ fn takes_element(op: &str) -> bool {
             | "set.last"
             | "set.poll_first"
             | "set.poll_last"
+            | "stream.max_by"
+            | "stream.min_by"
     )
 }
 
 /// Whether the operation puts nothing else into its first operand, and nothing that it gives can.
 fn keeps_elements(op: &str) -> bool {
     takes_element(op)
+        || hands_on(op)
         || op.starts_with("into.")
         || op.starts_with("deque.pe")
         || matches!(
