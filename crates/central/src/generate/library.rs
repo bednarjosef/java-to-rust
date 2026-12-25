@@ -198,7 +198,9 @@ impl Gen<'_> {
                     self.panics = true;
                     return own(
                         self,
-                        format!("serde_json::from_str::<Value>(&fs::read_to_string({path}).unwrap()).unwrap()"),
+                        format!(
+                            "serde_json::from_str::<Value>(&fs::read_to_string({path}).unwrap()).unwrap()"
+                        ),
                     );
                 }
                 self.or_io(
@@ -245,11 +247,8 @@ impl Gen<'_> {
                 let first = self.text_of(&args[0]);
                 let several = !matches!(args.get(1).map(|a| &a.kind), None | Some(ExprKind::Items(_)))
                     || matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Items(v)) if !v.is_empty());
-                let mut code = if several {
-                    format!("Path::new({first})")
-                } else {
-                    format!("PathBuf::from({first})")
-                };
+                let mut code =
+                    if several { format!("Path::new({first})") } else { format!("PathBuf::from({first})") };
                 let more = args[1..].iter().flat_map(|a| match &a.kind {
                     ExprKind::Items(items) | ExprKind::NewArray(items) => items.iter(),
                     _ => std::slice::from_ref(a).iter(),

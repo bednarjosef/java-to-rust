@@ -2,6 +2,7 @@
 
 use super::exceptions::Fate;
 use super::expr::*;
+use super::numbers::undecided;
 use super::text::Piece;
 use super::*;
 use crate::positions::Numbers;
@@ -3631,14 +3632,18 @@ impl Gen<'_> {
                 out!("{code}")
             }
             "str.from_range" => {
+                if self.index_fate("TextIndex", false).0 != Fate::End {
+                    self.error("a part of an array of characters, where something sees that there is none");
+                }
                 let v = self.container(&args[0], false);
                 let (from, n) = (self.index_code(&args[1]), self.index_code(&args[2]));
                 let from = tight(&from.0, from.1, 75);
-                out!(
-                    "{}[{from}..{from} + {}].iter().collect::<String>()",
-                    tight(&v.code, v.prec, ATOM),
-                    tight(&n.0, n.1, 76)
-                )
+                let range = match (&args[1].kind, &args[2].kind) {
+                    (ExprKind::Int(0), _) => format!("..{}", tight(&n.0, n.1, 36)),
+                    (ExprKind::Int(from), ExprKind::Int(n)) => format!("{from}..{}", from + n),
+                    _ => format!("{from}..{from} + {}", tight(&n.0, n.1, 76)),
+                };
+                out!("{}[{range}].iter().collect::<String>()", tight(&v.code, v.prec, ATOM))
             }
             // ---- builders
             "sb.new" => out!("String::new()"),
@@ -3928,7 +3933,12 @@ impl Gen<'_> {
                 out!("{x}.powf({})", self.prim(&args[1]).0)
             }
             "math.round" => {
-                let x = self.operand(&args[0]);
+                let x = if undecided(&args[0]) {
+                    self.operand(&args[0])
+                } else {
+                    let (x, prec) = self.prim(&args[0]);
+                    tight(&x, prec, 75)
+                };
                 let code = format!("({x} + 0.5).floor() as {}", super::prim(&e.ty));
                 self.own_val(code, AS, ty)
             }
@@ -4404,17 +4414,22 @@ impl Gen<'_> {
             ExprKind::Items(items) => items.iter().collect(),
             _ => args.iter().collect(),
         };
-        let mut code = "1".to_string();
+        // As far as the values are written out, so is the hash.
+        let mut known = 1_i32;
+        let mut code = None;
         for i in items {
-            let h = one(self, i);
-            code = if code == "1" {
-                let typed = if h.parse::<i32>().is_ok() { "_i32" } else { "" };
-                format!("31{typed} + {h}")
-            } else {
-                format!("({code}).wrapping_mul(31).wrapping_add({h})")
+            code = match (code, &i.kind) {
+                (None, ExprKind::Int(n)) if i.ty == Type::I32 => {
+                    known = known.wrapping_mul(31).wrapping_add(*n as i32);
+                    None
+                }
+                (None, _) => Some((format!("{} + {}", known.wrapping_mul(31), one(self, i)), 75)),
+                (Some((code, _)), _) => {
+                    Some((format!("({code}).wrapping_mul(31).wrapping_add({})", one(self, i)), ATOM))
+                }
             };
         }
-        let prec = if code.starts_with("31 +") { 75 } else { ATOM };
+        let (code, prec) = code.unwrap_or((known.to_string(), if known < 0 { UNARY } else { ATOM }));
         self.own_val(code, prec, ty)
     }
 

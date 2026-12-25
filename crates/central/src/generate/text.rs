@@ -620,9 +620,27 @@ impl Gen<'_> {
                 self.given_later.extend(crate::touches::assigned(later));
                 self.given_later.extend(self.changed_in(later));
             }
+            let from = out.len();
             self.pieces(p, out);
+            // An object that a later part changes: a name in the text itself is read last.
+            if let [Piece::Code(code, _)] = &mut out[from..]
+                && is_name(code)
+                && self.changed_by(p, &parts[i + 1..])
+            {
+                code.push_str(".to_string()");
+            }
         }
         self.given_later = outer;
+    }
+
+    /// Whether one of the parts `later` changes what the text of the local `e` shows.
+    fn changed_by(&self, e: &Expr, later: &[&Expr]) -> bool {
+        let ExprKind::Local(n) = &e.kind else { return false };
+        if self.is_value(self.f.of(e)) || self.given_later.contains(n) {
+            return false;
+        }
+        let text = Expr { kind: ExprKind::Op("text".into(), vec![e.clone()]), ty: Type::Str, ..e.clone() };
+        later.iter().any(|q| !crate::infer::pure(q) && self.plan.touches.ordered(self.p, &text, q))
     }
 
     /// `format!("..", ..)` and its kin over the texts of `parts`.
@@ -651,6 +669,7 @@ impl Gen<'_> {
                     }
                 }
                 Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
+                Piece::Code(code, _) if code == "true" || code == "false" => text.push_str(code),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
                     // What is lent is written as what it lends.
