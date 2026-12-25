@@ -124,6 +124,57 @@ impl Gen<'_> {
         }
     }
 
+    /// `s.find(x)`, or the same for the part of the text from a position on, or up to one.
+    fn search(&mut self, name: &str, args: &[Expr]) -> String {
+        let of = self.val(&args[0], false);
+        let of = self.solid(of, false);
+        let base = tight(&of.code, of.prec, ATOM);
+        let wide = self.f.wide(self.f.of(&args[0]));
+        let x = self.needle(&args[1]);
+        let Some(from) = args.get(2) else {
+            let find = &name[4..];
+            let count = if wide { format!(".map(|i| {base}[..i].chars().count())") } else { String::new() };
+            return format!("{base}.{find}({x}){count}");
+        };
+        if !wide && self.natural(from) {
+            if name == "str.find_from" {
+                let (i, prec) = self.index_code(from);
+                return format!("{base}[{i}..].find({x}).map(|i| i + {})", tight(&i, prec, 61));
+            }
+            if x.starts_with('\'') || matches!(args[1].ty, Type::Char | Type::I32) {
+                let end = match &from.kind {
+                    ExprKind::Binary { op: BinOp::Sub, l, r } if matches!(r.kind, ExprKind::Int(1)) => {
+                        self.index_code(l).0
+                    }
+                    _ => format!("={}", self.index_code(from).0),
+                };
+                return format!("{base}[..{end}].rfind({x})");
+            }
+        }
+        let helper = if name == "str.find_from" { "index_of_from" } else { "last_index_of_from" };
+        let code = self.searched(helper, args);
+        format!("Some({code}).filter(|i| *i >= 0).map(|i| i as usize)")
+    }
+
+    /// A search with the support library.
+    fn searched(&mut self, helper: &'static str, args: &[Expr]) -> String {
+        self.helpers.insert(helper);
+        let s = self.text_of(&args[0]);
+        let x = self.needle(&args[1]);
+        let i = self.prim(&args[2]).0;
+        let x = match x.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+            // A character that the program names, as a text of its own.
+            Some("\"") => "\"\\\"\"".to_string(),
+            Some("\\'") => "\"'\"".to_string(),
+            Some(c) => format!("\"{c}\""),
+            None if matches!(args[1].ty, Type::Char | Type::I32) => {
+                format!("{}.encode_utf8(&mut [0; 4])", tight(&x, ATOM, ATOM))
+            }
+            None => x,
+        };
+        format!("{helper}({s}, {x}, {i})")
+    }
+
     /// Adds texts to a builder or a text of its own, as a statement without its semicolon.
     pub fn append(&mut self, place: &str, parts: &[&Expr]) -> String {
         let place_ = place.strip_prefix('*').map_or(place.to_string(), str::to_string);
@@ -3794,6 +3845,26 @@ impl Gen<'_> {
                 let to = to.map_or(String::new(), |t| tight(&t.0, t.1, 36));
                 Val { mode: Mode::Ref, prec: UNARY, ..out!("&{s}[{from}..{to}]") }
             }
+            "list.position" | "list.rposition" => {
+                let v = self.container(&args[0], false);
+                let elem = self.f.arg(v.ty, 0);
+                let test = self.equals_element(&args[1], elem);
+                let code = format!("{}.iter().{}({test})", tight(&v.code, v.prec, ATOM), &name[5..]);
+                Val { null: true, ..self.own_val(code, ATOM, self.f.size(ty)) }
+            }
+            "str.find" | "str.rfind" | "str.find_from" | "str.rfind_from" => {
+                let code = self.search(name, args);
+                Val { null: true, ..self.own_val(code, ATOM, self.f.size(ty)) }
+            }
+            // The position after the one that may be missing, or the start.
+            "opt.past" => {
+                let ExprKind::Int(by) = args[1].kind else { unreachable!("a literal") };
+                let v = self.val_there(&args[0], false);
+                let by = if self.is_size_type(v.ty) { by.to_string() } else { format!("{by} as usize") };
+                let least = by.parse().map_or(0, |n: i64| n - 1);
+                let code = format!("{}.map_or({least}, |i| i + {by})", tight(&v.code, v.prec, ATOM));
+                self.own_val(code, ATOM, self.f.size(ty))
+            }
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
                 let x = self.needle(&args[1]);
@@ -3805,21 +3876,7 @@ impl Gen<'_> {
             }
             "str.index_of_from" | "str.last_index_of_from" => {
                 let find = if name == "str.index_of_from" { "index_of_from" } else { "last_index_of_from" };
-                self.helpers.insert(find);
-                let s = self.text_of(&args[0]);
-                let x = self.needle(&args[1]);
-                let i = self.prim(&args[2]).0;
-                let x = match x.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
-                    // A character that the program names, as a text of its own.
-                    Some("\"") => "\"\\\"\"".to_string(),
-                    Some("\\'") => "\"'\"".to_string(),
-                    Some(c) => format!("\"{c}\""),
-                    None if matches!(args[1].ty, Type::Char | Type::I32) => {
-                        format!("{}.encode_utf8(&mut [0; 4])", tight(&x, ATOM, ATOM))
-                    }
-                    None => x,
-                };
-                out!("{find}({s}, {x}, {i})")
+                out!("{}", self.searched(find, args))
             }
             "str.contains" | "str.starts_with" | "str.ends_with" => {
                 let x = self.needle(&args[1]);

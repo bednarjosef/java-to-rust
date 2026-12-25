@@ -31,6 +31,7 @@ pub mod java;
 mod kinds;
 mod layout;
 pub mod left;
+mod missing;
 mod oracle;
 mod other;
 mod passed;
@@ -306,5 +307,5 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    Ok(closed)
+    Ok(missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed))
 }

@@ -43,7 +43,7 @@ fn called(e: &Expr) -> Option<MethodKey> {
 }
 
 /// The methods that calls cannot tell apart, by the one that stands for them.
-fn groups(p: &Closed) -> BTreeMap<MethodKey, MethodKey> {
+pub fn groups(p: &Closed) -> BTreeMap<MethodKey, MethodKey> {
     let mut parent: BTreeMap<MethodKey, MethodKey> = BTreeMap::new();
     fn root(parent: &BTreeMap<MethodKey, MethodKey>, k: &MethodKey) -> MethodKey {
         let mut k = k;
@@ -179,7 +179,7 @@ fn sources(f: &Facts, s: &Site, i: usize, written: &HashSet<(String, String)>) -
 }
 
 /// Methods that the library calls.
-fn known_name(method: &str) -> bool {
+pub fn known_name(method: &str) -> bool {
     matches!(method.split('/').next(), Some("toString" | "equals" | "hashCode" | "compareTo" | "compare"))
 }
 

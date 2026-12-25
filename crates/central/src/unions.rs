@@ -568,8 +568,9 @@ impl<'a> Unions<'a> {
             }
             "list.push" | "array.push" | "list.push_first" | "deque.offer" | "deque.push_back"
             | "deque.push_front" | "deque.offer_front" | "list.insert" | "list.set" | "has"
-            | "list.index_of" | "list.last_index_of" | "list.frequency" | "list.remove" | "deque.remove"
-            | "set.remove" | "array.fill" | "list.fill" | "opt.or_else" => {
+            | "list.index_of" | "list.last_index_of" | "list.position" | "list.rposition"
+            | "list.frequency" | "list.remove" | "deque.remove" | "set.remove" | "array.fill"
+            | "list.fill" | "opt.or_else" => {
                 if let Some(t) = inside(&of, 0) {
                     self.coerce(&mut args[last], &t);
                 }

@@ -48,7 +48,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) => true,
+                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
                 "math.max" => args.iter().any(|a| self.natural(a)),
                 "math.min" => args.iter().all(|a| self.natural(a)),
                 _ => false,
@@ -80,7 +80,7 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) => true,
+                name if is_length(name) || crate::missing::searches(name) || name == "opt.past" => true,
                 "math.max" => args.iter().all(|a| self.short(a)),
                 "math.min" => self.natural(e) && args.iter().any(|a| self.short(a)),
                 _ => false,
@@ -1308,7 +1308,9 @@ impl<'a> Find<'a> {
             ExprKind::Binary { op, l, r } => self.natural_op(m, e, (*op, l, r), env),
             ExprKind::Op(name, args) => match name.as_str() {
                 "len" | "array.len" | "str.len" | "int.bit_count" | "enum.ordinal" | "stream.count"
-                | "rand.below" | "int.trailing_zeros" | "int.leading_zeros" | "list.frequency" => true,
+                | "rand.below" | "int.trailing_zeros" | "int.leading_zeros" | "list.frequency"
+                | "opt.past" => true,
+                _ if crate::missing::searches(name) => true,
                 "math.max" => args.iter().any(of),
                 "math.min" => args.iter().all(of),
                 // Of the least number it is negative, and that is no index of anything.
@@ -1455,6 +1457,8 @@ impl<'a> Find<'a> {
                 | "str.last_index_of_from"
                 | "list.index_of"
                 | "list.last_index_of" => LENGTH,
+                _ if crate::missing::searches(name) => LENGTH,
+                "opt.past" => LENGTH + of(&args[1]),
                 "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros" => 1 << 10,
                 "stream.count" => COUNT,
                 "math.max" => args.iter().map(of).max().unwrap_or(ANY),
@@ -2131,6 +2135,22 @@ fn added(op: &str) -> Option<usize> {
     }
 }
 
+/// Which operands of the operation Rust takes as a `usize`: positions and lengths.
+pub fn indexes_of(op: &str) -> &'static [usize] {
+    match op {
+        "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove" | "str.sub_from"
+        | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat" | "sb.insert" | "sb.set_len"
+        | "array.copy_of" | "list.repeated" | "str.zero_filled" | "stream.limit" | "stream.skip" => &[1],
+        "list.copies" | "array.empty" => &[0],
+        "str.starts_with_from" => &[2],
+        "sb.push_range" => &[2, 3],
+        "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub" | "array.fill_range"
+        | "array.copy_range" | "array.sort_range" | "str.from_range" => &[1, 2],
+        "array.copy" => &[1, 3, 4],
+        _ => &[],
+    }
+}
+
 /// Whether the operation is the same for a container of `usize` as its operand `i`.
 fn takes_sizes(op: &str, i: usize) -> bool {
     // As an element, or as the value of an entry; written, they are the same.
@@ -2255,6 +2275,8 @@ fn keeps_elements(op: &str) -> bool {
                 | "list.remove"
                 | "list.index_of"
                 | "list.last_index_of"
+                | "list.position"
+                | "list.rposition"
                 | "list.binary_search"
                 | "list.reserve"
                 | "list.trim"

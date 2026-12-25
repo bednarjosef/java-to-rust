@@ -781,6 +781,13 @@ fn there(k: &ExprKind) -> bool {
     )
 }
 
+/// Whether `e` reads the place.
+fn names(e: &Expr, place: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= crate::generate::same_place(x, place), &mut |_| {});
+    found
+}
+
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -792,6 +799,18 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
+        // `x == null ? a : f(x)`: the way where there is one goes first.
+        ExprKind::Cond { c, t, e: other } => {
+            if let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
+                && matches!(r.kind, ExprKind::Null)
+                && names(other, l)
+                && !names(t, l)
+            {
+                *op = BinOp::Ne;
+                std::mem::swap(t, other);
+            }
+            None
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"

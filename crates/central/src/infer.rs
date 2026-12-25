@@ -1625,6 +1625,10 @@ impl Infer<'_> {
                 out(self)
             }
             "list.index_of" | "list.last_index_of" | "list.frequency" => out(self),
+            _ if crate::missing::searches(name) => {
+                let found = out(self);
+                self.missing(found)
+            }
             "list.binary_search" | "list.binary_search_by" => {
                 let a = self.arg(t[0], 0);
                 match t.get(2) {

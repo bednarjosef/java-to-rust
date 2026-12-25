@@ -197,6 +197,14 @@ impl Wishes<'_, '_> {
                 self.value(m, &args[0]);
                 return Kind::Size;
             }
+            ExprKind::Op(name, args) if name == "opt.past" => {
+                self.either(m, &args[0]);
+                return Kind::Size;
+            }
+            ExprKind::Op(name, _) if crate::missing::searches(name) => {
+                self.inside(m, e);
+                return Kind::Size;
+            }
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().map(|a| (a, false)).collect()
             }
@@ -421,19 +429,7 @@ impl Wishes<'_, '_> {
             let (a, b) = (self.number(m, a, false), self.number(m, b, false));
             return self.join(a, b);
         }
-        let positions: &[usize] = match name {
-            "list.get" | "list.set" | "str.char_at" | "list.remove_at" | "list.swap_remove"
-            | "str.sub_from" | "sb.set_char" | "sb.delete_at" | "list.insert" | "str.repeat"
-            | "sb.insert" | "sb.set_len" | "array.copy_of" | "list.repeated" | "str.zero_filled"
-            | "stream.limit" | "stream.skip" => &[1],
-            "list.copies" | "array.empty" => &[0],
-            "str.starts_with_from" => &[2],
-            "sb.push_range" => &[2, 3],
-            "str.sub" | "list.swap" | "sb.delete" | "sb.replace" | "list.sub" | "array.fill_range"
-            | "array.copy_range" | "array.sort_range" | "str.from_range" => &[1, 2],
-            "array.copy" => &[1, 3, 4],
-            _ => &[],
-        };
+        let positions = indexes_of(name);
         // A number is written the same, whichever it is.
         let written = matches!(name, "text" | "sb.append")
             || name.starts_with("out.print")

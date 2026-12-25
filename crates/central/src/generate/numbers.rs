@@ -11,6 +11,7 @@ impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.size || self.is_size_type(l.ty)),
+            ExprKind::Op(name, _) if crate::missing::searches(name) || name == "opt.past" => true,
             _ => self.f.exprs.get(e.id as usize).copied().flatten().is_some_and(|t| self.is_size_type(t)),
         }
     }
