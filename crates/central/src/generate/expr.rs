@@ -4,6 +4,7 @@
 use super::exceptions::Fate;
 use super::*;
 use crate::positions::Numbers;
+use crate::unions::VALUE;
 
 /// `x` in the form a larger expression can hold: with parentheses if it binds less tightly.
 pub fn tight(code: &str, prec: u8, least: u8) -> String {
@@ -713,7 +714,7 @@ impl Gen<'_> {
         let scope = self.type_name(class);
         let more = snake(&self.p.classes[class].short.clone());
         // The value of a member of a union: `thing.text()`.
-        let alone = self.p.classes[class].source.is_some();
+        let alone = self.holds_one(class);
         let base = if alone { more.clone() } else { snake(name) };
         self.function_name(&scope, &format!("field {class} {name}"), &base, &more)
     }
@@ -721,10 +722,12 @@ impl Gen<'_> {
     /// The name of a field in its struct; two classes of a flat family can both have an `x`.
     pub fn field_name(&mut self, class: &str, name: &str) -> String {
         let family = self.family(class);
-        let base = snake(name);
         if family.form != Form::Flat {
-            return base;
+            return snake(name);
         }
+        // What one kind of object holds, among the fields of all: by what it is.
+        let holds = self.p.classes[class].source.is_some() && name == VALUE;
+        let base = snake(if holds { &self.p.classes[class].short } else { name });
         let ty = self.f.fields[&(class.to_string(), name.to_string())];
         let classes = family.classes.clone();
         // The same name with the same type is one field; no object has both.
@@ -1602,7 +1605,7 @@ impl Gen<'_> {
                 return self.own_val(code, ATOM, ty);
             }
             // Reading the value of a member of a union fails if it is another.
-            if !all && self.p.classes[b].source.is_none() {
+            if !all && !self.holds_one(b) {
                 if self.p.failures.get("Cast").is_some_and(|c| {
                     self.failures.observed.values().any(|o| crate::failures::observes(self.p, c, o))
                 }) {
@@ -1758,7 +1761,7 @@ impl Gen<'_> {
         if parts.is_empty() {
             return head.to_string();
         }
-        if self.p.classes[class].source.is_none() {
+        if !self.holds_one(class) {
             return format!("{head} {{ {} }}", parts.join(", "));
         }
         let bare = |p: &String| {
@@ -1782,6 +1785,11 @@ impl Gen<'_> {
                     .map(|k| k.name.clone())
             })
             .collect()
+    }
+
+    /// Whether the class is a variant that is there to hold one value: `Thing::Int(1)`.
+    pub fn holds_one(&self, class: &str) -> bool {
+        self.p.classes[class].source.is_some() && self.family(class).form == Form::Enum
     }
 
     pub fn variant(&self, class: &str) -> String {

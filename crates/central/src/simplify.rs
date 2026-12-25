@@ -541,7 +541,8 @@ impl Casts<'_> {
                 return;
             }
             // What takes the value out of a member of a union fails there if it is another.
-            if self.p.classes.get(to).is_some_and(|c| c.source.is_some()) && !self.caught {
+            let of_union = |c: &str| self.p.classes.get(c).is_some_and(|c| c.source.is_some());
+            if of_union(to) && self.p.supers(to).all(of_union) && !self.caught {
                 return;
             }
             let there =
@@ -643,7 +644,8 @@ pub fn binary(name: &str) -> String {
     out
 }
 
-/// The classes that `c` being `is` proves, of locals and of the values that they hold.
+/// The classes that `c` being `is` proves, of locals and of the values that they hold, where those
+/// are not missing.
 fn proves(p: &Closed, c: &Expr, is: bool) -> Vec<(String, String)> {
     match &c.kind {
         ExprKind::Is { e, class: Type::Class(c, _) } if is => {
@@ -651,6 +653,12 @@ fn proves(p: &Closed, c: &Expr, is: bool) -> Vec<(String, String)> {
             path(p, e).map(|n| (n, c.clone())).into_iter().collect()
         }
         ExprKind::Logic { and, l, r } if *and == is => [proves(p, l, is), proves(p, r, is)].concat(),
+        // After `if (o != null && !(o instanceof T)) throw ..`, a cast of `o` cannot fail.
+        ExprKind::Logic { and: true, l, r } => {
+            let ExprKind::Binary { op: BinOp::Ne, l: of, r: null } = &l.kind else { return Vec::new() };
+            let of = path(p, of).filter(|_| matches!(null.kind, ExprKind::Null));
+            proves(p, r, false).into_iter().filter(|(n, _)| Some(n) == of.as_ref()).collect()
+        }
         ExprKind::Unary { op: UnOp::Not, e } => proves(p, e, !is),
         _ => Vec::new(),
     }

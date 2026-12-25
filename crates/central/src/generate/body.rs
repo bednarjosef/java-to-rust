@@ -2816,7 +2816,12 @@ impl Gen<'_> {
             ExprKind::Local(n) => self.narrow.get(n).or(self.locals.get(n)).cloned(),
             _ => None,
         };
-        let binds = arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Type { bind: Some(_), .. })));
+        let whole = class.as_ref().is_some_and(|c| self.family(c).form == Form::Flat || self.pooled(c));
+        let binds = arms.iter().flat_map(|a| &a.pats).any(|p| match p {
+            Pat::Type { bind, .. } => bind.is_some(),
+            Pat::Record { .. } => whole,
+            _ => false,
+        });
         let mut v = v;
         if class.is_some() && binds && subject_local.is_none() {
             let name = self.free_name("subject");
@@ -3051,7 +3056,7 @@ impl Gen<'_> {
                     covered.insert(c.clone());
                 }
                 if self.family(c).form == Form::Flat || self.pooled(c) {
-                    return self.error("a pattern that takes apart an object that is shared or changes");
+                    return some(self.parts_read(c, fields, subs, m));
                 }
                 let mut parts = Vec::new();
                 for (name, sub) in fields.iter().zip(subs) {
@@ -3128,6 +3133,46 @@ impl Gen<'_> {
                 object(self.braced(c, &head, &parts))
             }
         }
+    }
+
+    /// The pattern for an object whose fields a pattern cannot take apart, as they are those of all
+    /// its family or in a pool: it looks at the kind, and the fields are read from the object.
+    fn parts_read(&mut self, class: &str, fields: &[String], subs: &[Pat], m: &Matched) -> String {
+        let object = m.local.as_ref().map(|l| {
+            let v = self.local_val(l);
+            if !self.pooled(class) {
+                return tight(&v.code, v.prec, ATOM);
+            }
+            let name = self.type_name(class);
+            let pool = self.pool(&name);
+            self.world(1);
+            Self::slot(&pool, &v.code, v.prec)
+        });
+        for (name, sub) in fields.iter().zip(subs) {
+            let (t, null) = self.repr_of_field(class, name);
+            let bound = match sub {
+                Pat::Default | Pat::Type { bind: None, .. } if self.always(sub) => continue,
+                Pat::Type { bind: Some(n), .. } if self.always(sub) => Some(n),
+                _ => None,
+            };
+            let steady = !self.plan.written_fields.contains(&(class.to_string(), name.clone()));
+            let (Some(object), true, true) = (&object, steady, self.is_copy(t) && !null) else {
+                return self.error("a pattern that takes apart an object that is shared or changes");
+            };
+            let place = format!("{object}.{}", self.field_name(class, name));
+            if let Some(n) = bound {
+                let l = Local { declared: true, ..Local::new(&place, Mode::Own, t) };
+                self.locals.insert(n.clone(), l);
+                continue;
+            }
+            let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+            let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
+            self.deeper.push(format!("let {text} = {place}"));
+        }
+        if self.family(class).members.len() < 2 {
+            return "_".into();
+        }
+        self.pattern_of(&[class.to_string()])
     }
 
     /// Whether a pattern matches everything that can be there.

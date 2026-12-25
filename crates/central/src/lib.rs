@@ -13,6 +13,7 @@
 //!    program: [`handed`] names an object by where it went, and [`elements`] by its position in a
 //!    list. Then steps 3 to 5 begin again.
 
+mod among;
 mod construct;
 mod elements;
 mod failures;
@@ -125,6 +126,17 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, String
             closed = with;
         }
         Err(errors) => facts.errors = errors,
+    }
+    let among = among::find(&closed);
+    if facts.errors.is_empty() && !among.enums.is_empty() {
+        let all = among::apart(&closed, &among)?;
+        match unions::hold_constants(&all, &infer::infer(&all), &among) {
+            Ok(with) => {
+                facts = infer::infer(&with);
+                closed = with;
+            }
+            Err(errors) => facts.errors = errors,
+        }
     }
     for improve in [passed::improve, layout::improve] {
         if facts.errors.is_empty()

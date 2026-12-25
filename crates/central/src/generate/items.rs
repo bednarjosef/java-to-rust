@@ -954,7 +954,7 @@ impl Gen<'_> {
 
     /// The pattern that takes one field of an object.
     fn one_field(&self, member: &str, head: &str, field: &str) -> String {
-        let alone = self.p.classes[member].source.is_some();
+        let alone = self.holds_one(member);
         let parts = if alone { vec![field.to_string()] } else { vec![field.to_string(), "..".into()] };
         self.braced(member, head, &parts)
     }

@@ -274,7 +274,7 @@ impl Plan {
                 members,
                 form,
                 storage: Storage::Value,
-                copy: is_enum,
+                copy: form == Form::Constants,
             });
         }
         plan.storage(p, f, d);
