@@ -820,6 +820,28 @@ impl Infer<'_> {
         self.view(ret)
     }
 
+    /// The local has got the value of `e`: whether that is there is known where it is made.
+    fn holds(&mut self, name: &str, e: &Expr) {
+        let there = match &e.kind {
+            ExprKind::New { .. }
+            | ExprKind::Str(_)
+            | ExprKind::NewArray(_)
+            | ExprKind::Items(_)
+            | ExprKind::Concat(_)
+            | ExprKind::This
+            | ExprKind::Enum { .. } => true,
+            ExprKind::Local(n) => self.known.contains(n),
+            ExprKind::Op(op, _) => op.ends_with(".new"),
+            ExprKind::Cast(inner) => inner.ty.is_prim(),
+            _ => false,
+        };
+        if there && !e.ty.is_prim() {
+            self.known.insert(name.to_string());
+        } else {
+            self.known.remove(name);
+        }
+    }
+
     // ---- statements; each gives whether the code after it is never reached
 
     fn stmts(&mut self, body: &[Stmt]) -> bool {
@@ -853,6 +875,7 @@ impl Infer<'_> {
                     let from = self.expr(e);
                     let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
                     self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
+                    self.holds(name, e);
                 }
                 false
             }
@@ -862,13 +885,17 @@ impl Infer<'_> {
             }
             StmtKind::If { c, t, e } => {
                 self.expr(c);
-                let (yes, no) = (narrows(c, true), narrows(c, false));
-                let ends = self.scope(t, &yes);
-                let otherwise = self.scope(e, &no);
-                if ends && !otherwise {
-                    self.known.extend(no);
-                } else if otherwise && !ends {
-                    self.known.extend(yes);
+                let before = self.known.clone();
+                self.known.extend(narrows(c, true));
+                let ends = self.stmts(t);
+                let there = std::mem::replace(&mut self.known, before);
+                self.known.extend(narrows(c, false));
+                let otherwise = self.stmts(e);
+                if otherwise && !ends {
+                    self.known = there;
+                } else if !ends {
+                    // What holds on both ways.
+                    self.known.retain(|n| there.contains(n));
                 }
                 ends && otherwise && !e.is_empty()
             }
@@ -889,6 +916,11 @@ impl Infer<'_> {
                 // The steps run where the test held and the body has not changed what it showed.
                 inside.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(update, &inside);
+                if let Some(c) = cond
+                    && !breaks(body)
+                {
+                    self.known.extend(narrows(c, false));
+                }
                 cond.is_none() && !breaks(body)
             }
             StmtKind::Each { name, ty, over, body, .. } => {
@@ -1059,7 +1091,7 @@ impl Infer<'_> {
                 let to = self.place(target);
                 self.flow(from, to);
                 if let ExprKind::Local(n) = &target.kind {
-                    self.known.remove(n);
+                    self.holds(n, value);
                 }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);

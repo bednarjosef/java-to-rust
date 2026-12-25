@@ -448,6 +448,7 @@ whole-program/LoopsOverElements
 whole-program/LoopsOverWhatChanges
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
+whole-program/MadeWhereMissing
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
