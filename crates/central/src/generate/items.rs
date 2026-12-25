@@ -980,7 +980,7 @@ impl Gen<'_> {
                     return;
                 }
                 let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
-                if self.can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
+                if self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
                     self.error(format!("the constant {} of an enum, whose making can fail", k.name));
                     return;
                 }
@@ -989,7 +989,7 @@ impl Gen<'_> {
     }
 
     /// Whether running the code can throw, or divide by what may be zero.
-    fn can_fail(&self, body: &[Stmt]) -> bool {
+    fn making_can_fail(&self, body: &[Stmt]) -> bool {
         let mut found = false;
         let mut seen = HashSet::new();
         let mut work: Vec<MethodKey> = Vec::new();
