@@ -4813,6 +4813,7 @@ impl Gen<'_> {
                     return Val { ty: if self.is_copy(v.ty) { v.ty } else { ty }, ..v };
                 }
                 if *self.f.shape(v.ty) == Shape::Array && name == "text" {
+                    let v = self.container(&args[0], false);
                     return out!("{}.iter().collect::<String>()", tight(&v.code, v.prec, ATOM));
                 }
                 let piece = self.shown(&args[0]);

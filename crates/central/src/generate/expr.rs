@@ -306,12 +306,12 @@ impl Gen<'_> {
                 self.element(array, index, fate, "at", write)
             }
             ExprKind::Assign { target, value } => {
-                let code = self.assign(target, value);
-                if matches!(target.kind, ExprKind::Local(_)) || crate::infer::pure(target) {
-                    let v = self.val(target, false);
+                if let Some((target, at)) = self.found_once(target, value) {
+                    let code = self.assign(&target, value);
+                    let v = self.val(&target, false);
                     let code_ = if self.is_copy(v.ty) { v.code.clone() } else { self.adapt_ref(&v, v.null) };
                     let mode = if self.is_copy(v.ty) { Mode::Own } else { Mode::Ref };
-                    Val { code: format!("{{ {code}; {code_} }}"), prec: BLOCK, mode, ..v }
+                    Val { code: format!("{{ {at}{code}; {code_} }}"), prec: BLOCK, mode, ..v }
                 } else {
                     let code = self.error("an assignment whose value is used, to a place found by calls");
                     self.own_val(code, ATOM, ty)
@@ -2560,6 +2560,54 @@ impl Gen<'_> {
         self.derives.entry(i).or_default().insert("kind PartialEq");
     }
 
+    /// The place with what works out its index done before, in a local, where the place is asked for
+    /// twice and finding it again would do something or find another one.
+    fn found_once(&mut self, target: &Expr, value: &Expr) -> Option<(Expr, String)> {
+        let still = |e: &Expr| {
+            let mut moves = false;
+            let read = |e: &Expr, by: &Expr| {
+                let mut same = false;
+                walk_expr(e, &mut |x| same |= same_value(x, by), &mut |_| {});
+                same
+            };
+            walk_expr(
+                value,
+                &mut |x| match &x.kind {
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        moves |= read(e, target);
+                    }
+                    ExprKind::Call { .. } | ExprKind::New { .. } => {
+                        let mut shared = |e: &Expr| {
+                            moves |= matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. });
+                        };
+                        walk_expr(e, &mut shared, &mut |_| {});
+                    }
+                    _ => {}
+                },
+                &mut |_| {},
+            );
+            crate::infer::pure(e) && !moves
+        };
+        let ExprKind::Index { array, index } = &target.kind else {
+            return crate::infer::pure(target).then(|| (target.clone(), String::new()));
+        };
+        if !crate::infer::pure(array) {
+            return None;
+        }
+        if still(index) {
+            return Some((target.clone(), String::new()));
+        }
+        let (at, _) = self.index_code(index);
+        let name = self.free_name("at");
+        self.names_used.insert(name.clone());
+        let ty = self.f.of(index);
+        let local = Local { size: true, declared: true, ..Local::new(&name, Mode::Own, ty) };
+        self.locals.insert(name.clone(), local);
+        let index = Expr { kind: ExprKind::Local(name.clone()), ..(**index).clone() };
+        let kind = ExprKind::Index { array: array.clone(), index: Box::new(index) };
+        Some((Expr { kind, ..target.clone() }, format!("let {name} = {at}; ")))
+    }
+
     // ---- calls
 
     /// The arguments are worked out first where they would conflict with the loan of `place`, which
@@ -3576,6 +3624,23 @@ impl Gen<'_> {
 
     /// `array[index] = code`, in the order the program works them out.
     fn store(&mut self, array: &Expr, index: &Expr, code: String, value: &Expr) -> String {
+        // `a[0] = (a = b).length` goes into what `a` was.
+        let was = Stmt { line: value.line, kind: StmtKind::Expr(value.clone()) };
+        if let ExprKind::Local(n) = &array.kind
+            && crate::specialize::assigns(std::slice::from_ref(&was), n)
+        {
+            let t = self.f.of(array);
+            let Some(local) = self.locals.get(n).cloned().filter(|_| self.pooled_node(t)) else {
+                return self
+                    .error("an element of a variable that gets another array before the element its value");
+            };
+            let name = self.free_name("before");
+            self.names_used.insert(name.clone());
+            let first = format!("let {name} = {}; ", local.rust);
+            self.locals.insert(name.clone(), Local { rust: name.clone(), ..local });
+            let same = Expr { kind: ExprKind::Local(name), ..array.clone() };
+            return format!("{{ {first}{}; }}", self.store(&same, index, code, value));
+        }
         let fate = self.index_fate("ArrayIndex", true).0;
         if !matches!(fate, Fate::Bare | Fate::End) {
             return self.store_checked(array, index, fate, "at", code, value);
