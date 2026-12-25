@@ -1,6 +1,8 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod lifetimes;
+
 use crate::generate::{closing, split};
 use serde_json::Value;
 use std::hash::{Hash, Hasher};
@@ -18,15 +20,24 @@ pub struct Texts {
 
 /// Beyond what clippy looks at by itself.
 const MORE: &[&str] = &[
+    "bool_to_int_with_if",
     "explicit_iter_loop",
+    "if_not_else",
     "implicit_clone",
     "manual_let_else",
+    "manual_midpoint",
+    "manual_string_new",
     "map_unwrap_or",
+    "range_minus_one",
+    "range_plus_one",
     "redundant_clone",
+    "redundant_closure_for_method_calls",
     "redundant_else",
     "semicolon_if_nothing_returned",
+    "single_match_else",
     "uninlined_format_args",
     "unnested_or_patterns",
+    "use_self",
 ];
 
 /// What it proposes against what the program needs, or what is a matter of taste.
@@ -49,7 +60,10 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     }
     maybe.extend(arrays(&texts.main));
     let maybe = apart(maybe);
-    if maybe.is_empty() { None } else { tried(directory, &texts, externs, &maybe) }.unwrap_or(texts)
+    if !maybe.is_empty() {
+        texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
+    }
+    lifetimes::shorter(directory, texts, externs)
 }
 
 /// How many elements a local array has at most.
@@ -87,6 +101,7 @@ fn arrays(main: &str) -> Vec<Change> {
         let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
         let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
         let name = name.trim_start_matches("mut ");
+        let (name, ty) = name.split_once(": ").map_or((name, None), |(n, t)| (n, Some(t)));
         let start = at + " = vec!".len();
         let Some(end) = closing(&main[start..]).map(|n| start + n) else { continue };
         let Some(items) = split(&main[start + 1..end]) else { continue };
@@ -113,7 +128,12 @@ fn arrays(main: &str) -> Vec<Change> {
             }
         });
         if looks {
-            out.push(Change(vec![(true, at + " = ".len(), start + 1, "[".into())]));
+            let mut change = vec![(true, at + " = ".len(), start + 1, "[".into())];
+            if let Some(ty) = ty {
+                let Some(of) = ty.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>')) else { continue };
+                change.push((true, at - ty.len(), at, format!("[{of}; {}]", items.len())));
+            }
+            out.push(Change(change));
         }
     }
     out
@@ -135,6 +155,35 @@ fn block(text: &str) -> usize {
         }
     }
     end
+}
+
+/// Whether what a lint makes of a part of the text is an improvement there.
+fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bool {
+    match lint {
+        // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
+        "assign_op_pattern" => settled(new),
+        // `if a != b` is as good as `if a == b`.
+        "if_not_else" => text[part].starts_with("if !"),
+        // The type of a field has its name.
+        "use_self" => {
+            let mut items = text[..part.start].rmatch_indices('\n').map(|(i, _)| &text[i + 1..]);
+            let item = items.find(|l| l.starts_with(|c: char| c.is_alphabetic())).unwrap_or(text);
+            !["struct ", "enum ", "pub struct ", "pub enum "].iter().any(|k| item.starts_with(k))
+        }
+        // An inner loop runs faster over a range without its end.
+        "range_plus_one" => {
+            let line = text[..part.start].rfind('\n').map_or(0, |n| n + 1);
+            let header = text[line..part.start].trim_start();
+            let Some(body) = text[part.end..].find('{').map(|n| part.end + n) else { return true };
+            if !header.starts_with("for ") || text[part.end..body].contains('\n') {
+                return true;
+            }
+            let body = &text[body + 1..];
+            let body = &body[..block(body)];
+            ["for ", "while ", "loop ", "println!"].iter().any(|k| body.contains(k))
+        }
+        _ => true,
+    }
 }
 
 /// Whether the expression runs no code of the program's.
@@ -204,8 +253,8 @@ fn apart(mut changes: Vec<Change>) -> Vec<Change> {
     changes
 }
 
-/// `None` where there is no clippy.
-fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
+/// What clippy has to say, a line of JSON for each thing. `None` where there is no clippy.
+fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
     let directory = directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
     std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
@@ -225,7 +274,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
         (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
         std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
     });
-    let report = match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
+    Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
         Some(report) => report,
         None => {
             let run = run.output().ok()?;
@@ -239,7 +288,12 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             }
             report
         }
-    };
+    })
+}
+
+/// `None` where there is no clippy.
+fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
+    let report = report(directory, texts, externs)?;
     let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
@@ -264,11 +318,23 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let text = s["suggested_replacement"].as_str()?.to_string();
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
-            let Some(parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
-            // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
-            if lint == "assign_op_pattern" && parts.iter().any(|p| !settled(&p.3)) {
+            let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
+            let whole = |p: &(bool, usize, usize, String)| {
+                let text = if p.0 { &texts.main } else { texts.support.as_deref().unwrap_or_default() };
+                better(lint, text, p.1..p.2, &p.3)
+            };
+            if !parts.iter().all(whole) {
                 continue;
             }
+            // `0..=(n as usize)`: nothing binds less than a range does.
+            parts.iter_mut().filter(|p| lint == "range_plus_one" && p.3.ends_with(')')).for_each(|p| {
+                if let Some(at) = p.3.find("..=(").map(|at| at + "..=".len())
+                    && closing(&p.3[at..]).is_some_and(|end| at + end + 1 == p.3.len())
+                {
+                    p.3.pop();
+                    p.3.remove(at);
+                }
+            });
             changes.push(Change(parts));
             break;
         }
