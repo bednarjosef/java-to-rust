@@ -607,6 +607,13 @@ impl Gen<'_> {
         if uses.reads == 0 || uses.kept {
             return None;
         }
+        // These reads are of the name.
+        let mut named = Vec::new();
+        for t in later {
+            walk_expr(t, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
+        }
+        walk(region, &mut |e| named.extend(same_place(e, place).then_some(e)), &mut |_| {});
+        named.into_iter().for_each(|e| self.surely(e));
         let ty = v.ty;
         // Where nothing asks for the place itself any more, what is in it takes its name.
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');

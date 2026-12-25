@@ -1979,6 +1979,39 @@ impl Gen<'_> {
         Some(Val { code: format!("{{\n{before}{}\n}}", v.code), prec: BLOCK, ..v })
     }
 
+    /// Whether the bound of a random number is more than nothing for sure.
+    fn positive(&self, bounds: &[Expr]) -> bool {
+        match bounds {
+            [n] => match &n.kind {
+                ExprKind::Int(n) => *n > 0,
+                ExprKind::Binary { op: BinOp::Add, l, r } => {
+                    self.natural(n) && self.natural(l) && matches!(r.kind, ExprKind::Int(1..))
+                }
+                _ => false,
+            },
+            [a, b] => matches!((&a.kind, &b.kind), (ExprKind::Int(a), ExprKind::Int(b)) if a < b),
+            _ => false,
+        }
+    }
+
+    /// The range of the `n` elements of the array that begin at `from`.
+    fn part(&mut self, array: &Expr, from: &Expr, n: &Expr) -> String {
+        let first = self.index_code(from);
+        let start = if first.0 == "0" { String::new() } else { tight(&first.0, first.1, 36) };
+        let end = if start.is_empty() { n.clone() } else { after(from, n) };
+        if matches!(&end.kind, ExprKind::Op(name, of) if name == "array.len" && same_place(&of[0], array)) {
+            return format!("{start}..");
+        }
+        let end = match self.sized_index(&end) {
+            Some(end) => tight(&end.0, end.1, 36),
+            None => {
+                let n = self.index_code(n);
+                format!("{} + {}", tight(&first.0, first.1, 75), tight(&n.0, n.1, 76))
+            }
+        };
+        format!("{start}..{end}")
+    }
+
     /// When the numbers of an operation name no part of what it works on: each test, with the
     /// failure and what that says.
     fn out_of_range(&mut self, name: &str, args: &[Expr]) -> Vec<(String, &'static str, String)> {
@@ -5235,9 +5268,39 @@ impl Gen<'_> {
                 if name == "rand.gaussian" {
                     self.helpers.insert("gaussian");
                 }
+                let mut list: Vec<(String, u8)> = args[1..].iter().map(|a| self.prim(a)).collect();
                 let v = self.container(&args[0], true);
-                let list: Vec<String> = args[1..].iter().map(|a| self.prim(a).0).collect();
-                out!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "))
+                let class = self.failure_class("Argument");
+                let checked = matches!(name, "rand.below" | "rand.between") && !self.positive(&args[1..]);
+                let fate = if checked { self.fate(&class, false) } else { Fate::End };
+                let mut before = String::new();
+                if fate != Fate::End {
+                    for (base, (code, prec)) in ["from", "to"].iter().skip(2 - list.len()).zip(&mut list) {
+                        if !crate_simple(code) {
+                            let rust = self.free_name(if name == "rand.below" { "bound" } else { base });
+                            self.names_used.insert(rust.clone());
+                            before.push_str(&format!("let {rust} = {code};\n"));
+                            (*code, *prec) = (rust, ATOM);
+                        }
+                    }
+                    let (test, message) = match &list[..] {
+                        [n] => (super::numbers::compared(BinOp::Le, n, &("0".into(), ATOM)), "positive"),
+                        [a, b, ..] => (super::numbers::compared(BinOp::Ge, a, b), "greater than origin"),
+                        [] => unreachable!("it has a bound"),
+                    };
+                    let error = self.library_error(&class, Some(format!("\"bound must be {message}\"")));
+                    let raised = self.raise(error, None, fate, false);
+                    before.push_str(&format!("if {test} {{ {raised} }}\n"));
+                    if top {
+                        self.pre.push_str(&std::mem::take(&mut before));
+                    }
+                }
+                let list: Vec<String> = list.into_iter().map(|(code, _)| code).collect();
+                let code = format!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "));
+                match before.as_str() {
+                    "" => self.own_val(code, ATOM, ty),
+                    _ => self.own_val(format!("{{\n{before}{code}\n}}"), BLOCK, ty),
+                }
             }
             "input.new" => {
                 self.helpers.insert("Input");

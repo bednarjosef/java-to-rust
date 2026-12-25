@@ -3048,7 +3048,10 @@ impl Gen<'_> {
             && !self.f.null(to)
             && (crate::infer::pure(r) || !self.changes(&super::body::Then::Expr(r), target))
         {
-            return self.update(target, *op, r, &target.ty);
+            self.doing.push(value.id);
+            let code = self.update(target, *op, r, &target.ty);
+            self.doing.pop();
+            return code;
         }
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
@@ -3231,6 +3234,19 @@ impl Gen<'_> {
         {
             let name = l.rust.clone();
             let by = self.index_code(value);
+            if matches!(op, BinOp::Div | BinOp::Rem) && !matches!(value.kind, ExprKind::Int(n) if n != 0) {
+                let class = self.failure_class("Arithmetic");
+                match self.fate(&class, true) {
+                    Fate::Bare => {}
+                    Fate::End => self.panics = true,
+                    fate => {
+                        let how = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
+                        let code = format!("{name}.{how}({})", by.0);
+                        let code = self.or_failure(code, fate, &class, Some("\"/ by zero\"".into()));
+                        return format!("{name} = {code}");
+                    }
+                }
+            }
             if first {
                 let level = level(op);
                 return format!("{name} = {name} {} {}", sign(op), tight(&by.0, by.1, level + 1));
