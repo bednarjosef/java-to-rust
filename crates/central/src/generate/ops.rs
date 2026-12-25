@@ -1188,12 +1188,15 @@ impl Gen<'_> {
     }
 
     /// A function lent to a call.
-    pub fn lend_function(&mut self, e: &Expr, null: bool) -> String {
+    pub fn lend_function(&mut self, e: &Expr, null: bool, changing: bool) -> String {
         if let ExprKind::Lambda { .. } = &e.kind {
             let code = format!("&{}", self.closure(e, false));
             return if null { format!("Some({code})") } else { code };
         }
-        let v = self.val(e, false);
+        let mut v = self.val(e, false);
+        if changing {
+            v = self.apart_from_world(v);
+        }
         if v.null && null {
             return self.lend_counted(e, v);
         }
@@ -4934,13 +4937,17 @@ impl Gen<'_> {
             }
             // ---- functions
             "call" => {
-                let vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                let mut vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
                 if let ExprKind::Op(made, _) = &args[0].kind
                     && (made.starts_with("fn.") || made.starts_with("cmp."))
                 {
                     return self.applied(&args[0], &vals);
                 }
-                let v = self.val(&args[0], false);
+                let mut v = self.val(&args[0], false);
+                if self.world_of_functions(self.f.root(v.ty.node)) == Some(2) {
+                    v = self.apart_from_world(v);
+                    vals = vals.into_iter().map(|v| self.apart_from_world(v)).collect();
+                }
                 let v = self.solid(v, false);
                 let callee =
                     if matches!(args[0].kind, ExprKind::Local(_)) { v.code } else { format!("({})", v.code) };

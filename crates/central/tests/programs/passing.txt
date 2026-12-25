@@ -456,6 +456,7 @@ whole-program/RangesAndCollectors
 whole-program/ReceiverFirst
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
+whole-program/RowsGivenAlong
 whole-program/RunningEffects
 whole-program/SameNamedAnonymousClasses
 whole-program/ScannerLooksAhead

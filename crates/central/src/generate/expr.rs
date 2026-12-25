@@ -1675,6 +1675,28 @@ impl Gen<'_> {
 
     /// A loan for a parameter of type `to`, or a copy.
     pub fn lend(&mut self, e: &Expr, to: Ty, exclusive: bool) -> String {
+        self.lend_beside(e, to, exclusive, false)
+    }
+
+    /// What a call that changes the world is given of it: a value of its own, as nothing can be lent
+    /// of the world meanwhile.
+    pub fn apart_from_world(&mut self, v: Val) -> Val {
+        if v.mode == Mode::Own || self.is_copy(v.ty) || !mentions(&v.code, "world") {
+            return v;
+        }
+        if !self.is_value(v.ty) {
+            if let Some(r) = self.sharing(v.ty) {
+                self.d.repair(r);
+            }
+            return v;
+        }
+        let Val { ty, null, boxed, .. } = v;
+        let (code, prec) = self.to_own_in(v, None, null, boxed, self.f.dynamic(ty));
+        Val { code, prec, mode: Mode::Own, ty, null, boxed }
+    }
+
+    /// `changing`: whether the call that it is lent to changes the world.
+    fn lend_beside(&mut self, e: &Expr, to: Ty, exclusive: bool, changing: bool) -> String {
         let null = self.f.null(to);
         if self.is_copy(to) {
             return self.own(e, to);
@@ -1683,7 +1705,7 @@ impl Gen<'_> {
             return "None".into();
         }
         if *self.f.shape(to) == Shape::Fn {
-            return self.lend_function(e, null);
+            return self.lend_function(e, null, changing);
         }
         if exclusive {
             let v = self.val(e, true);
@@ -1691,7 +1713,10 @@ impl Gen<'_> {
             let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
             return format!("{mark}{}", self.adapt_mut(v, null));
         }
-        let v = self.val(e, false);
+        let mut v = self.val(e, false);
+        if changing {
+            v = self.apart_from_world(v);
+        }
         if v.null && null && self.is_counted(v.ty) {
             return self.lend_counted(e, v);
         }
@@ -2548,6 +2573,7 @@ impl Gen<'_> {
             self.want(Wanted::Dispatch(self.family(class).name.clone(), method.to_string()));
             self.dispatch_name(class, method)
         };
+        let level = self.world_of(&key);
         let m = &self.p.methods[&key];
         let mut codes: Vec<(String, String)> = Vec::new();
         let mut lends = recv.is_some() && self.by_loan(class, &group, None);
@@ -2568,11 +2594,10 @@ impl Gen<'_> {
                 self.own(a, to)
             } else {
                 let exclusive = self.d.mutable_params.contains(&at);
-                self.lend(a, to, exclusive)
+                self.lend_beside(a, to, exclusive, level == 2)
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
-        let level = self.world_of(&key);
         if level > 0 {
             self.world(level);
         }
@@ -2630,7 +2655,10 @@ impl Gen<'_> {
                     }
                 }
                 let write = self.d.mutable_self.contains(&group) && !self.pooled(class);
-                let v = self.val(r, write);
+                let mut v = self.val(r, write);
+                if level == 2 && !write && !self.pooled(class) {
+                    v = self.apart_from_world(v);
+                }
                 let v = self.solid(v, write);
                 let mut place = tight(&v.code, v.prec, ATOM);
                 // An object within what is shared cannot be lent to a method that changes all of
@@ -2775,7 +2803,7 @@ impl Gen<'_> {
             let code = if self.d.owned_params.contains(&at) || self.is_copy(to) {
                 self.own(a, to)
             } else {
-                self.lend(a, to, self.d.mutable_params.contains(&at))
+                self.lend_beside(a, to, self.d.mutable_params.contains(&at), self.world_of(&key) == 2)
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
