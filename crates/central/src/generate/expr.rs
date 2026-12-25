@@ -249,7 +249,7 @@ impl Gen<'_> {
             ExprKind::Call { class, method, recv, args, direct, .. } => {
                 self.call(e, class, method, recv.as_deref(), args, *direct, write, top)
             }
-            ExprKind::New { ctor, args } => self.create(e, ctor, args, top),
+            ExprKind::New { ctor, args } => self.create(e, ctor, args),
             ExprKind::Lambda { .. } => {
                 let code = self.closure_value(e);
                 self.own_val(format!("Rc::new({code})"), ATOM, ty)
@@ -360,16 +360,16 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         let inner = self.container_ty(ty);
-        let pool = self.pool(&inner);
-        self.helpers.insert("Pool");
         self.world(2);
         let text = if mentions(&code, "world") {
             let name = self.free_name("made");
-            format!("{{ let {name} = {code}; world.{pool}.add({name}) }}")
+            let (push, id) = self.add_to_pool(&inner, &name);
+            format!("{{ let {name} = {code}; {push}{id} }}")
         } else {
-            format!("world.{pool}.add({code})")
+            let (push, id) = self.add_to_pool(&inner, &code);
+            format!("{{ {push}{id} }}")
         };
-        self.own_val(text, if text_is_block(&code) { BLOCK } else { ATOM }, ty)
+        self.own_val(text, BLOCK, ty)
     }
 
     /// The container that `e` gives, itself: through its pool where it lives in one.
@@ -390,10 +390,9 @@ impl Gen<'_> {
     fn reach(&mut self, v: Val, write: bool) -> Val {
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
-        self.helpers.insert("Pool");
         self.world(if write { 2 } else { 1 });
         Val {
-            code: format!("world.{pool}[{}]", v.code),
+            code: Self::slot(&pool, &v.code, v.prec),
             prec: ATOM,
             mode: Mode::Place,
             null: false,
@@ -514,8 +513,7 @@ impl Gen<'_> {
             self.world(if write { 2 } else { 1 });
             let name = self.type_name(class);
             let pool = self.pool(&name);
-            self.helpers.insert("Pool");
-            return self.in_pool(&pool, v.code, e, write);
+            return self.in_pool(&pool, (v.code, v.prec), e, write);
         }
         let v = self.val(e, write);
         let v = self.solid(v, write);
@@ -524,15 +522,16 @@ impl Gen<'_> {
 
     /// The object in a pool that `e`, written as `index`, says the place of. Where working that out
     /// changes the world, it goes before the loan of the pool.
-    pub fn in_pool(&mut self, pool: &str, index: String, e: &Expr, write: bool) -> String {
+    pub fn in_pool(&mut self, pool: &str, index: (String, u8), e: &Expr, write: bool) -> String {
+        let (index, prec) = index;
         if !mentions(&index, "world") || !index.contains('(') || !self.changes_world(e) {
-            return format!("world.{pool}[{index}]");
+            return Self::slot(pool, &index, prec);
         }
         let (first, index) = first_apart(&index).unwrap_or((String::new(), index));
         let name = self.free_name("found");
         self.names_used.insert(name.clone());
         let loan = if write { "&mut " } else { "&" };
-        format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}] }})")
+        format!("({{ {first}let {name} = {index}; {loan}world.{pool}[{name}.0] }})")
     }
 
     /// Whether working out `e` runs something that takes the world to change it.
@@ -1710,7 +1709,7 @@ impl Gen<'_> {
             let name = self.type_name(class);
             let pool = self.pool(&name);
             self.world(1);
-            self.in_pool(&pool, v.code, e, false)
+            self.in_pool(&pool, (v.code, v.prec), e, false)
         } else if v.null {
             // Never one of a class where it is missing.
             let name = if self.pooled(class) || self.is_copy(v.ty) {
@@ -1722,7 +1721,7 @@ impl Gen<'_> {
                 let name = self.type_name(class);
                 let pool = self.pool(&name);
                 self.world(1);
-                format!("world.{pool}[it]")
+                Self::slot(&pool, "it", ATOM)
             } else {
                 "it".to_string()
             };
@@ -1966,7 +1965,7 @@ impl Gen<'_> {
         (format!("{code}.unwrap()"), ATOM)
     }
 
-    fn create(&mut self, e: &Expr, ctor: &str, args: &[Expr], top: bool) -> Val {
+    fn create(&mut self, e: &Expr, ctor: &str, args: &[Expr]) -> Val {
         let ty = self.f.of(e);
         let Type::Class(class, _) = &e.ty else {
             let code = self.error("an object of no class");
@@ -1989,7 +1988,6 @@ impl Gen<'_> {
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
-        let pooled = self.pooled(class);
         if let Some(fields) = self.literal_form(&key) {
             // A constructor that only keeps its arguments: the struct itself, written out.
             let name = self.type_name(class);
@@ -2010,23 +2008,7 @@ impl Gen<'_> {
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
             let code = self.braced(class, &head, &parts);
-            if !pooled {
-                return self.own_val(code, ATOM, ty);
-            }
-            let pool = self.pool(&name);
-            self.world(2);
-            return if mentions(&code, "world") {
-                let made = self.free_name(&snake(&name));
-                if top {
-                    self.names_used.insert(made.clone());
-                    self.pre.push_str(&format!("let {made} = {code};\n"));
-                    self.own_val(format!("world.{pool}.add({made})"), ATOM, ty)
-                } else {
-                    self.own_val(format!("{{ let {made} = {code}; world.{pool}.add({made}) }}"), BLOCK, ty)
-                }
-            } else {
-                self.own_val(format!("world.{pool}.add({code})"), ATOM, ty)
-            };
+            return self.own_val(code, ATOM, ty);
         }
         self.want(Wanted::Method(key.clone()));
         let name = self.method_name(&key);
@@ -2049,6 +2031,7 @@ impl Gen<'_> {
         let form = self.family(&key.0).form;
         if class.kind != ClassKind::Record && form != Form::Enum && !key.0.contains("$Lambda")
             || form == Form::Flat
+            || self.pooled(&key.0)
         {
             return None;
         }
@@ -2191,12 +2174,10 @@ impl Gen<'_> {
         let first = if dims.len() > 1 {
             let inner = self.new_array(&dims[1..], elem);
             if self.pooled_node(elem) {
-                let pool = {
-                    let inner = self.container_ty(elem);
-                    self.pool(&inner)
-                };
+                let row = self.container_ty(elem);
                 self.world(2);
-                return format!("(0..{n}).map(|_| world.{pool}.add({inner})).collect()");
+                let (push, id) = self.add_to_pool(&row, &inner);
+                return format!("(0..{n}).map(|_| {{ {push}{id} }}).collect()");
             }
             inner
         } else {
@@ -2223,8 +2204,8 @@ impl Gen<'_> {
             Shape::Str if !self.f.dynamic(t) => "\"\"".into(),
             Shape::Str | Shape::Builder => "String::new()".into(),
             Shape::Class(c) if self.pooled(c) => {
-                self.helpers.insert("Pool");
-                "Id::NONE".into()
+                let name = self.type_name(c);
+                format!("{}(usize::MAX)", self.id_name(&name))
             }
             Shape::Class(c) if self.family(c).form == Form::Constants => {
                 let constants: Vec<String> = self
@@ -2244,8 +2225,8 @@ impl Gen<'_> {
             | Shape::Input
                 if self.is_copy(t) =>
             {
-                self.helpers.insert("Pool");
-                "Id::NONE".into()
+                let inner = self.container_ty(t);
+                format!("{}(usize::MAX)", self.id_name(&inner))
             }
             _ => "Default::default()".into(),
         }

@@ -2243,7 +2243,7 @@ impl Gen<'_> {
                 let name = self.type_name(c);
                 let pool = self.pool(&name);
                 self.world(1);
-                format!("world.{pool}[{}]", v.code)
+                Self::slot(&pool, &v.code, v.prec)
             }
             _ => base.clone(),
         };
@@ -2472,7 +2472,7 @@ impl Gen<'_> {
                                 let name = self.type_name(&c);
                                 let pool = self.pool(&name);
                                 self.world(1);
-                                format!("world.{pool}[{}]", v.code)
+                                Self::slot(&pool, &v.code, v.prec)
                             }
                             (Some(_), true) => {
                                 return self
@@ -2558,7 +2558,7 @@ impl Gen<'_> {
     }
 
     /// The class of the objects of a type, if it has one.
-    fn shape_of(&self, t: Ty) -> Option<String> {
+    pub fn shape_of(&self, t: Ty) -> Option<String> {
         match self.f.shape(t) {
             Shape::Class(c) => Some(c.clone()),
             _ => None,
