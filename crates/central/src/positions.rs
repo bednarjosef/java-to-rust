@@ -39,7 +39,9 @@ pub trait Numbers {
                 | ExprKind::Static { .. }
                 | ExprKind::Call { .. } => self.is_natural(e),
                 ExprKind::Cast(inner) => {
-                    inner.ty == Type::Char && e.ty.is_int() || inner.ty == e.ty && self.natural(inner)
+                    let wide = matches!(e.ty, Type::I32 | Type::I64);
+                    wide && inner.ty == Type::Char
+                        || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.natural(inner)
                 }
                 ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
                 ExprKind::Op(name, args) => match name.as_str() {
@@ -64,7 +66,9 @@ pub trait Numbers {
                 self.is_short(e)
             }
             ExprKind::Cast(inner) => {
-                inner.ty == Type::Char && e.ty.is_int() || inner.ty == e.ty && self.short(inner)
+                let wide = matches!(e.ty, Type::I32 | Type::I64);
+                wide && inner.ty == Type::Char
+                    || (inner.ty == e.ty || wide && inner.ty == Type::I32) && self.short(inner)
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
             ExprKind::Op(name, args) => match name.as_str() {
@@ -229,6 +233,8 @@ fn place(method: &MethodKey, e: &Expr) -> Option<Place> {
 struct Find<'a> {
     p: &'a Closed,
     flows: BTreeMap<Place, Vec<Flow<'a>>>,
+    /// Places of 64 bits, which are never a `usize`.
+    wide: HashSet<Place>,
     /// The parameters that some call gives a value.
     given: HashSet<Place>,
     /// Places that something other than their first value flows into, and what these flow into: a
@@ -281,6 +287,7 @@ pub fn find(p: &Closed) -> Positions {
     let mut f = Find {
         p,
         flows: BTreeMap::new(),
+        wide: HashSet::new(),
         given: HashSet::new(),
         grown: HashSet::new(),
         guards: HashMap::new(),
@@ -330,7 +337,10 @@ impl<'a> Find<'a> {
     }
 
     fn flow(&mut self, to: Place, ty: &Type, flow: Flow<'a>) {
-        if *ty == Type::I32 {
+        if matches!(ty, Type::I32 | Type::I64) {
+            if *ty == Type::I64 {
+                self.wide.insert(to.clone());
+            }
             self.flows.entry(to).or_default().push(flow);
         }
     }
@@ -686,7 +696,8 @@ impl<'a> Find<'a> {
                 .methods
                 .get(m)
                 .is_some_and(|x| x.kind == MethodKind::Ctor && x.params.iter().any(|p| p.name == *n));
-            if self.known.natural.contains(p) && !constructor && !unset.contains(p) {
+            if self.known.natural.contains(p) && !self.wide.contains(p) && !constructor && !unset.contains(p)
+            {
                 possible.insert(p.clone());
             } else {
                 never.insert(group(p));
@@ -795,7 +806,68 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
         (BinOp::Sub, BinOp::Gt | BinOp::Ge) => false,
         _ => return None,
     };
+    // `i < n - i` moves with the counter.
+    let mut own = false;
+    walk_expr(r, &mut |e| own |= is_i(e), &mut |_| {});
+    // The step from the last round has to stay in the type: past its end the count begins again.
+    let past = match r.kind {
+        ExprKind::Int(n) => {
+            let last = i128::from(n) - i128::from(matches!(test, BinOp::Lt | BinOp::Ne));
+            let last = last + i128::from(*test == BinOp::Gt);
+            let next = if up { last + i128::from(by) } else { last - i128::from(by) };
+            let (least, most) = match start.ty {
+                Type::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+                _ => (i128::from(i32::MIN), i128::from(i32::MAX)),
+            };
+            next < least || next > most
+        }
+        _ => false,
+    };
+    if own || past {
+        return None;
+    }
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
+}
+
+/// `for (char c = 'a'; c <= 'z'; c++)`: a loop over the characters from one to another.
+pub struct Letters<'a> {
+    pub name: &'a str,
+    pub first: &'a Expr,
+    /// Up to this one, and whether with it.
+    pub last: &'a Expr,
+    pub whole: bool,
+    pub step: ExprId,
+    pub label: Option<&'a str>,
+    pub body: &'a [Stmt],
+}
+
+/// The loop, where it ends at a letter that is given and nothing else changes the character.
+pub fn letters(body: &[Stmt]) -> Option<Letters<'_>> {
+    let [
+        Stmt { kind: StmtKind::Let { name, ty: Type::Char, init: Some(first) }, .. },
+        Stmt { kind: StmtKind::Loop { label, cond: Some(cond), update, body, after: false }, .. },
+    ] = body
+    else {
+        return None;
+    };
+    let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
+    let ExprKind::Update { target, op: BinOp::Add, value, .. } = &step.kind else { return None };
+    let ExprKind::Binary { op: test @ (BinOp::Lt | BinOp::Le), l, r } = &cond.kind else { return None };
+    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let (ExprKind::Cast(it), ExprKind::Cast(last)) = (&l.kind, &r.kind) else { return None };
+    let given = matches!(last.kind, ExprKind::Char(0..128)) && !crate::specialize::assigns(body, name);
+    if !given || !is_it(it) || !is_it(target) || !matches!(value.kind, ExprKind::Int(1)) {
+        return None;
+    }
+    Some(Letters {
+        name,
+        first,
+        last,
+        whole: *test == BinOp::Le,
+        step: step.id,
+        label: label.as_deref(),
+        body,
+    })
 }
 
 /// The steps in a loop's body, without those of the loops and function values in it.

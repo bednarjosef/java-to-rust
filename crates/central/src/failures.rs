@@ -42,9 +42,9 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "float.parse" => "Number",
         "enum.value_of" => "Argument",
-        "opt.get" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last" | "list.first"
-        | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key" | "map.last_key"
-        | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
+        "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
+        | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
+        | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
         "list.at" | "list.put" | "list.take_at" | "list.take_last" | "list.heap_pop" | "str.at" => "Index",
         "map.at" | "map.take" | "set.take_out" => "Key",
         "list.place_of" | "str.place_of" | "list.take_out" | "int.read" | "float.read" | "or_empty"
@@ -101,7 +101,7 @@ pub fn absent(p: &Closed, f: &Facts, e: &Expr) -> bool {
 
 /// The methods that Rust calls by a trait of its own, which give no `Result`.
 fn rigid(k: &MethodKey) -> bool {
-    matches!(k.1.as_str(), "toString/0" | "compareTo/1" | "equals/1" | "hashCode/0" | "literal/0")
+    ASKED.contains(&k.1.as_str())
 }
 
 /// Stands for the function values that the program keeps or hands on: any call of one can run any.

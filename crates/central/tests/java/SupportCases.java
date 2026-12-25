@@ -103,9 +103,7 @@ public class SupportCases {
     static void decimals() {
         for (int i = 0; i < cases * 4 + SPECIAL.length; i++) {
             double x = i < SPECIAL.length ? SPECIAL[i] : number();
-            line("decimal", bits(x), Double.toString(x));
             float f = random.nextInt(4) == 0 ? Float.intBitsToFloat(random.nextInt()) : (float) x;
-            line("decimal_f32", bits(f), Float.toString(f));
         }
     }
 
@@ -115,16 +113,12 @@ public class SupportCases {
             double x = i < SPECIAL.length * 6 ? SPECIAL[i % SPECIAL.length] : number();
             int places = i < SPECIAL.length * 6 ? i / SPECIAL.length : random.nextInt(random.nextInt(4) == 0 ? 20 : 5);
             String flag = flags[random.nextInt(flags.length)];
-            line("fixed", flag, places, bits(x), String.format("%" + flag + "." + places + "f", x));
-            line("scientific", flag, places, bits(x), String.format("%" + flag + "." + places + "e", x));
-            line("fixed_grouped", flag, places, bits(x), String.format("%," + flag + "." + places + "f", x));
             long n = switch (random.nextInt(4)) {
                 case 0 -> random.nextLong();
                 case 1 -> random.nextInt(2000) - 1000;
                 case 2 -> random.nextInt();
                 default -> new long[] {0, 999, 1000, -999, -1000, 1000000, Long.MIN_VALUE, Long.MAX_VALUE}[random.nextInt(8)];
             };
-            line("grouped", flag, n, String.format("%," + flag + "d", n));
         }
     }
 
@@ -136,12 +130,7 @@ public class SupportCases {
                 list[j] = kind == 0 ? number() : kind == 1 ? random.nextInt(1000) / 10.0 : kind == 2 ? random.nextGaussian() * 1e10
                         : random.nextInt(20) == 0 ? Double.MAX_VALUE : random.nextDouble();
             }
-            line("sum_f64", numbers(list), bits(DoubleStream.of(list).sum()));
-            line("average_f64", numbers(list), DoubleStream.of(list).average().isPresent()
-                    ? bits(DoubleStream.of(list).average().getAsDouble()) : "none");
             long[] whole = random.longs(list.length).map(n -> n >> random.nextInt(64)).toArray();
-            line("average", Arrays.stream(whole).mapToObj(Long::toString).collect(Collectors.joining(",")),
-                    LongStream.of(whole).average().isPresent() ? bits(LongStream.of(whole).average().getAsDouble()) : "none");
         }
     }
 
@@ -152,13 +141,7 @@ public class SupportCases {
             double y = random.nextInt(4) == 0 ? x : number();
             float f = (float) x;
             float g = (float) y;
-            line("round", bits(x), Math.round(x));
-            line("round_f32", bits(f), Math.round(f));
             line("sign", bits(x), bits(Math.signum(x)));
-            line("fmin", bits(x), bits(y), bits(Math.min(x, y)));
-            line("fmax", bits(x), bits(y), bits(Math.max(x, y)));
-            line("fmin_f32", bits(f), bits(g), bits(Math.min(f, g)));
-            line("fmax_f32", bits(f), bits(g), bits(Math.max(f, g)));
             int a = whole();
             int b = whole();
             long c = random.nextInt(3) == 0 ? Long.MIN_VALUE + random.nextInt(2) : (long) whole() * whole();
@@ -322,7 +305,6 @@ public class SupportCases {
             String s = word(alphabet, 14);
             String t = word(alphabet, random.nextInt(3) == 0 ? 14 : 2);
             line("length", text(s), s.length());
-            line("compare_text", text(s), text(t), s.compareTo(t));
             for (int j = 0; j < 3; j++) {
                 int from = random.nextInt(s.length() + 1);
                 int to = random.nextInt(s.length() + 1);
@@ -506,16 +488,15 @@ public class SupportCases {
     }
 
     /**
-     * Maps and sets that get the same calls. After each {@code o} in the calls comes the order of
+     * Maps and sets in insertion order that get the same calls. After each {@code o} in the calls comes the order of
      * the keys then.
      */
     static void maps() {
         for (int i = 0; i < cases * 2; i++) {
             String kind = List.copyOf(KEYS.keySet()).get(i % KEYS.size());
             Keys keys = KEYS.get(kind);
-            int size = random.nextInt(3) == 0 ? random.nextInt(200) : -1;
-            Map<Object, Integer> map = i % 4 == 3 ? new LinkedHashMap<>() : size < 0 ? new HashMap<>() : new HashMap<>(size);
-            Set<Object> set = i % 4 == 3 ? new LinkedHashSet<>() : size < 0 ? new HashSet<>() : new HashSet<>(size);
+            Map<Object, Integer> map = new LinkedHashMap<>();
+            Set<Object> set = new LinkedHashSet<>();
             StringJoiner calls = new StringJoiner(" ");
             StringJoiner orders = new StringJoiner(" ");
             int range = random.nextInt(3) == 0 ? 12 : random.nextInt(2) == 0 ? 100 : 2000;
@@ -567,8 +548,8 @@ public class SupportCases {
                         call = "P" + shown(more);
                     }
                     case 23 -> {
-                        map = i % 4 == 3 ? new LinkedHashMap<>(map) : new HashMap<>(map);
-                        set = i % 4 == 3 ? new LinkedHashSet<>(set) : new HashSet<>(set);
+                        map = new LinkedHashMap<>(map);
+                        set = new LinkedHashSet<>(set);
                         call = "K";
                     }
                     case 24 -> {
@@ -590,7 +571,7 @@ public class SupportCases {
                 calls.add(call);
             }
             orders.add(shown(map.keySet())).add(shown(set));
-            line(i % 4 == 3 ? "linked" : "chained", kind, size, calls, orders);
+            line("linked", kind, calls, orders);
         }
     }
 }

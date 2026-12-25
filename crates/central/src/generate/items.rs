@@ -104,8 +104,7 @@ impl Gen<'_> {
                     let name = super::text::literal(&if full {
                         crate::simplify::binary(class.source.as_ref().unwrap_or(&class.name))
                     } else {
-                        let own = class.source.as_ref().and_then(|s| s.rsplit('.').next());
-                        own.unwrap_or(&class.short).to_string()
+                        crate::simplify::simple(class.source.as_ref().unwrap_or(&class.name)).to_string()
                     });
                     let pattern = self.pattern_of(std::slice::from_ref(m));
                     arms.push_str(&format!("{pattern} => {name},\n"));
@@ -358,7 +357,12 @@ impl Gen<'_> {
             list.push(self.receiver(key).to_string());
         }
         let result = self.result(key);
-        let body = self.body_text(m.body.as_deref().unwrap_or_default());
+        let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
+        if self.world_of(key) == 1 {
+            let places: Vec<(String, String)> =
+                params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+            body = super::bindings::named(body, self.this == This::Index, &places);
+        }
         list.extend(params.iter().map(|p| p.shown(&body)));
         self.world_param(&mut list);
         let short = name.rsplit("::").next().unwrap_or(&name).to_string();
@@ -411,6 +415,22 @@ impl Gen<'_> {
         let plan = construct::plan(&body);
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
+        // A value that waits for the struct is worked out after those that get a name before it: it
+        // gets one too where the program could tell.
+        let mut ahead = vec![false; plan.parts.len()];
+        for (i, part) in plan.parts.iter().enumerate().rev() {
+            let Part::Field(name, e) = part else { continue };
+            let later = &plan.parts[i + 1..];
+            ahead[i] = later.iter().zip(&ahead[i + 1..]).any(|(p, named)| match p {
+                Part::Field(_, x) => {
+                    reads_field(x, name) || *named && self.plan.touches.ordered(self.p, e, x)
+                }
+                Part::Code(s) => {
+                    construct::uses_field(s, name)
+                        || !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_))
+                }
+            });
+        }
         for (i, part) in plan.parts.iter().enumerate() {
             match part {
                 Part::Code(s) => code.push_str(&self.stmts(std::slice::from_ref(s), &Tail::None)),
@@ -437,9 +457,7 @@ impl Gen<'_> {
                                 && later
                                     .iter()
                                     .any(|p| matches!(p, Part::Code(s) if construct::uses_field(s, name)));
-                    let ordered = later.iter().any(|p| matches!(p, Part::Code(_)))
-                        && !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_));
-                    if read || ordered {
+                    if ahead[i] {
                         // A parameter of the field's name can stand for it.
                         let local = if value == rust && read && !changed && !place {
                             rust.clone()
@@ -523,17 +541,17 @@ impl Gen<'_> {
             ty_name.clone()
         };
         let mut made = self.braced(&class, &head, &parts);
-        let result_ty = if pooled { format!("Id<{ty_name}>") } else { ty_name.clone() };
+        let result_ty = if pooled { self.id_name(&ty_name) } else { ty_name.clone() };
         if pooled {
-            self.helpers.insert("Pool");
-            let pool = self.pool(&ty_name);
             self.world(2);
             if mentions(&made, "world") {
                 let local = self.free_name(&snake(&ty_name));
                 code.push_str(&format!("let {local} = {made};\n"));
                 made = local;
             }
-            made = format!("world.{pool}.add({made})");
+            let (push, id) = self.add_to_pool(&ty_name, &made);
+            code.push_str(&push);
+            made = id;
         }
         self.ret = Ret::Nothing;
         let result = self.result_of(result_ty);
@@ -737,6 +755,12 @@ impl Gen<'_> {
             arms.push((pattern, code));
         }
         if !all {
+            // Every object has these, also one whose class leaves them as they are.
+            if ["equals/1", "hashCode/0"].contains(&method) {
+                self.error(format!(
+                    "{method} of a class that leaves it to Object, next to one that does not"
+                ));
+            }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
         }
@@ -767,13 +791,13 @@ impl Gen<'_> {
             (Form::Flat, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self].kind")
+                format!("world.{pool}[self.0].kind")
             }
             (Form::Flat, _) => "self.kind".to_string(),
             (_, This::Index) => {
                 self.world(1);
                 let pool = self.pool(&ty_name);
-                format!("world.{pool}[self]")
+                format!("world.{pool}[self.0]")
             }
             (_, This::Copied) => "self".to_string(),
             _ if binds => "*self".to_string(),
@@ -863,8 +887,14 @@ impl Gen<'_> {
         let ty_name = self.names[&i].clone();
         if family.form == Form::Constants {
             let mut arms: Vec<(String, String)> = Vec::new();
+            let mut others = "";
             for c in &family.classes {
                 for k in self.p.classes[c].constants.clone() {
+                    // The constants whose body does not have the field are never asked for it.
+                    if !self.p.extends(k.class.as_deref().unwrap_or(c), class) {
+                        others = "_ => unreachable!(),\n";
+                        continue;
+                    }
                     let value = self.constant_field(c, &k, class, name);
                     let pattern = format!("{ty_name}::{}", camel(&k.name));
                     match arms.iter_mut().find(|(_, v)| *v == value) {
@@ -878,7 +908,7 @@ impl Gen<'_> {
                 format!("fn {fn_name}(self) -> {ty} {{\n{v}\n}}\n")
             } else {
                 let arms: String = arms.iter().map(|(p, v)| format!("{p} => {v},\n")).collect();
-                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}}}\n}}\n")
+                format!("fn {fn_name}(self) -> {ty} {{\nmatch self {{\n{arms}{others}}}\n}}\n")
             };
             self.put(Section::Type(i), &key, text);
             return;
@@ -947,6 +977,83 @@ impl Gen<'_> {
         self.put(Section::Type(i), &key, text);
     }
 
+    /// Refuses the constants of an enum whose making a program can tell from giving their fields'
+    /// values where they are asked for: one that runs code of its own, or one that can fail in a
+    /// program that goes on after such a failure.
+    fn check_constants(&mut self, i: usize) {
+        let watched = self.catches_errors();
+        for c in self.plan.families[i].classes.clone() {
+            for k in self.p.classes[&c].constants.clone() {
+                let Some(m) = self.p.methods.get(&(c.clone(), k.ctor.clone())).cloned() else { continue };
+                self.method = (c.clone(), k.ctor.clone());
+                self.line = k.args.first().map_or(m.line, |a| a.line);
+                let body = m.body.unwrap_or_default();
+                let plan = construct::plan(&body);
+                if !plan.rest.is_empty() || plan.parts.iter().any(|p| matches!(p, Part::Code(_))) {
+                    self.error("an enum whose constructor does more than fill in its fields");
+                    return;
+                }
+                let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
+                if watched && self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
+                    self.error(format!("the constant {} of an enum, whose making can fail", k.name));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether the program has a catch that takes what a class fails with while it starts.
+    fn catches_errors(&self) -> bool {
+        const TAKES: [&str; 5] = [
+            "java.lang.Throwable",
+            "java.lang.Error",
+            "java.lang.LinkageError",
+            "java.lang.ExceptionInInitializerError",
+            "java.lang.NoClassDefFoundError",
+        ];
+        let mut found = false;
+        for m in self.p.methods.values() {
+            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+                if let StmtKind::Try { catches, .. } = &s.kind {
+                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                }
+            });
+        }
+        found
+    }
+
+    /// Whether running the code can throw, or divide by what may be zero.
+    fn making_can_fail(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        let mut seen = HashSet::new();
+        let mut work: Vec<MethodKey> = Vec::new();
+        let mut look = |body: &[Stmt], work: &mut Vec<MethodKey>| {
+            let mut throws = false;
+            walk(
+                body,
+                &mut |e| {
+                    if let ExprKind::Binary { op: BinOp::Div | BinOp::Rem, r, .. }
+                    | ExprKind::Update { op: BinOp::Div | BinOp::Rem, value: r, .. } = &e.kind
+                    {
+                        found |= !e.ty.is_float() && !matches!(r.kind, ExprKind::Int(n) if n != 0);
+                    }
+                },
+                &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)),
+            );
+            found |= throws;
+            work.extend(crate::touches::calls(self.p, body));
+        };
+        look(body, &mut work);
+        while let Some(k) = work.pop() {
+            if seen.insert(k.clone())
+                && let Some(b) = self.p.methods.get(&k).and_then(|m| m.body.as_ref())
+            {
+                look(b, &mut work);
+            }
+        }
+        found
+    }
+
     /// The value that the constant `k` gives to a field.
     fn constant_field(&mut self, class: &str, k: &Constant, owner: &str, name: &str) -> String {
         if self.plan.written_fields.contains(&(owner.to_string(), name.to_string())) {
@@ -969,7 +1076,8 @@ impl Gen<'_> {
         self.bind(&m.params, &args);
         for part in &plan.parts {
             let Part::Field(n, e) = part else { continue };
-            let (ty, null_) = self.repr_of_field(owner_of(self.p, class, n), n);
+            let own = k.class.as_deref().unwrap_or(class);
+            let (ty, null_) = self.repr_of_field(owner_of(self.p, own, n), n);
             if *n != name {
                 let v = self.val(e, false);
                 self.built.insert(
@@ -1026,6 +1134,7 @@ impl Gen<'_> {
         let derived = self.derives.get(&i).cloned().unwrap_or_default();
         let mut out = String::new();
         if family.form == Form::Constants {
+            self.check_constants(i);
             let mut derives = vec!["Clone", "Copy", "PartialEq", "Eq"];
             if derived.contains("Hash") {
                 derives.push("Hash");
@@ -1206,8 +1315,8 @@ impl Gen<'_> {
                     out.push_str(&format!("impl {name} {{\n{own}}}\n\n"));
                 }
                 if !on.is_empty() {
-                    self.helpers.insert("Pool");
-                    out.push_str(&format!("impl Id<{name}> {{\n{}}}\n\n", on.join("\n")));
+                    let id = self.id_name(&name);
+                    out.push_str(&format!("impl {id} {{\n{}}}\n\n", on.join("\n")));
                 }
             } else {
                 own.push_str(&functions);
@@ -1402,15 +1511,23 @@ impl Gen<'_> {
         if world {
             code.push_str("/// Everything that the functions of the program share.\nstruct World {\n");
             for (ty, name) in &self.pools {
-                code.push_str(&format!("{name}: Pool<{ty}>,\n"));
+                code.push_str(&format!("{name}: Vec<{ty}>,\n"));
             }
             for (name, ty, _) in &statics {
                 code.push_str(&format!("{name}: {ty},\n"));
             }
             code.push_str("}\n\n");
         }
+        for ty in
+            self.pools.keys().filter(|t| !self.names.values().any(|n| n == *t)).cloned().collect::<Vec<_>>()
+        {
+            let id = self.id_type(&ty);
+            code.push_str(&id);
+        }
         for i in &order {
             if let Some(t) = texts.get(i) {
+                let id = self.id_type(&self.names[i].clone());
+                code.push_str(&id);
                 code.push_str(t);
             }
         }
@@ -1422,15 +1539,21 @@ impl Gen<'_> {
         code.push_str(&free);
         code.push('\n');
         let mut start = String::new();
+        if self.buffered {
+            self.helpers.extend(["output", "print", "println", "eprint", "eprintln", "exit_with"]);
+            start.push_str("let _flush = Flush;\n");
+        }
+        // A panic ends a Rust program with 101, which says as much as the 1 of others.
+        let hooked = self.guards;
         let exit = if self.guards { "exit_on_unguarded" } else { "exit_on_panic" };
-        if self.panics || self.guards {
+        if hooked && (self.panics || self.guards) {
             self.helpers.insert(exit);
             start.push_str("exit_on_panic();\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
             start.push_str("let world = &mut World {\n");
             for name in self.pools.values() {
-                start.push_str(&format!("{name}: Pool::new(),\n"));
+                start.push_str(&format!("{name}: Vec::new(),\n"));
             }
             for (name, _, value) in &statics {
                 start.push_str(&format!("{name}: {value},\n"));
@@ -1438,7 +1561,10 @@ impl Gen<'_> {
             start.push_str("};\n");
             start.push_str(&after);
         }
-        if fails {
+        if fails && !hooked {
+            let main = main.trim_end();
+            code.push_str(&format!("fn main() -> Result<(), Error> {{\n{start}{main}\n}}\n"));
+        } else if fails {
             self.helpers.insert(exit);
             let world = world && start.contains("let world");
             let (param, arg) = if world { ("world: &mut World", "world") } else { ("", "") };
@@ -1490,11 +1616,17 @@ impl Gen<'_> {
         if mentions(code, "panic_any") {
             out.push_str("use std::panic::panic_any;\n");
         }
+        if code.contains("ptr::") {
+            out.push_str("use std::ptr;\n");
+        }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
-        let names: Vec<&str> =
-            crate::support::names(&self.helpers).into_iter().filter(|n| used(code, n)).collect();
+        let names: Vec<&str> = crate::support::names(&self.helpers)
+            .into_iter()
+            .filter(|n| used(code, n))
+            .map(|n| n.trim_end_matches('!'))
+            .collect();
         if !names.is_empty() {
             out = format!("mod support;\n\n{out}use support::{};\n", list(&names));
         }

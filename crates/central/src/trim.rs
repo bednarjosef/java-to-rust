@@ -30,8 +30,9 @@ pub struct Library {
     impls: HashSet<usize>,
 }
 
-/// What a type of the library is for: where the type is, these are too.
-const GIVEN: [&str; 6] = ["Default", "Order", "Index", "IndexMut", "Hasher", "Display"];
+/// What a type of the library is for: where the type is, these are too. That `Drop` is missing no
+/// error says.
+const GIVEN: [&str; 7] = ["Default", "Drop", "Order", "Index", "IndexMut", "Hasher", "Display"];
 
 fn is_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -148,6 +149,7 @@ impl Library {
             &|error, of, on| {
                 error.lines().any(|l| mentions(l, of) && l.contains(on))
                     || missing(error, of) && error.contains(on)
+                    || mentions(error, of) && receiver(error).is_some_and(|r| is_for(on, r))
             },
             &|error, of, _| mentions(error, of) || missing(error, of),
             &|_, of, _| of == "Clone" || of == "Copy",
@@ -170,6 +172,19 @@ impl Library {
         }
         false
     }
+}
+
+/// The type that an error says has no such method: `no method named `f` found for reference `&str``.
+fn receiver(error: &str) -> Option<&str> {
+    let first = error.lines().next()?.strip_prefix("no method named ")?;
+    let of = first.split(" found for ").nth(1)?.split('`').nth(1)?;
+    Some(of.trim_start_matches('&').trim_start_matches("mut "))
+}
+
+/// Whether an implementation for `on`, as `Library` writes it, is one for the type.
+fn is_for(on: &str, ty: &str) -> bool {
+    on.strip_prefix('`')
+        .map_or_else(|| first_name(ty) == on && ty.starts_with(is_name), |c| ty.starts_with(c))
 }
 
 /// The items of a text or of a block, each with its comments and the empty line after it.
@@ -250,6 +265,25 @@ pub fn item(text: &str, place: usize) -> (usize, usize) {
     (start, end)
 }
 
+/// What goes with the item whose name is at `place`: the item, and what implements traits for it.
+pub fn dead(text: &str, place: usize) -> Vec<(usize, usize)> {
+    let mut out = vec![item(text, place)];
+    let line = text[..place].rfind('\n').map_or(0, |i| i + 1);
+    if ["struct ", "enum ", "trait "].iter().any(|w| text[line..place].ends_with(w)) {
+        let name = first_name(&text[place..]);
+        let mut at = 0;
+        while let Some(i) = text[at..].find("\nimpl") {
+            let start = at + i + 1;
+            at = start;
+            let head = &text[start..];
+            if mentions(&head[..head.find('{').unwrap_or(head.len())], name) {
+                out.push(item(text, start));
+            }
+        }
+    }
+    out
+}
+
 /// What to take out for a name that is imported and not used: the whole line, or the name in a list.
 pub fn import(text: &str, start: usize, end: usize) -> (usize, usize) {
     let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -283,7 +317,7 @@ pub fn without_empty(mut text: String) -> String {
 }
 
 /// The end of the item that starts at `start`, with the empty line after it.
-fn end_of(text: &str, start: usize) -> usize {
+pub fn end_of(text: &str, start: usize) -> usize {
     let bytes = text.as_bytes();
     let mut depth = 0;
     let mut i = start;

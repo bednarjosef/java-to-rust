@@ -24,6 +24,9 @@ pub struct Program {
     pub classes: Vec<Class>,
 }
 
+/// The methods that texts, comparisons and collections ask of an object.
+pub const ASKED: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "literal/0"];
+
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
     /// Two's complement, as Java's and C's unsigned.
@@ -132,6 +135,9 @@ pub struct Field {
     #[serde(rename = "final")]
     pub is_final: bool,
     pub init: Option<Expr>,
+    /// How many statements of the class's own `<fields>` code run before the field's first value.
+    #[serde(default)]
+    pub at: usize,
 }
 
 /// A constant of an enum: `class` is the class of its own body, if it has one.

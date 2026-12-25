@@ -30,6 +30,8 @@ pub struct Closed {
     /// The values that the program needs where they are, and what the failure says if one is
     /// missing, if it says anything: an empty text where that is not known.
     pub needed: HashMap<ExprId, Option<String>>,
+    /// The casts to a type variable, which test nothing of what the variable stands for.
+    pub untested: HashSet<ExprId>,
 }
 
 pub type MethodKey = (String, String);
@@ -52,6 +54,9 @@ struct Specializer<'a> {
     origin: HashMap<String, (&'a str, Subst)>,
     virtual_calls: BTreeSet<(String, String, Vec<Type>)>,
     work: Vec<(String, String, Vec<Type>)>,
+    /// The constants of enums whose bodies have fields: the enum, the body, the constructor that it
+    /// calls, and the name of the one that does both.
+    bodies: Vec<(String, String, String, String)>,
     reached: HashSet<(String, String, Vec<Type>)>,
     statics: HashSet<(String, String)>,
     statics_of: HashSet<String>,
@@ -97,23 +102,6 @@ pub fn open(program: &mut Program) {
     }
 }
 
-/// Finds what the type variable `v` of a parameter's type is in an argument's.
-fn find(param: &Type, v: &str, arg: &Type) -> Option<Type> {
-    match (param, arg) {
-        (Type::Var(x), a) if x == v => {
-            Some(if a.is_prim() { Type::Boxed(Box::new(a.clone())) } else { a.clone() })
-        }
-        (Type::Class(a, x), Type::Class(b, y)) if a == b => x.iter().zip(y).find_map(|(p, a)| find(p, v, a)),
-        (Type::Fn(a, x), Type::Fn(b, y)) => {
-            a.iter().zip(b).find_map(|(p, a)| find(p, v, a)).or_else(|| find(x, v, y))
-        }
-        (p, a) => {
-            let (p, a) = (p.parts(), a.parts());
-            p.iter().zip(&a).find_map(|(p, a)| find(p, v, a))
-        }
-    }
-}
-
 pub fn close(program: &Program) -> Result<Closed, String> {
     // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is.
     let first = close_with(program, HashMap::new())?;
@@ -149,6 +137,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         origin: HashMap::new(),
         virtual_calls: BTreeSet::new(),
         work: Vec::new(),
+        bodies: Vec::new(),
         reached: HashSet::new(),
         statics: HashSet::new(),
         statics_of: HashSet::new(),
@@ -168,6 +157,9 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         while let Some((class, method, targs)) = s.work.pop() {
             s.method(&class, &method, &targs)?;
         }
+        while let Some((class, body, ctor, name)) = s.bodies.pop() {
+            s.body_constructor(&class, &body, &ctor, name)?;
+        }
         let calls: Vec<_> = s.virtual_calls.iter().cloned().collect();
         let created: Vec<_> = s.out.created.iter().cloned().collect();
         for (class, method, targs) in &calls {
@@ -179,10 +171,12 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
                 }
             }
         }
-        if s.work.is_empty() {
+        if s.work.is_empty() && s.bodies.is_empty() {
             break;
         }
     }
+    s.name_objects();
+    s.complete()?;
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
@@ -332,22 +326,106 @@ impl<'a> Specializer<'a> {
                 self.create(&made);
                 self.reach(&k, &constant.ctor, &[]);
                 let args = constant.args.iter().map(|a| self.expr(a, &subst, &k)).collect();
-                let constant = Constant { class, args, ..constant.clone() };
+                let ctor = match &class {
+                    Some(body) if self.fills(body) => {
+                        let name = format!("{} of {body}", constant.ctor);
+                        self.bodies.push((k.clone(), body.clone(), constant.ctor.clone(), name.clone()));
+                        name
+                    }
+                    _ => constant.ctor.clone(),
+                };
+                let constant = Constant { class, args, ctor, ..constant.clone() };
                 self.out.classes.get_mut(&k).expect("made above").constants.push(constant);
             }
         }
         k
     }
 
+    /// The text of an object whose class does not say it is the name of its class.
+    fn name_objects(&mut self) {
+        for c in self.out.created.clone() {
+            let class = &self.out.classes[&c];
+            let constant = class.supers.iter().any(
+                |s| matches!(s, Type::Class(n, _) if self.out.classes.get(n).is_some_and(|k| k.kind == ClassKind::Enum)),
+            );
+            if matches!(class.kind, ClassKind::Enum | ClassKind::Exception)
+                || constant
+                || self.out.implementation(&c, "toString/0").is_some()
+            {
+                continue;
+            }
+            let name = crate::simplify::simple(class.source.as_ref().unwrap_or(&class.name)).to_string();
+            self.next += 1;
+            let text = Expr { id: self.next, ty: Type::Str, line: 0, kind: ExprKind::Str(name) };
+            let made = Method {
+                name: "toString/0".into(),
+                short: "toString".into(),
+                kind: MethodKind::Instance,
+                params: Vec::new(),
+                ret: Type::Str,
+                body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(text)) }]),
+                tparams: Vec::new(),
+                line: 0,
+            };
+            self.out.methods.insert((c, made.name.clone()), made);
+        }
+    }
+
+    /// Whether the class gives fields of its own their first values.
+    fn fills(&self, class: &str) -> bool {
+        let source = self.source[self.origin[class].0];
+        source.fields.iter().any(|f| !f.is_static && f.init.is_some())
+            || source.methods.iter().any(|m| m.name == "<fields>")
+    }
+
+    /// The constructor of an enum's constant that has a body: the enum's, then the body's fields.
+    fn body_constructor(&mut self, of: &str, body: &str, ctor: &str, name: String) -> Result<(), String> {
+        let Some(m) = self.method_of(of, ctor).cloned() else { return Ok(()) };
+        let subst = Subst::new();
+        let params: Vec<Param> =
+            m.params.iter().map(|p| Param { name: p.name.clone(), ty: self.ty(&p.ty, &subst) }).collect();
+        self.locals = params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+        self.changing.clear();
+        let args = m
+            .params
+            .iter()
+            .map(|p| Expr { id: 0, ty: p.ty.clone(), line: m.line, kind: ExprKind::Local(p.name.clone()) })
+            .collect();
+        let on = Type::Class(self.origin[of].0.to_string(), Vec::new());
+        let calls = StmtKind::Construct { on, ctor: ctor.to_string(), args };
+        let whole = [calls, StmtKind::Fields].map(|kind| Stmt { line: m.line, kind }).to_vec();
+        let mut names = 0;
+        let made = Method { body: Some(whole), ..m };
+        let filled = self.constructor(body, &made, &subst, &mut names)?;
+        let closed = Method { name: name.clone(), params, body: Some(filled), ..made };
+        self.out.methods.insert((of.to_string(), name), closed);
+        Ok(())
+    }
+
     fn create(&mut self, class: &str) {
         if self.out.created.insert(class.to_string()) {
-            // What texts, comparisons and collections ask of an object. The generator writes only
-            // those that something does ask for.
-            for m in ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "literal/0"] {
+            // The generator writes only those that something does ask for.
+            for m in ASKED {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
             }
             self.statics_of(class);
         }
+    }
+
+    /// Every object has a version of every method that is called on its type. A front end that left
+    /// one out would have the call go to another object's version.
+    fn complete(&self) -> Result<(), String> {
+        for (class, method, _) in &self.virtual_calls {
+            if ASKED.contains(&method.as_str()) {
+                continue;
+            }
+            for c in self.out.created.iter().filter(|c| self.out.extends(c, class)) {
+                if self.implementation(c, method).is_none() {
+                    return Err(format!("{c} has no version of {method}, which is called on {class}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn method_of(&self, class: &str, method: &str) -> Option<&'a Method> {
@@ -522,16 +600,21 @@ impl<'a> Specializer<'a> {
                 }
                 StmtKind::Fields => {
                     let source = self.source[self.origin[class].0];
+                    let code = source.methods.iter().find(|m| m.name == "<fields>");
+                    let code = code.and_then(|m| m.body.as_deref()).unwrap_or_default();
+                    let mut ran = 0;
                     for f in source.fields.iter().filter(|f| !f.is_static) {
                         if let Some(init) = &f.init {
+                            if f.at > ran {
+                                out.extend(self.stmts(&code[ran..f.at], subst, class));
+                                ran = f.at;
+                            }
                             let ty = self.ty(&f.ty, subst);
                             let value = self.expr(init, subst, class);
                             out.push(self.assign_field(class, &f.name, ty, value, s.line));
                         }
                     }
-                    if let Some(code) = source.methods.iter().find(|m| m.name == "<fields>") {
-                        out.extend(self.stmts(code.body.as_deref().unwrap_or_default(), subst, class));
-                    }
+                    out.extend(self.stmts(&code[ran..], subst, class));
                 }
                 _ => {
                     let s = self.stmt(s, subst, class);
@@ -737,17 +820,29 @@ impl<'a> Specializer<'a> {
                     self.source.get(owner.as_str()).and_then(|c| c.methods.iter().find(|m| m.name == *method))
                 {
                     for v in m.tparams.iter().skip(targs.len()) {
-                        let found = m.params.iter().zip(&args).find_map(|(p, a)| find(&p.ty, v, &a.ty));
+                        let found = m.params.iter().zip(&args).find_map(|(p, a)| self.find(&p.ty, v, &a.ty));
                         targs.push(self.widest(found.unwrap_or(Type::Any)));
                     }
                 }
                 let on = match on {
                     Some(t) => match self.ty(t, subst) {
+                        on @ Type::Class(..) if hollow(&on) => {
+                            let from = recv.as_ref().and_then(|r| self.above(&r.ty, &on));
+                            let Type::Class(n, _) = from.unwrap_or(on) else { unreachable!("a class above") };
+                            n
+                        }
                         Type::Class(n, _) => n,
                         _ => self.class(owner, &[]),
                     },
                     None => self.class(owner, &[]),
                 };
+                if ty == Type::Any
+                    && let Some(m) = self.method_of(&on, method)
+                    && let Some((_, held)) = self.origin.get(&on)
+                {
+                    let (ret, held) = (m.ret.clone(), held.clone());
+                    ty = self.ty(&ret, &held);
+                }
                 if recv.is_none() || *direct {
                     let target = if *direct {
                         self.implementation(&on, method).unwrap_or(on.clone())
@@ -809,7 +904,44 @@ impl<'a> Specializer<'a> {
             other => other.clone(),
         };
         self.next += 1;
+        if matches!((&e.kind, &e.ty), (ExprKind::Cast(_), Type::Var(_))) {
+            self.out.untested.insert(self.next);
+        }
         Expr { id: self.next, ty, line: e.line, kind }
+    }
+
+    /// The type that `from` is or extends, of the class that `ty` leaves open: `Shelf<Book>` for
+    /// `Shelf<?>` and a `BookShelf`.
+    fn above(&self, from: &Type, ty: &Type) -> Option<Type> {
+        let (Type::Class(from_, _), Type::Class(to, _)) = (from, ty) else { return None };
+        if self.out.kinds.get(from_)?.0 == self.out.kinds.get(to)?.0 {
+            return Some(from.clone());
+        }
+        self.out.classes[from_].supers.iter().find_map(|s| self.above(s, ty))
+    }
+
+    /// Finds what the type variable `v` of a parameter's type is in an argument's.
+    fn find(&self, param: &Type, v: &str, arg: &Type) -> Option<Type> {
+        match (param, arg) {
+            (Type::Var(x), a) if x == v => {
+                Some(if a.is_prim() { Type::Boxed(Box::new(a.clone())) } else { a.clone() })
+            }
+            (Type::Class(a, x), Type::Class(b, _)) => {
+                // `Shelf<?>` for a `BookShelf`, which extends `Shelf<Book>`.
+                let (source, held) = self.out.kinds.get(b)?;
+                if source == a {
+                    return x.iter().zip(held).find_map(|(p, a)| self.find(p, v, a));
+                }
+                self.out.classes[b].supers.iter().find_map(|s| self.find(param, v, s))
+            }
+            (Type::Fn(a, x), Type::Fn(b, y)) => {
+                a.iter().zip(b).find_map(|(p, a)| self.find(p, v, a)).or_else(|| self.find(x, v, y))
+            }
+            (p, a) => {
+                let (p, a) = (p.parts(), a.parts());
+                p.iter().zip(&a).find_map(|(p, a)| self.find(p, v, a))
+            }
+        }
     }
 
     /// The class at the top of a class's line: one version of a method serves the whole line.
@@ -869,6 +1001,7 @@ impl<'a> Specializer<'a> {
                 ty: ty.clone(),
                 is_static: false,
                 is_final: true,
+                at: 0,
                 init: None,
             });
         };

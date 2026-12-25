@@ -72,8 +72,12 @@ pub enum Repair {
     PoolNode(u32),
     /// Lend the value of a local to the name that a test gives it, instead of moving it there.
     Lend(MethodKey, String),
+    /// Read the place each time instead of giving what a test finds there a name.
+    Unnamed(MethodKey, String),
     /// Start the local with an empty value: not every way to its first use gives it one.
     Start(MethodKey, String),
+    /// Say the type of the local: Rust cannot tell which kind of number it is.
+    Typed(MethodKey, String),
 }
 
 #[derive(Default, Debug)]
@@ -123,6 +127,9 @@ pub struct Plan {
     pub optional: HashSet<(String, String)>,
     /// The fields that each method, and what it calls, assigns.
     pub assigns: HashMap<MethodKey, HashSet<(String, String)>>,
+    /// The fields that code assigns which runs where no call names it: functions kept as values,
+    /// and the methods that printing and comparing an object run.
+    pub unseen_assigns: HashSet<(String, String)>,
     /// The containers that each method, and what it calls, changes.
     pub resizes: HashMap<MethodKey, HashSet<u32>>,
     /// The fields that each method, and what it calls, reads.
@@ -214,6 +221,7 @@ impl Plan {
             recursive: HashSet::new(),
             optional: HashSet::new(),
             assigns: HashMap::new(),
+            unseen_assigns: HashSet::new(),
             resizes: HashMap::new(),
             reads: HashMap::new(),
             looks: HashMap::new(),
@@ -284,6 +292,16 @@ impl Plan {
         &self.families[self.family_of[class]]
     }
 
+    /// Whether two objects of the family never have the same address: those without any contents
+    /// may, wherever they are.
+    fn has_size(&self, p: &Closed, f: &Facts, family: &Family) -> bool {
+        family.form != Form::Struct
+            || family.classes.iter().any(|c| {
+                let shape = |x: &Field| f.shape(f.fields[&(c.clone(), x.name.clone())]).clone();
+                p.classes[c].fields.iter().any(|x| !matches!(shape(x), Shape::Class(_) | Shape::Unknown))
+            })
+    }
+
     fn storage(&mut self, p: &Closed, f: &Facts, d: &Decisions) {
         // Assume the best of every family and take back what does not hold until nothing changes.
         for i in 0..self.families.len() {
@@ -298,9 +316,10 @@ impl Plan {
                 Storage::Pooled
             } else if exception || !written && !identity {
                 Storage::Value
-            } else if identity {
+            } else if identity && !self.has_size(p, f, family) {
                 Storage::Pooled
             } else {
+                // Objects that are told apart by where they are must not be copied either.
                 Storage::Owned
             };
             self.families[i].storage = storage;
@@ -583,6 +602,57 @@ impl Plan {
             if !changed {
                 break;
             }
+        }
+        let mut unseen = HashSet::new();
+        for (k, m) in &p.methods {
+            if matches!(
+                k.1.split('/').next(),
+                Some("toString" | "equals" | "hashCode" | "compareTo" | "compare")
+            ) {
+                unseen.extend(self.assigns.get(k).into_iter().flatten().cloned());
+            }
+            let mut functions = Vec::new();
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let ExprKind::Lambda { body, .. } = &e.kind {
+                        functions.push(body);
+                    }
+                },
+                &mut |_| {},
+            );
+            for body in functions {
+                walk(body, &mut |e| unseen.extend(self.assigned_by(p, e)), &mut |_| {});
+            }
+        }
+        self.unseen_assigns = unseen;
+    }
+
+    /// The fields that `e` alone, without what is in it, assigns, itself or through what it calls.
+    pub fn assigned_by(&self, p: &Closed, e: &Expr) -> HashSet<(String, String)> {
+        let of = |k: &MethodKey| {
+            let mut all = self.assigns.get(k).cloned().unwrap_or_default();
+            if self.opaque.contains(k) {
+                all.extend(self.unseen_assigns.iter().cloned());
+            }
+            all
+        };
+        match &e.kind {
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
+                ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                    HashSet::from([(class.clone(), name.clone())])
+                }
+                _ => HashSet::new(),
+            },
+            ExprKind::Call { class, method, direct: true, .. } => of(&(class.clone(), method.clone())),
+            ExprKind::Call { class, method, .. } => {
+                p.targets(class, method).into_iter().flat_map(|(_, o)| of(&(o, method.clone()))).collect()
+            }
+            ExprKind::New { ctor, .. } => match &e.ty {
+                Type::Class(c, _) => of(&(c.clone(), ctor.clone())),
+                _ => HashSet::new(),
+            },
+            _ => HashSet::new(),
         }
     }
 }

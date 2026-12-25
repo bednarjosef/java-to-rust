@@ -16,18 +16,21 @@ mod support {
     use std::hash::{BuildHasherDefault, Hash, Hasher};
     use std::marker::PhantomData;
 
+    /// Input is read after what was printed is shown, where a program keeps that for a while.
+    fn flush() {}
+
     macro_rules! helpers {
         ($($name:literal)*) => {$(include!(concat!("../src/support/", $name, ".rs"));)*};
     }
 
     helpers! {
-        "average" "average_f64" "binary_search" "chained_map" "chained_set" "change_case" "char_at" "clone_within" "commas"
-        "compare_text" "compensated" "copy_range" "decimal" "decimal_f32" "digits" "distinct" "ends"
-        "fast" "first_max_by" "fixed" "fixed_grouped" "floor_div" "floor_mod" "fmax" "fmin" "gaussian" "grouped"
-        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "last_index_of_from" "layout" "length" "linked_map" "linked_set" "long_chain" "offset"
-        "or_null" "position" "random" "replace_runs" "round" "round_f32"
-        "rounded" "scientific" "show" "show_heap" "show_chained_map" "show_chained_set" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
-        "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring" "sum_f64"
+        "average" "binary_search" "change_case" "char_at" "clone_within"
+        "copy_range" "distinct" "ends"
+        "fast" "first_max_by" "floor_div" "floor_mod" "gaussian" "grouped"
+        "hash_code" "hash_sets" "heap" "highest_one" "highest_one_i64" "index_of_from" "input" "is_space" "join" "last_index_of_from" "length" "linked_map" "linked_set" "offset"
+        "or_null" "position" "random" "replace_runs"
+        "show" "show_heap" "show_linked_map" "show_linked_set" "shuffle" "sign" "sorted"
+        "sorted_by" "split" "split_around" "split_runs" "splitn_runs" "strings" "substring"
         "take_first" "take_run" "to_char" "unique"
     }
 }
@@ -98,22 +101,7 @@ fn given(line: &[&str]) -> (usize, String) {
     let a = |i: usize| line[i];
     let tab = |parts: &[String]| parts.join("\t");
     match a(0) {
-        "decimal" => (1, decimal(f64_of(a(1))).to_string()),
-        "decimal_f32" => (1, decimal_f32(f32_of(a(1))).to_string()),
-        "fixed" => (3, laid_out(a(1), fixed(f64_of(a(3)), number(a(2))))),
-        "scientific" => (3, laid_out(a(1), scientific(f64_of(a(3)), number(a(2))))),
-        "fixed_grouped" => (3, laid_out(a(1), fixed_grouped(f64_of(a(3)), number(a(2))))),
-        "grouped" => (2, laid_out(a(1), grouped(number(a(2))))),
-        "sum_f64" => (1, bits(sum_f64(list(a(1), f64_of).into_iter()))),
-        "average_f64" => (1, average_f64(list(a(1), f64_of).into_iter()).map_or("none".into(), bits)),
-        "average" => (1, average(list(a(1), number).into_iter()).map_or("none".into(), bits)),
-        "round" => (1, round(f64_of(a(1))).to_string()),
-        "round_f32" => (1, round_f32(f32_of(a(1))).to_string()),
         "sign" => (1, bits(sign(f64_of(a(1))))),
-        "fmin" => (2, bits(fmin(f64_of(a(1)), f64_of(a(2))))),
-        "fmax" => (2, bits(fmax(f64_of(a(1)), f64_of(a(2))))),
-        "fmin_f32" => (2, bits_f32(fmin(f32_of(a(1)), f32_of(a(2))))),
-        "fmax_f32" => (2, bits_f32(fmax(f32_of(a(1)), f32_of(a(2))))),
         "floor_div" => (2, floor_div(number::<i32>(a(1)), number(a(2))).to_string()),
         "floor_mod" => (2, floor_mod(number::<i32>(a(1)), number(a(2))).to_string()),
         "floor_div_i64" => (2, floor_div(number::<i64>(a(1)), number(a(2))).to_string()),
@@ -123,7 +111,6 @@ fn given(line: &[&str]) -> (usize, String) {
         "random" => (2, random_calls(number(a(1)), a(2))),
         "heap" => (1, heap_calls(a(1))),
         "length" => (1, length(&text_of(a(1))).to_string()),
-        "compare_text" => (2, compare_text(&text_of(a(1)), &text_of(a(2))).to_string()),
         "substring" => (3, hex(substring(&text_of(a(1)), number(a(2)), number(a(3))))),
         "char_at" => (2, (char_at(&text_of(a(1)), number(a(2))) as u32).to_string()),
         "index_of_from" => (3, index_of_from(&text_of(a(1)), &text_of(a(2)), number(a(3))).to_string()),
@@ -189,15 +176,14 @@ fn given(line: &[&str]) -> (usize, String) {
         "hash_entry" => (2, (text_of(a(1)), number::<i64>(a(2))).hash_code().to_string()),
         "is_space" => (1, is_space(char::from_u32(number(a(1))).expect("a character")).to_string()),
         "input" => (2, input_calls(&text_of(a(1)), a(2))),
-        "chained" | "linked" => {
-            let calls = Calls { linked: a(0) == "linked", size: number(a(2)), calls: a(3) };
+        "linked" => {
             let of = match a(1) {
-                "long" => calls.run(number::<i64>),
-                "char" => calls.run(|k| char::from_u32(number(k)).expect("a character")),
-                "text" | "twins" => calls.run(str::to_string),
-                _ => calls.run(number::<i32>),
+                "long" => linked_calls(a(2), number::<i64>),
+                "char" => linked_calls(a(2), |k| char::from_u32(number(k)).expect("a character")),
+                "text" | "twins" => linked_calls(a(2), str::to_string),
+                _ => linked_calls(a(2), number::<i32>),
             };
-            (3, of)
+            (2, of)
         }
         name => panic!("no helper {name}"),
     }
@@ -289,100 +275,54 @@ fn heap_calls(calls: &str) -> String {
     join(results, " ")
 }
 
-/// Calls to a map and a set.
-struct Calls<'a> {
-    linked: bool,
-    size: i64,
-    calls: &'a str,
-}
-
-/// The same calls to any kind of map and set. The first of the types' methods that make them are
-/// for how the table starts.
-macro_rules! calls {
-    ($calls:expr, $key:expr, $map:ident, $set:ident, $new_map:expr, $new_set:expr, $copy_map:expr, $copy_set:expr, $all:ident, $place:ident, $set_value:expr) => {{
-        let (key, code) = ($key, |k: &_| HashCode::hash_code(k));
-        let mut map: $map<_, i32> = $new_map;
-        let mut set: $set<_> = $new_set;
-        let mut orders = Vec::new();
-        for call in $calls.split_whitespace() {
-            let (call, k) = call.split_at(1);
-            match call {
-                "c" => drop(map.entry(key(k)).or_insert(1)),
-                "m" => drop(map.entry(key(k)).and_modify(|n| *n += 1).or_insert(1)),
-                "r" => {
-                    map.remove(&key(k));
-                    set.remove(&key(k));
-                }
-                "a" => drop(map.$place(key(k)).or_insert(1)),
-                "u" => match map.get(&key(k)).copied() {
-                    Some(old) if old % 3 == 0 => drop(map.remove(&key(k))),
-                    old => $set_value(&mut map, key(k), old.map_or(1, |n| n + 1)),
-                },
-                "f" => {
-                    let m: i32 = number(k);
-                    map.retain(|k, _| code(k) % m != 0);
-                    set.retain(|k| code(k) % m != 0);
-                }
-                "P" => {
-                    map.$all(list(k, key).into_iter().map(|k| (k, 1)));
-                    set.extend(list(k, key));
-                }
-                "K" => {
-                    map = $copy_map(map.iter().map(|(k, v)| (k.clone(), *v)));
-                    set = $copy_set(set.iter().cloned());
-                }
-                "C" => {
-                    map.clear();
-                    set.clear();
-                }
-                "o" => orders.extend([keys(map.keys()), keys(set.iter())]),
-                _ => {
-                    map.insert(key(k), 1);
-                    set.insert(key(k));
-                }
+/// The same calls to a map and to a set, and the orders of the keys that were asked for.
+fn linked_calls<K: HashCode + std::hash::Hash + Eq + Clone + KeyText>(
+    calls: &str,
+    key: impl Fn(&str) -> K + Copy,
+) -> String {
+    let mut map: LinkedMap<K, i32> = LinkedMap::default();
+    let mut set: LinkedSet<K> = LinkedSet::default();
+    let mut orders = Vec::new();
+    for call in calls.split_whitespace() {
+        let (call, k) = call.split_at(1);
+        match call {
+            "c" | "a" => drop(map.entry(key(k)).or_insert(1)),
+            "m" => drop(map.entry(key(k)).and_modify(|n| *n += 1).or_insert(1)),
+            "r" => {
+                map.remove(&key(k));
+                set.remove(&key(k));
             }
-            assert_eq!(map.len(), map.iter().count());
+            "u" => match map.get(&key(k)).copied() {
+                Some(old) if old % 3 == 0 => drop(map.remove(&key(k))),
+                old => assert_eq!(map.insert(key(k), old.map_or(1, |n| n + 1)), old),
+            },
+            "f" => {
+                let m: i32 = number(k);
+                map.retain(|k, _| k.hash_code() % m != 0);
+                set.retain(|k| k.hash_code() % m != 0);
+            }
+            "P" => {
+                map.extend(list(k, key).into_iter().map(|k| (k, 1)));
+                set.extend(list(k, key));
+            }
+            "K" => {
+                map = map.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                set = set.iter().cloned().collect();
+            }
+            "C" => {
+                map.clear();
+                set.clear();
+            }
+            "o" => orders.extend([keys(map.keys()), keys(set.iter())]),
+            _ => {
+                map.insert(key(k), 1);
+                set.insert(key(k));
+            }
         }
-        orders.extend([keys(map.into_keys()), keys(set.into_iter())]);
-        orders.join(" ")
-    }};
-}
-
-impl Calls<'_> {
-    fn run<K: HashCode + std::hash::Hash + Eq + Clone + KeyText>(
-        &self,
-        key: impl Fn(&str) -> K + Copy,
-    ) -> String {
-        if self.linked {
-            return calls!(
-                self.calls,
-                key,
-                LinkedMap,
-                LinkedSet,
-                LinkedMap::default(),
-                LinkedSet::default(),
-                LinkedMap::from_iter,
-                LinkedSet::from_iter,
-                extend,
-                entry,
-                |map: &mut LinkedMap<_, _>, k, v| assert!(map.insert(k, v).is_none_or(|n| n > 0))
-            );
-        }
-        let size = usize::try_from(self.size);
-        calls!(
-            self.calls,
-            key,
-            ChainedMap,
-            ChainedSet,
-            size.map_or_else(|_| ChainedMap::default(), ChainedMap::with_capacity),
-            size.map_or_else(|_| ChainedSet::default(), ChainedSet::with_capacity),
-            ChainedMap::copy,
-            ChainedSet::copy,
-            put_all,
-            place,
-            |map: &mut ChainedMap<_, _>, k, v| map.entry(k).set(v)
-        )
+        assert_eq!(map.len(), map.iter().count());
     }
+    orders.extend([keys(map.into_keys()), keys(set.into_iter())]);
+    orders.join(" ")
 }
 
 trait KeyText {

@@ -104,6 +104,8 @@ pub struct Facts {
     pub errors: Vec<String>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// Whether a text of the program holds a character that takes two of Java's `char`s.
+    pub paired: bool,
 }
 
 struct Infer<'a> {
@@ -119,6 +121,8 @@ struct Infer<'a> {
     /// Containers whose order gives that of others, and those others.
     follows: Vec<(Ty, Ty)>,
     touches: Option<Touches>,
+    /// The steps of loops that go no further than a letter.
+    letters: HashSet<ExprId>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -136,6 +140,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        paired: false,
     };
     let method = (String::new(), String::new());
     let mut i = Infer {
@@ -149,6 +154,7 @@ pub fn infer(p: &Closed) -> Facts {
         follows: Vec::new(),
         touches: None,
         yields: Vec::new(),
+        letters: HashSet::new(),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -163,6 +169,7 @@ pub fn infer(p: &Closed) -> Facts {
     for s in &p.statics {
         let ty = i.fresh(&s.ty);
         i.f.statics.insert((s.class.clone(), s.name.clone()), ty);
+        // A number or a truth value without a first value is zero or false.
         if s.init.is_none() && !s.ty.is_prim() {
             i.mark(ty.null);
         }
@@ -756,7 +763,10 @@ impl Infer<'_> {
                 true
             }
             StmtKind::Break(_) | StmtKind::Continue(_) => true,
-            StmtKind::Block(b) => self.stmts(b),
+            StmtKind::Block(b) => {
+                self.letters.extend(crate::positions::letters(b).map(|l| l.step));
+                self.stmts(b)
+            }
             StmtKind::Labeled { body, .. } => {
                 self.scope(body, &[]);
                 false
@@ -824,6 +834,7 @@ impl Infer<'_> {
                 {
                     self.mark(t.wide);
                 }
+                self.f.paired |= matches!(&e.kind, ExprKind::Str(s) if s.chars().any(|c| c > '\u{ffff}'));
                 t
             }
             ExprKind::Local(n) => {
@@ -878,6 +889,9 @@ impl Infer<'_> {
             ExprKind::Update { target, value, .. } => {
                 let t = self.expr(target);
                 self.expr(value);
+                if target.ty == Type::Char && !self.letters.contains(&e.id) {
+                    self.mark(t.wide);
+                }
                 if let ExprKind::Index { array, .. } = &target.kind {
                     let a = self.f.of(array);
                     self.node(a).written = true;
@@ -1690,7 +1704,7 @@ impl Infer<'_> {
                 self.flow(from, to);
                 r
             }
-            "opt.get" | "opt.or_else_throw" => {
+            "opt.get" | "opt.need" | "opt.or_else_throw" => {
                 if t.len() > 1 {
                     self.call(t[1], &[]);
                 }
@@ -1947,6 +1961,12 @@ impl Infer<'_> {
             }
             "enum.name" | "class.name" | "class.full_name" => out(self),
             "enum.values" => out(self),
+            "input.line" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                self.missing(r)
+            }
             "exc.message" => {
                 let r = out(self);
                 self.mark(r.dynamic);
