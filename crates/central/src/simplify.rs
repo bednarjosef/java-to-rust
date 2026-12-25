@@ -850,6 +850,24 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             args.truncate(1);
             Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
         }
+        // All of a text from a place on, and all of it.
+        ExprKind::Op(name, args)
+            if name == "str.sub"
+                && pure(&args[0])
+                && matches!(&args[2].kind, ExprKind::Op(len, of) if len == "str.len" && crate::fill::same(&of[0], &args[0])) =>
+        {
+            args.truncate(2);
+            Some(ExprKind::Op("str.sub_from".into(), std::mem::take(args)))
+        }
+        ExprKind::Op(name, args)
+            if name == "str.sub_from" && matches!(args[1].kind, ExprKind::Int(0)) && args[0].ty == e.ty =>
+        {
+            Some(take(&mut args[0]).kind)
+        }
+        ExprKind::Op(name, args) if name == "str.len" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(text.chars().count() as i64))
+        }
         // The size of an array that is written out.
         ExprKind::Op(name, args)
             if matches!(name.as_str(), "len" | "array.len")
@@ -949,6 +967,26 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 let fits = |n: &i64| bits(&e.ty).is_some_and(|b| *n == n << (64 - b) >> (64 - b));
                 n.filter(fits).map(ExprKind::Int)
             }
+            (_, _, BinOp::Le | BinOp::Ge)
+                if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
+            {
+                Some(ExprKind::Bool(true))
+            }
+            (_, _, BinOp::Lt | BinOp::Gt)
+                if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
+            {
+                Some(ExprKind::Bool(false))
+            }
+            // `1 + (n - 1)`
+            (ExprKind::Int(_), ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l: x, r: n }, BinOp::Add)
+                if e.ty.is_int()
+                    && l.ty == e.ty
+                    && r.ty == e.ty
+                    && x.ty == e.ty
+                    && matches!(n.kind, ExprKind::Int(_)) =>
+            {
+                Some(ExprKind::Binary { op: BinOp::Add, l: std::mem::replace(r, l.clone()), r: l.clone() })
+            }
             // What changes nothing, where a constant took the place of a parameter.
             (_, ExprKind::Int(0), BinOp::Add | BinOp::Sub)
             | (_, ExprKind::Int(1), BinOp::Mul | BinOp::Div)
@@ -1002,6 +1040,15 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             _ => None,
         },
+        // The character of the number of a character.
+        ExprKind::Cast(of)
+            if e.ty == Type::Char
+                && of.ty == Type::I32
+                && matches!(&of.kind, ExprKind::Cast(c) if c.ty == Type::Char) =>
+        {
+            let ExprKind::Cast(c) = &mut of.kind else { unreachable!("checked") };
+            Some(take(c).kind)
+        }
         ExprKind::Cast(of) => match (&of.kind, bits(&e.ty)) {
             (ExprKind::Int(n), Some(bits)) if of.ty.is_int() => {
                 Some(ExprKind::Int(n << (64 - bits) >> (64 - bits)))

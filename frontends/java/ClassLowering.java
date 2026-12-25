@@ -1380,6 +1380,14 @@ final class ClassLowering {
                 }
             }
         }
+        List<String> together = new ArrayList<>(args);
+        if (receiver != null) {
+            together.addFirst(receiver);
+        }
+        String special = given == null ? null : new LibraryCalls(this, at).lowered(owner, name, site, together, given, result);
+        if (special != null) {
+            return special;
+        }
         // A class of the program that inherits the method from a library class or `Object`.
         String operation = JavaOps.operation(sym);
         if (operation == null && !sym.isStatic() && siteType != null) {

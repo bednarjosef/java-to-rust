@@ -295,6 +295,7 @@ features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnedTypeArguments
+features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments
 features/PatternConditionUnboxing
