@@ -195,7 +195,19 @@ impl Gen<'_> {
             ExprKind::Int(n) if !e.ty.is_float() => out.push(Piece::Text(n.to_string())),
             ExprKind::Bool(b) => out.push(Piece::Text(b.to_string())),
             ExprKind::Null => out.push(Piece::Text("null".into())),
-            ExprKind::Concat(parts) => parts.iter().for_each(|p| self.pieces(p, out)),
+            ExprKind::Concat(parts) => self.pieces_in_order(&parts.iter().collect::<Vec<_>>(), out),
+            // A name in the text itself is read after all the other parts.
+            ExprKind::Local(n) if self.given_later.contains(n) => {
+                let ty = self.f.of(e);
+                let v = self.val(e, false);
+                let code = if self.is_copy(ty) {
+                    format!("{{ {} }}", v.code)
+                } else {
+                    format!("{}.clone()", tight(&v.code, v.prec, ATOM))
+                };
+                let piece = self.piece(Val { code, prec: ATOM, mode: Mode::Own, ..v });
+                out.push(piece);
+            }
             ExprKind::Op(name, args)
                 if name == "text" && !matches!(self.f.shape(self.f.of(&args[0])), Shape::Array) =>
             {
@@ -453,20 +465,26 @@ impl Gen<'_> {
         }
     }
 
+    fn pieces_in_order(&mut self, parts: &[&Expr], out: &mut Vec<Piece>) {
+        let outer = self.given_later.clone();
+        for (i, p) in parts.iter().enumerate() {
+            self.given_later = outer.clone();
+            self.given_later.extend(parts[i + 1..].iter().flat_map(|q| crate::touches::assigned(q)));
+            self.pieces(p, out);
+        }
+        self.given_later = outer;
+    }
+
     /// `format!("..", ..)` and its kin over the texts of `parts`.
     pub fn format_macro(&mut self, name: &str, parts: &[&Expr], prefix: &str) -> String {
         let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        self.pieces_in_order(parts, &mut pieces);
         self.code_of(name, prefix, &pieces)
     }
 
     pub fn pieces_of(&mut self, parts: &[&Expr]) -> Vec<Piece> {
         let mut pieces = Vec::new();
-        for p in parts {
-            self.pieces(p, &mut pieces);
-        }
+        self.pieces_in_order(parts, &mut pieces);
         pieces
     }
 
@@ -611,6 +629,13 @@ impl Gen<'_> {
             }
             let arg = *list.get(next)?;
             next += 1;
+            let given: HashSet<String> =
+                list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
+            // A name in the text itself is read after all the other parts.
+            let kept = |code: String| match &arg.kind {
+                ExprKind::Local(n) if given.contains(n) => format!("{{ {code} }}"),
+                _ => code,
+            };
             if !text.is_empty() {
                 out.push(Piece::Text(std::mem::take(&mut text)));
             }
@@ -646,7 +671,7 @@ impl Gen<'_> {
                         ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
                             self.length(name, &a[0])
                         }
-                        _ => self.prim(arg).0,
+                        _ => kept(self.prim(arg).0),
                     };
                     if flags.contains(',') {
                         self.helpers.insert("grouped");
@@ -658,7 +683,7 @@ impl Gen<'_> {
                     }
                 }
                 'f' | 'e' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::F32)
                         || matches!(&arg.ty, Type::Boxed(t) if **t == Type::F32)
                     {
@@ -675,12 +700,12 @@ impl Gen<'_> {
                     out.push(Piece::Code(format!("{helper}({code}, {})", places.unwrap_or(6)), number_spec));
                 }
                 'x' | 'X' | 'o' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let spec = format!("{number_spec}{kind}");
                     out.push(Piece::Code(code, spec));
                 }
                 'c' if !null => {
-                    let code = self.prim(arg).0;
+                    let code = kept(self.prim(arg).0);
                     let code = if matches!(arg.ty, Type::I32) {
                         self.helpers.insert("to_char");
                         format!("to_char({code})")
@@ -691,7 +716,10 @@ impl Gen<'_> {
                 }
                 's' | 'S' | 'b' | 'd' | 'f' | 'c' => {
                     let mut inner = Vec::new();
+                    let outer = self.given_later.clone();
+                    self.given_later.extend(given.iter().cloned());
                     self.pieces(arg, &mut inner);
+                    self.given_later = outer;
                     if text_spec.is_empty() && kind != 'S' && places.is_none() {
                         out.extend(inner);
                         continue;

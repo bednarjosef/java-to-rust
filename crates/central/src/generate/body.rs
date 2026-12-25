@@ -2283,8 +2283,11 @@ impl Gen<'_> {
         let mut open = true;
         // Nothing is matched by an arm that came before.
         let mut missing = false;
-        for a in arms {
-            let default = a.pats.iter().any(|p| matches!(p, Pat::Default));
+        // The default takes what no other arm does, wherever it is written.
+        let is_default = |a: &Arm| a.pats.iter().any(|p| matches!(p, Pat::Default));
+        let (last, first): (Vec<&Arm>, Vec<&Arm>) = arms.iter().partition(|a| is_default(a));
+        for a in first.into_iter().chain(last) {
+            let default = is_default(a);
             if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
                 continue;
             }
@@ -2356,7 +2359,12 @@ impl Gen<'_> {
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
         if open && !all {
-            let exhaustive = value || !matches!(tail, Tail::None | Tail::Assign(_));
+            let exhaustive = value
+                || match tail {
+                    Tail::None | Tail::Assign(_) => false,
+                    Tail::Return => !matches!(self.ret, Ret::Nothing | Ret::Made),
+                    Tail::Yield(_) => true,
+                };
             code.push_str(if exhaustive { "_ => unreachable!(),\n" } else { "_ => {}\n" });
         }
         if pre.is_empty() {

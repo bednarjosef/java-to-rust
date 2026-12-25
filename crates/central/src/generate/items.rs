@@ -749,6 +749,12 @@ impl Gen<'_> {
             arms.push((pattern, code));
         }
         if !all {
+            // Every object has these, also one whose class leaves them as they are.
+            if ["equals/1", "hashCode/0"].contains(&method) {
+                self.error(format!(
+                    "{method} of a class that leaves it to Object, next to one that does not"
+                ));
+            }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
         }
