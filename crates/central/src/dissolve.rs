@@ -910,6 +910,15 @@ fn run_here(
     for n in declared(&body) {
         names.insert(n.clone(), ExprKind::Local(numbers.name(&n)));
     }
+    // `T x = made();` gives what the statements return the name `x` from the start.
+    let same = match (&s.kind, result.as_ref().map(|e| &e.kind)) {
+        (StmtKind::Let { name, ty, .. }, Some(ExprKind::Local(own))) => body
+            .iter()
+            .any(|s| matches!(&s.kind, StmtKind::Let { name: n, ty: t, .. } if n == own && t == ty))
+            .then(|| names.insert(own.clone(), ExprKind::Local(name.clone())))
+            .is_some(),
+        _ => false,
+    };
     // Arguments that the first statement begins with stay where they are.
     let given: Vec<(String, Expr)> = params
         .iter()
@@ -994,6 +1003,10 @@ fn run_here(
     if let Some(Stmt { kind: StmtKind::Return(Some(value)), .. }) = body.last() {
         let value = value.clone();
         body.pop();
+        if same {
+            out.extend(body);
+            return Some(out);
+        }
         let mut s = s.clone();
         let place = match &mut s.kind {
             StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) if !alone => &mut **value,
