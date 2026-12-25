@@ -325,8 +325,8 @@ impl Facts {
                 t.node = size(t.node);
             }
         }
-        for n in at.containers() {
-            let element = &mut self.nodes[n as usize].args[0];
+        for (n, i) in at.containers() {
+            let element = &mut self.nodes[n as usize].args[i];
             element.node = size(element.node);
         }
     }

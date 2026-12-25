@@ -328,10 +328,19 @@ impl Wishes<'_, '_> {
                 if name == "stream.counted"
                     && matches!(args[1].kind, ExprKind::Int(0))
                     && let Some((place, _)) =
-                        self.find.type_of(e).and_then(|ty| self.find.first_part(self.find.facts.arg(ty, 0)))
+                        self.find.type_of(e).and_then(|ty| self.find.part(self.find.facts.arg(ty, 0), 0))
                     && let Kind::Open(v) = self.kind(&place)
                 {
                     self.cut.join(SIZE, v, (2 * TO_SIZE, 0));
+                }
+                if name == "tuple.new" {
+                    for (i, a) in args.iter().enumerate() {
+                        match self.find.type_of(e).and_then(|of| self.find.part(of, i)) {
+                            Some((to, ty)) => self.flow(m, to, &ty, a),
+                            None => self.value(m, a),
+                        }
+                    }
+                    return;
                 }
                 return self.operation(m, name, args);
             }

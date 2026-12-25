@@ -178,6 +178,8 @@ enum Place {
     Return(MethodKey),
     /// The elements of a container, named by its node.
     Elements(u32),
+    /// A part of a tuple, named by its node.
+    Part(u32, usize),
     /// What a `match` gives.
     Value(ExprId),
 }
@@ -215,9 +217,14 @@ impl Positions {
         self.size.contains(&Place::Local(method.clone(), local.to_string()))
     }
 
-    /// The containers whose elements are a `usize`, by their nodes.
-    pub fn containers(&self) -> impl Iterator<Item = u32> {
-        self.size.iter().filter_map(|p| if let Place::Elements(node) = p { Some(*node) } else { None })
+    /// The containers whose elements are a `usize`, and the tuples of which a part is one: each by
+    /// its node, and which of the types in it that is.
+    pub fn containers(&self) -> impl Iterator<Item = (u32, usize)> {
+        self.size.iter().filter_map(|p| match p {
+            Place::Elements(node) => Some((*node, 0)),
+            Place::Part(node, i) => Some((*node, *i)),
+            _ => None,
+        })
     }
 
     pub fn field(&self, class: &str, name: &str) -> bool {
@@ -506,14 +513,22 @@ impl<'a> Find<'a> {
         }
     }
 
-    /// The place of the first part of the tuple of type `ty`, if that is a whole number.
-    fn first_part(&self, ty: Ty) -> Option<(Place, Type)> {
+    /// The place of the part `i` of the tuple of type `ty`, if that is a whole number.
+    fn part(&self, ty: Ty, i: usize) -> Option<(Place, Type)> {
         if *self.facts.shape(ty) != Shape::Entry {
             return None;
         }
-        match self.facts.shape(*self.facts.node(ty).args.first()?) {
-            Shape::Prim(t) if whole(t) => Some((Place::Elements(self.facts.root(ty.node)), t.clone())),
+        match self.facts.shape(*self.facts.node(ty).args.get(i)?) {
+            Shape::Prim(t) if whole(t) => Some((Place::Part(self.facts.root(ty.node), i), t.clone())),
             _ => None,
+        }
+    }
+
+    /// Two tuples are compared, or a tuple is looked for among others: they are of one type.
+    fn compared(&mut self, a: Ty, b: Ty) {
+        if *self.facts.shape(a) == Shape::Entry && self.facts.root(a.node) != self.facts.root(b.node) {
+            self.fix_tuples(a);
+            self.fix_tuples(b);
         }
     }
 
@@ -1021,6 +1036,11 @@ impl<'a> Find<'a> {
                 self.operation(e, name, args)
             }
             ExprKind::Cast(inner) | ExprKind::Is { e: inner, .. } => self.fix(inner),
+            ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => {
+                if let (Some(a), Some(b)) = (self.type_of(l), self.type_of(r)) {
+                    self.compared(a, b);
+                }
+            }
             ExprKind::Binary { op: BinOp::Div, l, r } if whole(&e.ty) => {
                 if let ExprKind::Int(by @ 2..=1024) = r.kind {
                     self.env.divided(e, l, by);
@@ -1102,15 +1122,38 @@ impl<'a> Find<'a> {
     fn operation(&mut self, e: &'a Expr, name: &str, args: &'a [Expr]) {
         if name == "stream.counted" {
             let of = self.type_of(e).map(|ty| self.facts.arg(ty, 0));
-            if let Some((place, ty)) = of.and_then(|of| self.first_part(of)) {
+            if let Some((place, ty)) = of.and_then(|of| self.part(of, 0)) {
                 let short = matches!(args[1].kind, ExprKind::Int(n) if (0..1024).contains(&n));
                 self.flow(place, &ty, if short { Flow::Checked } else { Flow::Unknown });
             }
+            if let Some((place, ty)) = of.and_then(|of| self.part(of, 1)) {
+                self.flow(place, &ty, Flow::Unknown);
+            }
             return;
         }
-        // Tuples that are made in any other way.
-        if !hands_on(name) || name.ends_with("map") {
-            self.fix_only(e, &|s| *s == Shape::Entry);
+        if name == "tuple.new" {
+            for (i, a) in args.iter().enumerate() {
+                if let Some((place, ty)) = self.type_of(e).and_then(|of| self.part(of, i)) {
+                    self.flow(place, &ty, self.value(a));
+                }
+            }
+            return;
+        }
+        if !carries(name) {
+            for x in args.iter().chain([e]) {
+                if let Some(ty) = self.type_of(x) {
+                    self.fix_tuples(ty);
+                }
+            }
+        } else if let [of, one, ..] = args
+            && let (Some(of), Some(one)) = (self.type_of(of), self.type_of(one))
+        {
+            let within = if name == "equals" { Some(of) } else { self.facts.node(of).args.first().copied() };
+            if let Some(within) = within
+                && *self.facts.shape(within) == Shape::Entry
+            {
+                self.compared(one, within);
+            }
         }
         if matches!(name, "list.get" | "list.set" | "str.char_at") {
             self.inside(&args[0], &args[1]);
@@ -1159,8 +1202,9 @@ impl<'a> Find<'a> {
         match &e.kind {
             ExprKind::Index { array, .. } => self.elements(array).map(|(p, _)| p),
             ExprKind::Op(name, args) if takes_element(name) => self.elements(&args[0]).map(|(p, _)| p),
-            ExprKind::Op(name, args) if name == "tuple.get" && matches!(args[1].kind, ExprKind::Int(0)) => {
-                self.first_part(self.type_of(&args[0])?).map(|(p, _)| p)
+            ExprKind::Op(name, args) if name == "tuple.get" => {
+                let ExprKind::Int(i) = args[1].kind else { return None };
+                self.part(self.type_of(&args[0])?, usize::try_from(i).ok()?).map(|(p, _)| p)
             }
             ExprKind::Match { .. } => Some(Place::Value(e.id)),
             _ => place(m, e),
@@ -1169,23 +1213,35 @@ impl<'a> Find<'a> {
 
     /// Notes that the library knows what is in the containers that `e` is and holds.
     fn fix(&mut self, e: &Expr) {
-        self.fix_only(e, &|_| true);
+        if let Some(ty) = self.type_of(e) {
+            let nodes = self.within(ty);
+            self.fixed.extend(nodes.into_iter().map(|(node, _)| Place::Elements(node)));
+        }
     }
 
-    /// The same for those of one shape.
-    fn fix_only(&mut self, e: &Expr, which: &dyn Fn(&Shape) -> bool) {
-        let Some(ty) = self.facts.exprs.get(e.id as usize).copied().flatten() else { return };
+    /// The same for the tuples that a value of the type is and holds.
+    fn fix_tuples(&mut self, ty: Ty) {
+        for (node, ty) in self.within(ty) {
+            if *self.facts.shape(ty) == Shape::Entry {
+                let parts = 0..self.facts.node(ty).args.len();
+                self.fixed.extend(parts.map(|i| Place::Part(node, i)));
+            }
+        }
+    }
+
+    /// The containers and tuples that a value of the type is and holds, with their nodes.
+    fn within(&self, ty: Ty) -> Vec<(u32, Ty)> {
         let mut next = vec![ty];
         let mut seen = HashSet::new();
+        let mut out = Vec::new();
         while let Some(ty) = next.pop() {
             let node = self.facts.root(ty.node);
             if seen.insert(node) && !matches!(self.facts.shape(ty), Shape::Class(_) | Shape::Fn) {
-                if which(self.facts.shape(ty)) {
-                    self.fixed.insert(Place::Elements(node));
-                }
+                out.push((node, ty));
                 next.extend(&self.facts.node(ty).args);
             }
         }
+        out
     }
 
     /// The place that `e` reads: that of what a call gives, too.
@@ -1707,6 +1763,7 @@ impl<'a> Find<'a> {
                 }
                 Place::Static(class, name) => there(self.facts.statics.get(&(class.clone(), name.clone()))),
                 Place::Elements(node) => there(self.facts.nodes[*node as usize].args.first()),
+                Place::Part(node, i) => there(self.facts.nodes[*node as usize].args.get(*i)),
                 Place::Value(_) => false,
             }
     }
@@ -1921,6 +1978,52 @@ fn hands_on(op: &str) -> bool {
                 | "stream.max_by"
                 | "stream.min_by"
         )
+}
+
+/// Whether the operation leaves the tuples that it is given, and those in its containers, as they
+/// are, and gives no others.
+fn carries(op: &str) -> bool {
+    added(op).is_some()
+        || takes_element(op)
+        || op != "stream.max_by" && op != "stream.min_by" && hands_on(op)
+        || op.starts_with("set.new")
+        || op.starts_with("list.new")
+        || op.starts_with("deque.p")
+        || matches!(
+            op,
+            "tuple.get"
+                | "equals"
+                | "text"
+                | "len"
+                | "is_empty"
+                | "clear"
+                | "has"
+                | "stream"
+                | "stream.collect"
+                | "stream.sorted"
+                | "stream.sorted_by"
+                | "into.list"
+                | "into.set"
+                | "cmp.by"
+                | "cmp.then"
+                | "cmp.reversed"
+                | "list.with"
+                | "list.at"
+                | "list.put"
+                | "list.slice"
+                | "list.sort_by"
+                | "list.heap_make"
+                | "list.heap_pop"
+                | "list.heap_push"
+                | "list.take_last"
+                | "list.take_at"
+                | "set.with"
+                | "set.union"
+                | "set.remove"
+                | "deque.copy"
+                | "deque.new"
+        )
+        || op.starts_with("out.print")
 }
 
 /// Which operand the operation makes an element of its first one.
