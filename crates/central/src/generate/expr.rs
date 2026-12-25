@@ -281,7 +281,13 @@ impl Gen<'_> {
                 }
             },
             ExprKind::Str(s) => self.own_val(super::text::literal(s), ATOM, ty),
-            ExprKind::Local(n) => self.local(n, write),
+            ExprKind::Local(n) => {
+                if self.locals.get(n).is_some_and(|l| l.closure) {
+                    // Someone keeps it: it has to live where it can be shared.
+                    self.d.repair(Repair::Own(self.method.clone(), n.clone()));
+                }
+                self.local(n, write)
+            }
             ExprKind::This => self.this_val(ty, write),
             ExprKind::Field { obj, class, name } => {
                 let v = self.field(e, obj, class, name, write);
@@ -302,7 +308,7 @@ impl Gen<'_> {
                 if let Some(v) = self.alias_val(e, write) {
                     return v;
                 }
-                let (fate, _) = self.index_fate("ArrayIndex", true);
+                let fate = self.element_fate(index);
                 self.element(array, index, fate, "at", write)
             }
             ExprKind::Assign { target, value } => {
@@ -482,7 +488,15 @@ impl Gen<'_> {
         let null = self.f.null(elem);
         let boxed = self.in_box(elem, null);
         if matches!(fate, Fate::Bare | Fate::End) {
-            let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
+            let list = tight(&a.code, a.prec, ATOM);
+            // A vector is borrowed before the index is worked out, an array after it.
+            let lent = write && self.f.length(a.ty).is_none() && conflicts(&format!("{list}["), &at);
+            if lent && !null && !boxed && !self.is_copy(elem) {
+                let name = self.free_name("at");
+                let code = format!("({{ let {name} = {at}; &mut {list}[{name}] }})");
+                return Val { code, prec: ATOM, mode: Mode::Mut, ty: elem, null, boxed };
+            }
+            let code = format!("{list}[{at}]");
             return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed };
         }
         let (before, at) = if write && conflicts(&a.code, &at) {
@@ -1497,6 +1511,8 @@ impl Gen<'_> {
                 // One of the program's literals becomes a text of its own.
                 let code = if v.null {
                     owned_texts(&tight(&v.code, v.prec, ATOM))
+                } else if let Some(c) = told(&v.code) {
+                    c + ".to_string()"
                 } else {
                     format!("{}.to_string()", tight(&v.code, v.prec, ATOM))
                 };
@@ -1924,6 +1940,11 @@ impl Gen<'_> {
             let not = op == BinOp::Ne;
             if matches!(r.kind, ExprKind::Null) || matches!(l.kind, ExprKind::Null) {
                 let e = if matches!(r.kind, ExprKind::Null) { l } else { r };
+                if let Some((of, _)) = crate::ends::end_of(e)
+                    && !self.f.null(self.f.arg(self.f.of(of), 0))
+                {
+                    return self.empty(of, not, ty);
+                }
                 if let Some(v) = self.has_key(e, not, ty) {
                     return v;
                 }
@@ -2007,6 +2028,21 @@ impl Gen<'_> {
             && (x.contains('[') || y.contains('['))
         {
             (a, b) = ((x, ATOM), (y, ATOM));
+        }
+        // How far a character is from another: `s.as_bytes()[i] as i32 - b'0' as i32`.
+        if op == BinOp::Sub
+            && let ExprKind::Cast(c) = &l.kind
+            && c.ty == Type::Char
+        {
+            if let ExprKind::Int(c @ (48 | 65 | 97)) = r.kind {
+                b = (format!("'{}' as {}", char::from(c as u8), super::prim(&l.ty)), AS);
+            }
+            if a.0.contains(".as_bytes()[")
+                && let Some((c, number)) = b.0.split_once(" as ")
+                && let Some(byte) = byte_of(c)
+            {
+                b.0 = format!("{byte} as {number}");
+            }
         }
         self.arithmetic(op, a, b, &l.ty, r, l, ty)
     }
@@ -2235,6 +2271,19 @@ impl Gen<'_> {
                 return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
             }
             let mut v = self.prim(inner);
+            // The number of a character of one byte is the byte.
+            if from == Type::Char
+                && let Some(byte) = byte_of(&v.0).filter(|b| b.ends_with(']'))
+            {
+                v = (byte, ATOM);
+            }
+            // `i32::from(c)` for `c ? 1 : 0`, as a number of the type.
+            if matches!(inner.kind, ExprKind::Cond { .. })
+                && to.is_number()
+                && let Some(c) = v.0.strip_prefix(super::prim(&from)).filter(|c| c.starts_with("::from("))
+            {
+                return self.own_val(format!("{}{c}", super::prim(&to)), ATOM, ty);
+            }
             if from.is_float() && matches!(to, Type::I8 | Type::I16 | Type::Char) {
                 // It is cut to an `int` first, and that wraps.
                 v = (format!("{} as i32", tight(&v.0, v.1, AS)), AS);
@@ -2413,6 +2462,16 @@ impl Gen<'_> {
         if !write && let Some(v) = self.whichever(c, t, other, ty) {
             return v;
         }
+        // The side where the element is there goes first.
+        if let Some(place) = super::present::tested(c, false)
+            && super::body::is_part(place)
+            && super::present::reads(other, place)
+            && let ExprKind::Binary { l, r, .. } = &c.kind
+        {
+            let c =
+                Expr { kind: ExprKind::Binary { op: BinOp::Ne, l: l.clone(), r: r.clone() }, ..c.clone() };
+            return self.conditional(&c, other, t, ty, write);
+        }
         let test = self.cond(c, t);
         let null = self.f.null(ty);
         // One that what is known of the objects decides.
@@ -2431,19 +2490,37 @@ impl Gen<'_> {
                 let v = if *x { self.prim(c) } else { self.negated(c) };
                 return self.own_val(v.0, v.1, ty);
             }
+            // `if c { 1 } else { 0 }` is `i32::from(c)`.
+            if let (ExprKind::Int(x @ (0 | 1)), ExprKind::Int(y @ (0 | 1))) = (&t.kind, &other.kind)
+                && x != y
+                && !null
+                && let Shape::Prim(number) = self.f.shape(ty)
+                && !test.0.contains("let ")
+            {
+                let number = super::prim(number);
+                let v = if *x == 1 { self.prim(c) } else { self.negated(c) };
+                return self.own_val(format!("{number}::from({})", v.0), ATOM, ty);
+            }
             // Whichever is there: `x.unwrap_or(y)`.
             if let Some((name, place)) = super::present::found(&test.0)
                 && b.1 == ATOM
                 && crate::infer::pure(other)
             {
-                let either = if a.0 == name {
-                    Some("unwrap_or")
-                } else {
-                    (a.0 == format!("Some({name})")).then_some("or")
+                let (name, place) = match name.strip_prefix('&') {
+                    Some(name) => (name, format!("{place}.copied()")),
+                    None => (name, place),
                 };
+                let whole = a.0 == format!("Some({name})");
+                if whole && b.0 == "None" {
+                    return Val { null, ..self.own_val(place, ATOM, ty) };
+                }
+                let either = if a.0 == name { Some("unwrap_or") } else { whole.then_some("or") };
                 if let Some(either) = either {
                     return Val { null, ..self.own_val(format!("{place}.{either}({})", b.0), ATOM, ty) };
                 }
+            }
+            if let Some(code) = found_if(&test.0, &a.0, &b.0) {
+                return Val { null, ..self.own_val(code, ATOM, ty) };
             }
             return Val { null, ..self.own_val(two_ways(&test.0, &a.0, &b.0), BLOCK, ty) };
         }
@@ -2487,8 +2564,11 @@ impl Gen<'_> {
             return self.made_as(two_ways(&test.0, &a, &b.0), BLOCK, ty, null);
         }
         let other = lend(self, b);
-        let code = two_ways(&test.0, &lent, &other);
         let mode = if write { Mode::Mut } else { Mode::Ref };
+        if let Some(code) = found_if(&test.0, &lent, &other) {
+            return Val { null, mode, ..self.own_val(code, ATOM, ty) };
+        }
+        let code = two_ways(&test.0, &lent, &other);
         Val { null, mode, ..self.own_val(code, BLOCK, ty) }
     }
 
@@ -3520,6 +3600,13 @@ impl Gen<'_> {
 
     /// `id`: of the whole array.
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
+        if let [Expr { kind: ExprKind::Int(0), .. }] = dims
+            && self.f.length(ty).is_none()
+        {
+            // A list of characters is often only written out, which does not say what is in it.
+            let chars = matches!(self.f.shape(self.f.arg(ty, 0)), Shape::Prim(Type::Char));
+            return if chars { "Vec::<char>::new()" } else { "Vec::new()" }.to_string();
+        }
         let elem = self.f.arg(ty, 0);
         let n = self.array_size(&dims[0]);
         let first = if dims.len() > 1 {
@@ -3758,7 +3845,7 @@ impl Gen<'_> {
             let same = Expr { kind: ExprKind::Local(name), ..array.clone() };
             return format!("{{ {first}{}; }}", self.store(&same, index, code, value));
         }
-        let fate = self.index_fate("ArrayIndex", true).0;
+        let fate = self.element_fate(index);
         if !matches!(fate, Fate::Bare | Fate::End) {
             return self.store_checked(array, index, fate, "at", code, value);
         }
@@ -3981,7 +4068,7 @@ impl Gen<'_> {
             }
         }
         if let ExprKind::Index { array, index } = &target.kind {
-            let fate = self.index_fate("ArrayIndex", true).0;
+            let fate = self.element_fate(index);
             if !matches!(fate, Fate::Bare | Fate::End) {
                 let v = self.element(array, index, fate, "at", true);
                 let place = self.free_name("place");
@@ -4091,6 +4178,13 @@ impl Gen<'_> {
                 (format!("{} as {}", tight(code, prec, AS), super::prim(at)), AS)
             }
         };
+        // The next letter.
+        if let (Type::Char, ExprKind::Int(n @ 0..256), BinOp::Add | BinOp::Sub) = (ty, &value.kind, op)
+            && !self.d.has(&Repair::Wrap(value.id))
+        {
+            let code = self.operation(format!("{before} as u16 {} {n}", sign(op)), value);
+            return format!("char::from_u32(({code}).into()).unwrap()");
+        }
         let old = Expr { id: 0, ty: at.clone(), line: self.line, kind: ExprKind::Null };
         let t = self.f.of(value);
         let left = wide(before, if before.starts_with('*') { UNARY } else { ATOM });
@@ -4294,6 +4388,13 @@ pub fn reads(e: &Expr, target: &Expr) -> bool {
     found
 }
 
+/// The condition of `if c { "true" } else { "false" }`, which is what it is called.
+fn told(code: &str) -> Option<String> {
+    let c = code.strip_prefix("if ")?.strip_suffix(" { \"true\" } else { \"false\" }")?;
+    let plain = !c.contains([' ', '{']) && !c.starts_with(['!', '*']);
+    (!c.contains("let ")).then(|| if plain { c.to_string() } else { format!("({c})") })
+}
+
 /// Whether the code gives a value that has no name yet: that of a call.
 fn fresh(code: &str) -> bool {
     code.ends_with(')') || code.starts_with("if ")
@@ -4314,6 +4415,23 @@ const MANY: usize = 7;
 
 fn is_constant(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_))
+}
+
+/// `if let Some(x) = place && test { x } else { 7 }` is `place.filter(|x| test).unwrap_or(7)`.
+fn found_if(test: &str, a: &str, b: &str) -> Option<String> {
+    let (first, tests) = test.split_once(" && ")?;
+    let (name, place) = super::present::found(first)?;
+    let literal = syn::parse_str::<syn::Expr>(b).is_ok_and(|b| match b {
+        syn::Expr::Lit(_) => true,
+        syn::Expr::Unary(b) => matches!(*b.expr, syn::Expr::Lit(_)),
+        _ => false,
+    });
+    // The test has a loan of it, which methods look through.
+    let through = tests.matches(name).count() == tests.matches(&format!("{name}.")).count();
+    let lent = if through { name.to_string() } else { format!("&{name}") };
+    let code = format!("{place}.filter(|{lent}| {tests}).unwrap_or({b})");
+    let short = code.len() < 80 && !tests.contains("let ") && !tests.contains('?');
+    (literal && a == name && short).then_some(code)
 }
 
 /// `if test { a } else { b }`, where `b` can be such an expression itself.
@@ -4366,6 +4484,9 @@ pub fn whole_if(code: &str) -> bool {
 
 /// The option with a text of its own for the one that it lends.
 fn owned_texts(option: &str) -> String {
+    if let Some(found) = option.strip_suffix(".map(String::as_str)") {
+        return format!("{found}.cloned()");
+    }
     match option.strip_suffix(".map(|part| part.as_str())") {
         Some(found) => format!("{found}.map(|part| part.as_str().to_string())"),
         None => format!("{option}.map(str::to_string)"),

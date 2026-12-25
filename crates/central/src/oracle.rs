@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, flat, hashes, holders, maker, methods, named, outright, root,
-    shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, lookups, maker, methods,
+    named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -127,6 +127,7 @@ pub fn settle(
         modules: Vec::new(),
         overflow_checks: program.overflow == Overflow::Trap,
         open,
+        longer: longer(closed),
     };
     let open = |draft: &Draft| {
         let mut open = left::open(program, closed);
@@ -262,8 +263,24 @@ pub fn settle(
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
-    let steps =
-        [certain, made, made_by_steps, usual, whole, steady, elements, cases, flat, direct, shorter, tails];
+    let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
+    let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+    let steps = [
+        certain,
+        made,
+        made_by_steps,
+        usual,
+        whole,
+        steady,
+        guards,
+        elements,
+        cases,
+        flat,
+        direct,
+        shorter,
+        tails,
+        lookups,
+    ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
@@ -992,10 +1009,16 @@ impl Oracle<'_> {
                 return Ok((by_id, support));
             }
             let fix = |start, end, text: &str| Fix { main: true, start, end, text: text.to_string() };
+            let lent = checked.errors.iter().filter(|e| e.message.contains(LENT_INDEX));
+            let lent: Vec<usize> = lent.filter_map(|e| Some(e.spans.first()?.0)).collect();
             let through = checked.errors.iter().map(|e| {
                 let (start, end) = *e.spans.first()?;
                 if e.message.contains(LENT_INDEX) {
-                    return Some(vec![fix(start, start, "*")]);
+                    return Some(match ids::own_name(&by_id, start..end, &lent) {
+                        Some((name, first)) if first => vec![fix(name, name, "&")],
+                        Some(_) => Vec::new(),
+                        None => vec![fix(start, start, "*")],
+                    });
                 }
                 if !by_id[..start].ends_with('.') {
                     return None;
@@ -1467,8 +1490,14 @@ fn remedy(
         return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
     }
     // Its own complaint names the closure, and no other one is about that.
-    if e.message.contains("captured variable in a `Fn` closure") {
-        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| m.1 == *start));
+    if ["captured variable in a `Fn` closure", "closure that implements the `Fn` trait"]
+        .iter()
+        .any(|said| e.message.contains(said))
+    {
+        let bare = |from: usize, to: usize| {
+            from <= to && text[from..to].split_inclusive("*/").all(|m| m.starts_with("/*~"))
+        };
+        let closures = marks.iter().filter(|m| e.spans.iter().any(|(start, _)| bare(m.1, *start)));
         if let Some(r) = closures.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Changing(_))) {
             return Some(r.clone());
         }
@@ -1648,7 +1677,21 @@ pub fn without_marks(text: &str) -> String {
 }
 
 /// The text as rustfmt lays it out, or as it is where rustfmt is not there.
+/// What constants are called where another one has the name, and that name.
+fn longer(p: &Closed) -> Vec<(String, String)> {
+    let names = p.statics.iter().filter_map(|s| {
+        let name = crate::generate::snake(&s.name).to_uppercase();
+        let class = crate::generate::snake(&p.classes.get(&s.class)?.short).to_uppercase();
+        Some((format!("{name}_{class}"), name))
+    });
+    names.collect()
+}
+
 fn format(text: &str) -> String {
+    crate::tightened(&formatted(text))
+}
+
+fn formatted(text: &str) -> String {
     use std::io::Write;
     let run = Command::new("rustfmt")
         .args(crate::STYLE)

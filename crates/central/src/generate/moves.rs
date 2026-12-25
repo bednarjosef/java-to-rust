@@ -273,7 +273,7 @@ impl Gen<'_> {
     }
 
     fn stops(&self, e: &Expr) -> bool {
-        let caught = self.failures.observed.get(&self.group).is_some_and(|o| !o.is_empty())
+        let caught = self.failures.observed.get(&self.failing()).is_some_and(|o| !o.is_empty())
             || self.around.iter().any(|a| matches!(a, Around::Closure { .. } | Around::Finally(_)));
         if !caught {
             return false;
@@ -379,6 +379,9 @@ impl Gen<'_> {
 
 /// Whether two expressions are the same place, as long as nothing they are made of changes.
 pub fn same_spot(a: &Expr, b: &Expr) -> bool {
+    if let (Some((x, first)), Some((y, front))) = (crate::ends::end_of(a), crate::ends::end_of(b)) {
+        return first == front && same_spot(x, y);
+    }
     match (&a.kind, &b.kind) {
         (ExprKind::Local(x), ExprKind::Local(y)) => x == y,
         (ExprKind::This, ExprKind::This) => true,

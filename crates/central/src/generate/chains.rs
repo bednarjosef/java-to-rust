@@ -899,8 +899,15 @@ impl Gen<'_> {
         let mut named = self.locals.values().filter(|l| l.rust == chain.pattern).peekable();
         let counts = chain.pattern == "_" || named.peek().is_some() && named.all(|l| l.size);
         let n = chain.code.strip_prefix("(0..")?.strip_suffix(')')?;
-        let whole = !n.starts_with('=') && !n.contains(['(', ')', '.', '{']);
-        (counts && whole && chain.tests.is_empty()).then(|| n.to_string())
+        let (last, n) = n.strip_prefix('=').map_or((false, n), |n| (true, n));
+        let whole = !n.strip_suffix(".len()").unwrap_or(n).contains(['(', ')', '{']) && !n.contains("..");
+        let known = n.parse::<u64>().ok();
+        let n = match known {
+            Some(n) if last => (n + 1).to_string(),
+            _ if last => format!("{n} + 1"),
+            _ => n.to_string(),
+        };
+        ((counts || known.is_some()) && whole && chain.tests.is_empty()).then_some(n)
     }
 
     /// Whether what a chain gives can be collected into a container of the type.

@@ -320,6 +320,10 @@ impl<'a, 'b> Walk<'a, 'b> {
                 self.on(array, around);
                 self.expr(index, around);
             }
+            // Whether it is there.
+            ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => {
+                self.on(l, around);
+            }
             ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. } => {
                 self.expr(value, around);
                 match &target.kind {
@@ -399,9 +403,12 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
     }
 
-    /// Whether the operation on `on` gives something of its own, or an element: no other way to the
-    /// container.
+    /// Whether the operation on `on` gives something of its own, such as a copy, or an element: no other
+    /// way to the container.
     fn only_asks(&self, e: &Expr, on: &Expr) -> bool {
+        if new(e) {
+            return true;
+        }
         let (Some(from), Some(to)) = (self.f.exprs[on.id as usize], self.f.exprs[e.id as usize]) else {
             return false;
         };
@@ -443,7 +450,7 @@ fn new(e: &Expr) -> bool {
         ExprKind::Op(name, _) => {
             matches!(name.as_str(), "array.clone" | "str.chars" | "str.split" | "str.split_limit")
                 || name.split('.').nth(1).is_some_and(|n| {
-                    n.starts_with("new") || n.starts_with("copy") || matches!(n, "sized" | "empty")
+                    n.starts_with("new") || n.contains("copy") || matches!(n, "sized" | "empty")
                 })
         }
         _ => false,

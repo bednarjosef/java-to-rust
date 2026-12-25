@@ -14,6 +14,8 @@ mod turns;
 #[derive(Default)]
 pub struct There {
     pub values: HashSet<ExprId>,
+    /// Where something is taken out of a container, or looked at in it, that is not empty.
+    pub filled: HashSet<ExprId>,
     pub demanded: HashSet<(MethodKey, usize)>,
     /// The same for locals: they get a value that has to be there.
     pub locals: HashSet<(MethodKey, String)>,
@@ -31,7 +33,7 @@ pub fn find(p: &Closed) -> There {
     let mut out = There::default();
     let mut found = Vec::new();
     for m in p.methods.values() {
-        let mut w = Walker { p, effects: &effects, known: Vec::new(), values: &mut out.values };
+        let mut w = Walker { p, effects: &effects, known: Vec::new(), out: &mut out };
         w.stmts(m.body.as_deref().unwrap_or_default());
     }
     if !caught.contains("Null") {
@@ -287,6 +289,19 @@ fn filled(container: &Expr, least: i64) -> Option<Fact> {
     Some(Fact { name: format!("{}[]", of.name), content: true, least, ..of })
 }
 
+/// Whether the operation takes the first or the last element out of a container.
+pub fn takes(op: &str) -> bool {
+    matches!(
+        op,
+        "deque.poll_front"
+            | "deque.poll_back"
+            | "deque.pop_front"
+            | "deque.pop_back"
+            | "list.remove_first"
+            | "list.remove_last"
+    )
+}
+
 /// Whether all that the operation does is to put something into a container.
 fn adds(op: &str) -> bool {
     matches!(
@@ -328,7 +343,7 @@ struct Walker<'a> {
     p: &'a Closed,
     effects: &'a Effects<'a>,
     known: Vec<Fact>,
-    values: &'a mut HashSet<ExprId>,
+    out: &'a mut There,
 }
 
 impl Walker<'_> {
@@ -391,10 +406,7 @@ impl Walker<'_> {
     fn forget_after(&mut self, e: &Expr) {
         // What takes one element out leaves the others there, also under another name.
         if let ExprKind::Op(op, _) = &e.kind
-            && matches!(
-                op.as_str(),
-                "deque.poll_front" | "deque.poll_back" | "deque.pop_front" | "deque.pop_back"
-            )
+            && takes(op)
         {
             self.known.iter_mut().for_each(|f| f.least -= i64::from(f.name.ends_with("[]")));
             self.known.retain(|f| f.least > 0 || !f.name.ends_with("[]"));
@@ -552,14 +564,25 @@ impl Walker<'_> {
                     }
                     _ => false,
                 };
+                if let ExprKind::Op(op, args) = &e.kind
+                    && (takes(op) || op == "list.remove_at" && crate::ends::is_last(&args[1], &args[0]))
+                    && self.knows(&filled(&args[0], 1))
+                {
+                    self.out.filled.insert(e.id);
+                }
                 if known {
-                    self.values.insert(e.id);
+                    self.out.values.insert(e.id);
                 }
                 self.forget_after(e);
-                if let ExprKind::Op(op, args) = &e.kind
-                    && matches!(op.as_str(), "map.put" | "map.compute_if_absent")
-                {
-                    self.learn(entry(&args[0], &args[1]));
+                if let ExprKind::Op(op, args) = &e.kind {
+                    if matches!(op.as_str(), "map.put" | "map.compute_if_absent") {
+                        self.learn(entry(&args[0], &args[1]));
+                    } else if op == "list.push"
+                        || op.starts_with("deque.push")
+                        || op.starts_with("deque.offer")
+                    {
+                        self.learn(filled(&args[0], 1));
+                    }
                 }
             }
         }

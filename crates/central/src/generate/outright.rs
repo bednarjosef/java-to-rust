@@ -483,7 +483,15 @@ impl Step<'_, '_> {
     fn put(&mut self, code: &[Found], of: &(String, Way), name: &str) {
         for u in code.iter().flat_map(|f| &f.uses).filter(|u| u.of == *of) {
             if self.done.insert(u.all.start) {
-                self.edits.put(u.all.clone(), name);
+                // `x.unwrap();` was there only to find out.
+                let line = |c: char| c == '\n' || c == ' ';
+                let alone = self.text[..u.all.start].trim_end_matches(' ').ends_with('\n')
+                    && self.text[u.all.end..].starts_with(";\n");
+                if alone && self.text[..u.all.start].trim_end_matches(line).ends_with([';', '{', '}']) {
+                    self.edits.put(u.all.start..u.all.end + 2, "");
+                } else {
+                    self.edits.put(u.all.clone(), name);
+                }
             }
         }
         self.found = true;
@@ -723,6 +731,13 @@ mod tests {
         let code = "if self.engine.is_none() {\nself.way = 0;\n} else {\nself.way = self.engine.as_ref().unwrap().power;\n}\n";
         let expected =
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
+        assert_eq!(new(code), expected);
+    }
+
+    #[test]
+    fn what_was_there_only_to_find_out_goes() {
+        let code = "self.engine.as_ref().unwrap();\nself.way += self.engine.as_ref().unwrap().power;\n";
+        let expected = "let engine = self.engine.as_ref().unwrap();\nself.way += engine.power;\n";
         assert_eq!(new(code), expected);
     }
 

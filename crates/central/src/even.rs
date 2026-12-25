@@ -161,18 +161,22 @@ pub fn evenly(names: &mut BTreeSet<String>, made: &[Stmt], s: &Stmt) -> Option<S
     Some(filled(names, place, rows, value))
 }
 
-/// Makes the array that `s` fills with a text, or a number that could be missing, out of copies of
-/// that where `made` has just made it: none of its elements is ever missing then.
+/// Makes the array that `s` fills with a text, a number that could be missing or an array without
+/// elements, out of copies of that where `made` has just made it: none of its elements is ever missing then.
 pub fn copies(made: &mut Stmt, s: &Stmt) -> bool {
     let StmtKind::Expr(Expr { kind: ExprKind::Op(op, args), .. }) = &s.kind else { return false };
     let [array, x] = &args[..] else { return false };
     let Type::Array(elem) = &array.ty else { return false };
     let there = match &x.kind {
         ExprKind::Str(_) => true,
+        _ if crate::sentinels::stands_alone(x) => true,
         ExprKind::Cast(x) => plain(x),
         _ => x.ty.is_prim() && plain(x),
     };
-    if op != "array.fill" || !there || !matches!(**elem, Type::Str | Type::Boxed(_)) {
+    if op != "array.fill"
+        || !there
+        || !(matches!(**elem, Type::Str | Type::Boxed(_)) || x.ty == **elem && !elem.is_prim())
+    {
         return false;
     }
     let n = match set(made) {

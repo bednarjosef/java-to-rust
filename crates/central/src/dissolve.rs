@@ -867,7 +867,8 @@ fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
     let filling = filling(p, &targets);
-    let given = crate::drained::goes_on(p);
+    let mut given = crate::drained::goes_on(p);
+    given.retain(|k| !changes_others(p, &targets, k));
     let mut few: BTreeMap<MethodKey, Few> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -1076,6 +1077,39 @@ fn streamed(e: &Expr) -> usize {
         let Some(part) = first_part(at) else { return 0 };
         (at, depth) = (part, depth + 1);
     }
+}
+
+/// Whether the method, or what it calls, changes objects that it neither is given nor makes. As long as
+/// a stream of it is there, nobody else could look at them.
+fn changes_others(p: &Closed, targets: &Targets, k: &MethodKey) -> bool {
+    let own = |t: &Type| if let Type::Class(c, _) = t { Some(c.clone()) } else { None };
+    let mut known: HashSet<String> = p.methods[k].params.iter().filter_map(|q| own(&q.ty)).collect();
+    let mut open = vec![k.clone()];
+    let mut seen = HashSet::new();
+    let mut changed = HashSet::new();
+    while let Some(k) = open.pop() {
+        let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_ref()) else { continue };
+        if !seen.insert(k) {
+            continue;
+        }
+        walk(
+            body,
+            &mut |e| {
+                open.extend(targets.of(e));
+                match &e.kind {
+                    ExprKind::New { .. } => known.extend(own(&e.ty)),
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        if let ExprKind::Field { class, .. } = &target.kind {
+                            changed.insert(class.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    changed.iter().any(|c| !known.iter().any(|o| p.extends(o, c) || p.extends(c, o)))
 }
 
 /// The call that a statement begins with, if other statements can take its place, and how far in it is.
@@ -1667,19 +1701,25 @@ fn parameters(p: &mut Closed) -> bool {
         let m = p.methods.get_mut(&k).expect("a key");
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
             if matches!(&e.kind, ExprKind::Local(n) if *n == name) {
-                let line = e.line;
+                let (from, line) = (e.id, e.line);
                 *e = value.clone();
                 e.line = line;
                 numbers.renew(e);
+                numbers.copy(from, e.id);
             }
         });
         let missing = p.failures.get("Null").filter(|_| matches!(value.kind, ExprKind::Null));
         each_stmt(m.body.get_or_insert_default(), &mut |s| {
-            // A method of an object that is never there.
+            // A method or a field of an object that is never there.
+            let of_nothing = |e: &Expr| match &e.kind {
+                ExprKind::Call { recv: Some(on), args, .. } => {
+                    matches!(on.kind, ExprKind::Null) && args.iter().all(pure)
+                }
+                ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::Null),
+                _ => false,
+            };
             if let (StmtKind::Expr(e), Some(class)) = (&s.kind, missing)
-                && let ExprKind::Call { recv: Some(on), args, .. } = &e.kind
-                && matches!(on.kind, ExprKind::Null)
-                && args.iter().all(pure)
+                && of_nothing(e)
             {
                 let mut error = |ty, kind| {
                     let mut e = Expr { id: 0, line: s.line, ty, kind };
@@ -1842,6 +1882,7 @@ fn constants(p: &mut Closed) -> bool {
     }
     let mut changed = false;
     let mut named: BTreeSet<(String, String)> = BTreeSet::new();
+    let wanted = wanted(p);
     for m in p.methods.values_mut() {
         let mut written = HashSet::new();
         let body = m.body.get_or_insert_default();
@@ -1855,9 +1896,11 @@ fn constants(p: &mut Closed) -> bool {
             &mut |_| {},
         );
         let constant = |e: &Expr| -> Option<((String, String), &Expr)> {
-            let ExprKind::Field { class, name, .. } = &e.kind else { return None };
+            let ExprKind::Field { class, name, obj } = &e.kind else { return None };
             let key = (class.clone(), name.clone());
-            let value = same.get(&key).filter(|_| !written.contains(&e.id))?;
+            // Where nothing asks for the object any more, nothing finds out that it is missing.
+            let free = !written.contains(&e.id) && idle(obj, &wanted);
+            let value = same.get(&key).filter(|_| free)?;
             Some((key, value))
         };
         // `limit > 0`, where it is always 0.
@@ -2391,7 +2434,13 @@ fn receivers(p: &mut Closed) -> bool {
         return false;
     }
     for k in &free {
-        p.methods.get_mut(k).expect("a key").kind = MethodKind::Static;
+        let m = p.methods.get_mut(k).expect("a key");
+        m.kind = MethodKind::Static;
+        // An order that was a class is called what the class was.
+        if k.1 == "compare/2" {
+            let class = &p.classes[&k.0].short;
+            m.short = class.strip_suffix("Comparator").map_or(class.clone(), |of| format!("compare{of}"));
+        }
     }
     let without = |e: &mut Expr| {
         let to = targets.of(e);

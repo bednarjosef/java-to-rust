@@ -85,6 +85,9 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
 /// missing value.
 pub fn panics(p: &Closed, f: &Facts, e: &Expr) -> Vec<&'static str> {
     let mut out = apart_from_null(e);
+    if matches!(&e.kind, ExprKind::Index { index, .. } if f.within.contains(&index.id)) {
+        out.clear();
+    }
     if absent(p, f, e) {
         out.insert(0, "Null");
     }
@@ -170,6 +173,86 @@ fn rigid(k: &MethodKey) -> bool {
 /// Stands for the function values that the program keeps or hands on: any call of one can run any.
 pub fn functions() -> MethodKey {
     (String::new(), "a function value".into())
+}
+
+/// Stands for the functions of one kind that only the program itself calls: what they fail with is a
+/// value that they give, as that of any other function is.
+pub fn functions_of(node: u32) -> MethodKey {
+    (String::new(), format!("the function values {node}"))
+}
+
+/// The kinds of functions, by their nodes, that only the program itself calls: no operation of the
+/// library runs one, or makes one of others.
+pub fn called(p: &Closed, f: &Facts) -> HashSet<u32> {
+    let kind = |e: &Expr| {
+        let t = f.exprs.get(e.id as usize).copied().flatten()?;
+        (*f.shape(t) == Shape::Fn).then(|| f.root(t.node))
+    };
+    fn holds(f: &Facts, t: Ty, node: u32, depth: u32) -> bool {
+        f.root(t.node) == node || depth < 4 && f.node(t).args.iter().any(|a| holds(f, *a, node, depth + 1))
+    }
+    let (mut all, mut run) = (HashSet::new(), HashSet::new());
+    let mut look = |e: &Expr| {
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            all.extend(kind(e));
+        }
+        let ExprKind::Op(name, args) = &e.kind else { return };
+        if name != "needed" && (!keeps(name) || name.starts_with("cmp.")) {
+            run.extend(args.iter().filter_map(kind));
+        }
+        // One that comes out of a container is one that the program put there.
+        if let Some(node) = kind(e)
+            && !args.iter().filter_map(|a| f.exprs[a.id as usize]).any(|t| holds(f, t, node, 0))
+        {
+            run.insert(node);
+        }
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |_| {});
+    }
+    p.statics.iter().filter_map(|s| s.init.as_ref()).for_each(|e| walk_expr(e, &mut look, &mut |_| {}));
+    all.retain(|n| !run.contains(n));
+    all
+}
+
+/// The indices, by their ids, that are in the array for sure: a number, and a local that is one array
+/// of a length that the program says, `int[] count = {0}`.
+pub fn within(p: &Closed) -> HashSet<ExprId> {
+    let mut out = HashSet::new();
+    for m in p.methods.values() {
+        let body = m.body.as_deref().unwrap_or_default();
+        let mut lengths: HashMap<&str, i64> = HashMap::new();
+        walk(body, &mut |_| {}, &mut |s| {
+            let StmtKind::Let { name, init: Some(e), .. } = &s.kind else { return };
+            let length = match &e.kind {
+                ExprKind::Items(items) => items.len() as i64,
+                ExprKind::NewArray(dims) => match dims.first().map(|d| &d.kind) {
+                    Some(ExprKind::Int(n)) => *n,
+                    _ => return,
+                },
+                _ => return,
+            };
+            lengths.insert(name, length);
+        });
+        if lengths.is_empty() {
+            continue;
+        }
+        let mut look = |e: &Expr| {
+            let ExprKind::Index { array, index } = &e.kind else { return };
+            let array = match &array.kind {
+                ExprKind::Op(name, args) if name == "needed" => &args[0],
+                _ => array,
+            };
+            if let (ExprKind::Local(n), ExprKind::Int(at)) = (&array.kind, &index.kind)
+                && lengths.get(n.as_str()).is_some_and(|length| (0..*length).contains(at))
+                && !crate::specialize::assigns(body, n)
+            {
+                out.insert(index.id);
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+    }
+    out
 }
 
 /// A place that raises.
@@ -760,9 +843,24 @@ impl<'a> Visit<'a> {
         (self.function, self.outside) = outer;
     }
 
+    /// The kind of the function, if only the program itself calls it.
+    fn called(&self, e: &Expr) -> Option<MethodKey> {
+        let t = self.it.f.exprs.get(e.id as usize).copied().flatten()?;
+        let node = self.it.f.root(t.node);
+        self.it.f.called.contains(&node).then(|| functions_of(node))
+    }
+
     fn expr(&mut self, e: &Expr) {
         if let ExprKind::Lambda { body, .. } = &e.kind {
-            return self.function(body, true);
+            let Some(key) = self.called(e) else { return self.function(body, true) };
+            // Nothing around the place where it is made is around it when it runs.
+            let outer = (std::mem::replace(&mut self.method, key), self.function.take(), self.outside);
+            let (around, open) = (std::mem::take(&mut self.around), std::mem::take(&mut self.open));
+            self.outside = 0;
+            self.stmts(body);
+            (self.method, self.function, self.outside) = outer;
+            (self.around, self.open) = (around, open);
+            return;
         }
         let mut exprs = Vec::new();
         let mut stmts = Vec::new();
@@ -803,7 +901,7 @@ impl<'a> Visit<'a> {
             ExprKind::Op(name, args) => {
                 self.hidden(name, args);
                 if name == "call" {
-                    self.call(functions());
+                    self.call(self.called(&args[0]).unwrap_or_else(functions));
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
                 if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {

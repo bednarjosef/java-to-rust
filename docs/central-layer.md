@@ -101,7 +101,10 @@ that only read a field or hand their arguments on, parameters that always get th
 that nothing reads, classes that hold one thing, and what is only done for objects that the program
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`. A variable that gets another value for good is another variable
+"none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
+ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
+cannot be followed everywhere, asking becomes a `todo!`. One that nobody asks about is a new list in
+each place. A variable that gets another value for good is another variable
 ([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A name that a test gives in the
 middle of a condition is given before it, or in a condition of its own after what is asked first
 ([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the

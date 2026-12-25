@@ -36,7 +36,7 @@ import javax.tools.*;
  * of Core nor operations, such as {@code StringJoiner} ({@link Library}).
  *
  * <p>Usage: {@code java JavaFrontend [--library DIR] [--main CLASS] [--classpath PATH] [--processorpath PATH]
- * [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
+ * [--add-exports MODULE/PACKAGE=ALL-UNNAMED] [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
  * run as in the program's own build, and what they generate or add is part of the program.
  * {@code --survey} counts the constructs that stand in the way, the most common first, each with
  * the first place that has it; with {@code --everything}, in every class and not only in what
@@ -117,12 +117,14 @@ public class JavaFrontend {
         String processors = null;
         String batch = null;
         List<File> files = new ArrayList<>();
+        exports.clear();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--main" -> mainClass = args[++i];
                 case "--classpath" -> classpath = args[++i];
                 case "--library" -> library = new Library(Path.of(args[++i]));
                 case "--processorpath" -> processors = args[++i];
+                case "--add-exports" -> exports.addAll(List.of("--add-exports", args[++i]));
                 case "--strict" -> strict = true;
                 case "--survey" -> survey = strict = true;
                 case "--everything" -> everything = true;
@@ -173,6 +175,9 @@ public class JavaFrontend {
         out.print(program);
         out.flush();
     }
+
+    /** The packages of the JDK's modules that the program reaches into. */
+    static final List<String> exports = new ArrayList<>();
 
     static String failure(Throwable t) {
         String places = Arrays.stream(t.getStackTrace()).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
@@ -240,6 +245,7 @@ public class JavaFrontend {
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         StandardJavaFileManager manager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
         List<String> options = new ArrayList<>(List.of("-Xlint:none", "-XDshould-stop.at=FLOW"));
+        options.addAll(exports);
         if (processors == null) {
             options.add("-proc:none");
         } else {

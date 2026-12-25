@@ -189,6 +189,22 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
     }
 }
 
+/// How often the code has the name on its own, as [`names_in`] finds it.
+pub fn times_alone(code: TokenStream, name: &syn::Ident) -> usize {
+    let mut part = false;
+    let mut found = 0;
+    for t in code {
+        let before = std::mem::replace(&mut part, matches!(&t, TokenTree::Punct(p) if p.as_char() == '.'));
+        found += match t {
+            TokenTree::Ident(i) => usize::from(!before && i == *name),
+            TokenTree::Group(g) => times_alone(g.stream(), name),
+            TokenTree::Literal(l) => usize::from(l.to_string().contains(&format!("{{{name}"))),
+            TokenTree::Punct(_) => 0,
+        };
+    }
+    found
+}
+
 /// The structs and variants of the program, with their fields.
 pub fn all_fields(file: &syn::File) -> impl Iterator<Item = (String, &syn::Fields)> {
     file.items.iter().flat_map(|item| -> Vec<(String, &syn::Fields)> {

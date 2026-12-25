@@ -2,7 +2,7 @@
 //! end, also where each way through a choice ends with such a call, `name.unwrap_or("null")` for
 //! `name.map_or("null", |it| it)`, `name.map_or("null", F)` for `name.map(F).map_or("null", |it| it)`,
 //! and `route.push(speed)` for `let item = speed; route.push(item)`. A loan that has a name for one use
-//! has none.
+//! has none, and two new objects are compared without a pointer to them.
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
@@ -10,6 +10,10 @@ use super::typed::{Locals, Types};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
+
+/// The library's types whose values start out empty.
+const MAKERS: [&str; 8] =
+    ["Vec", "VecDeque", "String", "FxHashMap", "FxHashSet", "BTreeMap", "BTreeSet", "BinaryHeap"];
 
 pub fn direct(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
@@ -110,6 +114,32 @@ impl Look<'_, '_> {
         if let Some(place) = given.found {
             self.edits.put(at(one).start..at(next).start, "");
             self.edits.put(place, &self.text[at(&*init.expr)]);
+            self.found = true;
+        }
+    }
+
+    /// `Self { rows: vec![0; size] }` for `let rows = vec![0; size]; Self { rows }`.
+    fn literal(&mut self, b: &Block) {
+        let Some((Stmt::Expr(last, None), before)) = b.stmts.split_last() else { return };
+        let made = match last {
+            Expr::Call(c) if c.args.len() == 1 => &c.args[0],
+            _ => last,
+        };
+        let Expr::Struct(made) = made else { return };
+        for s in before.iter().rev() {
+            let Stmt::Local(l) = s else { return };
+            let (name, Some(init)) = (&l.pat, &l.init) else { return };
+            let Pat::Ident(name) = (if let Pat::Type(t) = name { &t.pat } else { name }) else { return };
+            let field = made.fields.iter().find(|f| is_name(&f.expr, &name.ident.to_string()));
+            let value = at(&*init.expr);
+            let fresh = init.diverge.is_none() && is_fresh(&init.expr) && value.len() <= 60;
+            let (Some(field), true, None) = (field, fresh, name.mutability) else { return };
+            if times(last.to_token_stream(), &name.ident) != 1 {
+                return;
+            }
+            self.edits.without(at(s));
+            let label = if field.colon_token.is_none() { format!("{}: ", name.ident) } else { String::new() };
+            self.edits.put(at(&field.expr), label + &self.text[value]);
             self.found = true;
         }
     }
@@ -216,6 +246,22 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
+/// A list, a map or a number that is made of nothing but numbers and names.
+fn is_fresh(e: &Expr) -> bool {
+    match e {
+        Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+            arguments(&m.mac).is_some_and(|args| args.into_iter().all(is_fresh))
+        }
+        Expr::Call(c) => {
+            let makes = |p: &syn::ExprPath| {
+                p.path.segments.first().is_some_and(|s| MAKERS.iter().any(|name| s.ident == name))
+            };
+            matches!(&*c.func, Expr::Path(p) if makes(p)) && c.args.is_empty()
+        }
+        _ => is_simple(e),
+    }
+}
+
 /// Finds where a function is given what has the name, in what runs once and at once.
 struct Given<'a> {
     name: &'a str,
@@ -275,6 +321,7 @@ impl<'a> Visit<'a> for Look<'_, '_> {
             self.leaves(&pair[0], &pair[1]);
             self.passed(&pair[0], &pair[1], &b.stmts[i + 2..]);
         }
+        self.literal(b);
         visit::visit_block(self, b);
     }
 
@@ -286,6 +333,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         visit::visit_expr_method_call(self, m);
+        // `x.iter()` for `(&x).into_iter()`
+        if m.method == "into_iter"
+            && let Expr::Paren(p) = &*m.receiver
+            && let Expr::Reference(r) = &*p.expr
+            && matches!(&*r.expr, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::MethodCall(_))
+        {
+            let how = if r.mutability.is_some() { "iter_mut" } else { "iter" };
+            self.edits.put(at(&*m.receiver).start..at(&*r.expr).start, "");
+            self.edits.put(at(&*r.expr).end..at(&m.method).end, format!(".{how}"));
+            self.found = true;
+        }
         if m.method == "map_or"
             && m.args.len() == 2
             && is_itself(&m.args[1])
@@ -308,6 +366,20 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
+        visit::visit_expr_binary(self, b);
+        // `a == b` for `Rc::new(a) == Rc::new(b)`
+        if matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_))
+            && let (Some(l), Some(r)) = (behind_pointer(&b.left), behind_pointer(&b.right))
+        {
+            for (whole, inner) in [(&*b.left, l), (&*b.right, r)] {
+                self.edits.put(at(whole).start..at(inner).start, "");
+                self.edits.put(at(inner).end..at(whole).end, "");
+            }
+            self.found = true;
+        }
+    }
+
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         for e in arguments(m).into_iter().flatten() {
             self.visit_expr(e);
@@ -315,6 +387,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// The object that is put behind a pointer: `a` in `Rc::new(a)`.
+fn behind_pointer(e: &Expr) -> Option<&Expr> {
+    let Expr::Call(c) = e else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let is_new = p.path.segments.len() == 2
+        && matches!(p.path.segments[0].ident.to_string().as_str(), "Rc" | "Box")
+        && p.path.segments[1].ident == "new";
+    // `Row { .. } == other` begins a block where a condition ends.
+    c.args.first().filter(|a| is_new && !matches!(a, Expr::Struct(_)))
 }
 
 /// `found.as_deref()`, and `found.and_then(|it| it.as_deref())`
@@ -368,6 +451,25 @@ mod tests {
         );
         let new = text.replace("check(n)?;\nreturn Ok(());", "return check(n);");
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_is_compared_needs_no_pointer() {
+        let text = "fn same(n: i32) -> bool {\nRc::new(Row::new(n)) == Rc::new(Row::new(2))\n}\n";
+        let new = "fn same(n: i32) -> bool {\nRow::new(n) == Row::new(2)\n}\n";
+        assert_eq!(direct(text).as_deref(), Some(new));
+    }
+
+    #[test]
+    fn what_an_object_is_made_of_needs_no_name() {
+        let text = |body: &str| format!("fn new(size: usize) -> Grid {{\n{body}\n}}\n");
+        let new = |body: &str| direct(&text(body));
+        assert_eq!(
+            new("let rows = vec![Vec::new(); size];\nlet n = 1;\nGrid { n, rows, size }"),
+            Some(text("Grid { n: 1, rows: vec![Vec::new(); size], size }"))
+        );
+        assert_eq!(new("let rows = read(size);\nGrid { rows }"), None);
+        assert_eq!(new("let rows = vec![0];\nGrid { len: rows.len(), rows }"), None);
     }
 
     #[test]
