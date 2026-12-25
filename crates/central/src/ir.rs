@@ -396,7 +396,41 @@ pub enum ExprKind {
         #[serde(default)]
         method: Option<String>,
     },
-    /// One of the operations every language's library has: `list.push`, `map.get`, ...
+    /// One of the operations every language's library has: `list.push`, `map.get`, ... The name says
+    /// what it works on and what it does; the first operand is what it works on. Those whose name
+    /// does not say enough:
+    ///
+    /// | operation | meaning |
+    /// |---|---|
+    /// | `non_null` | the operand, or the failure `Null` where it is missing |
+    /// | `identity` | a number that is the object's own |
+    /// | `opt.need` | what an optional value holds, or the failure `Missing` |
+    /// | `opt.or` | the optional value, or the one that a function gives where it is empty |
+    /// | `array.clone` | a new array of the same elements |
+    /// | `list.reversed` | the elements from the last to the first, also of a sorted set |
+    /// | `list.rotate` | moves the elements up by a number of places, those at the end to the front |
+    /// | `list.fill` | puts one value in all places |
+    /// | `list.disjoint` | whether two containers have no element in common |
+    /// | `map.head`, `set.head` | the part before a key; with it, if the third operand is true |
+    /// | `map.tail`, `set.tail` | the part from a key on; without it, if the third operand is false |
+    /// | `map.range`, `set.range` | the part between two keys; with five operands, each is followed by whether it is in |
+    /// | `map.lower_entry`, `map.higher_entry` | the entry next to a key, or none |
+    /// | `map.poll_first`, `map.poll_last` | takes the entry at that end out, or none |
+    /// | `into.filtering` | collects the elements that pass a test |
+    /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
+    /// | `into.then` | what a function makes of what was collected |
+    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.replace_first` | the text with the first match of a pattern replaced |
+    /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
+    /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
+    /// | `int.text_radix`, `int.octal` | the digits of a number in a base |
+    /// | `int.compare_unsigned`, `int.div_unsigned`, `int.rem_unsigned`, `int.text_unsigned`, `int.widen_unsigned` | the same bits taken as a number without a sign |
+    /// | `int.lowest_one`, `int.reverse_bits`, `int.swap_bytes` | the lowest bit that is set; the bits, or the bytes, turned around |
+    /// | `math.neg_exact`, `math.abs_exact`, `math.narrow_exact` | the number, or the failure `Arithmetic` where it does not fit |
+    /// | `math.ceil_div` | the quotient, rounded up |
+    /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
+    /// | `input.line` | the next line, or none at the end |
+    /// | `sys.env` | a variable of the environment, or none |
     Op(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Match {
