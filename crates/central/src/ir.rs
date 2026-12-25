@@ -686,7 +686,8 @@ pub fn own_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
 /// Calls `f` on the bodies of the functions and switches in the statement's own expressions: on each
 /// once, and not on those within them.
 pub fn inner_bodies(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
-    fn of(e: &mut Expr, f: &std::cell::RefCell<&mut dyn FnMut(&mut Vec<Stmt>)>) {
+    type Act<'a> = std::cell::RefCell<&'a mut dyn FnMut(&mut Vec<Stmt>)>;
+    fn of(e: &mut Expr, f: &Act) {
         children_mut(e, &mut |e| of(e, f), &mut |body| (f.borrow_mut())(body));
     }
     let f = std::cell::RefCell::new(f);

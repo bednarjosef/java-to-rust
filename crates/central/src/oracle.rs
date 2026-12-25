@@ -468,41 +468,40 @@ impl Oracle<'_> {
                 }
             }
         }
-        let step =
-            |main: String,
-             act: &dyn Fn(&str, &HashMap<String, Less>) -> Option<(String, HashSet<String>)>| {
-                let mut refused: HashMap<String, Less> = HashMap::new();
-                for _ in 0..8 {
-                    let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
-                    let written = Written { main: other, ..Written::default() };
-                    let draft = Draft { written, support: support.clone(), ..Draft::default() };
-                    let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-                    if checked.errors.is_empty() {
-                        return Ok(draft.written.main);
-                    }
-                    let mut found = HashSet::new();
-                    for e in &checked.errors {
-                        self.say(|| format!("not narrowed: {}", e.rendered));
-                        let places = e.about.iter().chain(&e.spans);
-                        found.extend(places.filter_map(|p| arms::function_at(&draft.written.main, p.0)));
-                    }
-                    // The functions that they call can be what is wrong, too.
-                    let mut wrong: HashSet<String> =
-                        found.iter().filter(|f| changed.contains(*f)).cloned().collect();
-                    if wrong.is_empty() {
-                        wrong = found.iter().flat_map(|f| narrowed::called(&draft.written.main, f)).collect();
-                        wrong.retain(|f| changed.contains(f));
-                    }
-                    if wrong.is_empty() {
-                        break;
-                    }
-                    for f in wrong {
-                        let less = if refused.contains_key(&f) { Less::Nothing } else { Less::Whole };
-                        refused.insert(f, less);
-                    }
+        type Act<'a> = &'a dyn Fn(&str, &HashMap<String, Less>) -> Option<(String, HashSet<String>)>;
+        let step = |main: String, act: Act| {
+            let mut refused: HashMap<String, Less> = HashMap::new();
+            for _ in 0..8 {
+                let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
+                let written = Written { main: other, ..Written::default() };
+                let draft = Draft { written, support: support.clone(), ..Draft::default() };
+                let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+                if checked.errors.is_empty() {
+                    return Ok(draft.written.main);
                 }
-                Ok(main)
-            };
+                let mut found = HashSet::new();
+                for e in &checked.errors {
+                    self.say(|| format!("not narrowed: {}", e.rendered));
+                    let places = e.about.iter().chain(&e.spans);
+                    found.extend(places.filter_map(|p| arms::function_at(&draft.written.main, p.0)));
+                }
+                // The functions that they call can be what is wrong, too.
+                let mut wrong: HashSet<String> =
+                    found.iter().filter(|f| changed.contains(*f)).cloned().collect();
+                if wrong.is_empty() {
+                    wrong = found.iter().flat_map(|f| narrowed::called(&draft.written.main, f)).collect();
+                    wrong.retain(|f| changed.contains(f));
+                }
+                if wrong.is_empty() {
+                    break;
+                }
+                for f in wrong {
+                    let less = if refused.contains_key(&f) { Less::Nothing } else { Less::Whole };
+                    refused.insert(f, less);
+                }
+            }
+            Ok(main)
+        };
         let main = step(main, &|text, refused| narrowed::narrowed(text, &worlds, refused))?;
         let main = step(main, &|text, refused| narrowed::in_place(text, refused))?;
         step(main, &|text, refused| stacks::stacked(text, &refused.keys().cloned().collect()))

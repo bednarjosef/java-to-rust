@@ -128,8 +128,6 @@ pub struct Decisions {
     pub queues: HashMap<u32, BTreeMap<ExprId, String>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
     pub waiting: HashMap<String, (BTreeMap<ExprId, String>, bool)>,
-    /// Some failure has no message.
-    pub bare_errors: bool,
     /// What the failures of each class are made with.
     pub errors: BTreeMap<String, Raised>,
     /// Something tells the failures apart: they are more than a text.
@@ -309,7 +307,12 @@ fn used_types(p: &Closed) -> HashSet<String> {
     for c in &p.created {
         found.extend(p.classes[c].fields.iter().map(|f| &f.ty));
     }
-    found.extend(p.statics.iter().map(|s| &s.ty));
+    for s in &p.statics {
+        found.push(&s.ty);
+        if let Some(init) = &s.init {
+            walk_expr(init, &mut |e| found.push(&e.ty), &mut |_| {});
+        }
+    }
     for t in found {
         add(t, &mut out);
     }

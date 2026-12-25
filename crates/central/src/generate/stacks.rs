@@ -226,3 +226,30 @@ impl<'a> Visit<'a> for Given<'a> {
         visit::visit_field_value(self, f);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(body: &str) -> Option<String> {
+        stacked(&format!("fn f() {{\n{body}\n}}\n"), &HashSet::new()).map(|(text, _)| text)
+    }
+
+    #[test]
+    fn a_queue_with_one_end() {
+        let new = after(
+            "let mut s: VecDeque<i32> = VecDeque::new();\ns.push_front(1);\nfor x in &s {}\ns.pop_front();",
+        );
+        let new = new.expect("it is a stack");
+        assert!(
+            new.contains("let mut s: Vec<i32> = vec![1];\nfor x in s.iter().rev() {}\ns.pop();"),
+            "{new}"
+        );
+    }
+
+    #[test]
+    fn a_queue_with_two() {
+        assert_eq!(after("let mut s = VecDeque::new();\ns.push_front(1);\ns.push_back(2);"), None);
+        assert_eq!(after("let mut s = VecDeque::new();\ns.push_front(1);\ngiven(&s);"), None);
+    }
+}

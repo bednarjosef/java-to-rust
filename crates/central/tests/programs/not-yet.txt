@@ -1,23 +1,9 @@
 # The programs that do not do as Java does yet, and the first thing that stands in their way.
-targets/ComparatorSorting: error[E0599]: no method named `abs` found for reference `&{integer}` in the current scope
-targets/LruCacheLinkedHashMap: a class that extends java.util.LinkedHashMap
-targets/PriorityScheduler: error[E0502]: cannot borrow `*world` as mutable because it is also borrowed as immutable
-targets/TryWithResources: the operation exc.suppressed
-programs/Caesar: error[E0369]: cannot add `char` to `char`
-programs/IntHashMapWordCounts: error[E0308]: mismatched types
-programs/ModularArithmetic: error[E0689]: can't call method `wrapping_rem` on ambiguous numeric type `{integer}`
-programs/NumberTheory: error[E0689]: can't call method `sqrt` on ambiguous numeric type `{float}`
-programs/Orbits: error[E0502]: cannot borrow `world.vec_f64s` as immutable because it is also borrowed as mutable
 programs/ParallelMatrixRows: java.lang.Thread.start/0
-programs/PriorityScheduler: error[E0502]: cannot borrow `*world` as mutable because it is also borrowed as immutable
-programs/PropertyBag: the text of PropertyBag.Unset, which says where in memory an object is
-programs/Simulation: error[E0599]: no associated function or constant named `Spring` found for struct `Actor` in the current scope
-projects/collections: the text of a Unknown
-projects/library: a cast inside an expression that nothing proves
-projects/local_enums_and_interfaces: the static code of Lazy, which uses System.out: when it runs can be seen
+programs/PropertyBag: exit 0, Java 0; 
+projects/library: error[E0609]: no field `value` on type `Item`
+projects/local_enums_and_interfaces: a second reference to a builder that changes
 projects/local_types: the class of a value that is no object of the program's
 projects/missing_class_unused: error: cannot find symbol
 projects/missing_class_used: a class that is missing
-projects/protected_accessors: the message of a NullPointerException, which the program reads
-projects/uncreated: exit 1, Java 0; internal error: entered unreachable code
-projects/zoo: one variable holds both zoo.animals.Animal and str (in zoo.keep.Registry contains/1<Str>)
+projects/protected_accessors: exit 0, Java 0; 

@@ -112,7 +112,7 @@ impl Gen<'_> {
     ) {
         let method = &self.p.methods[key];
         let group = self.group_of(key);
-        let mut world = |out: &mut Sources| {
+        let world = |out: &mut Sources| {
             out.insert(Source::World);
         };
         match &e.kind {

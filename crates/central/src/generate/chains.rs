@@ -306,9 +306,12 @@ fn ending<'a>(goal: &Goal, body: &'a [Stmt], steps: &mut Vec<Step<'a>>) -> Optio
     }
 }
 
+/// A list that a loop walks, and where it starts in it.
+type Walked<'a> = (&'a Expr, i64);
+
 /// The body of a loop that can be a chain, and what it walks if that is a list or an array: the
 /// list, and where the loop starts in it.
-fn looped(s: &Stmt) -> Option<(&[Stmt], Option<(&Expr, i64)>)> {
+fn looped(s: &Stmt) -> Option<(&[Stmt], Option<Walked<'_>>)> {
     match &s.kind {
         StmtKind::Each { over, body, .. } => Some((body, Some((over, 0)))),
         StmtKind::Block(inner) => {

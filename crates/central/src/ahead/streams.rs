@@ -191,7 +191,7 @@ impl Ahead<'_> {
         let mut before = Vec::new();
         let mut result = None;
         let body = &mut open.last_mut()?.1;
-        let mut op = |name: &str, args: Vec<Expr>, ty: Type, numbers: &mut Numbers| Expr {
+        let op = |name: &str, args: Vec<Expr>, ty: Type, numbers: &mut Numbers| Expr {
             id: numbers.id(),
             ty,
             line,

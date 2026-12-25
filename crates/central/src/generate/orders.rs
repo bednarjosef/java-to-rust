@@ -46,7 +46,8 @@ fn chain(body: &[Stmt], known: &mut Known) -> Option<Expr> {
             };
             let first = match &name {
                 Test::Local(at) => known[*at].1.clone(),
-                Test::Values(l, r) => {
+                Test::Values(both) => {
+                    let (l, r) = &**both;
                     let first = answer(if differ.is_empty() { rest } else { differ }, known)?;
                     let parts = match &first.kind {
                         ExprKind::Op(op, args) if op == "compare" => (&args[0], &args[1]),
@@ -92,7 +93,7 @@ enum Test {
     /// One of the known locals is, or is not, zero.
     Local(usize),
     /// Two values are, or are not, the same.
-    Values(Expr, Expr),
+    Values(Box<(Expr, Expr)>),
 }
 
 /// What a test looks at, and whether it holds where that is the same.
@@ -108,7 +109,7 @@ fn undecided(c: &Expr, known: &Known) -> Option<(bool, Test)> {
             }
             // A number that is not one, and the two zeros, are what `==` has its own idea of.
             let plain = !l.ty.is_float() && !mentions(c, known);
-            plain.then(|| (same, Test::Values((**l).clone(), (**r).clone())))
+            plain.then(|| (same, Test::Values(Box::new(((**l).clone(), (**r).clone())))))
         }
         _ => None,
     }
@@ -152,7 +153,8 @@ fn same_order(a: &Expr, b: &Expr) -> bool {
 /// `c != 0 ? c : more`, and `a != b ? compare(a, b) : more`.
 fn steps(e: &Expr) -> Expr {
     let ExprKind::Cond { c, t, e: other } = &e.kind else { return e.clone() };
-    let Some((same, Test::Values(l, r))) = undecided(c, &Vec::new()) else { return e.clone() };
+    let Some((same, Test::Values(both))) = undecided(c, &Vec::new()) else { return e.clone() };
+    let (l, r) = *both;
     let (differ, equal) = if same { (other, t) } else { (t, other) };
     let of = match &differ.kind {
         _ if matches!(r.kind, ExprKind::Int(0)) && same_value(&l, differ) => true,

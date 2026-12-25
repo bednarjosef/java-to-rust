@@ -159,19 +159,6 @@ fn is_place(e: &Expr) -> bool {
     }
 }
 
-/// The name that a place starts with.
-fn root(e: &Expr) -> String {
-    match e {
-        Expr::Path(p) => p.path.get_ident().map(ToString::to_string).unwrap_or_default(),
-        Expr::Field(f) => root(&f.base),
-        Expr::Index(i) => root(&i.expr),
-        Expr::Paren(p) => root(&p.expr),
-        Expr::Unary(u) => root(&u.expr),
-        Expr::Reference(r) => root(&r.expr),
-        _ => String::new(),
-    }
-}
-
 fn conditions<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match e {
         Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
@@ -1037,7 +1024,7 @@ impl Function<'_> {
             fn visit_expr_match(&mut self, m: &'static syn::ExprMatch) {
                 for a in &m.arms {
                     let guard = a.guard.as_ref().map(|g| Part::Expr(&g.1));
-                    self.add(&a.pat, &m.expr, guard.into_iter().chain([Part::Expr(&*a.body)]).collect());
+                    self.add(&a.pat, &m.expr, guard.into_iter().chain([Part::Expr(&a.body)]).collect());
                 }
                 visit::visit_expr_match(self, m);
             }

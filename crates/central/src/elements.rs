@@ -214,7 +214,7 @@ enum Leaf<'a> {
     /// The element of the list at an index.
     At(&'a Expr, &'a Expr),
     /// The element that a loop over the list has come to.
-    Each(&'a Expr, &'a str),
+    Each(&'a Expr),
     Local(&'a str),
     Call(&'a Expr, MethodKey),
     Null,
@@ -262,10 +262,10 @@ impl<'a> Namer<'a> {
         if s.other.contains(x) || s.assigned.contains_key(x) {
             return None;
         }
-        if let Some((name, (over, body))) = s.eachs.get_key_value(x) {
+        if let Some((over, body)) = s.eachs.get(x) {
             let whole = matches!(over.ty, Type::List(_) | Type::Array(_));
             return (whole && path(over) && self.deeds.still(self.p, self.f, body, over))
-                .then_some(Leaf::Each(over, name));
+                .then_some(Leaf::Each(over));
         }
         let (_, init, rest) = s.lets.get(x)?;
         let (list, index) = at(init.as_ref()?)?;
@@ -365,7 +365,7 @@ impl<'a> Namer<'a> {
                                 continue;
                             }
                         }
-                        Leaf::At(l, _) | Leaf::Each(l, _) => l.clone(),
+                        Leaf::At(l, _) | Leaf::Each(l) => l.clone(),
                         Leaf::Call(e, k) => {
                             let spot = self.result(&k)?;
                             if spot.null {
@@ -466,7 +466,7 @@ impl<'a> Namer<'a> {
                         null |= spot.null;
                         spot.list
                     }
-                    Leaf::At(l, _) | Leaf::Each(l, _) => l.clone(),
+                    Leaf::At(l, _) | Leaf::Each(l) => l.clone(),
                     Leaf::Call(e, k) => {
                         let spot = self.result(&k)?;
                         null |= spot.null;
@@ -719,7 +719,7 @@ impl Writer<'_, '_> {
             }
             StmtKind::Each { label, name, over, body, .. } => {
                 if self.whole() && self.n.is_object(&element_type(&over.ty)?) {
-                    let Some(Leaf::Each(list, _)) = self.n.element(&self.method, name) else { return None };
+                    let Some(Leaf::Each(list)) = self.n.element(&self.method, name) else { return None };
                     let index = self.index_name(name);
                     self.stmts(body)?;
                     let (label, body) = (label.take(), std::mem::take(body));
@@ -825,7 +825,7 @@ impl Writer<'_, '_> {
                     {
                         let (list, index) = match leaf {
                             Leaf::At(list, index) => (list, self.again(index)),
-                            Leaf::Each(list, _) => {
+                            Leaf::Each(list) => {
                                 let i = ExprKind::Local(self.index_name(&x));
                                 (list, self.new(i, Type::I32, e.line))
                             }
@@ -926,7 +926,7 @@ impl Writer<'_, '_> {
     fn named(&self, e: &Expr) -> Option<Spot> {
         let ExprKind::Local(x) = &e.kind else { return None };
         self.spot(x).filter(|_| !self.inner).or_else(|| match self.n.element(&self.method, x)? {
-            Leaf::At(list, _) | Leaf::Each(list, _) => Some(Spot { list: list.clone(), null: false }),
+            Leaf::At(list, _) | Leaf::Each(list) => Some(Spot { list: list.clone(), null: false }),
             _ => None,
         })
     }

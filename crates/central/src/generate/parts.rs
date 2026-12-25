@@ -517,9 +517,8 @@ fn tree(found: Vec<(Vec<usize>, Local)>, ty: Ty) -> Local {
 
 /// A thing that a `for` can walk, as an iterator.
 fn iterator(code: &str) -> String {
-    match code.strip_prefix("&mut ") {
-        Some(c) => return format!("{c}.iter_mut()"),
-        None => {}
+    if let Some(c) = code.strip_prefix("&mut ") {
+        return format!("{c}.iter_mut()");
     }
     match code.strip_prefix('&') {
         Some(c) => format!("{c}.iter()"),

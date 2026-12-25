@@ -218,7 +218,7 @@ impl<'a> Plan<'a> {
             for (param, a) in &given {
                 value = super::ops::replace_word(&value, param, a);
             }
-            let same = value == name.to_string();
+            let same = *name == value;
             fields.push(if same { value } else { format!("{name}: {value}") });
         }
         Some((list.to_string(), format!("{} {{ {} }}", &self.text[at(&object.path)], fields.join(", "))))

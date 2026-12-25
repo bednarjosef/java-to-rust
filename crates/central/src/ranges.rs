@@ -26,7 +26,7 @@ pub fn count(program: &mut Program) {
     for m in program.classes.iter().flat_map(|c| &c.methods) {
         look(m.kind == MethodKind::Ctor, m.body.as_deref().unwrap_or_default());
     }
-    let mut count = Count { given, names: 0 };
+    let mut count = Count { given };
     for m in program.classes.iter_mut().flat_map(|c| &mut c.methods) {
         count.stmts(m.body.as_mut().unwrap_or(&mut Vec::new()));
     }
@@ -35,7 +35,6 @@ pub fn count(program: &mut Program) {
 struct Count {
     /// The fields that get another value outside of constructors.
     given: HashSet<String>,
-    names: u32,
 }
 
 impl Count {

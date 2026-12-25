@@ -2185,7 +2185,7 @@ impl Infer<'_> {
                 out(self)
             }
             _ => {
-                if let Some(r) = self.signed(e, name, args, &t) {
+                if let Some(r) = self.signed(e, name, args, t) {
                     return r;
                 }
                 let r = out(self);
@@ -2275,8 +2275,8 @@ impl Infer<'_> {
                 self.made(result, Made::Linked);
             }
             "into.linked_map" => {
-                for i in 0..2 {
-                    let made = self.call(t[i], &[a]);
+                for (i, f) in t.iter().take(2).enumerate() {
+                    let made = self.call(*f, &[a]);
                     let to = self.arg(result, i);
                     self.flow(made, to);
                 }

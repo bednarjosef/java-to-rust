@@ -248,7 +248,8 @@ fn name_for(file: &syn::File, calls: &[&Expr], part: &At) -> String {
             Expr::Call(f) => (called(&f.func), &f.args),
             _ => continue,
         };
-        if at(*c) == *part {
+        // The value of one that can fail, too.
+        if at(*c) == *part || at(*c).start == part.start && at(*c).end + 1 == part.end {
             let given = function(&name).and_then(|(_, _, sig, _)| match &sig.output {
                 syn::ReturnType::Type(_, ty) => noun_of(ty),
                 syn::ReturnType::Default => None,
@@ -388,7 +389,7 @@ mod tests {
         let text = "impl Bank {\nfn find(&self, n: &str) -> Result<AccountId, Error> { todo!() }\n\
                     fn pay(&mut self) -> Result<(), Error> {\nself.accounts[self.find(\"a\")?.0].take(1)\n}\n}\n";
         let new = settled(text, &[at_all(text, &["self.find(\"a\")"])]).expect("there is a way");
-        assert!(new.contains("let account = self.find(\"a\");\nself.accounts[account?.0].take(1)"), "{new}");
+        assert!(new.contains("let account = self.find(\"a\")?;\nself.accounts[account.0].take(1)"), "{new}");
     }
 
     #[test]

@@ -265,7 +265,7 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str, missing: &dyn Fn(&Met
             let call = if ret == m.ret || m.ret != of {
                 call
             } else if missing(&(e.clone(), key.clone())) {
-                crate::unions::mapped(call, ret.clone(), |of| made(of))
+                crate::unions::mapped(call, ret.clone(), made)
             } else {
                 made(call)
             };

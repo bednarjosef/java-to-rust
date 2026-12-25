@@ -54,6 +54,7 @@ pub fn still(e: &Expr) -> bool {
         Expr::Field(f) => still(&f.base),
         Expr::Unary(u) => still(&u.expr),
         Expr::Cast(c) => still(&c.expr),
+        Expr::Struct(s) => s.rest.is_none() && s.fields.iter().all(|f| still(&f.expr)),
         _ => false,
     }
 }

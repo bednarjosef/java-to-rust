@@ -189,13 +189,14 @@ impl Gen<'_> {
         }
         let class = self.failure_class("Null");
         self.chosen.borrow_mut().insert((e.id, class.clone()));
-        if !v.null || v.code == "None" || self.f.narrowed.contains(&e.id) {
+        if !v.null || self.f.narrowed.contains(&e.id) {
             return v;
         }
         let fate = self.fate(&class, true);
         if matches!(fate, Fate::End | Fate::Bare) {
             return v;
         }
+        let v = if v.code == "None" { Val { code: self.typed_none(v.ty), ..v } } else { v };
         let (option, mode) = self.lent_there(&v, write);
         let code = self.or_failure(option, fate, &class, Some("\"a missing value\"".into()));
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }

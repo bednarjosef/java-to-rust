@@ -2236,7 +2236,7 @@ impl Gen<'_> {
         let rust = self.declare(
             name,
             Local {
-                null: null,
+                null,
                 declared: true,
                 item,
                 string: (mode == Mode::Ref && !owned && !lent).then_some(!items.strs),
@@ -2272,7 +2272,7 @@ impl Gen<'_> {
             format!("{pattern}{}{rust}", if again.is_empty() && mode == Mode::Own { word } else { "" })
         };
         // The items of a literal need no vector to be walked.
-        let mut walked = match items.code.strip_prefix("vec!") {
+        let walked = match items.code.strip_prefix("vec!") {
             Some(literal) if super::expr::is_literal(over) => literal.to_string(),
             _ => items.code,
         };
@@ -3162,24 +3162,6 @@ fn only_parts(body: &[Stmt], name: &str) -> bool {
         &mut |_| {},
     );
     parts == all
-}
-
-/// Whether `name` is there only to say which element of something is meant.
-pub fn only_positions(body: &[Stmt], name: &str) -> bool {
-    let (mut positions, mut all) = (0, 0);
-    let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
-    walk(
-        body,
-        &mut |e| match &e.kind {
-            ExprKind::Op(op, args) if matches!(op.as_str(), "list.at" | "list.put" | "str.at") => {
-                positions += usize::from(is_it(&args[1]));
-            }
-            ExprKind::Local(n) if n == name => all += 1,
-            _ => {}
-        },
-        &mut |_| {},
-    );
-    positions == all && all > 0
 }
 
 /// What a loop goes over, without the block it starts with: the statements of the block, which go

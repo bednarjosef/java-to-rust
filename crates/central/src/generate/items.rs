@@ -489,7 +489,7 @@ impl Gen<'_> {
         for p in &params {
             if mentions(&body, &p.name) {
                 body = if p.ty.starts_with('&') {
-                    super::arguments::arguments(&body, &p.name, &p.word)
+                    super::arguments::arguments(&body, &p.name, p.word)
                 } else {
                     let (word, name) = (&p.word, &p.name);
                     format!("let {word}{name}: Vec<String> = std::env::args().skip(1).collect();\n{body}")
@@ -1733,11 +1733,11 @@ impl Gen<'_> {
                 let name = self.names[i].clone();
                 let has = !self.section(Section::Type(*i)).is_empty()
                     || self.pools.contains_key(&name)
-                    || [&free, &main, &constants]
+                    || [&free, &main, &constants, &after]
                         .into_iter()
                         .chain(texts.values())
                         .any(|t| mentions(t, &name))
-                    || statics.iter().any(|(_, t, _)| mentions(t, &name));
+                    || statics.iter().any(|(_, t, code)| mentions(t, &name) || mentions(code, &name));
                 if has {
                     found.push(*i);
                 }
@@ -1928,7 +1928,8 @@ fn used(code: &str, name: &str) -> bool {
     }
 }
 
-fn owner_of<'a>(p: &'a Closed, class: &'a str, field: &str) -> &'a str {
+/// The class that has the field, for one that may inherit it.
+pub fn owner_of<'a>(p: &'a Closed, class: &'a str, field: &str) -> &'a str {
     p.declaring(class, field).unwrap_or(class)
 }
 

@@ -520,10 +520,10 @@ impl<'a> Find<'a> {
                         at_least(l, b, here);
                         at_least(r, a, here);
                     }
-                    (BinOp::Ne, true) | (BinOp::Eq, false) => {
-                        if matches!(r.kind, ExprKind::Int(0)) && a == 0 {
-                            at_least(l, 1, here);
-                        }
+                    (BinOp::Ne, true) | (BinOp::Eq, false)
+                        if matches!(r.kind, ExprKind::Int(0)) && a == 0 =>
+                    {
+                        at_least(l, 1, here);
                     }
                     _ => {}
                 }

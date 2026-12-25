@@ -92,6 +92,41 @@ fn main() {
 What Rust lacks (Java's number formatting, strings, threads and monitors, a garbage collector,
 the JDK's native methods) comes from the runtime crate in `crates/runtime`.
 
+### The porter
+
+`crates/central` is a second way through, for when the Rust should read as if someone had written it:
+it keeps what the program does and not how Java said it, and gives up being exact to the last byte.
+The same program becomes:
+
+```rust
+#[derive(Clone, Copy)]
+enum Shape {
+    Circle { r: f64 },
+    Square { side: f64 },
+}
+
+impl Shape {
+    fn area(self) -> f64 {
+        match self {
+            Self::Circle { r } => std::f64::consts::PI * r * r,
+            Self::Square { side } => side * side,
+        }
+    }
+}
+
+fn main() {
+    let shapes = [Shape::Circle { r: 1.5 }, Shape::Square { side: 2.0 }];
+    let mut total = 0.0;
+    for s in &shapes {
+        total += s.area();
+    }
+    println!("total area: {total:.2}");
+}
+```
+
+It reads Python too, and takes far smaller programs than the exact translator does. How it works, how
+to run it and how to add a language: [docs/central-layer.md](docs/central-layer.md).
+
 ## Performance
 
 Each bar shows how many times better the translation is than Java on the same machine: to the

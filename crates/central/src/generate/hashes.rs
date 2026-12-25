@@ -4,10 +4,9 @@
 
 /// The two files of the program with `FxHashMap` for `HashMap`, if that makes a difference.
 pub fn quick(main: &str, support: Option<&str>) -> Option<(String, Option<String>)> {
-    let looks = ["for ", "while ", "loop "].iter().any(|word| {
-        main.lines()
-            .any(|l| l.trim_start_matches(|c: char| c == '\'' || c == '}').trim_start().starts_with(word))
-    });
+    let looks = ["for ", "while ", "loop "]
+        .iter()
+        .any(|word| main.lines().any(|l| l.trim_start_matches(['\'', '}']).trim_start().starts_with(word)));
     if !looks || main.contains("FxHash") {
         return None;
     }

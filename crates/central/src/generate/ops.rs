@@ -2953,7 +2953,7 @@ impl Gen<'_> {
                 };
                 let code = format!(
                     "{b}.{}({at}){}",
-                    &name[5..].trim_end_matches("_at"),
+                    name[5..].trim_end_matches("_at"),
                     if deque { ".unwrap()" } else { "" }
                 );
                 let code =

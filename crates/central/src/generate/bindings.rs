@@ -365,7 +365,7 @@ fn skip(text: &str, at: usize) -> usize {
             Some((_, c)) if rest[1 + c.len_utf8()..].starts_with('\'') => Some(2 + c.len_utf8()),
             _ => None,
         };
-        return at + end.unwrap_or(1 + word(&rest[1..]).max(0));
+        return at + end.unwrap_or(1 + word(&rest[1..]));
     }
     if rest.starts_with("/*") {
         return at + rest.find("*/").map_or(rest.len(), |i| i + 2);

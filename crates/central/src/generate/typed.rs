@@ -70,7 +70,7 @@ impl Types {
                     return named(&locals.of);
                 }
                 let here = at(e).start;
-                let known = locals.all.iter().filter(|l| l.0 == name && l.1 <= here).next_back()?;
+                let known = locals.all.iter().rfind(|l| l.0 == name && l.1 <= here)?;
                 match &known.2 {
                     Source::Typed(ty) => (*ty).clone(),
                     Source::Value(e) => self.look(e, locals, deep)?,
@@ -150,11 +150,11 @@ fn own(ty: &Type, of: &str) -> Type {
 fn part(ty: &Type, n: usize) -> Option<Type> {
     let Type::Path(p) = ty else { return None };
     let syn::PathArguments::AngleBracketed(all) = &p.path.segments.last()?.arguments else { return None };
-    let types = all.args.iter().filter_map(|a| match a {
+    let mut types = all.args.iter().filter_map(|a| match a {
         syn::GenericArgument::Type(ty) => Some(ty),
         _ => None,
     });
-    types.cloned().nth(n)
+    types.nth(n).cloned()
 }
 
 /// What a list has, and the values of a map.

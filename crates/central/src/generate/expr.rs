@@ -977,6 +977,10 @@ impl Gen<'_> {
             return v;
         }
         self.panics = true;
+        if v.code == "None" {
+            let code = format!("{}.unwrap()", self.typed_none(v.ty));
+            return Val { code, prec: ATOM, mode: Mode::Own, null: false, ..v };
+        }
         let (option, mode) = self.lent_there(&v, write);
         let boxed = v.boxed && mode == Mode::Own;
         // What a queue lends is a place in what it is wrapped in.
@@ -991,6 +995,15 @@ impl Gen<'_> {
             _ => (super::queues::unwrapped(&option), mode),
         };
         Val { code, prec: ATOM, mode, null: false, boxed, ty: v.ty }
+    }
+
+    /// `None` where nothing else says of what.
+    pub fn typed_none(&mut self, ty: Ty) -> String {
+        let ty = self.ty(ty);
+        match ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')).unwrap_or(&ty) {
+            "()" => "None::<i32>".to_string(),
+            ty => format!("None::<{ty}>"),
+        }
     }
 
     /// The `Option` that `v` is, of a loan of what it holds unless that can be copied or is its own.
@@ -1842,7 +1855,11 @@ impl Gen<'_> {
             _ => {}
         }
         let v = self.prim(e);
-        (format!("!{}", tight(&v.0, v.1, UNARY)), UNARY)
+        match v.0.as_str() {
+            "true" => ("false".into(), ATOM),
+            "false" => ("true".into(), ATOM),
+            code => (format!("!{}", tight(code, v.1, UNARY)), UNARY),
+        }
     }
 
     fn cast(&mut self, e: &Expr, inner: &Expr, ty: Ty, write: bool) -> Val {
@@ -2658,7 +2675,7 @@ impl Gen<'_> {
                 parts.push(format!("kind: {name}Kind::{}", self.variant(class)));
             }
             for (field, i) in &fields {
-                let f = self.field_name(class, field);
+                let f = self.field_name(super::items::owner_of(self.p, class, field), field);
                 let value = &codes[*i].1;
                 parts.push(if super::items::bare(value) == f {
                     value.clone()
@@ -2691,7 +2708,8 @@ impl Gen<'_> {
     /// The fields that a constructor fills with its parameters, if that is all it does. Such an
     /// object is written as a struct where it is made: always for records and variants.
     fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize)>> {
-        let class = &self.p.classes[&key.0];
+        let fields: usize =
+            super::items::lineage(self.p, &key.0).iter().map(|c| self.p.classes[c].fields.len()).sum();
         let form = self.family(&key.0).form;
         if form == Form::Flat
             || self.family(&key.0).members.len() > 1 && form != Form::Enum
@@ -2701,10 +2719,7 @@ impl Gen<'_> {
         }
         let m = &self.p.methods[key];
         let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
-        if !plan.rest.is_empty()
-            || plan.fields.len() != m.params.len()
-            || plan.fields.len() != class.fields.len()
-        {
+        if !plan.rest.is_empty() || plan.fields.len() != m.params.len() || plan.fields.len() != fields {
             return None;
         }
         let mut out = Vec::new();
@@ -2712,14 +2727,15 @@ impl Gen<'_> {
             let crate::construct::Part::Field(name, value) = part else { return None };
             let ExprKind::Local(n) = &value.kind else { return None };
             let i = m.params.iter().position(|p| p.name == *n)?;
+            let owner = super::items::owner_of(self.p, &key.0, name).to_string();
             if out.iter().any(|(_, j)| *j == i)
-                || self.plan.boxed.contains(&(key.0.clone(), name.to_string()))
+                || self.plan.boxed.contains(&(owner.clone(), name.to_string()))
             {
                 return None;
             }
             let at = (key.clone(), i.to_string());
             let ty = self.f.locals[&(key.clone(), n.clone())];
-            let (to, null) = self.repr_of_field(&key.0, name);
+            let (to, null) = self.repr_of_field(&owner, name);
             if self.f.null(ty) != null
                 || *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to)
             {

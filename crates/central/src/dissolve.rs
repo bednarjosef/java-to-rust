@@ -391,6 +391,23 @@ fn is_access(m: &Method, value: &Expr) -> bool {
     plain && weight(m, value) <= 4
 }
 
+/// Whether the value goes on only if there is something in the local.
+fn needs(value: &Expr, name: &str, wanted: &HashSet<ExprId>) -> bool {
+    let mut found = false;
+    walk_expr(
+        value,
+        &mut |e| {
+            let mut of = e;
+            while let ExprKind::Cast(inner) = &of.kind {
+                of = inner;
+            }
+            found |= wanted.contains(&e.id) && matches!(&of.kind, ExprKind::Local(n) if n == name);
+        },
+        &mut |_| {},
+    );
+    found
+}
+
 /// Whether the value reads as well in many places as the name of its function would.
 fn is_short(m: &Method, value: &Expr) -> bool {
     let bare = |e: &Expr| match &e.kind {
@@ -559,6 +576,10 @@ fn can_replace(
     };
     let mut last = 0;
     if given.iter().any(|(_, a)| matches!(a.kind, ExprKind::Int(0))) && divides(value) {
+        return false;
+    }
+    // Nor is `null.length()` a thing to write, though a function that is given it may.
+    if given.iter().any(|(n, a)| matches!(a.kind, ExprKind::Null) && needs(value, n, wanted)) {
         return false;
     }
     for (i, (name, a)) in given.iter().enumerate() {
@@ -1124,6 +1145,7 @@ fn parameters(p: &mut Closed) -> bool {
             continue;
         }
         let first = g.first().expect("a group has a method");
+        #[expect(clippy::needless_range_loop, reason = "it is one of the parameters of several methods")]
         for i in 0..p.methods[first].params.len() {
             let args: Vec<&Expr> = g.iter().flat_map(|k| &given[k][i]).collect();
             let uses: usize = g
@@ -1146,6 +1168,18 @@ fn parameters(p: &mut Closed) -> bool {
                     );
                     found
                 });
+            // Nor does a function go on with what is never there.
+            let never = args.iter().any(|a| matches!(a.kind, ExprKind::Null))
+                && g.iter().any(|k| {
+                    let m = &p.methods[k];
+                    let mut found = false;
+                    walk(
+                        m.body.as_deref().unwrap_or_default(),
+                        &mut |e| found |= needs(e, &m.params[i].name, &wanted),
+                        &mut |_| {},
+                    );
+                    found
+                });
             let same = args.windows(2).all(|w| same_const(w[0], w[1]))
                 && args.first().is_some_and(|a| same_const(a, a));
             // What a function is called with once is what it is to work on, and no setting of it.
@@ -1160,6 +1194,7 @@ fn parameters(p: &mut Closed) -> bool {
                 && !moved
                 && first.1 != FIELDS
                 && !zero
+                && !never
                 && setting
                 && (matches!(args[0].kind, ExprKind::Null)
                     || g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty));
@@ -1299,9 +1334,13 @@ fn constants(p: &mut Closed) -> bool {
             }
         }
     });
+    // Reading one is also what finds out that there is no object, if the program can tell.
+    let missing = crate::simplify::caught(p, "Null");
     each_expr(p, &mut |e| match &e.kind {
         _ if passed.contains(&e.id) => {}
-        ExprKind::Field { obj, class, name } if !pure(obj) => {
+        ExprKind::Field { obj, class, name }
+            if !pure(obj) || missing && !matches!(obj.kind, ExprKind::This | ExprKind::New { .. }) =>
+        {
             kept.insert((class.clone(), name.clone()));
         }
         ExprKind::Assign { target, value } => {

@@ -12,9 +12,22 @@ Program.java ── frontends/java ───┐
 program.py ──── frontends/python ─┘
 ```
 
-The promise is about meaning: the Rust does what the program does. Where a language leaves something
-open, or where only the look of the output is concerned, Rust's way is taken: the order of hash maps
-and sets, how a floating-point number is printed, its last digit. Texts count characters.
+It is a porter, not the exact translation that `crates/translator` makes: the Rust does what the
+program does, in the way that a Rust program would. Where a language leaves something open, or where
+only the look of the output is concerned, Rust's way is taken: the order of hash maps and sets, how a
+floating-point number is printed, its last digit. Texts count characters. Classes, methods and
+comments of the original are not carried over as such: what the program needs decides which types and
+functions there are.
+
+```bash
+cargo build --release -p central
+target/release/central Program.java                    # prints main.rs
+target/release/central src/ --main com.example.Main --crate out/   # writes a Cargo project
+target/release/central Program.java --run              # builds it and runs it
+```
+
+`--survey` counts what stands in the way of a large program without translating it, `--explain` says
+how the result came about, and `--help` lists the rest.
 
 ## What a front end gives
 
@@ -69,6 +82,60 @@ shared object lives, whether a loop becomes an iterator, which names a tuple's p
 types and functions in Rust. All of that is found from Core, and rustc checks the result before it is
 given out.
 
+## From Core to Rust
+
+**The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
+From the entry on, only what can run is kept, with a copy of each generic class for the types it is
+used with.
+
+**What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
+[`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
+that only read a field or hand their arguments on, parameters that always get the same value, fields
+that nothing reads, classes that hold one thing. Loops and tests take the shape that Rust has a word
+for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
+"none" is an `Option`.
+
+**Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
+[`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
+([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
+`Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
+heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+
+**Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
+subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
+or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
+([`keyed.rs`](../crates/central/src/keyed.rs)). Only objects that several places hold and change go to
+a list of their own, and are known by an index into it.
+
+**rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
+everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
+near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
+the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
+out not to be needed are taken back.
+
+**The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
+([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
+field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
+used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
+things are ([`named.rs`](../crates/central/src/generate/named.rs)). Each step is kept only where rustc
+takes it. rustfmt and clippy's own suggestions come last, if they are installed.
+
+A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
+that the program uses. Most programs have none.
+
+## What has no counterpart
+
+A construct that Core cannot say, or that the central layer cannot write, stands in the output as
+`todo!("java.lang.Thread.start")`, and the end of the run lists each with its file and line. The rest
+of the program is ported, so that what is left is a list of things to do by hand. `--strict` refuses
+such a program instead.
+
+Threads, reflection, and programs that need the inside of large libraries are left open that way. How
+far a program comes depends on how its objects are tied together: programs of a few hundred lines
+mostly come out whole; in one of tens of thousands, where most objects know each other, the
+borrow checker can have more complaints than the repairs above settle, and then the result does not
+build yet.
+
 ## An example
 
 ```python
@@ -93,9 +160,9 @@ main/0()
 and comes out as
 
 ```rust
-fn last_word(text: &'static str) -> String {
+fn last_word(text: &str) -> String {
     let words = text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-    if !words.is_empty() { words[words.len() - 1].clone() } else { "nothing".to_string() }
+    if words.is_empty() { "nothing".to_string() } else { words[words.len() - 1].clone() }
 }
 
 fn main() {
@@ -129,3 +196,17 @@ target/debug/central program.json --crate out/    # writes a Cargo project
 scripts/central-check.py python              # the Python programs
 scripts/central-check.py targets programs    # Java programs
 ```
+
+## How it is tested
+
+[`scripts/central-check.py`](../scripts/central-check.py) runs each test program in its own language
+and as Rust. A program passes if both print the same, or if what differs means the same: the order of
+a hash map, the last digit of a number. `cargo test -p central` runs it on the programs of `corpus/`
+and `targets/`: all of some sets have to pass but those in
+[`not-yet.txt`](../crates/central/tests/programs/not-yet.txt), which says what stands in their way, and
+of `corpus/features` and `corpus/whole-program`, which test the exact translator's whole reach, those in
+[`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
+and writes both lists anew.
+
+[`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
+programs of `corpus/benchmarks` as Java and as Rust.
