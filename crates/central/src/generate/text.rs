@@ -309,6 +309,20 @@ impl Gen<'_> {
                 match self.own_text(&c) {
                     Some(level) if level > 0 || self.pooled(&c) => {
                         let call = self.text_call(&c, level);
+                        let owner = self.family(&c).members.clone().into_iter();
+                        let owner = owner.filter_map(|m| self.p.implementation(&m, "toString/0")).next();
+                        let key = (owner.expect("the owner of its text"), "toString/0".to_string());
+                        if self.by_loan(&c, &self.group_of(&key), None) {
+                            self.world(1);
+                            let (name, prec) = (self.type_name(&c), v.prec);
+                            let object = Self::slot(&self.pool(&name), &v.code, prec);
+                            if level == 0 {
+                                let i = self.family_index(&c);
+                                self.want(Wanted::Display(i));
+                                return plain(object);
+                            }
+                            return plain(format!("{object}.{call}"));
+                        }
                         plain(format!("{base}.{call}"))
                     }
                     Some(_) => {

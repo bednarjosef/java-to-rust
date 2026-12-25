@@ -507,7 +507,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Clone(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
-        Repair::Return(_) => 4,
+        Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Hoist(_) => 5,
         Repair::Reload(_) => 6,
         Repair::PoolNode(_) => 7,

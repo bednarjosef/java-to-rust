@@ -229,7 +229,8 @@ impl Gen<'_> {
         for (i, p) in params.iter().enumerate() {
             let ty = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let copy = self.is_copy(ty);
+            let object = self.lent_param(key, &group, i);
+            let copy = self.is_copy(ty) && !object;
             let owned = !copy && self.d.owned_params.contains(&at);
             let exclusive = self.d.mutable_params.contains(&at);
             let mode = if copy || owned {
@@ -242,6 +243,8 @@ impl Gen<'_> {
             let size = self.f.positions.size(key, &p.name);
             let shown = if size {
                 "usize".to_string()
+            } else if let (true, Shape::Class(c)) = (object, self.f.shape(ty).clone()) {
+                format!("&{}", self.type_name(&c))
             } else if copy || owned {
                 self.ty(ty)
             } else {
@@ -249,6 +252,7 @@ impl Gen<'_> {
             };
             let l = Local {
                 size,
+                object,
                 null: self.f.null(ty),
                 param: Some(i),
                 owned,
@@ -277,7 +281,10 @@ impl Gen<'_> {
             return "&self";
         }
         let family = self.family(class);
-        if family.storage == Storage::Pooled && family.form != Form::Constants {
+        if self.by_loan(class, &self.group, None) {
+            self.this = This::Borrowed;
+            if self.d.mutable_self.contains(&self.group) { "&mut self" } else { "&self" }
+        } else if family.storage == Storage::Pooled && family.form != Form::Constants {
             self.this = This::Index;
             "self"
         } else if family.copy {
@@ -374,6 +381,7 @@ impl Gen<'_> {
             Section::Type(self.family_index(&key.0))
         };
         self.put(section, key, text);
+        self.check_loans(key);
     }
 
     fn write_main(&mut self, key: &MethodKey) {
@@ -643,6 +651,9 @@ impl Gen<'_> {
         self.world_param(&mut list);
         let text = format!("fn {name}({}){result} {{\n{body}\n}}\n", list.join(", "));
         self.put(Section::Type(i), &(family.to_string(), format!("~{method}")), text);
+        for (o, _) in &owners {
+            self.check_loans(&(o.clone(), method.to_string()));
+        }
     }
 
     /// The `match` that runs each class's own implementation.
