@@ -739,10 +739,8 @@ impl Gen<'_> {
             let Part::Field(name, e) = part else { continue };
             let ExprKind::Field { obj, class: owner, name: from } = &unwrapped(e).kind else { continue };
             let ExprKind::Local(base) = &obj.kind else { continue };
-            if from != name
-                || !matches!(&obj.ty, Type::Class(c, _) if c == class)
-                || self.repr_of_field(owner, name) != self.repr_of_field(class, name)
-            {
+            let of = self.p.declaring(class, name).expect("a field of the class");
+            if from != name || owner != of || !matches!(&obj.ty, Type::Class(c, _) if c == class) {
                 continue;
             }
             let (t, _) = self.repr_of_field(owner, name);
