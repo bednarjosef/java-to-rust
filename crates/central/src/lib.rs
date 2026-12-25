@@ -60,6 +60,8 @@ use left::Place;
 use oracle::Ask;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 #[derive(Default, Clone)]
 pub struct Options {
@@ -211,8 +213,21 @@ fn dependencies(text: &str) -> String {
     format!("[dependencies]\n{lines}\n")
 }
 
+/// When the translation started, where each step is to say when it was done.
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+/// Says, to someone who wants the explanations, how long everything up to here has taken.
+fn passed_step(step: &str) {
+    if let Some(start) = CLOCK.get() {
+        eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
+    }
+}
+
 /// Translates a program in Core's JSON form.
 pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
+    if options.explain {
+        CLOCK.get_or_init(Instant::now);
+    }
     let mut reader = serde_json::Deserializer::from_str(json);
     // Long expressions are deep ones.
     reader.disable_recursion_limit();
@@ -224,7 +239,9 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     ranges::count(&mut program);
     specialize::open(&mut program);
+    passed_step("read");
     let mut closed = specialize::close(&program)?;
+    passed_step("closed");
     if options.strict {
         return written(&program, closed, options);
     }
@@ -244,15 +261,19 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
 /// Writes the program, or says all that stands in the way of that.
 fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
     let first = improved(closed)?;
+    passed_step("improved");
     // With the classes that are used by themselves as structs that the enums hold, if that is nicer.
     let apart = parted(&first, options.explain).and_then(|p| {
+        passed_step("with structs of their own");
         let done = left::guarded(|| accepted(program, p, options));
+        passed_step("written with structs of their own");
         if let (Err(refusal), true) = (&done, options.explain) {
             eprintln!("with structs of their own:\n{refusal}");
         }
         done.ok()
     });
     let as_it_is = accepted(program, first, options);
+    passed_step("written as it is");
     match (as_it_is, apart) {
         (Ok(one), Some(other)) if !is_nicer(&other, &one) => Ok(one),
         (_, Some(other)) => Ok(other),
@@ -281,16 +302,14 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
             held.map_err(Refusal::program)
         });
         match with {
-            Ok(mut with) if infer::infer(&with).errors.is_empty() => {
-                specialize::dissolved(&mut with);
-                out = Some(with);
-            }
+            Ok(with) if infer::infer(&with).errors.is_empty() => out = Some(with),
             Err(refusal) if explain => {
                 eprintln!("{:?} has no struct of its own:\n{refusal}", among.enums);
             }
             _ => {}
         }
     }
+    out.as_mut().into_iter().for_each(specialize::dissolved);
     out
 }
 
@@ -307,6 +326,7 @@ fn accepted(
         facts.positions = positions::find(&closed, &facts);
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
+        passed_step("facts");
         let mut next = None;
         let done = oracle::settle(program, &closed, &facts, options, &mut |ask| {
             next = match ask {
@@ -336,6 +356,7 @@ fn accepted(
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     constants::improve(&mut closed);
     ahead::improve(&mut closed);
+    passed_step("  constants, ahead");
     let mut facts = infer::infer(&closed);
     match unions::make(&closed, &facts) {
         Ok(None) => {}
@@ -345,6 +366,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
         Err(errors) => facts.errors = errors,
     }
+    passed_step("  unions");
     let among = among::find(&closed);
     if facts.errors.is_empty() && !among.enums.is_empty() {
         let all = among::apart(&closed, &among)?;
@@ -356,6 +378,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
             Err(errors) => facts.errors = errors,
         }
     }
+    passed_step("  among");
     for improve in [passed::improve, layout::improve] {
         if facts.errors.is_empty()
             && let Some(with) = improve(&closed, &facts)
@@ -367,7 +390,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
+    passed_step("  passed, layout");
     let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
+    passed_step("  missing");
     simplify::there_first(&mut out);
     Ok(out)
 }

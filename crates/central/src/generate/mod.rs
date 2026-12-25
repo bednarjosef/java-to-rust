@@ -54,13 +54,14 @@ use crate::failures::Failures;
 use crate::infer::{Facts, Made, Shape, Ty};
 use crate::ir::*;
 use crate::left::Place;
-use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage};
+use crate::plan::{Decisions, Family, Form, Plan, Repair, Storage, User};
 use crate::specialize::{Closed, MethodKey};
 pub use body::diverges;
 pub use expr::same_place;
 pub use items::lineage;
 use parts::Part;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 /// How a piece of Rust gives its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +207,7 @@ pub struct Gen<'a> {
     pub d: &'a mut Decisions,
     pub plan: Plan,
     known: known::Known,
-    pub failures: Failures,
+    pub failures: Rc<Failures>,
     pub errors: BTreeSet<Place>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
@@ -423,7 +424,14 @@ impl<'a> Gen<'a> {
         let plan = Plan::new(p, f, d);
         d.changed = false;
         let group = |k: &MethodKey| group_of(p, &plan, k);
-        let failures = crate::failures::find(&crate::failures::Program { p, f, group: &group });
+        d.calls.take();
+        let groups: Vec<MethodKey> = p.methods.keys().map(group).collect();
+        let known = d.found.borrow().failures.as_ref().filter(|(g, _)| *g == groups).map(|(_, f)| f.clone());
+        let failures = known.unwrap_or_else(|| {
+            let of = crate::failures::Program { p, f, group: &group };
+            Rc::new(crate::failures::find(&of))
+        });
+        d.found.borrow_mut().failures = Some((groups, failures.clone()));
         let mut g = Gen {
             p,
             f,
@@ -649,7 +657,21 @@ impl<'a> Gen<'a> {
     }
 
     pub fn world_of(&self, k: &MethodKey) -> u8 {
-        self.d.world.get(&self.group_of(k)).copied().unwrap_or(0)
+        let group = self.group_of(k);
+        let level = self.d.world.get(&group).copied().unwrap_or(0);
+        self.calls(User::Method(group));
+        level
+    }
+
+    /// The same for the functions in values of the kind; `None` where they do without it.
+    pub fn world_of_functions(&self, node: u32) -> Option<u8> {
+        self.calls(User::Function(node));
+        self.d.fn_world.get(&node).copied()
+    }
+
+    fn calls(&self, what: User) {
+        let from = self.function.map_or_else(|| User::Method(self.group.clone()), User::Function);
+        self.d.calls.borrow_mut().insert((from, what));
     }
 
     /// What the containers of a type that are in a pool are called, in small letters.
@@ -962,12 +984,14 @@ impl<'a> Gen<'a> {
             .or_default()
             .insert("main".into(), format!("{}.{}", entry.0, entry.1));
         self.want(Wanted::Method(entry));
+        crate::passed_step("    planned");
         let main;
         // Putting the program together can still ask for more, such as the text of an error.
         loop {
             while let Some(w) = self.work.pop() {
                 self.write(w);
             }
+            crate::passed_step("    functions");
             let text = self.assemble();
             if self.work.is_empty() {
                 let before = self.written.clone();

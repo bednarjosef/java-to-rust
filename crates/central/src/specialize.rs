@@ -203,11 +203,13 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
 pub fn dissolved(p: &mut Closed) {
-    for _ in 0..12 {
+    for round in 1..=12 {
         if !crate::dissolve::dissolve(p) {
             break;
         }
+        crate::passed_step(&format!("    dissolved, round {round}"));
         crate::simplify::simplify(p);
+        crate::passed_step("    simplified");
     }
 }
 

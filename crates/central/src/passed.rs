@@ -15,8 +15,14 @@ type Source = (Option<usize>, String, String);
 pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     let mut out = p.clone();
     let mut found = false;
-    while let Some((group, at, source)) = needless(&out, f) {
-        remove(&mut out, &group, at, &source);
+    loop {
+        let all = needless(&out, f);
+        if all.is_empty() {
+            break;
+        }
+        for (group, at, source) in all {
+            remove(&mut out, &group, at, &source);
+        }
         found = true;
     }
     if !found {
@@ -76,7 +82,8 @@ fn own_body(p: &Closed, class: &str, method: &str) -> Option<(String, String)> {
 }
 
 /// The first parameter that each call takes from a field of another argument.
-fn needless(p: &Closed, f: &Facts) -> Option<(BTreeSet<MethodKey>, usize, Source)> {
+fn needless(p: &Closed, f: &Facts) -> Vec<(BTreeSet<MethodKey>, usize, Source)> {
+    let mut out = Vec::new();
     let groups = groups(p);
     let group = |k: &MethodKey| {
         groups.get(k).cloned().or_else(|| {
@@ -151,11 +158,12 @@ fn needless(p: &Closed, f: &Facts) -> Option<(BTreeSet<MethodKey>, usize, Source
             });
             if let Some(source) = source {
                 let all = groups.iter().filter(|(_, r)| *r == g).map(|(k, _)| k.clone()).collect();
-                return Some((all, i, source));
+                out.push((all, i, source));
+                break;
             }
         }
     }
-    None
+    out
 }
 
 /// Whether the argument is the caller's own parameter at the same place.

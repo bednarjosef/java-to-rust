@@ -9,16 +9,17 @@ use crate::generate::{alike, arms, first, hashes, holders, methods, named, root,
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
-use crate::plan::{Decisions, Repair};
+use crate::plan::{Decisions, Found, Repair};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, support, trim};
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
 const ROUNDS: usize = 400;
@@ -52,6 +53,7 @@ struct Oracle<'a> {
     checker: Checker,
     /// Whether objects that never change may be shared instead of copied.
     share: Cell<bool>,
+    found: Rc<RefCell<Found>>,
 }
 
 /// What the program could be written another way for.
@@ -88,7 +90,8 @@ pub fn settle(
         open
     };
     let checker = Checker::new(closed)?;
-    let oracle = Oracle { closed, facts, explain: options.explain, checker, share: Cell::new(true) };
+    let (share, found) = (Cell::new(true), Rc::default());
+    let oracle = Oracle { closed, facts, explain: options.explain, checker, share, found };
     if options.unchecked {
         let draft = oracle.draft(HashSet::new())?;
         let open = open(&draft);
@@ -175,9 +178,12 @@ impl Oracle<'_> {
 
     /// Writes the program until writing it changes none of the decisions it is written by.
     fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
-        let mut decisions = Decisions { repairs, share: self.share.get(), ..Decisions::default() };
+        let (share, found) = (self.share.get(), self.found.clone());
+        let mut decisions = Decisions { repairs, share, found, ..Decisions::default() };
         for _ in 0..ROUNDS {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
+            decisions.spread_world();
+            crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
             if !decisions.changed {
                 let written = written?;
                 let support = support::text(&written.helpers, &written.main);

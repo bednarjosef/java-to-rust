@@ -13,7 +13,8 @@ use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::{Deeds, Touches};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::mem::{Discriminant, discriminant};
 use std::rc::Rc;
 
@@ -322,6 +323,8 @@ struct Find<'a> {
     known: Positions,
     /// The most that each place can be.
     most: HashMap<Place, i128>,
+    /// The places that were asked for since this was last emptied.
+    asked: RefCell<Vec<Place>>,
     /// What holds where each expression has been worked out.
     envs: HashMap<ExprId, Env<'a>>,
     seen: Vec<(Method, &'a Expr)>,
@@ -341,6 +344,37 @@ struct Find<'a> {
     /// The parameters of functions that a stream gives its numbers to, and the range that those
     /// are from.
     walked: HashMap<&'a str, (Place, Option<Range<'a>>)>,
+}
+
+/// What is still to be looked at while the limits of the places settle.
+struct Open {
+    /// How often the limit of each place has been raised.
+    raised: HashMap<Place, u32>,
+    /// The places that each one has a part in.
+    readers: HashMap<Place, HashSet<Place>>,
+    /// The places whose limits, and whose signs, may be others now.
+    limits: BTreeSet<Place>,
+    naturals: BTreeSet<Place>,
+}
+
+impl Open {
+    /// Works something out about `p`, and notes what it depends on.
+    fn reading<T>(&mut self, find: &Find, p: &Place, work: impl FnOnce() -> T) -> T {
+        find.asked.borrow_mut().clear();
+        let out = work();
+        for asked in find.asked.borrow_mut().drain(..) {
+            self.readers.entry(asked).or_default().insert(p.clone());
+        }
+        out
+    }
+
+    /// What is known of `p` is something else now.
+    fn changed(&mut self, p: &Place) {
+        if let Some(readers) = self.readers.get(p) {
+            self.limits.extend(readers.iter().cloned());
+            self.naturals.extend(readers.iter().cloned());
+        }
+    }
 }
 
 /// The view of one method once it is known what holds.
@@ -382,6 +416,7 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
         caught: false,
         known: Positions::default(),
         most: HashMap::new(),
+        asked: RefCell::default(),
         envs: HashMap::new(),
         seen: Vec::new(),
         targets: Vec::new(),
@@ -1270,14 +1305,26 @@ impl<'a> Find<'a> {
     fn holds(&self, m: &MethodKey, e: &Expr, set: &HashSet<Place>) -> bool {
         if let ExprKind::Call { class, method, direct, .. } = &e.kind {
             let targets = self.targets(class, method, *direct);
-            return !targets.is_empty() && targets.into_iter().all(|k| set.contains(&Place::Return(k)));
+            return !targets.is_empty() && targets.into_iter().all(|k| self.is_among(Place::Return(k), set));
         }
-        self.place_in(m, e).is_some_and(|p| set.contains(&p))
+        self.place_in(m, e).is_some_and(|p| self.is_among(p, set))
+    }
+
+    fn is_among(&self, p: Place, set: &HashSet<Place>) -> bool {
+        let is = set.contains(&p);
+        self.asked.borrow_mut().push(p);
+        is
+    }
+
+    fn limit_of(&self, p: Place) -> Option<i128> {
+        let limit = self.most.get(&p).copied();
+        self.asked.borrow_mut().push(p);
+        limit
     }
 
     /// The most that a place can be.
     fn most_of(&self, m: &MethodKey, e: &Expr) -> i128 {
-        let of = |p: Place| self.most.get(&p).copied().unwrap_or(ANY);
+        let of = |p: Place| self.limit_of(p).unwrap_or(ANY);
         if let ExprKind::Call { class, method, direct, .. } = &e.kind {
             let targets = self.targets(class, method, *direct);
             return targets.into_iter().map(|k| of(Place::Return(k))).max().unwrap_or(ANY);
@@ -1383,7 +1430,7 @@ impl<'a> Find<'a> {
     fn natural_term(&self, m: &MethodKey, t: &What) -> bool {
         match t {
             What::Expr(e) => self.natural(m, e, false),
-            What::Local(n) => self.known.natural.contains(&Place::Local(m.clone(), n.to_string())),
+            What::Local(n) => self.is_among(Place::Local(m.clone(), n.to_string()), &self.known.natural),
             What::Length(_) => true,
         }
     }
@@ -1391,7 +1438,7 @@ impl<'a> Find<'a> {
     fn most_term(&self, m: &MethodKey, t: &What) -> i128 {
         match t {
             What::Expr(e) => self.most(m, e, false),
-            What::Local(n) => self.most.get(&Place::Local(m.clone(), n.to_string())).copied().unwrap_or(ANY),
+            What::Local(n) => self.limit_of(Place::Local(m.clone(), n.to_string())).unwrap_or(ANY),
             What::Length(_) => LENGTH,
         }
     }
@@ -1607,15 +1654,27 @@ impl<'a> Find<'a> {
         };
         self.known.natural = self.flows.keys().filter(|p| known(p)).cloned().collect();
         self.most = self.flows.keys().map(|p| (p.clone(), 0)).collect();
-        let mut raised = HashMap::new();
+        let mut open = Open {
+            raised: HashMap::new(),
+            readers: HashMap::new(),
+            limits: self.flows.keys().cloned().collect(),
+            naturals: self.known.natural.iter().cloned().collect(),
+        };
         loop {
-            self.limits(&mut raised);
-            let natural: HashSet<Place> =
-                self.known.natural.iter().filter(|p| self.stays(p)).cloned().collect();
-            if natural.len() == self.known.natural.len() {
+            self.limits(&mut open);
+            let mut gone = Vec::new();
+            for p in std::mem::take(&mut open.naturals) {
+                if self.known.natural.contains(&p) && !open.reading(self, &p, || self.stays(&p)) {
+                    gone.push(p);
+                }
+            }
+            if gone.is_empty() {
                 break;
             }
-            self.known.natural = natural;
+            for p in &gone {
+                self.known.natural.remove(p);
+            }
+            gone.iter().for_each(|p| open.changed(p));
         }
         self.known.short = self.known.natural.iter().filter(|p| self.most[*p] <= SHORT).cloned().collect();
         for (m, e) in &self.seen {
@@ -1643,7 +1702,7 @@ impl<'a> Find<'a> {
             },
             // Each round has passed the test.
             Flow::Down(m, _, to) => self.natural(m, to, true),
-            Flow::From(p) => self.known.natural.contains(p) || !self.flows.contains_key(p),
+            Flow::From(p) => self.is_among(p.clone(), &self.known.natural) || !self.flows.contains_key(p),
         }
     }
 
@@ -1724,25 +1783,30 @@ impl<'a> Find<'a> {
     }
 
     /// The most that each place can be, given what is natural: the least numbers that hold together.
-    fn limits(&mut self, raised: &mut HashMap<Place, u32>) {
+    fn limits(&mut self, open: &mut Open) {
         loop {
             let mut next = Vec::new();
-            for (p, flows) in &self.flows {
-                let old = self.most[p];
+            for p in std::mem::take(&mut open.limits) {
+                let old = self.most[&p];
                 if old >= ANY {
                     continue;
                 }
-                let new = if self.indexing.contains(p) { LENGTH } else { self.most_in(flows) };
+                let new = match self.indexing.contains(&p) {
+                    true => LENGTH,
+                    false => open.reading(self, &p, || self.most_in(&self.flows[&p])),
+                };
                 if new > old && !(old == FAR && new - old <= LENGTH) {
-                    next.push((p.clone(), new));
+                    next.push((p, new));
                 }
             }
             if next.is_empty() {
                 return;
             }
             for (p, new) in next {
+                open.changed(&p);
+                open.limits.insert(p.clone());
                 // What still grows does so with each round of a loop: by a little, it never gets far.
-                let times = raised.entry(p.clone()).or_insert(0);
+                let times = open.raised.entry(p.clone()).or_insert(0);
                 *times += 1;
                 let old = self.most[&p];
                 let new = match *times > ROUNDS {
@@ -1778,7 +1842,7 @@ impl<'a> Find<'a> {
                     }
                 }
                 Flow::Down(m, from, _) | Flow::Below(m, from) => self.most(m, from, true),
-                Flow::From(p) => self.most.get(p).copied().unwrap_or(0),
+                Flow::From(p) => self.limit_of(p.clone()).unwrap_or(0),
             });
         }
         (most + open).min(ANY)

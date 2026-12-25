@@ -13,13 +13,16 @@
 //!    `World`, and a reference is a 4-byte index into it, which is copied freely. This one always
 //!    works, since an index borrows nothing.
 
+use crate::failures::Failures;
 use crate::generate::snake;
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Storage {
@@ -134,6 +137,30 @@ pub struct Decisions {
     /// The functions that need another name than one of the support library's.
     pub clashing: BTreeSet<String>,
     pub changed: bool,
+    /// Who calls what, in the last draft: the world goes along where what is called needs it.
+    pub calls: RefCell<HashSet<(User, User)>>,
+    pub found: Rc<RefCell<Found>>,
+}
+
+/// Something that can take the program's world: a method, or the functions kept in values of one kind.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum User {
+    Method(MethodKey),
+    Function(u32),
+}
+
+/// What has been found out about the program and holds for each draft.
+#[derive(Default)]
+pub struct Found {
+    pub touches: Option<Rc<Touches>>,
+    /// Which failures there are, given what stands for each method.
+    pub failures: Option<(Vec<MethodKey>, Rc<Failures>)>,
+}
+
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Found")
+    }
 }
 
 /// What the failures of a class are made with: a message and a cause, each as whether some have
@@ -154,8 +181,58 @@ impl Decisions {
         }
     }
 
+    /// How much has been decided, by kinds of decisions.
+    pub fn count(&self) -> String {
+        let sets = [
+            ("repairs", self.repairs.len()),
+            ("owned", self.owned_params.len()),
+            ("mut params", self.mutable_params.len()),
+            ("mut self", self.mutable_self.len()),
+            ("mut locals", self.mutable_locals.len()),
+            ("exclusive", self.exclusive_locals.len()),
+            ("mut returns", self.mutable_returns.len()),
+            ("moved", self.moved_names.len()),
+            ("world", self.world.values().map(|n| usize::from(*n)).sum()),
+            ("places", self.by_place.len()),
+            ("fn world", self.fn_world.values().map(|n| usize::from(*n)).sum()),
+            ("unsettled", self.unsettled.len() + self.counted.len() + self.shared.len()),
+        ];
+        sets.map(|(what, n)| format!("{n} {what}")).join(", ")
+    }
+
     pub fn has(&self, r: &Repair) -> bool {
         self.repairs.contains(r)
+    }
+
+    /// Whoever calls something that needs the world needs it, too.
+    pub fn spread_world(&mut self) {
+        let mut callers: HashMap<&User, Vec<&User>> = HashMap::new();
+        let calls = self.calls.take();
+        for (from, to) in &calls {
+            callers.entry(to).or_default().push(from);
+        }
+        let mut open: Vec<User> = callers.keys().map(|u| (*u).clone()).collect();
+        while let Some(called) = open.pop() {
+            let level = self.level(&called);
+            for from in callers.get(&called).into_iter().flatten() {
+                if self.level(from) < level {
+                    match from {
+                        User::Method(k) => self.world.insert(k.clone(), level),
+                        User::Function(n) => self.fn_world.insert(*n, level),
+                    };
+                    self.changed = true;
+                    open.push((*from).clone());
+                }
+            }
+        }
+    }
+
+    fn level(&self, user: &User) -> u8 {
+        let known = match user {
+            User::Method(k) => self.world.get(k),
+            User::Function(n) => self.fn_world.get(n),
+        };
+        known.copied().unwrap_or(0)
     }
 
     pub fn repair(&mut self, r: Repair) {
@@ -191,7 +268,7 @@ pub struct Plan {
     pub unseen_assigns: Places,
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
-    pub touches: Touches,
+    pub touches: Rc<Touches>,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -280,7 +357,7 @@ impl Plan {
             does: HashMap::new(),
             unseen_assigns: Places::default(),
             dispatched: HashSet::new(),
-            touches: Touches::find(p),
+            touches: d.found.borrow_mut().touches.get_or_insert_with(|| Rc::new(Touches::find(p))).clone(),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {

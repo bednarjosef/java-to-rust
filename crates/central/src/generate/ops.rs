@@ -1000,7 +1000,7 @@ impl Gen<'_> {
             list.push(self.adapt_ref(a, null));
         }
         let node = self.f.root(ty.node);
-        if let Some(level) = self.d.fn_world.get(&node).copied() {
+        if let Some(level) = self.world_of_functions(node) {
             self.world(level);
             list.push("world".into());
         }
