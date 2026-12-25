@@ -18,6 +18,7 @@ mod bounds;
 mod construct;
 mod dissolve;
 mod elements;
+mod endings;
 mod failures;
 mod fill;
 mod generate;

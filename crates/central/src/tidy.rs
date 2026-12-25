@@ -17,6 +17,7 @@ pub fn tidy(p: &mut Closed) {
         walk(&body, &mut |_| {}, &mut |s| tries |= matches!(s.kind, StmtKind::Try { .. }));
         rewrite_stmts(&mut body, &mut expr);
         turned(&mut body, false);
+        crate::endings::endings(&mut body, &p.methods[&k].ret);
         Steps { caught: &caught, names, tries }.stmts(&mut body);
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
@@ -164,7 +165,7 @@ fn missing(c: &Expr) -> Vec<Expr> {
 }
 
 /// The test that holds where `c` does not, with every part of it turned around.
-fn opposite(c: &Expr) -> Expr {
+pub fn opposite(c: &Expr) -> Expr {
     match &c.kind {
         ExprKind::Logic { and, l, r } => {
             let kind = ExprKind::Logic { and: !and, l: Box::new(opposite(l)), r: Box::new(opposite(r)) };
