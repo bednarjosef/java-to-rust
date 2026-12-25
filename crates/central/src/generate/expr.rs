@@ -954,6 +954,12 @@ impl Gen<'_> {
         // What a queue lends is a place in what it is wrapped in.
         let (code, mode) = match option.strip_suffix(".map(|it| &it.0)") {
             Some(queued) if !boxed && mode == Mode::Ref => (format!("{queued}.unwrap().0"), Mode::Place),
+            _ if mode == Mode::Ref
+                && !boxed
+                && let Some(place) = super::queues::looked_up(&option) =>
+            {
+                (place, Mode::Place)
+            }
             _ => (super::queues::unwrapped(&option), mode),
         };
         Val { code, prec: ATOM, mode, null: false, boxed, ty: v.ty }

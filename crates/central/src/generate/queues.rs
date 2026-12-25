@@ -176,10 +176,20 @@ pub fn copied(loans: &str) -> String {
 
 /// What the option holds, where the program is sure that it holds something.
 pub fn unwrapped(option: &str) -> String {
+    if let Some(place) = option.strip_suffix(".copied()").and_then(looked_up) {
+        return place;
+    }
     match option.strip_suffix(".map(|it| it.0)") {
         Some(queued) => format!("{queued}.unwrap().0"),
         None => format!("{option}.unwrap()"),
     }
+}
+
+/// `map[k]` for `map.get(k)`, which has to find something.
+pub fn looked_up(option: &str) -> Option<String> {
+    let (base, key) = option.strip_suffix(')')?.split_once(".get(")?;
+    let plain = !key.contains(['(', ')']) && base.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
+    plain.then(|| format!("{base}[{key}]"))
 }
 
 /// The code of a block without its braces.

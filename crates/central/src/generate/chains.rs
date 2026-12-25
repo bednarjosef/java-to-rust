@@ -945,7 +945,11 @@ impl Chain {
         }
         let plain = !pattern.contains('&') && bound(&pattern).all(|w| reaches(code, w));
         let own = self.mode == Mode::Mut || self.mode == Mode::Own && !self.copy;
-        if plain && !self.copy || own && !pattern.starts_with('(') { pattern } else { format!("&{pattern}") }
+        if plain && (!self.copy || self.mode != Mode::Own) || own && !pattern.starts_with('(') {
+            pattern
+        } else {
+            format!("&{pattern}")
+        }
     }
 
     fn filter(&mut self) -> Option<()> {

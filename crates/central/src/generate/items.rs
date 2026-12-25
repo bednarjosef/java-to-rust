@@ -471,21 +471,14 @@ impl Gen<'_> {
         let result = self.result(key);
         let m = &self.p.methods[key];
         let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
-        for (p, param) in params.iter().zip(&m.params) {
+        for p in &params {
             if mentions(&body, &p.name) {
-                let owned = self.locals.get(&param.name).is_some_and(|l| l.mode == Mode::Own);
-                let _ = owned;
-                body = format!(
-                    "let {}{}: Vec<String> = std::env::args().skip(1).collect();\n{body}",
-                    p.word, p.name
-                );
-                if p.ty.starts_with('&') {
-                    body = body.replacen(
-                        ".collect();\n",
-                        &format!(".collect();\nlet {0} = &{0}[..];\n", p.name),
-                        1,
-                    );
-                }
+                body = if p.ty.starts_with('&') {
+                    super::arguments::arguments(&body, &p.name, &p.word)
+                } else {
+                    let (word, name) = (&p.word, &p.name);
+                    format!("let {word}{name}: Vec<String> = std::env::args().skip(1).collect();\n{body}")
+                };
             }
         }
         self.functions.insert(key.clone(), "main".into());
