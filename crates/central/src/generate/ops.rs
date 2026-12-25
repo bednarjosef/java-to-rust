@@ -1934,12 +1934,14 @@ impl Gen<'_> {
                 continue;
             }
             let rust = self.free_name(["", "from", "to", "to", "count"][i.min(4)]);
-            let code = self.prim(a).0;
+            let size = self.natural(a);
+            let code = if size { self.index(a) } else { self.prim(a).0 };
             before.push_str(&format!("let {rust} = {code};\n"));
             self.names_used.insert(rust.clone());
             let core = format!("({name} {i})");
-            let ty = self.f.of(a);
-            self.locals.insert(core.clone(), Local { declared: true, ..Local::new(&rust, Mode::Own, ty) });
+            let ty = self.f.int(self.f.of(a));
+            let local = Local { size, natural: size, declared: true, ..Local::new(&rust, Mode::Own, ty) };
+            self.locals.insert(core.clone(), local);
             a.kind = ExprKind::Local(core);
             names.push(rust);
         }
@@ -1980,10 +1982,15 @@ impl Gen<'_> {
     /// When the numbers of an operation name no part of what it works on: each test, with the
     /// failure and what that says.
     fn out_of_range(&mut self, name: &str, args: &[Expr]) -> Vec<(String, &'static str, String)> {
-        let below = |g: &Self, i: usize, code: &str| (!g.natural(&args[i])).then(|| format!("{code} < 0"));
+        let below = |g: &Self, i: usize, code: &(String, u8)| {
+            (!g.natural(&args[i]))
+                .then(|| super::numbers::compared(BinOp::Lt, code, &("0".to_string(), ATOM)))
+        };
         let any = |tests: Vec<Option<String>>| tests.into_iter().flatten().collect::<Vec<_>>().join(" || ");
-        let size = |i: usize, code: &(String, u8)| match args[i].kind {
-            ExprKind::Int(_) => code.0.clone(),
+        let sizes: Vec<bool> = args.iter().map(|a| self.natural(a)).collect();
+        let size = |i: usize, code: &(String, u8)| match code.0.strip_suffix(" as i32") {
+            _ if matches!(args[i].kind, ExprKind::Int(_)) => code.0.clone(),
+            Some(size) if sizes[i] && size.chars().all(|c| c.is_alphanumeric() || c == '_') => size.into(),
             _ => format!("({} as usize)", tight(&code.0, code.1, AS)),
         };
         let of = if name == "str.from_range" { 0 } else { usize::from(name == "sb.push_range") };
@@ -2001,7 +2008,7 @@ impl Gen<'_> {
             true => super::text::told("Index {} out of bounds for length {}", &[at, &length]),
             false => "\"an index out of bounds\"".to_string(),
         };
-        let low = below(self, of + 1, &from);
+        let low = below(self, of + 1, &first);
         match name {
             "sb.set_len" => vec![(any(vec![low]), index, one(&from))],
             "sb.insert" => vec![(any(vec![low, Some(format!("{start} > {length}"))]), index, one(&from))],
@@ -2011,7 +2018,7 @@ impl Gen<'_> {
             "list.swap" => {
                 let second = self.prim(&args[2]);
                 let (at, end) = (second.0.clone(), size(2, &second));
-                let other = any(vec![below(self, 2, &at), Some(format!("{end} >= {length}"))]);
+                let other = any(vec![below(self, 2, &second), Some(format!("{end} >= {length}"))]);
                 let test = any(vec![low, Some(format!("{start} >= {length}"))]);
                 vec![(test, index, one(&from)), (other, index, one(&at))]
             }
@@ -2021,10 +2028,10 @@ impl Gen<'_> {
                 let room = self.count(&args[2]);
                 let test = any(vec![
                     low,
-                    below(self, 3, &to.0),
-                    below(self, 4, &count.0),
-                    Some(format!("{start} + {many} > {length}")),
-                    Some(format!("{into} + {many} > {room}")),
+                    below(self, 3, &to),
+                    below(self, 4, &count),
+                    Some(format!("{} > {length}", plus(&start, &many))),
+                    Some(format!("{} > {room}", plus(&into, &many))),
                 ]);
                 vec![(test, index, "\"a range out of bounds\"".into())]
             }
@@ -2051,8 +2058,8 @@ impl Gen<'_> {
                     "str.from_range" => {
                         let test = any(vec![
                             low,
-                            below(self, of + 2, &to),
-                            Some(format!("{start} + {end} > {length}")),
+                            below(self, of + 2, &last),
+                            Some(format!("{} > {length}", plus(&start, &end))),
                         ]);
                         vec![(test, index, message)]
                     }
@@ -3458,46 +3465,52 @@ impl Gen<'_> {
             }
             "array.copy" => {
                 let same = same_place(&args[0], &args[2]);
-                let (from, to, n) =
-                    (self.index_code(&args[1]), self.index_code(&args[3]), self.index_code(&args[4]));
                 let (a, t) = base!(&args[0], same);
-                let end = |x: &(String, u8)| {
-                    if x.0 == "0" {
-                        tight(&n.0, n.1, 36)
-                    } else {
-                        format!("{} + {}", tight(&x.0, x.1, 75), tight(&n.0, n.1, 76))
-                    }
-                };
+                let (from, to) =
+                    (self.part(&args[0], &args[1], &args[4]), self.part(&args[2], &args[3], &args[4]));
+                let start = |part: &str| part.split("..").next().unwrap_or_default().to_string();
                 let how = if self.is_copy(self.f.arg(t, 0)) { "copy" } else { "clone" };
                 if same {
                     if how == "clone" {
+                        let to = start(&to);
                         return self.own_val(
                             format!(
-                                "{{ let part = {a}[{}..{}].to_vec(); {a}[{}..][..part.len()].clone_from_slice(&part); }}",
-                                tight(&from.0, from.1, 36),
-                                end(&from),
-                                tight(&to.0, to.1, 36),
+                                "{{ let part = {a}[{from}].to_vec(); {a}[{to}..][..part.len()].clone_from_slice(&part); }}",
                             ),
                             BLOCK,
                             ty,
                         );
                     }
-                    return out!("{a}.copy_within({}..{}, {})", tight(&from.0, from.1, 36), end(&from), to.0);
+                    let mut a = a;
+                    let (start, end) = from.split_once("..").unwrap_or((&from, ""));
+                    let to = self.index(&args[3]);
+                    let mut list = [("start", start), ("end", end), ("to", &to)]
+                        .map(|(name, code)| (name.to_string(), code.to_string()));
+                    let parts = [&args[1], &args[3], &args[4]];
+                    let lets = self.all_ahead(top, &mut a, &mut list, &args[0], &parts).unwrap_or_default();
+                    let code = format!("{a}.copy_within({}..{}, {})", list[0].1, list[1].1, list[2].1);
+                    return match lets.as_str() {
+                        "" => self.own_val(code, ATOM, ty),
+                        _ => self.own_val(format!("{{ {lets}{code} }}"), BLOCK, ty),
+                    };
                 }
                 let (b, _) = base!(&args[2], true);
-                let from = format!("&{a}[{}..{}]", tight(&from.0, from.1, 36), end(&from));
+                let part = |a: &str, part: &str| match part {
+                    ".." => a.to_string(),
+                    _ => format!("{a}[{part}]"),
+                };
+                let from = part(&a, &from);
                 if conflicts(&b, &from) {
+                    let to = start(&to);
                     return self.own_val(
                         format!(
-                            "{{ let part = {}.to_vec(); {b}[{}..][..part.len()].{how}_from_slice(&part); }}",
-                            &from[1..],
-                            tight(&to.0, to.1, 36),
+                            "{{ let part = {from}.to_vec(); {b}[{to}..][..part.len()].{how}_from_slice(&part); }}",
                         ),
                         BLOCK,
                         ty,
                     );
                 }
-                out!("{b}[{}..{}].{how}_from_slice({from})", tight(&to.0, to.1, 36), end(&to))
+                out!("{}.{how}_from_slice(&{from})", part(&b, &to))
             }
             "array.equals" => {
                 let (code, prec) = self.array_equality(&args[0], &args[1]);
@@ -5513,6 +5526,54 @@ pub fn root(code: &str) -> &str {
     let code = code.trim_start_matches(['&', '*', '(']);
     let end = code.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(code.len());
     &code[..end]
+}
+
+/// The place after `n` elements from `from` on, without the parts of the sum that cancel out:
+/// `a.length` for `at + 1` and `a.length - at - 1`.
+fn after(from: &Expr, n: &Expr) -> Expr {
+    fn terms(e: &Expr, less: bool, plus: &mut Vec<Expr>, minus: &mut Vec<Expr>, by: &mut i64) {
+        match &e.kind {
+            ExprKind::Int(n) => *by += if less { -n } else { *n },
+            ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub), l, r } if e.ty == Type::I32 => {
+                terms(l, less, plus, minus, by);
+                terms(r, less != (*op == BinOp::Sub), plus, minus, by);
+            }
+            _ => {
+                let (into, other) = if less { (minus, plus) } else { (plus, minus) };
+                match other.iter().position(|x| x == e || same_place(x, e)) {
+                    Some(i) => {
+                        other.remove(i);
+                    }
+                    None => into.push(e.clone()),
+                }
+            }
+        }
+    }
+    let (mut plus, mut minus, mut by) = (Vec::new(), Vec::new(), 0);
+    terms(from, false, &mut plus, &mut minus, &mut by);
+    terms(n, false, &mut plus, &mut minus, &mut by);
+    let made = |kind: ExprKind| Expr { id: 0, ty: Type::I32, line: n.line, kind };
+    let two = |op: BinOp, l: Expr, r: Expr| {
+        let (l, r) = (Box::new(l), Box::new(r));
+        Expr { ty: Type::I32, ..made(ExprKind::Binary { op, l, r }) }
+    };
+    let number = |n: i64| made(ExprKind::Int(n));
+    let mut terms = plus.into_iter();
+    let Some(first) = terms.next() else { return number(by) };
+    let mut all = terms.fold(first, |a, b| two(BinOp::Add, a, b));
+    if by > 0 {
+        all = two(BinOp::Add, all, number(by));
+    }
+    all = minus.into_iter().fold(all, |a, b| two(BinOp::Sub, a, b));
+    if by < 0 {
+        all = two(BinOp::Sub, all, number(-by));
+    }
+    all
+}
+
+/// `a + b`, where `a` can be nothing.
+fn plus(a: &str, b: &str) -> String {
+    if a == "0" { b.to_string() } else { format!("{a} + {b}") }
 }
 
 /// The size that a number was made from: `list.len() as i32`.

@@ -155,12 +155,17 @@ impl Gen<'_> {
             let v = self.prim(rest);
             return (format!("{} as usize", tight(&v.0, v.1, AS)), AS);
         }
-        let (sizes, others) = self.leaves(e);
-        if (sizes > 0 || others == 0) && self.indexes(e) {
-            return self.in_size(e);
+        if let Some(code) = self.sized_index(e) {
+            return code;
         }
         let v = self.prim(e);
         (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
+    }
+
+    /// An index that can be worked out in `usize`, from places that are one.
+    pub fn sized_index(&mut self, e: &Expr) -> Option<(String, u8)> {
+        let (sizes, others) = self.leaves(e);
+        ((sizes > 0 || others == 0) && self.indexes(e)).then(|| self.in_size(e))
     }
 
     /// How many of the parts that `e` is worked out from are a `usize`, and how many are not.
@@ -531,7 +536,7 @@ impl Gen<'_> {
     }
 }
 
-fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {
+pub fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {
     // `a as usize < b` reads as a generic type.
     let generic = matches!(op, BinOp::Lt | BinOp::Le) && super::expr::ends_as_type(&a.0, a.1);
     let left = if generic { ATOM } else { 51 };
