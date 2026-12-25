@@ -15,6 +15,21 @@ pub fn dissolve(p: &mut Closed) -> bool {
     steps.iter().fold(false, |any, step| step(p) | any)
 }
 
+/// The values that Java fails without, where the program catches that failure: what one of them is
+/// in stays, though nothing takes what it gives.
+fn wanted(p: &Closed) -> HashSet<ExprId> {
+    if crate::tidy::caught(p).contains("Null") { p.needed.clone() } else { HashSet::new() }
+}
+
+/// Whether nothing is lost without `e`.
+fn idle(e: &Expr, wanted: &HashSet<ExprId>) -> bool {
+    let mut found = false;
+    if !wanted.is_empty() {
+        walk_expr(e, &mut |e| found |= wanted.contains(&e.id), &mut |_| {});
+    }
+    !found && pure(e)
+}
+
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
 struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
 
@@ -109,12 +124,15 @@ struct Numbers {
     next: ExprId,
     needed: HashSet<ExprId>,
     untested: HashSet<ExprId>,
+    /// Those of the needed ones whose lack is a failure that the program catches.
+    wanted: HashSet<ExprId>,
 }
 
 impl Numbers {
     fn take(p: &mut Closed) -> Numbers {
         Numbers {
             next: p.exprs,
+            wanted: wanted(p),
             needed: std::mem::take(&mut p.needed),
             untested: std::mem::take(&mut p.untested),
         }
@@ -141,6 +159,9 @@ impl Numbers {
     fn copy(&mut self, from: ExprId, to: ExprId) {
         if self.needed.contains(&from) {
             self.needed.insert(to);
+        }
+        if self.wanted.contains(&from) {
+            self.wanted.insert(to);
         }
         if self.untested.contains(&from) {
             self.untested.insert(to);
@@ -262,7 +283,7 @@ fn filled(
     again: &HashSet<String>,
 ) -> Option<Expr> {
     let mut value = s.value.clone();
-    if !can_replace(&value, &given, again) {
+    if !can_replace(&value, &given, again, &numbers.wanted) {
         return None;
     }
     // The copy's own names must not meet those that are around it.
@@ -505,7 +526,12 @@ fn is_const(a: &Expr) -> bool {
 
 /// Whether the arguments can go where the parameters are in `value`: each is worked out once, or is
 /// a name, and nothing changes places that could tell. `again` are the names that get other values.
-fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>) -> bool {
+fn can_replace(
+    value: &Expr,
+    given: &[(String, Expr)],
+    again: &HashSet<String>,
+    wanted: &HashSet<ExprId>,
+) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
     let quiet = given.iter().all(|(_, a)| pure(a));
@@ -535,10 +561,13 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>) 
         {
             return false;
         }
+        if takes.is_empty() && wanted.contains(&a.id) {
+            return false;
+        }
         if steady(a) {
             continue;
         }
-        if takes.is_empty() && !kept && pure(a) {
+        if takes.is_empty() && !kept && idle(a, wanted) {
             continue;
         }
         let [(at, sure)] = takes[..] else { return false };
@@ -753,7 +782,12 @@ fn run_here(
             || matches!(&r.kind, ExprKind::Local(n) if !again.contains(n))
             || matches!(&r.kind, ExprKind::Static { .. });
         let empty = body.is_empty() && result.is_none();
-        if !(there || empty && pure(r)) || !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0)) {
+        if numbers.wanted.contains(&r.id) {
+            return None;
+        }
+        if !(there || empty && idle(r, &numbers.wanted))
+            || !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0))
+        {
             return None;
         }
         receiver = Some((**r).clone());
@@ -767,7 +801,7 @@ fn run_here(
                 &mut |_| {},
             )
         });
-        if uses == 0 && pure(a) {
+        if uses == 0 && idle(a, &numbers.wanted) {
             continue;
         }
         let steady = is_const(a) && uses < 2
@@ -804,9 +838,9 @@ fn run_here(
             _ => return None,
         };
         numbers.copy(place.id, value.id);
-        let idle = alone && pure(&value);
+        let gone = alone && idle(&value, &numbers.wanted);
         *place = value;
-        if !idle {
+        if !gone {
             body.push(s);
         }
     }
@@ -999,6 +1033,7 @@ fn same_const(a: &Expr, b: &Expr) -> bool {
 }
 
 fn parameters(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
     let targets = Targets::new(p);
     // What each parameter is given, everywhere.
     let mut given: HashMap<MethodKey, Vec<Vec<Expr>>> = HashMap::new();
@@ -1075,7 +1110,7 @@ fn parameters(p: &mut Closed) -> bool {
                 && !zero
                 && setting
                 && g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty);
-            if constant || uses == 0 && args.iter().all(|a| pure(a)) {
+            if constant || uses == 0 && args.iter().all(|a| idle(a, &wanted)) {
                 for k in &g {
                     gone.entry(k.clone()).or_default().insert(i);
                     if uses > 0 {
@@ -1171,6 +1206,7 @@ fn each_stmt(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
 
 /// Takes away the fields that are only ever given values.
 fn fields(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
     let mut read: HashSet<(String, String)> = HashSet::new();
     let mut given: HashSet<ExprId> = HashSet::new();
     let mut kept: HashSet<(String, String)> = HashSet::new();
@@ -1179,7 +1215,7 @@ fn fields(p: &mut Closed) -> bool {
             if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
                 && let ExprKind::Field { obj, class, name } = &target.kind
             {
-                if pure(obj) && (pure(value) || matches!(obj.kind, ExprKind::This)) {
+                if idle(obj, &wanted) && (pure(value) || matches!(obj.kind, ExprKind::This)) {
                     given.insert(target.id);
                 } else {
                     kept.insert((class.clone(), name.clone()));
@@ -1222,7 +1258,7 @@ fn fields(p: &mut Closed) -> bool {
         drop_stmts(m.body.get_or_insert_default(), &|s| match &s.kind {
             StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => match &target.kind {
                 ExprKind::Field { class, name, .. } if gone.contains(&(class.clone(), name.clone())) => {
-                    Some((!pure(value)).then(|| (**value).clone()))
+                    Some((!idle(value, &wanted)).then(|| (**value).clone()))
                 }
                 _ => None,
             },
@@ -1281,6 +1317,7 @@ fn drop_stmts(body: &mut Vec<Stmt>, f: &dyn Fn(&Stmt) -> Option<Option<Expr>>) {
 
 /// Lets the methods whose result nobody takes give none.
 fn results(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
     let targets = Targets::new(p);
     let mut alone: HashSet<ExprId> = HashSet::new();
     for m in p.methods.values() {
@@ -1320,7 +1357,7 @@ fn results(p: &mut Closed) -> bool {
     for k in &idle {
         let m = p.methods.get_mut(k).expect("a key");
         m.ret = Type::Void;
-        no_result(m.body.get_or_insert_default());
+        no_result(m.body.get_or_insert_default(), &wanted);
     }
     for m in p.methods.values_mut() {
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
@@ -1333,31 +1370,31 @@ fn results(p: &mut Closed) -> bool {
 }
 
 /// Leaves the values of the returns out.
-fn no_result(body: &mut Vec<Stmt>) {
+fn no_result(body: &mut Vec<Stmt>, wanted: &HashSet<ExprId>) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
         if let StmtKind::Return(value) = &mut s.kind
             && let Some(e) = value.take()
-            && !pure(&e)
+            && !idle(&e, wanted)
         {
             out.push(Stmt { line: s.line, kind: StmtKind::Expr(e) });
         }
         match &mut s.kind {
             StmtKind::If { t, e, .. } => {
-                no_result(t);
-                no_result(e);
+                no_result(t, wanted);
+                no_result(e, wanted);
             }
             StmtKind::Loop { body, .. }
             | StmtKind::Each { body, .. }
             | StmtKind::Block(body)
-            | StmtKind::Labeled { body, .. } => no_result(body),
+            | StmtKind::Labeled { body, .. } => no_result(body, wanted),
             StmtKind::Try { body, catches, last, .. } => {
-                no_result(body);
-                catches.iter_mut().for_each(|c| no_result(&mut c.body));
-                no_result(last);
+                no_result(body, wanted);
+                catches.iter_mut().for_each(|c| no_result(&mut c.body, wanted));
+                no_result(last, wanted);
             }
             StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => {
-                arms.iter_mut().for_each(|a| no_result(&mut a.body));
+                arms.iter_mut().for_each(|a| no_result(&mut a.body, wanted));
             }
             _ => {}
         }
@@ -1370,12 +1407,13 @@ fn no_result(body: &mut Vec<Stmt>) {
 
 /// Lets the methods that never look at their object do without one.
 fn receivers(p: &mut Closed) -> bool {
+    let wanted = wanted(p);
     let targets = Targets::new(p);
     let mut asked: HashSet<MethodKey> = HashSet::new();
     each_expr(p, &mut |e| {
         if let ExprKind::Call { recv, .. } = &e.kind {
             let to = targets.of(e);
-            if recv.as_ref().is_none_or(|r| !pure(r)) || to.len() > 1 {
+            if recv.as_ref().is_none_or(|r| !idle(r, &wanted)) || to.len() > 1 {
                 asked.extend(to);
             }
         }
