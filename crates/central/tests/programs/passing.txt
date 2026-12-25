@@ -586,6 +586,7 @@ whole-program/ReversedTrees
 whole-program/RowsGivenAlong
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
+whole-program/RowsOfText
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameFromTheStart
@@ -621,6 +622,7 @@ whole-program/TextLayout
 whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
+whole-program/ThingsBetween
 whole-program/ThingsToWalk
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
