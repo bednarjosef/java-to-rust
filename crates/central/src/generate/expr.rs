@@ -21,6 +21,12 @@ fn receiver(code: &str) -> String {
 /// How a value is written for a field that is of a wider type.
 type Turn = fn(&str) -> String;
 
+/// What a field of a struct that is written out gets: an argument, or what it always has.
+enum Filled {
+    With(usize, Turn),
+    Always(String),
+}
+
 use super::exceptions::Fate;
 use super::*;
 use crate::positions::Numbers;
@@ -2551,23 +2557,40 @@ impl Gen<'_> {
 
     /// A name that nothing here has.
     pub fn free_name(&mut self, base: &str) -> String {
+        if !self.has_name(base) {
+            return base.to_string();
+        }
+        let mut n = 2;
+        while self.has_name(&format!("{base}{n}")) {
+            n += 1;
+        }
+        format!("{base}{n}")
+    }
+
+    /// `zone` for a part of an object, or `target_zone` where another one has that name.
+    pub fn name_in(&mut self, place: &Expr, base: &str) -> String {
+        let of = match &place.kind {
+            ExprKind::Field { obj, .. } => match &unwrapped(obj).kind {
+                ExprKind::Local(n) | ExprKind::Field { name: n, .. } => Some(snake(n)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let long = of.map(|of| format!("{of}_{base}")).filter(|n| !self.has_name(n));
+        match long {
+            Some(long) if self.has_name(base) => long,
+            _ => self.free_name(base),
+        }
+    }
+
+    fn has_name(&self, n: &str) -> bool {
         let is = |l: &Local, n: &str| {
             let named = |l: &Local| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == n;
             named(l) || l.fields.as_ref().is_some_and(|f| f.values().any(named))
         };
-        let used = |g: &Self, n: &str| {
-            g.names_used.contains(n)
-                || [&g.locals, &g.narrow, &g.built].into_iter().any(|m| m.values().any(|l| is(l, n)))
-                || g.aliases.iter().any(|(_, l)| is(l, n))
-        };
-        if !used(self, base) {
-            return base.to_string();
-        }
-        let mut n = 2;
-        while used(self, &format!("{base}{n}")) {
-            n += 1;
-        }
-        format!("{base}{n}")
+        self.names_used.contains(n)
+            || [&self.locals, &self.narrow, &self.built].into_iter().any(|m| m.values().any(|l| is(l, n)))
+            || self.aliases.iter().any(|(_, l)| is(l, n))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2915,9 +2938,12 @@ impl Gen<'_> {
             if family == Form::Flat {
                 parts.push(format!("kind: {name}Kind::{}", self.variant(class)));
             }
-            for (field, i, turn) in &fields {
+            for (field, filled) in &fields {
                 let f = self.field_name(super::items::owner_of(self.p, class, field), field);
-                let value = &turn(&codes[*i].1);
+                let value = &match filled {
+                    Filled::With(i, turn) => turn(&codes[*i].1),
+                    Filled::Always(code) => code.clone(),
+                };
                 parts.push(if super::items::bare(value) == f {
                     value.clone()
                 } else {
@@ -2948,7 +2974,7 @@ impl Gen<'_> {
 
     /// The fields that a constructor fills with its parameters, if that is all it does. Such an
     /// object is written as a struct where it is made: always for records and variants.
-    fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, usize, Turn)>> {
+    fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, Filled)>> {
         let fields: usize =
             super::items::lineage(self.p, &key.0).iter().map(|c| self.p.classes[c].fields.len()).sum();
         let form = self.family(&key.0).form;
@@ -2960,16 +2986,28 @@ impl Gen<'_> {
         }
         let m = &self.p.methods[key];
         let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
-        if !plan.rest.is_empty() || plan.fields.len() != m.params.len() || plan.fields.len() != fields {
+        if !plan.rest.is_empty() || plan.fields.len() != fields {
             return None;
         }
-        let mut out = Vec::new();
+        // What every such object has is said in one place, unless there is only one to say it.
+        let short = plan.fields.len() == m.params.len() || m.params.len() > MANY && self.made_once(key);
+        if !short {
+            return None;
+        }
+        let mut out: Vec<(String, Filled)> = Vec::new();
         for part in &plan.parts {
             let crate::construct::Part::Field(name, value) = part else { return None };
+            if is_constant(value) {
+                let owner = super::items::owner_of(self.p, &key.0, name).to_string();
+                let to = self.f.fields[&(owner, name.to_string())];
+                let code = self.own(value, to);
+                out.push((name.to_string(), Filled::Always(code)));
+                continue;
+            }
             let ExprKind::Local(n) = &value.kind else { return None };
             let i = m.params.iter().position(|p| p.name == *n)?;
             let owner = super::items::owner_of(self.p, &key.0, name).to_string();
-            if out.iter().any(|(_, j, _)| *j == i)
+            if out.iter().any(|(_, f)| matches!(f, Filled::With(j, _) if *j == i))
                 || self.plan.boxed.contains(&(owner.clone(), name.to_string()))
             {
                 return None;
@@ -2995,10 +3033,29 @@ impl Gen<'_> {
             if !self.is_copy(ty) {
                 self.d.changed |= self.d.owned_params.insert(at);
             }
-            out.push((name.to_string(), i, turn));
+            out.push((name.to_string(), Filled::With(i, turn)));
         }
-        out.sort_by_key(|(_, i, _)| *i);
-        Some(out)
+        let given = |f: &Filled| if let Filled::With(i, _) = f { *i } else { usize::MAX };
+        out.sort_by_key(|(_, f)| given(f));
+        (out.iter().filter(|(_, f)| given(f) < usize::MAX).count() == m.params.len()).then_some(out)
+    }
+
+    /// Whether only one place of the program makes objects with the constructor.
+    fn made_once(&self, key: &MethodKey) -> bool {
+        let mut times = 0;
+        for m in self.p.methods.values() {
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    times += usize::from(
+                        matches!(&e.kind, ExprKind::New { ctor, .. } if *ctor == key.1)
+                            && matches!(&e.ty, Type::Class(c, _) if *c == key.0),
+                    );
+                },
+                &mut |_| {},
+            );
+        }
+        times == 1
     }
 
     /// The name of a method, in its type's `impl` or as a function of its own.
@@ -3029,11 +3086,7 @@ impl Gen<'_> {
         // Overloads are told apart by what they take that the shortest one does not.
         let more = if overloads > 1 && params > 0 {
             let m = &self.p.methods[k];
-            let extra = m.params.iter().skip(if m.params.len() > least { least } else { 0 });
-            format!(
-                "with_{}",
-                extra.map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect::<Vec<_>>().join("_")
-            )
+            with(&m.params[if m.params.len() > least { least } else { 0 }..])
         } else {
             class_short.clone()
         };
@@ -3047,11 +3100,7 @@ impl Gen<'_> {
                 };
                 // One that starts with what another object has is called after what it changes.
                 if base == "new" && k.1.contains(":base,") {
-                    let changed: Vec<String> = self.p.methods[k].params[1..]
-                        .iter()
-                        .map(|p| snake(&p.name).trim_end_matches('_').to_string())
-                        .collect();
-                    let name = format!("with_{}", changed.join("_"));
+                    let name = with(&self.p.methods[k].params[1..]);
                     return self.function_name(&scope, &key, &name, &class_short);
                 }
                 let more = if base == "new" { more } else { format!("{base}_{more}") };
@@ -3847,6 +3896,23 @@ pub fn reads(e: &Expr, target: &Expr) -> bool {
 /// Whether the code gives a value that has no name yet: that of a call.
 fn fresh(code: &str) -> bool {
     code.ends_with(')') || code.starts_with("if ")
+}
+
+/// What a function that takes these is called: `with_name_speed`, as long as that says something.
+fn with(params: &[Param]) -> String {
+    if params.len() > 3 {
+        return "from_parts".to_string();
+    }
+    let names: Vec<String> =
+        params.iter().map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect();
+    format!("with_{}", names.join("_"))
+}
+
+/// How many arguments are too many for a function to take, as clippy has it.
+const MANY: usize = 7;
+
+fn is_constant(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_))
 }
 
 /// `if test { a } else { b }`, where `b` can be such an expression itself.

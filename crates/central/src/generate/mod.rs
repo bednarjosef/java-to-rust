@@ -770,8 +770,9 @@ impl<'a> Gen<'a> {
             return n.clone();
         }
         let words = self.words_for(ty);
-        let one = words.ends_with("ss") || words.ends_with("us") || words.ends_with("is");
-        let mut name = if words.ends_with('s') && !one && words != words_of(ty) {
+        let one = ["ss", "us", "is", "as"].iter().any(|end| words.ends_with(end));
+        // What a class is called can be many already: `HitPoints`, `UnitData`.
+        let mut name = if words.ends_with('s') && !one || words.ends_with("data") {
             words
         } else if words.ends_with('s') || words.ends_with("sh") || words.ends_with('x') {
             format!("{words}es")

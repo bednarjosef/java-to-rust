@@ -68,12 +68,22 @@ pub fn named(
     let name = [noun, &whole, "state", "world"].into_iter().find(fits)?;
     let mut new: HashMap<String, String> =
         HashMap::from([("World".to_string(), of.clone()), ("world".to_string(), name.to_string())]);
-    // `tree.nodes` for `tree.tree_nodes`.
+    // `tree.nodes` for `tree.tree_nodes`, where no struct has both.
+    let structs: Vec<HashSet<String>> = file
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            syn::Item::Struct(s) => {
+                Some(s.fields.iter().filter_map(|f| f.ident.as_ref()).map(ToString::to_string).collect())
+            }
+            _ => None,
+        })
+        .collect();
     let starts = [format!("{whole}_"), format!("{name}_")];
     for f in &fields {
         if let Some(rest) = starts.iter().find_map(|start| f.strip_prefix(start))
-            && free(rest)
-            && !is_keyword(rest)
+            && fits(&rest)
+            && !structs.iter().any(|s| s.contains(f) && s.contains(rest))
         {
             new.insert(f.clone(), rest.to_string());
         }
@@ -88,6 +98,27 @@ pub fn named(
     });
     out.push_str(&text[from..]);
     Some(out.replacen(ABOUT, "", 1))
+}
+
+/// The program with `world` for `world_`, once nothing of ours has that name.
+pub fn plain(text: &str) -> Option<String> {
+    let tokens: TokenStream = text.parse().ok()?;
+    let mut words = HashSet::new();
+    names_in(tokens.clone(), &mut words);
+    if words.contains("world") || !words.contains("world_") || text.contains("{world_") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut from = 0;
+    replaced(tokens, &mut |at, word| {
+        if word == "world_" {
+            out.push_str(&text[from..at.start]);
+            out.push_str("world");
+            from = at.end;
+        }
+    });
+    out.push_str(&text[from..]);
+    Some(out)
 }
 
 /// The names that locals and functions have.
