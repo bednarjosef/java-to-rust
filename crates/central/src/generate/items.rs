@@ -369,7 +369,7 @@ impl Gen<'_> {
         let text = format!("fn {short}({}){result} {{\n{body}}}\n", list.join(", "));
         let section = if self.is_exception(&key.0) && m.kind == MethodKind::Instance {
             Section::Error
-        } else if m.kind == MethodKind::Static && !self.has_type(&key.0) {
+        } else if m.kind == MethodKind::Static && self.is_free(key) {
             Section::Free
         } else {
             Section::Type(self.family_index(&key.0))
@@ -1556,6 +1556,10 @@ impl Gen<'_> {
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));
         }
+        let linked: Vec<&str> = ["IndexMap", "IndexSet"].into_iter().filter(|c| mentions(code, c)).collect();
+        if !linked.is_empty() {
+            out.insert_str(0, &format!("use indexmap::{};\n", list(&linked)));
+        }
         let format = code.contains("fmt::");
         let write = code.split("write!(").skip(1).any(|rest| !rest.starts_with("f,"));
         match (format, write) {
@@ -1578,6 +1582,16 @@ impl Gen<'_> {
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
+        }
+        if code.contains("fs::") {
+            out.push_str("use std::fs;\n");
+        }
+        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
+        if self.f.uses_library("Path") && !paths.is_empty() {
+            out.push_str(&format!("use std::path::{};\n", list(&paths)));
+        }
+        if self.f.uses_library("Json") && mentions(code, "Value") {
+            out = format!("use serde_json::Value;\n{out}");
         }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()

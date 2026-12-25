@@ -7,8 +7,9 @@
     scripts/central-check.py ShapesAbstract           # one of targets/ by its name
     scripts/central-check.py projects                 # programs of many files: a directory with the
                                                       # name of the main class in `main`, its sources
-                                                      # in `src` and `lib`, and in `optional` what
-                                                      # only Java gets
+                                                      # in `src` and `lib`, in `optional` what only
+                                                      # Java gets, and in `jars` the libraries that
+                                                      # it needs, as Maven names them; it runs there
 
 Prints a line for each program that does not pass, and then the reasons, the most common first.
 What Java prints is kept in ~/.cache/java-to-rust-checks/central (CENTRAL_CACHE names another
@@ -21,7 +22,7 @@ Everything written for a program is in target/central-check/NAME, or SET-NAME wh
 a program of that name.
 """
 import argparse, collections, concurrent.futures, contextlib, fnmatch, gzip, hashlib, json, os, pathlib, re, shutil, subprocess, sys
-import tempfile, threading, time
+import tempfile, threading, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "central-check"
@@ -65,6 +66,11 @@ def sources(file):
     return sorted(file.rglob("*.java")) if file.is_dir() else [file]
 
 
+def inputs(file):
+    """What decides what Java prints: the sources, and what else a program of many files has."""
+    return sorted(f for f in file.rglob("*") if f.is_file()) if file.is_dir() else [file]
+
+
 def digest(*parts):
     h = hashlib.sha256()
     for p in parts:
@@ -86,11 +92,30 @@ def kept(key):
     return None
 
 
-def compiled(file, classes):
+def jars(file):
+    """The libraries of a program, which are fetched when they are first needed."""
+    named = file / "jars"
+    out = []
+    for group, name, version in (l.split(":") for l in (named.read_text().split() if named.exists() else [])):
+        jar = CACHE / "jars" / f"{name}-{version}.jar"
+        if not jar.exists():
+            jar.parent.mkdir(parents=True, exist_ok=True)
+            place = f"{group.replace('.', '/')}/{name}/{version}/{jar.name}"
+            with urllib.request.urlopen(f"https://repo1.maven.org/maven2/{place}", timeout=60) as r:
+                keep(jar, r.read())
+        out.append(jar)
+    return out
+
+
+def class_path(file, work):
+    return ":".join(map(str, [work / "classes", *jars(file)]))
+
+
+def compiled(file, classes, path):
     """The name of the program's main class, whose classes are made; None if javac refuses it."""
     shutil.rmtree(classes, ignore_errors=True)
     classes.mkdir(parents=True)
-    if run(["javac", "-nowarn", "-d", classes, *sources(file)]).returncode:
+    if run(["javac", "-nowarn", "-cp", path, "-d", classes, *sources(file)]).returncode:
         return None
     if file.is_dir():
         return file.joinpath("main").read_text().strip()
@@ -105,12 +130,37 @@ def with_rusts_queue(file, work):
     queues = work / "queues"
     source = ROOT / "scripts/queues"
     run(["javac", "-nowarn", "--patch-module", f"java.base={source}", "-d", queues, *source.rglob("*.java")])
-    main = compiled(file, work / "classes")
-    command = ["java", "--patch-module", f"java.base={queues}", "-cp", work / "classes", main, *arguments(file)]
+    path = class_path(file, work)
+    main = compiled(file, work / "classes", path)
+    command = ["java", "--patch-module", f"java.base={queues}", "-cp", path, main, *arguments(file)]
     try:
-        return run(command, stdin=given(file), timeout=30).stdout
+        return run(command, stdin=given(file), timeout=30, cwd=home(file)).stdout
     except subprocess.TimeoutExpired:
         return None
+
+
+BUILT = threading.Lock()
+
+
+def crates(work):
+    """What rustc needs to find the crates that the written program names, which are built once."""
+    wanted = re.search(r"^\[dependencies\]\n(.+?)\n\n", (work / "Cargo.toml").read_text(), re.M | re.S)
+    if not wanted:
+        return []
+    made = CACHE / "crates" / digest(wanted.group(1))
+    with BUILT:
+        if not (made / "src").exists():
+            (made / "src").mkdir(parents=True)
+            (made / "src/lib.rs").write_text("")
+            (made / "Cargo.toml").write_text('[package]\nname = "crates"\nversion = "0.0.0"\nedition = "2024"\n\n'
+                                             f"[dependencies]\n{wanted.group(1)}\n\n[workspace]\n")
+        r = run(["cargo", "build", "--release", "--quiet", "--message-format=json"], cwd=made, check=True)
+    names = [l.split(" ")[0] for l in wanted.group(1).splitlines()]
+    out = ["-L", f"dependency={made / 'target/release/deps'}"]
+    for message in map(json.loads, r.stdout.splitlines()):
+        if message.get("target", {}).get("name") in names:
+            out += [x for f in message["filenames"] if f.endswith(".rlib") for x in ("--extern", f"{message['target']['name']}={f}")]
+    return out
 
 
 def java(file, work):
@@ -119,14 +169,15 @@ def java(file, work):
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
-    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in sources(file))).hexdigest()[:32]
+    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in inputs(file))).hexdigest()[:32]
     if not key.exists():
         classes = work / "classes"
-        main = compiled(file, classes)
+        path = class_path(file, work)
+        main = compiled(file, classes, path)
         if main is None:
             return None
         try:
-            r = run(["java", "-cp", classes, main, *arguments(file)], stdin=given(file), timeout=30)
+            r = run(["java", "-cp", path, main, *arguments(file)], stdin=given(file), timeout=30, cwd=home(file))
         except subprocess.TimeoutExpired:
             return None
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -135,6 +186,11 @@ def java(file, work):
         part.rename(key)
     code, _, out = key.read_bytes().partition(b"\n")
     return out, int(code)
+
+
+def home(file):
+    """Where a program runs: one of many files with what it reads."""
+    return file if file.is_dir() else None
 
 
 def arguments(file):
@@ -212,19 +268,20 @@ def check(file, central, again):
     done = None
     if expected is not None:
         given_ = file.with_suffix(".input")
-        inputs = [expected[0], str(expected[1]), repr(arguments(file)), given_ if given_.exists() else b""]
-        done = TEXTS / ("did-" + digest(*(x for f in written for x in (f.name, f)), *inputs))
+        more = [expected[0], str(expected[1]), repr(arguments(file)), given_ if given_.exists() else b""]
+        done = TEXTS / ("did-" + digest(*(x for f in written for x in (f.name, f)), *more))
         if (before := kept(done)) is not None and not again:
             kind, _, text = before.decode().partition(" ")
             return kind, f"java {ours} rust {lines} {text}"
-    r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", work / "src/main.rs"])
+    r = run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=off", "-o", work / "bin", *crates(work),
+             work / "src/main.rs"])
     if r.returncode:
         return "RUSTC", r.stderr.decode(errors="replace")
     warnings = len(re.findall(rb"^warning: (?!\d+ warnings? emitted|`)", r.stderr, re.M))
     if expected is None:
         return "JAVA", "Java itself does not finish"
     try:
-        r = run([work / "bin", *arguments(file)], stdin=given(file), timeout=30)
+        r = run([work / "bin", *arguments(file)], stdin=given(file), timeout=30, cwd=home(file))
     except subprocess.TimeoutExpired:
         return "DIFF", "runs longer than 30 seconds"
     (work / "stdout").write_bytes(r.stdout)
@@ -271,7 +328,8 @@ def lower_new(files, core, front):
     command = ["java", *EXPORTS, "-cp", front, "JavaFrontend", "--library", ROOT / "frontends/java/library"]
     for project in [f for f in files if f.is_dir()]:
         parts = [project / d for d in ("src", "lib") if (project / d).exists()]
-        r = run([*command, "--main", project.joinpath("main").read_text().strip(), *parts])
+        path = ["--classpath", ":".join(map(str, jars(project)))] if jars(project) else []
+        r = run([*command, "--main", project.joinpath("main").read_text().strip(), *path, *parts])
         name, text = (f"{label(project)}.err", r.stderr) if r.returncode else (f"{label(project)}.json", r.stdout)
         core.joinpath(name).write_bytes(text)
     # It names what it writes after the file alone, so each set gets a directory of its own.
