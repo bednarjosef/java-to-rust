@@ -137,13 +137,7 @@ fn alike(a: &Expr, b: &Expr, best: &str, value: &Expr) -> bool {
 /// `value op best`, whichever way round the test has them.
 fn compared<'a>(test: &'a Expr, best: &str) -> Option<(BinOp, &'a Expr, &'a Expr)> {
     let ExprKind::Binary { op, l, r } = &test.kind else { return None };
-    let turned = match op {
-        BinOp::Lt => BinOp::Gt,
-        BinOp::Le => BinOp::Ge,
-        BinOp::Gt => BinOp::Lt,
-        BinOp::Ge => BinOp::Le,
-        _ => return None,
-    };
+    let turned = op.turned().filter(|_| !matches!(op, BinOp::Eq | BinOp::Ne))?;
     match (names(l, best), names(r, best)) {
         (false, true) => Some((*op, l, r)),
         (true, false) => Some((turned, r, l)),

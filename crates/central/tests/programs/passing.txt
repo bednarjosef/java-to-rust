@@ -222,6 +222,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NodesInArrays
+features/NothingToTell
 features/Null
 features/NullClosureCalls
 features/NullDereferenceCaught

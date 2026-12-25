@@ -359,6 +359,12 @@ fn accepted(
     loop {
         let mut facts = infer::infer(&closed);
         facts.positions = positions::find(&closed, &facts);
+        if let Some(with) = simplify::decided(&closed, &facts.positions) {
+            closed = with;
+            if !large {
+                continue;
+            }
+        }
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         passed_step("facts");

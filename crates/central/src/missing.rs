@@ -688,14 +688,7 @@ impl Writer<'_> {
     fn compared(&mut self, e: &mut Expr) -> bool {
         let line = e.line;
         let ExprKind::Binary { op, l, r } = &mut e.kind else { return false };
-        let turned = match op {
-            BinOp::Lt => BinOp::Gt,
-            BinOp::Le => BinOp::Ge,
-            BinOp::Gt => BinOp::Lt,
-            BinOp::Ge => BinOp::Le,
-            BinOp::Eq | BinOp::Ne => *op,
-            _ => return false,
-        };
+        let Some(turned) = op.turned() else { return false };
         if !self.misses(l) {
             if !self.misses(r) || !matches!(l.kind, ExprKind::Int(_)) && !pure(l) {
                 return false;

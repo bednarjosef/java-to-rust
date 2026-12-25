@@ -300,6 +300,20 @@ pub enum BinOp {
     Ne,
 }
 
+impl BinOp {
+    /// The comparison with its sides the other way round.
+    pub fn turned(self) -> Option<BinOp> {
+        Some(match self {
+            BinOp::Lt => BinOp::Gt,
+            BinOp::Le => BinOp::Ge,
+            BinOp::Gt => BinOp::Lt,
+            BinOp::Ge => BinOp::Le,
+            BinOp::Eq | BinOp::Ne => self,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {
     Neg,

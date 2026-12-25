@@ -3,9 +3,10 @@
 //! Then the methods that nothing calls any more go.
 
 use crate::ir::*;
+use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use crate::unions::VALUE;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 pub fn simplify(p: &mut Closed) {
@@ -1105,6 +1106,73 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     if let Some(kind) = kind {
         e.kind = kind;
     }
+}
+
+/// The program without the tests that ask whether a position is below zero: one that is a `usize`
+/// never is.
+pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
+    let sized: HashSet<ExprId> = positions.sized.iter().copied().collect();
+    // What ends a loop counts one step further than the positions that its body sees.
+    let mut ends: HashSet<ExprId> = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref()?, &mut |_| {}, &mut |s| {
+            if let StmtKind::Loop { cond: Some(c), .. } = &s.kind {
+                walk_expr(c, &mut |e| _ = ends.insert(e.id), &mut |_| {});
+            }
+        });
+    }
+    let answer = |k: &MethodKey, e: &Expr| {
+        if ends.contains(&e.id) {
+            return None;
+        }
+        let ExprKind::Binary { op, l, r } = &e.kind else { return None };
+        let position = |x: &Expr| match &x.kind {
+            _ if !x.ty.is_int() => false,
+            ExprKind::Local(n) => positions.size(k, n),
+            _ => pure(x) && sized.contains(&x.id),
+        };
+        let (op, n) = match (&l.kind, &r.kind) {
+            (_, ExprKind::Int(n)) if position(l) => (*op, *n),
+            (ExprKind::Int(n), _) if position(r) => (op.turned()?, *n),
+            _ => return None,
+        };
+        match op {
+            BinOp::Lt if n <= 0 => Some(ExprKind::Bool(false)),
+            BinOp::Le | BinOp::Eq if n < 0 => Some(ExprKind::Bool(false)),
+            BinOp::Ge if n <= 0 => Some(ExprKind::Bool(true)),
+            BinOp::Gt | BinOp::Ne if n < 0 => Some(ExprKind::Bool(true)),
+            BinOp::Le if n == 0 => {
+                let (of, zero) = if matches!(r.kind, ExprKind::Int(_)) { (l, r) } else { (r, l) };
+                Some(ExprKind::Binary { op: BinOp::Eq, l: of.clone(), r: zero.clone() })
+            }
+            _ => None,
+        }
+    };
+    let mut some = Vec::new();
+    for (k, m) in &p.methods {
+        let mut found = false;
+        walk(m.body.as_deref()?, &mut |e| found |= answer(k, e).is_some(), &mut |_| {});
+        if found {
+            some.push(k);
+        }
+    }
+    if some.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let strict = strict(p);
+    for k in some {
+        let body = out.methods.get_mut(k)?.body.as_mut()?;
+        rewrite_stmts(body, &mut |e| {
+            if let Some(known) = answer(k, e) {
+                e.kind = known;
+            }
+            expr(p, &strict, k.1 == "equals/1", e);
+        });
+        stmts(body);
+    }
+    prune(&mut out);
+    Some(out)
 }
 
 /// Takes the branches whose condition is known, and drops what follows an end.
