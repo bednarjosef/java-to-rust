@@ -100,7 +100,12 @@ class Lowering(Calls):
         return self.types.new(("class", c.name), f"class:{c.name}")
 
     def new(self, node, tag, con=None, args=()):
-        return self.types.new((id(node), tag), con, args)
+        t = self.types.new((id(node), tag), con, args)
+        # What was not known when the program was read before.
+        for a, b in zip(t.args, args):
+            if self.con(a) is None and self.con(b) is not None:
+                self.types.unify(a, b, node)
+        return t
 
     def fresh(self, base):
         self.temps += 1
@@ -300,7 +305,7 @@ class Lowering(Calls):
         if c in ("list", "dict", "set", "deque"):
             return self.negate(self.op(BOOL, "is_empty", e))
         if c == "opt":
-            there = self.binary("Ne", e, self.null())
+            there = self.binary("Ne", e, self.core(e["t"], "Null"))
             inner = self.is_true(self.present(e), node)
             if isinstance(inner["k"], dict) and inner["k"].get("Bool") is True:
                 return there
@@ -368,7 +373,15 @@ class Lowering(Calls):
         """The value of `node` in a place of the type `t`, which a container written there takes over."""
         if isinstance(node, HINTED):
             self.hints[id(node)] = t
-        return self.to(self.expr(node), t, at)
+        return self.to(self.named_function(node, t) or self.expr(node), t, at)
+
+    def named_function(self, node, t):
+        """`len` or `str.strip`, a function of Python's, as a value of the function type `t`."""
+        name = node.value if isinstance(node, ast.Attribute) else node
+        if not isinstance(name, ast.Name) or not self.is_builtin(name) or self.con({"t": t}) != "fn" \
+                or name is not node and name.id != "str":
+            return None
+        return self.lambda_(self.as_lambda(node), self.types.find(t).args[:-1])
 
     def container(self, node, con, args):
         """The type of a container that is written or made at `node`."""
@@ -487,7 +500,7 @@ class Lowering(Calls):
                 raise Refused(x, "a * in a list")
             if isinstance(x, HINTED):
                 self.hints[id(x)] = item
-            out.append(self.expr(x))
+            out.append(self.named_function(x, item) or self.expr(x))
         self.common(item, out, items)
         out = [self.to(e, item, x) for e, x in zip(out, items)]
         # What is known at the end holds for the first ones too.
@@ -1140,7 +1153,7 @@ class Lowering(Calls):
 
     def s_Assign(self, s):
         if len(s.targets) > 1:
-            if not all(isinstance(t, ast.Name) for t in s.targets) or not isinstance(s.value, ast.Constant):
+            if not all(isinstance(t, ast.Name) for t in s.targets) or not isinstance(s.value, (ast.Constant, ast.Name)):
                 raise Refused(s, "an assignment to several targets")
             return [x for t in s.targets for x in self.store(t, self.expr(s.value), s)]
         target = s.targets[0]
@@ -1430,8 +1443,8 @@ class Lowering(Calls):
         over = self.iterate(s.iter)
         if self.changed_inside(s):
             raise Refused(s, "a loop over something that its body changes")
-        over = self.bare(over)
         t = self.types.find(over["t"]).args[0]
+        over = self.bare(over)
         first = []
         saved = dict(self.scope)
         if isinstance(s.target, ast.Name):

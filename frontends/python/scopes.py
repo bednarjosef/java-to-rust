@@ -204,7 +204,7 @@ class Scopes:
                 return
         web = self.web(x)
         value = getattr(first, "value", None)
-        straight = isinstance(first, ast.Assign) and len(first.targets) == 1 and x in targets(first.targets[0])
+        straight = isinstance(first, ast.Assign) and any(x in targets(t) for t in first.targets)
         if (straight or isinstance(first, ast.AnnAssign) and value and x in targets(first.target)) and x not in reads(value):
             self.lets.setdefault(id(first), set()).add(x)
         else:

@@ -570,6 +570,10 @@ class Calls:
         x, = self.one(node)
         return self.op(INT, "str.index_of", self.long(e), self.character(self.solid(self.expr(x))))
 
+    def str_index(self, e, node, effect):
+        x, = self.one(node)
+        return self.op(INT, "str.place_of", self.long(e), self.character(self.solid(self.expr(x))))
+
     def str_count(self, e, node, effect):
         x, = self.one(node)
         return self.op(INT, "str.occurrences", self.long(e), self.character(self.solid(self.expr(x))))
@@ -940,7 +944,8 @@ class Calls:
             return self.op(t, "map.new_linked")
         of = self.expr(args[0])
         if self.con(of) == "dict":
-            self.types.unify(of["t"], t, node)
+            for a, b in zip(self.types.find(of["t"]).args, self.types.find(t).args):
+                self.types.unify(a, b, node)
             return self.op(t, "map.copy_linked", of)
         if self.con(of) is None:
             return self.unknown(node)

@@ -9,6 +9,7 @@ What it does not translate it refuses with a message that names the construct an
 import ast
 import pathlib
 import sys
+import traceback
 
 from output import Output
 from program import Declared
@@ -44,6 +45,8 @@ def main():
                 (out / f"{file.stem}.json").write_text(core(file))
             except Refused as e:
                 (out / f"{file.stem}.err").write_text(f"line {e.line}: {e}\n")
+            except Exception as e:  # The others are still to be read.
+                (out / f"{file.stem}.err").write_text(f"{e!r}\n{traceback.format_exc()}")
         return
     try:
         print(core(pathlib.Path(args[0])))

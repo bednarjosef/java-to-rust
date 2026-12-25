@@ -19,6 +19,7 @@ FAILURES = {
     "str.at": ("IndexError", "string index out of range"),
     "Key": ("KeyError", "{}"),
     "list.place_of": ("ValueError", "{} is not in list"),
+    "str.place_of": ("ValueError", "substring not found"),
     "list.take_out": ("ValueError", "list.remove(x): x not in list"),
     "int.read": ("ValueError", "invalid literal for int() with base 10: {}"),
     "float.read": ("ValueError", "could not convert string to float: {}"),
@@ -280,6 +281,8 @@ class Output(Lowering):
         first = self.stmt("Fields")
         if c.base is not None:
             at = next((i for i, s in enumerate(body) if self.is_super(s)), None)
+            if at is None and not any(k.method("__init__") or k.data for k in c.base.lineage()) and not c.base.builtin:
+                return [self.construct_core(c.base, "<init>/0", []), *self.block(body)]
             if at is None:
                 raise Refused(f.node, f"a constructor of {c.name} that does not call super().__init__")
             if not all(self.early(s, f) for s in body[:at]):
