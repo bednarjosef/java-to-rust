@@ -385,7 +385,7 @@ fn accepted(
         passed_step("what there is one of");
     }
     let mut closed = first.clone();
-    let mut known = HashSet::new();
+    let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
     loop {
         let mut facts = infer::infer(&closed);
@@ -427,8 +427,9 @@ fn accepted(
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
-        let done =
-            left::guarded(|| oracle::settle(program, &closed, &facts, options, &mut known, &mut write));
+        let done = left::guarded(|| {
+            oracle::settle(program, &closed, &facts, options, &mut known, &mut wanted, &mut write)
+        });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())

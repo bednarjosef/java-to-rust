@@ -4,6 +4,7 @@
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
 use crate::afresh::Links;
+use crate::generate::Wanted;
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
@@ -40,7 +41,10 @@ const WORKERS: usize = 4;
 /// busy the machine is.
 const TRIES: usize = 16;
 /// The same for a large program.
-const FEW: usize = 2;
+const FEW: usize = 1;
+
+/// Writes the program, and its support library, another way.
+type Step<'a> = &'a dyn Fn(&str, Option<String>) -> Option<(String, Option<String>)>;
 
 /// The program as some repairs make it.
 #[derive(Default)]
@@ -75,6 +79,8 @@ struct Oracle<'a> {
     /// The repairs of a draft that was refused before rustc saw it.
     refused: RefCell<HashSet<Repair>>,
     goes_on: Cell<bool>,
+    /// The functions of the program are only known from before it was written another way.
+    guessed: Cell<bool>,
     large: bool,
 }
 
@@ -107,6 +113,7 @@ pub fn settle(
     facts: &Facts,
     options: &Options,
     known: &mut HashSet<Repair>,
+    wanted: &mut Vec<Wanted>,
     instead: &mut dyn FnMut(Ask) -> Answer,
 ) -> Result<Option<Output>, Refusal> {
     let output = |main: String, support: Option<String>, open: Vec<Open>| Output {
@@ -139,6 +146,7 @@ pub fn settle(
         calls,
         refused: RefCell::default(),
         goes_on: Cell::new(large),
+        guessed: Cell::new(false),
         large,
     };
     if options.unchecked {
@@ -150,7 +158,19 @@ pub fn settle(
             open,
         )));
     }
+    // What the program had before it was written another way is mostly what it has now.
+    let there = |w: &Wanted| match w {
+        Wanted::Method(k) => closed.methods.contains_key(k),
+        Wanted::Dispatch(..) => true,
+        _ => false,
+    };
+    wanted.retain(there);
+    oracle.guessed.set(!wanted.is_empty());
+    oracle.found.lock().expect("nothing fails while it holds this").wanted = std::mem::take(wanted);
     let repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead);
+    if large {
+        wanted.clone_from(&oracle.found.lock().expect("nothing fails while it holds this").wanted);
+    }
     if repaired.is_err() {
         *known = oracle.refused.take();
     }
@@ -221,13 +241,20 @@ pub fn settle(
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let main = oracle.outright(main, &support)?;
-    let main = oracle.by_function(main, &support, &certain::certain)?;
-    passed_step("what is there for certain");
-    let main = oracle.made(main, &support)?;
-    let usual = usual::usual(&main).map(|other| (other, support.clone()));
-    let (main, support) = oracle.accepted(usual, main, support)?;
-    let whole = whole::whole(&main).map(|other| (other, support.clone()));
-    let (main, support) = oracle.accepted(whole, main, support)?;
+    passed_step("names for what is there");
+    let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
+    let made: Step = &|main, support| Some((maker::made(main, true)?, support));
+    let usual: Step = &|main, support| Some((usual::usual(main)?, support));
+    let whole: Step = &|main, support| Some((whole::whole(main)?, support));
+    let (main, support) = match oracle.at_once(&main, &support, &[certain, made, usual, whole])? {
+        Some(done) => done,
+        None => {
+            let main = oracle.by_function(main, &support, &certain::certain)?;
+            let main = oracle.made(main, &support)?;
+            let (main, support) = oracle.accepted(usual(&main, support.clone()), main, support)?;
+            oracle.accepted(whole(&main, support.clone()), main, support)?
+        }
+    };
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -290,6 +317,7 @@ impl Oracle<'_> {
         }
         // Whether writing the functions of the last text has shown nothing new.
         let mut settled = !self.large || decisions.known().wanted.is_empty();
+        let mut guess = self.guessed.take().then(|| decisions.known().wanted.clone());
         for _ in 0..ROUNDS {
             if !settled {
                 old = decisions.clone();
@@ -318,6 +346,14 @@ impl Oracle<'_> {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             decisions.spread_world(&mut calls);
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
+            // One that is gone may have decided something.
+            if let Some(guess) = guess.take()
+                && guess.iter().any(|w| !decisions.known().wanted.contains(w))
+            {
+                decisions = again(decisions);
+                (settled, some) = (false, None);
+                continue;
+            }
             if !decisions.changed {
                 if written.is_err() {
                     self.refused.replace(decisions.repairs.clone());
@@ -559,6 +595,31 @@ impl Oracle<'_> {
             }
         }
         Ok((best, accepted))
+    }
+
+    /// The program after several steps, if rustc accepts what comes of all of them: most of the time
+    /// it does, and need not look at each.
+    fn at_once(
+        &self,
+        main: &str,
+        support: &Option<String>,
+        steps: &[Step],
+    ) -> Result<Option<(String, Option<String>)>, Refusal> {
+        let mut now = (main.to_string(), support.clone());
+        for step in steps {
+            now = step(&now.0, now.1.clone()).unwrap_or(now);
+        }
+        if now.0 == main && now.1 == *support {
+            return Ok(Some(now));
+        }
+        let written = Written { main: now.0, ..Written::default() };
+        let draft = Draft { written, support: now.1, ..Draft::default() };
+        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+        if let Some(error) = checked.errors.first() {
+            self.say(|| format!("not all at once: {}", error.rendered));
+            return Ok(None);
+        }
+        Ok(Some((draft.written.main, draft.support)))
     }
 
     /// The program written another way, if there is one and rustc accepts it.
@@ -848,9 +909,15 @@ impl Oracle<'_> {
         let pools = draft.written.pools.clone();
         let (main, support) = self.trimmed(draft, checked)?;
         let main = without_marks(&main);
-        let other = alike::merged(&main).map(|other| (other, support.clone()));
-        let (main, support) = self.accepted(other, main, support)?;
-        let (main, support) = self.accepted(hashes::quick(&main, support.as_deref()), main, support)?;
+        let alike: Step = &|main, support| Some((alike::merged(main)?, support));
+        let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
+        let (main, support) = match self.at_once(&main, &support, &[alike, quick])? {
+            Some(done) => done,
+            None => {
+                let (main, support) = self.accepted(alike(&main, support.clone()), main, support)?;
+                self.accepted(quick(&main, support.clone()), main, support)?
+            }
+        };
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");
@@ -879,19 +946,25 @@ impl Oracle<'_> {
             let before = stay.len();
             for e in &checked.errors {
                 self.say(|| format!("not a method: {}", e.rendered));
-                let Some(&(start, end)) = e.spans.first() else { continue };
-                let from = text[..start].rfind('\n').map_or(0, |n| n + 1);
-                let to = text[end..].find('\n').map_or(text.len(), |n| end + n);
                 let is_name = |c: char| c.is_alphanumeric() || c == '_';
-                // The methods that the place calls, or else the one that it is in.
-                let called = text[from..to].split(|c| !is_name(c)).filter_map(|w| keys.get(w));
-                let mut found: Vec<&String> = called.collect();
-                if found.is_empty() {
-                    let within = text[..start].rfind("fn ").map(|n| &text[n + 3..]);
-                    let name = within.and_then(|t| t.split(|c| !is_name(c)).next());
-                    found.extend(name.and_then(|n| keys.get(n)));
+                // The methods that the place calls, or else the one that it is in; and the other
+                // places that rustc names if that has been tried.
+                for &(start, end) in &e.spans {
+                    let from = text[..start].rfind('\n').map_or(0, |n| n + 1);
+                    let to = text[end..].find('\n').map_or(text.len(), |n| end + n);
+                    let called = text[from..to].split(|c| !is_name(c)).filter_map(|w| keys.get(w));
+                    let mut found: Vec<&String> = called.collect();
+                    if found.is_empty() {
+                        let within = text[..start].rfind("fn ").map(|n| &text[n + 3..]);
+                        let name = within.and_then(|t| t.split(|c| !is_name(c)).next());
+                        found.extend(name.and_then(|n| keys.get(n)));
+                    }
+                    let known = stay.len();
+                    stay.extend(found.into_iter().cloned());
+                    if stay.len() > known {
+                        break;
+                    }
                 }
-                stay.extend(found.into_iter().cloned());
             }
             if stay.len() == before {
                 break;
