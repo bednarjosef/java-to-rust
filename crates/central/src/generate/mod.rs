@@ -44,6 +44,7 @@ mod regexes;
 mod renewed;
 pub mod root;
 mod scopes;
+pub mod shorter;
 mod shown;
 mod signed;
 mod signs;

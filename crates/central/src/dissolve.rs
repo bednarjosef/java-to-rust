@@ -30,6 +30,7 @@ pub fn dissolve(p: &mut Closed) -> bool {
         results,
         receivers,
         unread,
+        quiet,
         stores,
     ];
     steps.iter().fold(false, |any, step| step(p) | any)
@@ -107,6 +108,12 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
             ExprKind::Op(name, args) if made_empty(name) || only_gives(name) => {
                 args.iter().all(|a| idle(a, wanted))
             }
+            ExprKind::Op(name, args)
+                if matches!(name.as_str(), "text" | "sb.text")
+                    && args.iter().all(|a| shows_itself(&a.ty)) =>
+            {
+                args.iter().all(|a| idle(a, wanted))
+            }
             ExprKind::Concat(parts) => parts.iter().all(|x| shows_itself(&x.ty) && idle(x, wanted)),
             _ => {
                 let mut all = pure(e);
@@ -167,7 +174,7 @@ fn only_gives(name: &str) -> bool {
 /// Whether the text of such a value is made without running anything of the program.
 fn shows_itself(ty: &Type) -> bool {
     match ty {
-        Type::Str | Type::Boxed(_) => true,
+        Type::Str | Type::Builder | Type::Boxed(_) => true,
         Type::Array(of) | Type::List(of) | Type::Set(of) | Type::Deque(of) => shows_itself(of),
         Type::Map(k, v) => shows_itself(k) && shows_itself(v),
         ty => ty.is_prim(),
@@ -1838,12 +1845,27 @@ fn constants(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
-        rewrite_stmts(body, &mut |e| {
-            let ExprKind::Field { class, name, obj } = &e.kind else { return };
+        let constant = |e: &Expr| -> Option<((String, String), &Expr)> {
+            let ExprKind::Field { class, name, obj } = &e.kind else { return None };
             let key = (class.clone(), name.clone());
             // Where nothing asks for the object any more, nothing finds out that it is missing.
             let free = !written.contains(&e.id) && idle(obj, &wanted);
-            let Some(value) = same.get(&key).filter(|_| free) else { return };
+            let value = same.get(&key).filter(|_| free)?;
+            Some((key, value))
+        };
+        // `limit > 0`, where it is always 0.
+        rewrite_stmts(body, &mut |e| {
+            if let ExprKind::Binary { op, l, r } = &e.kind
+                && let (Some((_, Expr { kind: ExprKind::Int(a), .. })), ExprKind::Int(b)) =
+                    (constant(l), &r.kind)
+                && let Some(is) = op.of(*a, *b)
+            {
+                changed = true;
+                e.kind = ExprKind::Bool(is);
+            }
+        });
+        rewrite_stmts(body, &mut |e| {
+            let Some((key, value)) = constant(e) else { return };
             changed = true;
             if matches!(value.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. }) {
                 (e.ty, e.kind) = (value.ty.clone(), value.kind.clone());
@@ -2131,11 +2153,11 @@ fn unread(p: &mut Closed) -> bool {
         names.retain(|n| !tested.contains(n));
         // What is only named, and asked for nothing.
         drop_stmts(&mut body, &|s| match &s.kind {
-            StmtKind::Expr(e)
-                if matches!(e.kind, ExprKind::Local(_) | ExprKind::New { .. } | ExprKind::Lambda { .. }) =>
-            {
-                (idle(e, &wanted) && !e.ty.is_prim()).then_some(None)
+            StmtKind::Expr(e) if matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Field { .. }) => {
+                Some(what_acts(e, &wanted).cloned())
             }
+            StmtKind::Expr(e) => idle(e, &wanted).then_some(None),
+            StmtKind::If { c, t, e } if t.is_empty() && e.is_empty() => Some(what_acts(c, &wanted).cloned()),
             _ => None,
         });
         if !names.is_empty() {
@@ -2152,7 +2174,9 @@ fn unread(p: &mut Closed) -> bool {
             });
             drop_stmts(&mut body, &|s| match &s.kind {
                 StmtKind::Each { over, body, .. } if body.is_empty() => idle(over, &wanted).then_some(None),
-                StmtKind::If { c, t, e } if t.is_empty() && e.is_empty() => idle(c, &wanted).then_some(None),
+                StmtKind::If { c, t, e } if t.is_empty() && e.is_empty() => {
+                    Some(what_acts(c, &wanted).cloned())
+                }
                 _ => None,
             });
             any = true;
@@ -2160,6 +2184,55 @@ fn unread(p: &mut Closed) -> bool {
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     any
+}
+
+/// Takes away the calls of methods that do nothing.
+fn quiet(p: &mut Closed) -> bool {
+    let nothing = |m: &Method| {
+        let body = m.body.as_deref();
+        m.kind != MethodKind::Ctor
+            && body.is_some_and(|b| b.iter().all(|s| matches!(s.kind, StmtKind::Return(None))))
+    };
+    let quiet: HashSet<MethodKey> =
+        p.methods.iter().filter(|(_, m)| nothing(m)).map(|(k, _)| k.clone()).collect();
+    if quiet.is_empty() {
+        return false;
+    }
+    let (targets, wanted) = (Targets::new(p), wanted(p));
+    let any = std::cell::Cell::new(false);
+    let is_quiet = |e: &Expr| {
+        let ExprKind::Call { recv, args, .. } = &e.kind else { return false };
+        let to = targets.of(e);
+        let is = !to.is_empty()
+            && to.iter().all(|k| quiet.contains(k))
+            && recv.iter().all(|r| idle(r, &wanted))
+            && args.iter().all(|a| idle(a, &wanted));
+        any.set(any.get() || is);
+        is
+    };
+    for m in p.methods.values_mut() {
+        let body = m.body.get_or_insert_default();
+        drop_stmts(body, &|s| match &s.kind {
+            StmtKind::Expr(e) => is_quiet(e).then_some(None),
+            _ => None,
+        });
+        // What does nothing when it is closed is a local.
+        each_stmt(body, &mut |s| {
+            let StmtKind::Try { resources, body, catches, last } = &mut s.kind else { return };
+            if resources.is_empty() || !resources.iter().all(|r| is_quiet(&r.close)) {
+                return;
+            }
+            let made = std::mem::take(resources).into_iter().map(|r| Stmt {
+                line: r.init.line,
+                kind: StmtKind::Let { name: r.name, ty: r.ty, init: Some(r.init) },
+            });
+            body.splice(..0, made);
+            if catches.is_empty() && last.is_empty() {
+                s.kind = StmtKind::Block(std::mem::take(body));
+            }
+        });
+    }
+    any.get()
 }
 
 fn stores(p: &mut Closed) -> bool {

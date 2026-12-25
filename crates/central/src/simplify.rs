@@ -18,6 +18,7 @@ pub fn simplify(p: &mut Closed) {
     let caught = caught(p, "Cast");
     let strict = strict(p);
     let none = HashSet::new();
+    let changing = crate::tested::changing(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     let fixed = crate::subjects::fixed(p);
     for k in keys {
@@ -28,6 +29,11 @@ pub fn simplify(p: &mut Closed) {
         crate::subjects::subjects(&mut body, &fixed);
         rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
         chains(if missing { &p.needed } else { &none }, &mut body);
+        crate::tested::usual(&mut body);
+        crate::tested::ends(&mut body);
+        if p.methods[&k].kind != MethodKind::Ctor {
+            crate::tested::tested(&changing, &mut body);
+        }
         crate::laid::laid(p, &mut body);
         stmts(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
@@ -46,6 +52,11 @@ pub fn simplify(p: &mut Closed) {
         }
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
+    let mut statics = std::mem::take(&mut p.statics);
+    for init in statics.iter_mut().filter_map(|s| s.init.as_mut()) {
+        rewrite(init, &mut |e| expr(p, &strict, false, e));
+    }
+    p.statics = statics;
     crate::tidy::tidy(p);
     number(p);
     prune(p);
@@ -58,20 +69,22 @@ fn number(p: &mut Closed) {
     let mut taken = vec![false; next as usize + 1];
     taken[0] = true;
     let (needed, untested) = (&mut p.needed, &mut p.untested);
+    let mut renew = |e: &mut Expr| {
+        if !std::mem::replace(&mut taken[e.id as usize], true) {
+            return;
+        }
+        next += 1;
+        for marked in [&mut *needed, &mut *untested] {
+            if marked.contains(&e.id) {
+                marked.insert(next);
+            }
+        }
+        e.id = next;
+    };
     for m in p.methods.values_mut() {
-        rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
-            if !std::mem::replace(&mut taken[e.id as usize], true) {
-                return;
-            }
-            next += 1;
-            for marked in [&mut *needed, &mut *untested] {
-                if marked.contains(&e.id) {
-                    marked.insert(next);
-                }
-            }
-            e.id = next;
-        });
+        rewrite_stmts(m.body.get_or_insert_default(), &mut renew);
     }
+    p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|init| rewrite(init, &mut renew));
     p.exprs = next + 1;
 }
 
@@ -849,6 +862,12 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             known => known.map(ExprKind::Bool),
         },
+        // `mark.charValue()`: the conversion that Java makes where it is not said.
+        ExprKind::Op(name, args)
+            if name == "same_value" && e.ty != args[0].ty && *bare(&e.ty) == *bare(&args[0].ty) =>
+        {
+            Some(ExprKind::Cast(Box::new(args.remove(0))))
+        }
         // `filter(x -> x != null)` lets those through that are there.
         ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
             args.truncate(1);
@@ -1027,7 +1046,9 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
-            (_, ExprKind::Bool(b)) if b != and && pure(l) => Some(ExprKind::Bool(*b)),
+            (_, ExprKind::Bool(b)) if b != and && (pure(l) || crate::infer::pure(l)) => {
+                Some(ExprKind::Bool(*b))
+            }
             (_, ExprKind::Bool(b)) if b == and => Some(std::mem::replace(&mut l.kind, ExprKind::Null)),
             _ => None,
         },
@@ -1136,6 +1157,17 @@ pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
 }
 
 /// Takes the branches whose condition is known, and drops what follows an end.
+/// The local that is tested for `null`.
+fn lacks(c: &Expr) -> Option<&str> {
+    match &c.kind {
+        ExprKind::Binary { op: BinOp::Eq, l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(n), ExprKind::Null) => Some(n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut left = std::mem::take(body).into_iter();
@@ -1149,6 +1181,21 @@ fn stmts(body: &mut Vec<Stmt>) {
                     if out.last().is_some_and(ends) {
                         break;
                     }
+                    continue;
+                }
+                // `if (x == null) { x = f(); if (x == null) return; }`: what is after it has the value.
+                if e.is_empty()
+                    && let Some(Stmt { kind: StmtKind::If { c: again, t: gone, e: other }, .. }) = t.last()
+                    && let (Some(a), Some(b)) = (lacks(c), lacks(again))
+                    && a == b
+                    && other.is_empty()
+                    && leaves(gone)
+                {
+                    let again = t.pop();
+                    if !t.is_empty() {
+                        out.push(s);
+                    }
+                    out.extend(again);
                     continue;
                 }
                 // `if (x) { return; } else { a(); } b();`: no `else` is needed.

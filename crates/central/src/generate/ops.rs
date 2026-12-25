@@ -2539,6 +2539,16 @@ impl Gen<'_> {
         format!("{before}{code}")
     }
 
+    /// Where the character of a builder starts that has the number.
+    fn start_of(&mut self, builder: &Expr, number: &Expr) -> (String, u8) {
+        let at = self.index_code(number);
+        if at.0 == "0" || !self.f.wide(self.f.of(builder)) {
+            return at;
+        }
+        self.helpers.insert("start_of");
+        (format!("start_of({}, {})", self.text_of(builder), at.0), ATOM)
+    }
+
     /// How many elements or units there are.
     fn count(&mut self, e: &Expr) -> String {
         let t = self.f.of(e);
@@ -2744,7 +2754,7 @@ impl Gen<'_> {
                 if matches!(args[1].kind, ExprKind::Int(0)) {
                     return format!("{base}.clear()");
                 }
-                let n = self.index(&args[1]);
+                let n = self.start_of(&args[0], &args[1]).0;
                 if conflicts(&base, &n) {
                     return format!("{{ let end = {n}; {base}.truncate(end); }}");
                 }
@@ -5365,6 +5375,10 @@ impl Gen<'_> {
                 let v = self.val(&args[0], true);
                 let s = self.text_of(&args[1]);
                 let (a, b) = (self.index_code(&args[2]), self.index_code(&args[3]));
+                if self.f.wide(self.f.of(&args[1])) {
+                    self.helpers.insert("substring");
+                    return out!("{}.push_str(substring({s}, {}, {}))", v.code, a.0, b.0);
+                }
                 let s = tight(&s, if s.starts_with('&') { UNARY } else { ATOM }, ATOM);
                 out!("{}.push_str(&{s}[{}..{}])", v.code, tight(&a.0, a.1, 36), tight(&b.0, b.1, 36))
             }
@@ -5392,7 +5406,7 @@ impl Gen<'_> {
                 Val { mode: Mode::Mut, ..self.own_val(format!("{{ {code}; {back} }}"), BLOCK, ty) }
             }
             "sb.insert" => {
-                let i = self.index(&args[1]);
+                let i = self.start_of(&args[0], &args[1]).0;
                 let v = self.val(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
                 if args[2].ty == Type::Char {
@@ -5427,13 +5441,14 @@ impl Gen<'_> {
             }
             "sb.set_len" => {
                 let v = self.container(&args[0], true);
-                let n = self.index(&args[1]);
+                let n = self.start_of(&args[0], &args[1]).0;
                 out!("{}.truncate({n})", tight(&v.code, v.prec, ATOM))
             }
             "sb.delete_at" | "sb.delete" | "sb.replace" | "sb.set_char" => {
                 let v = self.container(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
-                let i = self.index_code(&args[1]);
+                let wide = self.f.wide(self.f.of(&args[0]));
+                let i = self.start_of(&args[0], &args[1]);
                 if name == "sb.delete_at" {
                     if conflicts(&b, &i.0) {
                         return self.own_val(format!("{{ let at = {}; {b}.remove(at); }}", i.0), BLOCK, ty);
@@ -5443,9 +5458,17 @@ impl Gen<'_> {
                 let i = tight(&i.0, i.1, 36);
                 if name == "sb.set_char" {
                     let c = number!(2);
+                    if wide {
+                        // The new one can take more bytes than the old one.
+                        let code = match i.as_str() {
+                            "0" => format!("{{ {b}.remove(0); {b}.insert(0, {c}); }}"),
+                            _ => format!("{{ let at = {i}; {b}.remove(at); {b}.insert(at, {c}); }}"),
+                        };
+                        return self.own_val(code, BLOCK, ty);
+                    }
                     return out!("{b}.replace_range({i}..{i} + 1, &{c}.to_string())");
                 }
-                let to = self.index_code(&args[2]);
+                let to = self.start_of(&args[0], &args[2]);
                 let to = if self.index_is_length(&args[2], &args[0]) {
                     String::new()
                 } else {

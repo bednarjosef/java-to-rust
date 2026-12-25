@@ -90,6 +90,7 @@ mod stores;
 mod subjects;
 mod sunk;
 mod support;
+mod tested;
 mod there;
 mod thrown;
 mod tidy;

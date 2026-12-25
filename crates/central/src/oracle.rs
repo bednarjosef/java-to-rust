@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, direct, first, guards, hashes, holders, maker, methods, named, outright,
-    root, stacks, steady, syntax, tails, unfolded, usual, whole,
+    root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -260,9 +260,11 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
+    let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
-    let steps = [certain, made, made_by_steps, usual, whole, steady, guards, elements, cases, direct, tails];
+    let steps =
+        [certain, made, made_by_steps, usual, whole, steady, guards, elements, cases, direct, shorter, tails];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
@@ -1231,6 +1233,14 @@ impl Checker {
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
             let mut checked = read(&String::from_utf8_lossy(&run.stderr));
+            // A full disk or memory says nothing about the text.
+            if let Some(e) = checked
+                .errors
+                .iter()
+                .find(|e| ["(os error 28)", "(os error 12)"].iter().any(|n| e.message.contains(n)))
+            {
+                return Err(Refusal::mistake(format!("rustc failed: {}", e.message)));
+            }
             if wide(drafts) {
                 // Which thread is first is another matter each time.
                 checked.errors.sort_by(|a, b| (&a.spans, &a.message).cmp(&(&b.spans, &b.message)));
@@ -1509,8 +1519,16 @@ fn remedy(
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
         let (from, to) = part.unwrap_or_else(|| function_around(text, start));
-        found = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2)).collect();
-        found.retain(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_)));
+        let within = |from: usize, to: usize| -> Vec<&Repair> {
+            let some = marks.iter().filter(|m| m.0 >= from && m.0 < to && !m.3).filter_map(|m| new(m.2));
+            some.filter(|r| !matches!(r, Repair::Wrap(_) | Repair::Typed(..) | Repair::Changing(_))).collect()
+        };
+        // Rather in the statement itself, which is a line.
+        let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+        found = within(line.max(from), text[start..].find('\n').map_or(to, |n| (start + n).min(to)));
+        if found.is_empty() {
+            found = within(from, to);
+        }
     }
     // Of the fields that a match lends, the one that is used where the loan cannot last.
     let used = |r: &Repair| matches!(r, Repair::Level(_, f) if e.spans.iter().any(|(a, b)| text[*a..*b].trim_start_matches('*') == f));
