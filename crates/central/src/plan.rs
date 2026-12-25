@@ -116,7 +116,19 @@ pub struct Decisions {
     pub waiting: HashMap<String, (BTreeMap<ExprId, String>, bool)>,
     /// Some failure has no message.
     pub bare_errors: bool,
+    /// What the failures of each class are made with.
+    pub errors: BTreeMap<String, Raised>,
+    /// Something tells the failures apart: they are more than a text.
+    pub kinds: bool,
     pub changed: bool,
+}
+
+/// What the failures of a class are made with: a message and a cause, each as whether some have
+/// one and whether some have none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Raised {
+    pub message: (bool, bool),
+    pub cause: (bool, bool),
 }
 
 impl Decisions {

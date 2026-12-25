@@ -20,7 +20,8 @@ program from one front end, what rustc says of a text, and that a Rust program d
 A program counts as ALIKE, and its first line that differs is shown, if its output means the same
 as that of Java or Python: numbers written another way or with another last digit, such as
 `10000000.0` for `1.0E7`, another order of what comes out of a hash map or set, or of what is equal in a
-priority queue, and `["a", true]` for Python's `['a', True]`.
+priority queue, `["a", true]` for Python's `['a', True]`, and what the JVM itself says of a missing value
+or of a cast to the wrong class, where the Rust says the same failure in its own words.
 Everything written for a program is in target/central-check/NAME, or SET-NAME where two sets have
 a program of that name.
 """
@@ -250,10 +251,30 @@ def near(a, b, words):
     return rounded or abs(x - y) <= 1e-9 * max(abs(x), abs(y)) or max(abs(x), abs(y)) < 1e-37
 
 
+# What only the JVM words, and the words for the same failure in Rust.
+MISSING, OTHER = "a missing value", "an object of another class"
+WORDED = [
+    (re.compile(r"Cannot (?:invoke|read|assign|store|load|throw|enter) .*? because .*? is null"), MISSING),
+    (re.compile(r"class \S+ cannot be cast to class \S+ \([^()]*\)"), OTHER),
+]
+
+
+def worded(expected, got):
+    """Both outputs with the same words for the failures that the JVM words, and all else as it is."""
+    got = got.replace("called `Option::unwrap()` on a `None` value", MISSING)
+    for says, words in WORDED:
+        expected = says.sub(words, expected)
+    a, b = expected.split("\n"), got.split("\n")
+    if len(a) == len(b):
+        # Some missing values have no message in Java.
+        a = [y if x.endswith("null") and x[:-4] + MISSING == y else x for x, y in zip(a, b)]
+    return "\n".join(a), "\n".join(b)
+
+
 def alike(expected, got, hashed, words):
     """Whether two outputs mean the same; with `hashed`, in any order. `words`: what is written
     another way."""
-    a, b = (t.decode(errors="replace") for t in (expected, got))
+    a, b = worded(*(t.decode(errors="replace") for t in (expected, got)))
     if words:
         # A quote inside of quotes.
         a, b = (re.sub(r"""\\(["'])""", r"\1", t) for t in (a, b))

@@ -69,12 +69,7 @@ impl Gen<'_> {
                 code(v.code, if quoted { "?" } else { "" })
             }
             Shape::Prim(_) => code(v.code, ""),
-            _ if self.debugs_alike(v.ty) => {
-                if self.f.node(v.ty).made.contains(&Made::Linked) {
-                    self.helpers.insert("debug_linked_map");
-                }
-                code(v.code, "?")
-            }
+            _ if self.debugs_alike(v.ty) => code(v.code, "?"),
             _ => self.written_parts(&v, &shape),
         }
     }

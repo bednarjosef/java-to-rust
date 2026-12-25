@@ -4,6 +4,7 @@
 use super::expr::*;
 use super::text::Piece;
 use super::*;
+use crate::plan::Raised;
 
 /// What a failure that happens here becomes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,7 +59,7 @@ impl Gen<'_> {
         let (mut function, mut handler) = (false, false);
         for a in self.around.iter().rev() {
             match a {
-                Around::Block { catches, .. } | Around::Closure { catches, .. } => {
+                Around::Closure { catches, .. } => {
                     if !function {
                         handler = true;
                         near.extend(catches.iter().cloned());
@@ -96,6 +97,14 @@ impl Gen<'_> {
         }
     }
 
+    /// Nothing in `e` can fail where it is, by how the code around it is written.
+    pub fn surely(&self, e: &Expr) {
+        let mut ids = HashSet::new();
+        walk_expr(e, &mut |e| _ = ids.insert(e.id), &mut |_| {});
+        let sites = self.failures.seen.iter().filter(|s| ids.contains(&s.expr));
+        self.chosen.borrow_mut().extend(sites.map(|s| (s.expr, s.class.clone())));
+    }
+
     /// Refuses what fails with a panic of Rust's, or not at all, where the program catches the
     /// failure: every such operation has to have been written in a form that hands it on.
     pub fn gate(&mut self) {
@@ -128,9 +137,11 @@ impl Gen<'_> {
         !self.catches().1.is_empty()
     }
 
-    /// The value of a `Result` that a helper gives.
-    pub fn settle(&mut self, result: String, fate: Fate) -> (String, u8) {
+    /// The value of a `Result` that a helper gives, which fails with a text: here with a failure of
+    /// the class.
+    pub fn settle(&mut self, result: String, fate: Fate, class: &str) -> (String, u8) {
         self.helpers.insert("Error");
+        let result = if fate == Fate::End { result } else { result + &self.as_error(class) };
         match fate {
             Fate::Value => self.unfold(result),
             Fate::Carried | Fate::Bare => {
@@ -236,35 +247,85 @@ impl Gen<'_> {
         out
     }
 
+    /// The failures are told apart: a text says too little.
+    pub fn tell(&mut self) {
+        self.d.changed |= !std::mem::replace(&mut self.d.kinds, true);
+    }
+
+    /// The type of the failures: what is wrong, or only a text that says it.
+    pub fn error_type(&self) -> &'static str {
+        if self.d.kinds { "Error" } else { "String" }
+    }
+
     pub fn kind_pattern(&mut self, class: &str) -> String {
-        let more = if self.error_fields(class).is_empty() { "" } else { " { .. }" };
-        format!("ErrorKind::{}{more}", self.kind_variant(class))
-    }
-
-    /// Whether a failure can be without a message.
-    pub fn bare_messages(&self) -> bool {
-        self.d.bare_errors
-    }
-
-    pub fn library_error(&mut self, class: &str, message: Option<String>) -> String {
-        let kind = self.kind_variant(class);
-        match message {
-            Some(m) => {
-                let m = m
-                    .strip_suffix(".to_string()")
-                    .filter(|m| m.starts_with('"'))
-                    .map_or(m.clone(), str::to_string);
-                format!("Error::new(ErrorKind::{kind}, {m})")
-            }
-            None => {
-                self.bare();
-                format!("Error::bare(ErrorKind::{kind})")
-            }
+        self.tell();
+        let variant = self.kind_variant(class);
+        match self.payload(class) {
+            Payload::Nothing => format!("Error::{variant}"),
+            Payload::Message => format!("Error::{variant}(..)"),
+            Payload::Fields => format!("Error::{variant} {{ .. }}"),
         }
     }
 
-    fn bare(&mut self) {
-        self.d.changed |= !std::mem::replace(&mut self.d.bare_errors, true);
+    /// A name for the message of a failure of the class, whether that can be missing, and the
+    /// pattern that gives it.
+    pub fn message_pattern(&mut self, class: &str) -> Option<(String, bool, String)> {
+        let (some, none) = self.made_with(class).message;
+        if !some {
+            return None;
+        }
+        self.tell();
+        let variant = self.kind_variant(class);
+        let name = self.free_name("message");
+        let pattern = match self.payload(class) {
+            Payload::Fields if self.message_field(class) == name => {
+                format!("Error::{variant} {{ {name}, .. }}")
+            }
+            Payload::Fields => format!("Error::{variant} {{ {}: {name}, .. }}", self.message_field(class)),
+            _ => format!("Error::{variant}({name})"),
+        };
+        Some((name, none, pattern))
+    }
+
+    /// What the failures of a class are made with: a message, where nothing makes one.
+    fn made_with(&self, class: &str) -> Raised {
+        let made = self.d.errors.get(class).copied().unwrap_or_default();
+        if made.message == (false, false) { Raised { message: (true, false), ..made } } else { made }
+    }
+
+    fn payload(&self, class: &str) -> Payload {
+        let made = self.made_with(class);
+        if !self.error_fields(class).is_empty()
+            || made.cause.0 && self.causes()
+            || self.asks("exc.suppressed")
+        {
+            Payload::Fields
+        } else if made.message.0 {
+            Payload::Message
+        } else {
+            Payload::Nothing
+        }
+    }
+
+    /// Whether a failure can be without a message.
+    fn bare_messages(&self) -> bool {
+        self.d.errors.values().any(|m| m.message.1)
+    }
+
+    pub fn library_error(&mut self, class: &str, message: Option<String>) -> String {
+        self.error_of(class, Vec::new(), message, None)
+    }
+
+    /// `.map_err(..)`, which makes a failure of the class from the text that says what is wrong.
+    pub fn as_error(&mut self, class: &str) -> String {
+        let made = self.error_of(class, Vec::new(), Some("text".into()), None);
+        if made == "text" {
+            return String::new();
+        }
+        match made.strip_suffix("(text)") {
+            Some(variant) => format!(".map_err({variant})"),
+            None => format!(".map_err(|text| {made})"),
+        }
     }
 
     /// The message that the arguments of a library's exception give, and its cause.
@@ -291,13 +352,12 @@ impl Gen<'_> {
                     message = Some(format!("{}.to_string()", tight(&v.code, v.prec, ATOM)));
                 }
             } else if self.f.null(t) {
-                self.bare();
                 let own = self.own_as(a, true, true).0;
                 message = Some(format!("?{own}"));
             } else if self.is_text(t) {
                 let v = self.val(a, false);
-                message = Some(match (&a.kind, v.mode) {
-                    (ExprKind::Str(_), _) | (_, Mode::Own) => v.code,
+                message = Some(match &a.kind {
+                    ExprKind::Str(_) => v.code,
                     _ => self.to_own(v, Some(a), false, true).0,
                 });
             } else {
@@ -340,8 +400,7 @@ impl Gen<'_> {
         self.helpers.insert("Error");
         if ctor == "library" || self.plain_ctor(class, ctor) {
             let (message, cause) = self.message_and_cause(args);
-            let kind = self.kind_variant(class);
-            return self.error_of(&format!("ErrorKind::{kind}"), message, cause);
+            return self.error_of(class, Vec::new(), message, cause);
         }
         let key = (class.to_string(), ctor.to_string());
         self.want(Wanted::Method(key.clone()));
@@ -356,6 +415,7 @@ impl Gen<'_> {
                 self.lend(a, to, false)
             });
         }
+        self.tell();
         format!("Error::{}({})", self.error_ctor_name(&key), codes.join(", "))
     }
 
@@ -372,21 +432,66 @@ impl Gen<'_> {
         self.function_name("Error", &format!("{}.{}", key.0, key.1), &base, &more)
     }
 
-    fn error_of(&mut self, kind: &str, message: Option<String>, cause: Option<String>) -> String {
-        let made = match message {
-            Some(m) => match m.strip_prefix('?') {
-                Some(m) => format!("Error {{ message: {m}, ..Error::bare({kind}) }}"),
-                None => format!("Error::new({kind}, {m})"),
-            },
-            None => {
-                self.bare();
-                format!("Error::bare({kind})")
-            }
-        };
-        match cause {
-            Some(c) => format!("{made}.caused_by({c})"),
-            None => made,
+    /// A failure of the class. The message is a literal, a text of its own, or after a `?` one that
+    /// can be missing.
+    fn error_of(
+        &mut self,
+        class: &str,
+        fields: Vec<String>,
+        message: Option<String>,
+        cause: Option<String>,
+    ) -> String {
+        let variant = self.kind_variant(class);
+        let maybe = message.as_ref().is_some_and(|m| m.starts_with('?'));
+        let had = |given: bool, maybe: bool| (given, !given || maybe);
+        let (m, c) = (had(message.is_some(), maybe), had(cause.is_some(), false));
+        let made = self.d.errors.entry(class.to_string()).or_default();
+        let before = *made;
+        made.message = (made.message.0 | m.0, made.message.1 | m.1);
+        made.cause = (made.cause.0 | c.0, made.cause.1 | c.1);
+        let made = *made;
+        self.d.changed |= made != before;
+        // What is not a text and no more has a kind.
+        if made.message.1 || !fields.is_empty() || self.causes() || self.asks("exc.suppressed") {
+            self.tell();
         }
+        let own = |m: String| if m.starts_with('"') { format!("{m}.to_string()") } else { m };
+        let message = match message {
+            Some(m) if maybe => m[1..].to_string(),
+            Some(m) if made.message.1 => format!("Some({})", own(m)),
+            Some(m) => own(m),
+            None => "None".to_string(),
+        };
+        if !self.d.kinds {
+            return message;
+        }
+        match self.payload(class) {
+            Payload::Nothing => format!("Error::{variant}"),
+            Payload::Message => format!("Error::{variant}({message})"),
+            Payload::Fields => {
+                let mut list = fields;
+                if made.message.0 {
+                    let name = self.message_field(class);
+                    list.push(if name == message { message } else { format!("{name}: {message}") });
+                }
+                if made.cause.0 && self.causes() {
+                    list.push(match (cause, made.cause.1) {
+                        (Some(c), true) => format!("cause: Some(Box::new({c}))"),
+                        (Some(c), false) => format!("cause: Box::new({c})"),
+                        (None, _) => "cause: None".to_string(),
+                    });
+                }
+                if self.asks("exc.suppressed") {
+                    list.push("suppressed: Vec::new()".into());
+                }
+                format!("Error::{variant} {{ {} }}", list.join(", "))
+            }
+        }
+    }
+
+    /// What the message is called among the fields of a class, which can have one of that name.
+    fn message_field(&self, class: &str) -> &'static str {
+        if self.error_fields(class).iter().any(|(_, n)| n == "message") { "text" } else { "message" }
     }
 
     /// The constructor of one of the program's exceptions, as a function of `Error`.
@@ -415,7 +520,7 @@ impl Gen<'_> {
                 _ => before.push_str(&self.stmts(std::slice::from_ref(s), &body::Tail::None)),
             }
         }
-        let variant = self.kind_variant(&key.0);
+        self.tell();
         let mut list = Vec::new();
         for (class, name) in self.error_fields(&key.0) {
             let rust = snake(&name);
@@ -437,12 +542,7 @@ impl Gen<'_> {
             before.push_str(&format!("let message = {};\n", m.trim_start_matches('?')));
             message = Some(if m.starts_with('?') { "?message".into() } else { "message".into() });
         }
-        let kind = if list.is_empty() {
-            format!("ErrorKind::{variant}")
-        } else {
-            format!("ErrorKind::{variant} {{ {} }}", list.join(", "))
-        };
-        let made = self.error_of(&kind, message, cause);
+        let made = self.error_of(&key.0, list, message, cause);
         let name = self.error_ctor_name(key);
         let params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
         let text = format!("fn {name}({}) -> Error {{\n{before}{made}\n}}\n", params.join(", "));
@@ -471,6 +571,12 @@ impl Gen<'_> {
     }
 
     pub fn exception_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
+        if name == "exc.message"
+            && let ExprKind::Local(of) = &args[0].kind
+            && let Some((code, null)) = self.messages.get(of).cloned()
+        {
+            return Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed: false };
+        }
         let v = self.val(&args[0], name == "exc.add_suppressed");
         let v = self.solid(v, name == "exc.add_suppressed");
         let base = tight(&v.code, v.prec, ATOM);
@@ -486,36 +592,39 @@ impl Gen<'_> {
             "exc.add_suppressed" if !self.asks("exc.suppressed") => self.own_val("()", ATOM, ty),
             "exc.add_suppressed" => {
                 let more = self.own_as(&args[1], false, true).0;
-                self.own_val(format!("{base}.suppressed.push({more})"), ATOM, ty)
+                self.own_val(format!("{base}.suppressed_mut().push({more})"), ATOM, ty)
             }
+            "exc.message" if !self.d.kinds => Val { ty, ..v },
             "exc.message" => Val {
-                code: format!("{base}.message"),
-                prec: ATOM,
-                mode: Mode::Place,
-                ty,
-                null: self.bare_messages(),
-                boxed: false,
-            },
-            "exc.text" => self.own_val(format!("{base}.to_string()"), ATOM, ty),
-            "exc.cause" => Val {
-                null: true,
                 mode: Mode::Ref,
-                ..self.own_val(format!("{base}.cause.as_deref()"), ATOM, ty)
+                null: self.bare_messages(),
+                ..self.own_val(format!("{base}.message()"), ATOM, ty)
             },
-            "exc.suppressed" => Val {
-                code: format!("{base}.suppressed"),
-                prec: ATOM,
-                mode: Mode::Place,
-                ty,
-                null: false,
-                boxed: false,
-            },
-            "exc.print" => self.own_val(format!("eprintln!(\"{{}}\", {base})"), ATOM, ty),
+            "exc.text" => {
+                self.show_errors();
+                self.own_val(format!("{base}.to_string()"), ATOM, ty)
+            }
+            "exc.cause" => {
+                Val { null: true, mode: Mode::Ref, ..self.own_val(format!("{base}.cause()"), ATOM, ty) }
+            }
+            "exc.suppressed" => {
+                Val { mode: Mode::Ref, ..self.own_val(format!("{base}.suppressed()"), ATOM, ty) }
+            }
+            "exc.print" => {
+                self.show_errors();
+                self.own_val(format!("eprintln!(\"{{}}\", {base})"), ATOM, ty)
+            }
             _ => {
                 let code = self.error(format!("the operation {name}"));
                 self.own_val(code, ATOM, ty)
             }
         }
+    }
+
+    /// The text of a failure is shown, which begins with its class.
+    pub fn show_errors(&mut self) {
+        self.tell();
+        self.errors_shown = true;
     }
 
     /// The name of the class of the object `e`.
@@ -557,95 +666,178 @@ impl Gen<'_> {
         self.own_val(format!("{base}.{}()", if full { "class_name" } else { "short_name" }), ATOM, ty)
     }
 
-    /// `Error` and `ErrorKind`, with what the program uses of them.
+    /// `Error`, with what the program uses of it.
     pub fn error_types(&mut self, rest: &str) -> String {
-        let mut out = String::new();
-        let bare = self.bare_messages();
-        let causes = self.causes();
-        out.push_str("/// A failure that some caller can handle.\n#[derive(Clone, Debug)]\nstruct Error {\nkind: ErrorKind,\n");
-        out.push_str(if bare { "message: Option<String>,\n" } else { "message: String,\n" });
-        if causes {
-            out.push_str("cause: Option<Box<Error>>,\n");
+        if !self.d.kinds {
+            return String::new();
         }
-        let suppressed = self.asks("exc.suppressed");
-        if suppressed {
-            out.push_str("/// Failures of closing what this one left.\nsuppressed: Vec<Error>,\n");
-        }
-        out.push_str("}\n\n#[derive(Clone, Debug)]\nenum ErrorKind {\n");
-        let mut kinds: Vec<String> = self.kinds.iter().cloned().collect();
-        kinds.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
-        let (mut names, mut shorts) = (String::new(), String::new());
-        for k in &kinds {
+        let (causes, suppressed) = (self.causes(), self.asks("exc.suppressed"));
+        let mut classes: Vec<String> = self.kinds.iter().cloned().collect();
+        classes.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
+        let mut out = "/// What can go wrong.\n#[derive(Clone, Debug)]\nenum Error {\n".to_string();
+        // The kinds, each with the pattern for its message, and with what that gives.
+        let mut kinds: Vec<(String, String, Raised)> = Vec::new();
+        for k in &classes {
             let variant = self.kind_variant(k);
-            let fields = self.error_fields(k);
+            let made = self.made_with(k);
+            let text = if made.message.1 { "Option<String>" } else { "String" };
+            let mut pattern = format!("Error::{variant}");
             out.push_str(&variant);
-            if !fields.is_empty() {
-                let mut list = Vec::new();
-                for (class, name) in &fields {
-                    let (t, null) = self.repr_of_field(class, name);
-                    let mut ty = self.ty_with(t, false);
-                    if self.field_boxed(class, name) {
-                        ty = format!("Box<{ty}>");
-                    }
-                    list.push(format!(
-                        "{}: {}",
-                        snake(name),
-                        if null { format!("Option<{ty}>") } else { ty }
-                    ));
+            match self.payload(k) {
+                Payload::Nothing => {}
+                Payload::Message => {
+                    out.push_str(&format!("({text})"));
+                    pattern.push_str("(message)");
                 }
-                out.push_str(&format!(" {{ {} }}", list.join(", ")));
+                Payload::Fields => {
+                    let mut list = Vec::new();
+                    for (class, name) in self.error_fields(k) {
+                        let (t, null) = self.repr_of_field(&class, &name);
+                        let mut ty = self.ty_with(t, false);
+                        if self.field_boxed(&class, &name) {
+                            ty = format!("Box<{ty}>");
+                        }
+                        let ty = if null { format!("Option<{ty}>") } else { ty };
+                        list.push(format!("{}: {ty}", snake(&name)));
+                    }
+                    pattern.push_str(" { .. }");
+                    if made.message.0 {
+                        let name = self.message_field(k);
+                        list.push(format!("{name}: {text}"));
+                        let bound =
+                            if name == "message" { "message".into() } else { format!("{name}: message") };
+                        pattern = format!("Error::{variant} {{ {bound}, .. }}");
+                    }
+                    if causes && made.cause.0 {
+                        list.push(
+                            if made.cause.1 { "cause: Option<Box<Error>>" } else { "cause: Box<Error>" }
+                                .into(),
+                        );
+                    }
+                    if suppressed {
+                        list.push("suppressed: Vec<Error>".into());
+                    }
+                    out.push_str(&format!(" {{ {} }}", list.join(", ")));
+                }
             }
             out.push_str(",\n");
-            let pattern = self.kind_pattern(k);
-            let full = crate::simplify::binary(k);
-            shorts.push_str(&format!(
-                "{pattern} => {},\n",
-                super::text::literal(&self.p.classes.get(k).map_or(k.clone(), |c| c.short.clone()))
-            ));
-            names.push_str(&format!("{pattern} => {},\n", super::text::literal(&full)));
+            kinds.push((k.clone(), pattern, made));
         }
-        out.push_str("}\n\nimpl Error {\n");
-        let both = format!("{rest}{}", self.section(items::Section::Error));
-        let mut more = if causes { ", cause: None" } else { "" }.to_string();
-        more.push_str(if suppressed { ", suppressed: Vec::new()" } else { "" });
-        let helped = crate::support::text(&self.helpers, &both);
-        if both.contains("Error::new(") || helped.is_some_and(|t| t.contains("Error::new(")) {
-            let message = if bare { "Some(message.into())" } else { "message.into()" };
-            out.push_str(&format!("fn new(kind: ErrorKind, message: impl Into<String>) -> Error {{\nError {{ kind, message: {message}{more} }}\n}}\n\n"));
+        out.push_str("}\n\n");
+        let own = self.section(items::Section::Error);
+        let helped = crate::support::text(&self.helpers, rest).unwrap_or_default();
+        let asked = |what: &str| [rest, &own, &helped].iter().any(|t| t.contains(what));
+        let any = |of: &dyn Fn(&Raised) -> bool| -> Vec<&str> {
+            kinds.iter().filter(|k| of(&k.2)).map(|k| k.1.as_str()).collect()
+        };
+        let mut methods = String::new();
+        let told = asked(".message()");
+        if told {
+            let (all, some, none) =
+                (any(&|m| !m.message.1), any(&|m| m.message.0 && m.message.1), any(&|m| !m.message.0));
+            let bare = !(some.is_empty() && none.is_empty());
+            let mut arms = String::new();
+            for (patterns, gives) in [
+                (all, if bare { "Some(message)" } else { "message" }),
+                (some, "message.as_deref()"),
+                (none, "None"),
+            ] {
+                if !patterns.is_empty() {
+                    arms.push_str(&format!("{} => {gives},\n", patterns.join(" | ")));
+                }
+            }
+            let ty = if bare { "Option<&str>" } else { "&str" };
+            methods.push_str(&format!("fn message(&self) -> {ty} {{\nmatch self {{\n{arms}}}\n}}\n\n"));
         }
-        if both.contains("Error::bare(") {
-            out.push_str(&format!(
-                "fn bare(kind: ErrorKind) -> Error {{\nError {{ kind, message: None{more} }}\n}}\n\n"
-            ));
+        if causes {
+            let mut arms = String::new();
+            for (k, _, made) in kinds.iter().filter(|k| k.2.cause.0) {
+                let pattern = format!("Error::{} {{ cause, .. }}", self.kind_variant(k));
+                let gives = if made.cause.1 { "cause.as_deref()" } else { "Some(cause)" };
+                arms.push_str(&format!("{pattern} => {gives},\n"));
+            }
+            if kinds.iter().any(|k| !k.2.cause.0) {
+                arms.push_str("_ => None,\n");
+            }
+            methods
+                .push_str(&format!("fn cause(&self) -> Option<&Error> {{\nmatch self {{\n{arms}}}\n}}\n\n"));
         }
-        if both.contains(".caused_by(") {
-            out.push_str("fn caused_by(self, cause: Error) -> Error {\nError { cause: Some(Box::new(cause)), ..self }\n}\n\n");
+        let names: Vec<String> = classes.iter().map(|k| self.kind_variant(k)).collect();
+        let every: Vec<String> = names.iter().map(|v| format!("Error::{v} {{ suppressed, .. }}")).collect();
+        let every = every.join(" | ");
+        if asked(".suppressed()") {
+            methods.push_str(&format!("/// The failures of closing what this one left.\nfn suppressed(&self) -> &[Error] {{\nmatch self {{\n{every} => suppressed,\n}}\n}}\n\n"));
         }
-        if self.error_names.contains(&false) {
-            out.push_str(&format!(
-                "fn short_name(&self) -> &'static str {{\nmatch self.kind {{\n{shorts}}}\n}}\n\n"
-            ));
+        if asked(".suppressed_mut()") {
+            methods.push_str(&format!("fn suppressed_mut(&mut self) -> &mut Vec<Error> {{\nmatch self {{\n{every} => suppressed,\n}}\n}}\n\n"));
         }
-        if self.error_names.contains(&true) {
-            out.push_str(&format!(
-                "fn class_name(&self) -> &'static str {{\nmatch self.kind {{\n{names}}}\n}}\n\n"
-            ));
+        let full = |k: &str| crate::simplify::binary(k);
+        for (word, long) in [("short_name", false), ("class_name", true)] {
+            if self.error_names.contains(&long) {
+                let mut arms = String::new();
+                for k in &classes {
+                    let short = self.p.classes.get(k).map_or(k.clone(), |c| c.short.clone());
+                    let name = super::text::literal(&if long { full(k) } else { short });
+                    arms.push_str(&format!("{} => {name},\n", self.kind_pattern(k)));
+                }
+                methods.push_str(&format!(
+                    "fn {word}(&self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"
+                ));
+            }
         }
-        out.push_str(&self.section(items::Section::Error));
-        out.push_str(
-            "}\n\nimpl fmt::Display for Error {\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n",
-        );
-        if self.error_names.contains(&true) {
-            out.push_str("let name = self.class_name();\n");
-        } else {
-            out.push_str(&format!("let name = match self.kind {{\n{names}}};\n"));
+        methods.push_str(&own);
+        if !methods.is_empty() {
+            out.push_str(&format!("impl Error {{\n{methods}}}\n\n"));
         }
-        out.push_str(if bare {
-            "match &self.message {\nSome(message) => write!(f, \"{name}: {message}\"),\nNone => f.write_str(name),\n}\n"
-        } else {
-            "write!(f, \"{name}: {}\", self.message)\n"
-        });
-        out.push_str("}\n}\n\n");
+        let says = kinds.iter().any(|k| k.2.message.0);
+        if self.errors_shown || says && !told {
+            let mut arms = String::new();
+            if self.errors_shown {
+                for (k, pattern, made) in &kinds {
+                    let name = full(k).replace('{', "{{").replace('}', "}}");
+                    if made.message.0 {
+                        let with = if made.message.1 { some_message(pattern) } else { pattern.clone() };
+                        arms.push_str(&format!("{with} => write!(f, \"{name}: {{message}}\"),\n"));
+                    }
+                    if made.message.1 {
+                        let without = self.kind_pattern(k);
+                        arms.push_str(&format!(
+                            "{without} => f.write_str({}),\n",
+                            super::text::literal(&full(k))
+                        ));
+                    }
+                }
+            } else {
+                let texts: Vec<String> = kinds
+                    .iter()
+                    .filter(|k| k.2.message.0)
+                    .map(|k| if k.2.message.1 { some_message(&k.1) } else { k.1.clone() })
+                    .collect();
+                arms.push_str(&format!("{} => f.write_str(message),\n", texts.join(" | ")));
+                if self.bare_messages() {
+                    arms.push_str("_ => write!(f, \"{self:?}\"),\n");
+                }
+            }
+            out.push_str(&format!("impl fmt::Display for Error {{\nfn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\nmatch self {{\n{arms}}}\n}}\n}}\n\n"));
+        }
         out
+    }
+}
+
+/// How the variant of a class of failures holds what they are made with.
+enum Payload {
+    Nothing,
+    /// Only a message.
+    Message,
+    /// Fields with names.
+    Fields,
+}
+
+/// The pattern of a message that can be missing, where it is there.
+fn some_message(pattern: &str) -> String {
+    match pattern.strip_suffix("(message)") {
+        Some(variant) => format!("{variant}(Some(message))"),
+        None if pattern.contains(": message") => pattern.replace(": message", ": Some(message)"),
+        None => pattern.replace("{ message", "{ message: Some(message)"),
     }
 }

@@ -302,7 +302,6 @@ impl Gen<'_> {
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }
-                self.has_text(e);
                 let v = self.val(e, false);
                 let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
@@ -341,25 +340,6 @@ impl Gen<'_> {
             Some(c) if c.absent => format!("the text of an object of {}", c.short),
             _ => format!("the text of {class}, which says where in memory an object is"),
         })
-    }
-
-    /// Refuses the text of a value that can be an object whose class leaves it to Object, where
-    /// other classes of its kind have their own.
-    fn has_text(&mut self, e: &Expr) {
-        let class = match (&e.ty, self.f.shape(self.f.of(e))) {
-            (Type::Class(c, _), _) | (_, Shape::Class(c)) => c.clone(),
-            _ => return,
-        };
-        let family = self.family(&class);
-        if family.form == Form::Constants || self.is_exception(&class) {
-            return;
-        }
-        let made = self.p.created.iter().filter(|c| self.p.extends(c, &class));
-        let (own, none): (Vec<&String>, Vec<&String>) =
-            made.partition(|c| self.p.implementation(c, "toString/0").is_some());
-        if let (Some(_), Some(none)) = (own.first(), none.first()) {
-            self.no_text(none);
-        }
     }
 
     /// `Optional[5]` or `Optional.empty`, with the language's name for the type.
@@ -441,6 +421,7 @@ impl Gen<'_> {
                 let c = c.clone();
                 if self.is_exception(&c) {
                     self.helpers.insert("Error");
+                    self.show_errors();
                     return plain(v.code);
                 }
                 self.class_piece(v, &c)
@@ -1238,4 +1219,24 @@ fn rest(s: &str, steps: &[Step]) -> String {
 
 fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
+}
+
+/// `format!(..)` for `text`, with each `{}` in it replaced by one of `codes`: by its name inside of
+/// the text, if it is one.
+pub fn told(text: &str, codes: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = Vec::new();
+    let mut parts = text.split("{}");
+    out.push_str(parts.next().unwrap_or_default());
+    for (part, code) in parts.zip(codes) {
+        if is_name(code) {
+            out.push_str(&format!("{{{code}}}"));
+        } else {
+            out.push_str("{}");
+            rest.push(*code);
+        }
+        out.push_str(part);
+    }
+    let rest: String = rest.iter().map(|c| format!(", {c}")).collect();
+    format!("format!(\"{out}\"{rest})")
 }

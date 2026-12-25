@@ -1480,9 +1480,9 @@ impl Gen<'_> {
 
     /// The index `at` into the list `base`, if it is one, else the failure that it is not.
     fn within(&mut self, base: &str, at: &str, or_end: &str, fate: Fate, class: &str, says: &str) -> String {
-        let message = format!("format!(\"{says}\", at as i32, {base}.len())");
+        let number = at.strip_suffix(" as usize").unwrap_or(at);
+        let message = super::text::told(says, &[number, &format!("{base}.len()")]);
         let found = format!("Some({at}).filter(|at| *at <{or_end} {base}.len())");
-        let message = message.replace("at as i32", &format!("({at}) as i32"));
         self.or_failure(found, fate, class, Some(message))
     }
 
@@ -1505,9 +1505,6 @@ impl Gen<'_> {
             self.panics = true;
             return None;
         };
-        for c in &classes {
-            self.kind_variant(c);
-        }
         // The numbers are there once, for the test and for the operation.
         let mut with = args.to_vec();
         let mut before = String::new();
@@ -1544,52 +1541,26 @@ impl Gen<'_> {
             names.push(rust);
         }
         let number = |g: &mut Self, i: usize| g.prim(&with[i]).0;
-        let test = match name {
+        let tests = match name {
             "array.copy_of" => {
                 let n = number(self, 1);
                 let message = Some(format!("({n}).to_string()"));
                 let class = self.failure_class("Size");
                 let size = self.or_failure(format!("usize::try_from({n}).ok()"), fate, &class, message);
                 before.push_str(&format!("{size};\n"));
-                String::new()
+                Vec::new()
             }
-            "array.copy" => {
-                self.helpers.insert("copy_bounds");
-                let (from, to, count) = (number(self, 1), number(self, 3), number(self, 4));
-                let (a, b) = (self.array_like(&with[0]), self.array_like(&with[2]));
-                format!("copy_bounds({from}, {to}, {count}, {a}, {b})")
-            }
-            "array.copy_range" => {
-                self.helpers.insert("part_bounds");
-                let (from, to, a) = (number(self, 1), number(self, 2), self.array_like(&with[0]));
-                format!("part_bounds({from}, {to}, {a})")
-            }
-            "sb.delete_at" | "sb.set_char" => {
-                self.helpers.insert("text_index");
-                let (at, length) = (number(self, 1), self.count(&with[0]));
-                format!("text_index({at}, {length})")
-            }
-            _ => {
-                let helper = match name {
-                    "list.sub" => "list_range",
-                    "array.fill_range" | "array.sort_range" => "array_range",
-                    _ => "text_range",
-                };
-                self.helpers.insert(helper);
-                let (from, length) = (number(self, 1), self.count(&with[0]));
-                let to = match name {
-                    "sb.insert" => format!("{length} as i32"),
-                    "sb.delete" | "sb.replace" => {
-                        let to = self.prim(&with[2]);
-                        format!("{}.min({length} as i32)", tight(&to.0, to.1, ATOM))
-                    }
-                    _ => number(self, 2),
-                };
-                format!("{helper}({from}, {to}, {length})")
-            }
+            _ => self.out_of_range(name, &with),
         };
-        if !test.is_empty() {
-            before.push_str(&format!("{};\n", self.settle(test, fate).0));
+        for (test, kind, message) in tests {
+            let class = self.failure_class(kind);
+            let fate = self.fate(&class, true);
+            // Rust's own test ends the program where nothing sees the failure.
+            if fate != Fate::End {
+                let error = self.library_error(&class, Some(message));
+                let raised = self.raise(error, None, fate, false);
+                before.push_str(&format!("if {test} {{ {raised} }}\n"));
+            }
         }
         (self.ranged, self.top) = (true, top);
         let v = self.op(e, name, &with, write);
@@ -1601,6 +1572,111 @@ impl Gen<'_> {
             return Some(v);
         }
         Some(Val { code: format!("{{\n{before}{}\n}}", v.code), prec: BLOCK, ..v })
+    }
+
+    /// When the numbers of an operation name no part of what it works on: each test, with the
+    /// failure and what that says.
+    fn out_of_range(&mut self, name: &str, args: &[Expr]) -> Vec<(String, &'static str, String)> {
+        let below = |g: &Self, i: usize, code: &str| (!g.natural(&args[i])).then(|| format!("{code} < 0"));
+        let any = |tests: Vec<Option<String>>| tests.into_iter().flatten().collect::<Vec<_>>().join(" || ");
+        let size = |i: usize, code: &(String, u8)| match args[i].kind {
+            ExprKind::Int(_) => code.0.clone(),
+            _ => format!("({} as usize)", tight(&code.0, code.1, AS)),
+        };
+        let of = if name == "str.from_range" { 0 } else { usize::from(name == "sb.push_range") };
+        let length = self.count(&args[of]);
+        let first = self.prim(&args[of + 1]);
+        let (from, start) = (first.0.clone(), size(of + 1, &first));
+        let index = match name {
+            "str.from_range" | "sb.push_range" => "TextIndex",
+            _ if name.starts_with("sb.") => "TextIndex",
+            "list.sub" | "list.swap" => "Index",
+            _ => "ArrayIndex",
+        };
+        let told = self.is_told(&self.failure_class(index));
+        let one = |at: &str| match told {
+            true => super::text::told("Index {} out of bounds for length {}", &[at, &length]),
+            false => "\"an index out of bounds\"".to_string(),
+        };
+        let low = below(self, of + 1, &from);
+        match name {
+            "sb.set_len" => vec![(any(vec![low]), index, one(&from))],
+            "sb.insert" => vec![(any(vec![low, Some(format!("{start} > {length}"))]), index, one(&from))],
+            "sb.delete_at" | "sb.set_char" => {
+                vec![(any(vec![low, Some(format!("{start} >= {length}"))]), index, one(&from))]
+            }
+            "list.swap" => {
+                let second = self.prim(&args[2]);
+                let (at, end) = (second.0.clone(), size(2, &second));
+                let other = any(vec![below(self, 2, &at), Some(format!("{end} >= {length}"))]);
+                let test = any(vec![low, Some(format!("{start} >= {length}"))]);
+                vec![(test, index, one(&from)), (other, index, one(&at))]
+            }
+            "array.copy" => {
+                let (to, count) = (self.prim(&args[3]), self.prim(&args[4]));
+                let (into, many) = (size(3, &to), size(4, &count));
+                let room = self.count(&args[2]);
+                let test = any(vec![
+                    low,
+                    below(self, 3, &to.0),
+                    below(self, 4, &count.0),
+                    Some(format!("{start} + {many} > {length}")),
+                    Some(format!("{into} + {many} > {room}")),
+                ]);
+                vec![(test, index, "\"a range out of bounds\"".into())]
+            }
+            _ => {
+                let last = self.prim(&args[of + 2]);
+                let (to, end) = (last.0.clone(), size(of + 2, &last));
+                let (from, to) = (tight(&from, first.1, 51), tight(&to, last.1, 51));
+                let wrong = format!("{from} > {to}");
+                let message = match told {
+                    true => super::text::told(
+                        "Range [{}, {}) out of bounds for length {}",
+                        &[&from, &to, &length],
+                    ),
+                    false => "\"a range out of bounds\"".to_string(),
+                };
+                let backwards =
+                    || (wrong.clone(), "Argument", "\"a range that ends before it begins\"".to_string());
+                match name {
+                    "sb.delete" | "sb.replace" => {
+                        // What is past the end is left out.
+                        let test = any(vec![low, Some(wrong), Some(format!("{start} > {length}"))]);
+                        vec![(test, index, message)]
+                    }
+                    "str.from_range" => {
+                        let test = any(vec![
+                            low,
+                            below(self, of + 2, &to),
+                            Some(format!("{start} + {end} > {length}")),
+                        ]);
+                        vec![(test, index, message)]
+                    }
+                    "list.sub" => {
+                        let past = if self.natural(&args[of + 2]) {
+                            format!("{end} > {length}")
+                        } else {
+                            format!("{to} > {length} as i32")
+                        };
+                        vec![(any(vec![low, Some(past)]), index, message), backwards()]
+                    }
+                    // A copy can go past the end.
+                    "array.copy_range" => {
+                        vec![
+                            backwards(),
+                            (any(vec![low, Some(format!("{start} > {length}"))]), index, message),
+                        ]
+                    }
+                    "array.fill_range" | "array.sort_range" => {
+                        vec![backwards(), (any(vec![low, Some(format!("{end} > {length}"))]), index, message)]
+                    }
+                    _ => {
+                        vec![(any(vec![low, Some(wrong), Some(format!("{end} > {length}"))]), index, message)]
+                    }
+                }
+            }
+        }
     }
 
     /// An operation on a builder as a statement of its own, with what comes before it.
@@ -1625,25 +1701,6 @@ impl Gen<'_> {
         }
         let v = self.container(e, false);
         format!("{}.len()", tight(&v.code, v.prec, ATOM))
-    }
-
-    /// An array as a message has it: its length, and what the language calls its elements.
-    fn array_like(&mut self, e: &Expr) -> String {
-        let of = match &e.ty {
-            Type::Array(of) => match &**of {
-                Type::Bool => "boolean",
-                Type::Char => "char",
-                Type::I8 => "byte",
-                Type::I16 => "short",
-                Type::I32 => "int",
-                Type::I64 => "long",
-                Type::F32 => "float",
-                Type::F64 => "double",
-                _ => "object array",
-            },
-            _ => "object array",
-        };
-        format!("({}, \"{of}\")", self.count(e))
     }
 
     // ---- the operations
@@ -3629,7 +3686,7 @@ impl Gen<'_> {
                         return self.own_val(code, ATOM, ty);
                     }
                     self.helpers.insert("unit");
-                    let (code, prec) = self.settle(format!("unit({s}, {i})"), fate);
+                    let (code, prec) = self.settle(format!("unit({s}, {i})"), fate, &class);
                     return self.own_val(code, prec, ty);
                 }
                 let s = text!(0);
@@ -3659,7 +3716,7 @@ impl Gen<'_> {
                     let s = self.text_of(&args[0]);
                     let from = self.prim(&args[1]).0;
                     let to = args.get(2).map_or("None".to_string(), |a| format!("Some({})", self.prim(a).0));
-                    let (code, prec) = self.settle(format!("part({s}, {from}, {to})"), fate);
+                    let (code, prec) = self.settle(format!("part({s}, {from}, {to})"), fate, &class);
                     return Val { mode: Mode::Ref, prec, ..out!("{code}") };
                 }
                 let s = text!(0);

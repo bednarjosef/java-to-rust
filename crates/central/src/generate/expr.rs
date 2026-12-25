@@ -381,10 +381,6 @@ impl Gen<'_> {
             let code = format!("{}[{at}]", tight(&a.code, a.prec, ATOM));
             return Val { code, prec: ATOM, mode: Mode::Place, ty: elem, null, boxed: false };
         }
-        let changing = match get {
-            "at" => "at_mut",
-            _ => "item_mut",
-        };
         let (before, at) = if write && conflicts(&a.code, &at) {
             let name = self.free_name("index");
             (format!("let {name} = {at}; "), name)
@@ -396,20 +392,20 @@ impl Gen<'_> {
         // The helper says which index it was.
         let told = self.is_told(&class);
         if told {
-            self.helpers.insert(if write { changing } else { get });
+            self.helpers.insert(if write { "at_mut" } else { "at" });
         }
         let (code, mode) = if !told {
             let (own, mode) = if write { ("get_mut", Mode::Mut) } else { ("get", Mode::Ref) };
             (format!("{}.{own}({at})", tight(&a.code, a.prec, ATOM)), mode)
         } else if write {
             let list = if through { format!("&mut {}", a.code) } else { self.adapt_mut(a, false) };
-            (format!("{changing}({list}, {at})"), Mode::Mut)
+            (format!("at_mut({list}, {at})"), Mode::Mut)
         } else {
             let list = if through { format!("&{}", a.code) } else { self.adapt_ref(&a, false) };
-            (format!("{get}({list}, {at})"), Mode::Ref)
+            (format!("at({list}, {at})"), Mode::Ref)
         };
         let code = if told {
-            self.settle(code, fate).0
+            self.settle(code, fate, &class).0
         } else {
             self.or_failure(code, fate, &class, Some("\"an index out of bounds\"".into()))
         };
@@ -1944,7 +1940,7 @@ impl Gen<'_> {
             } else {
                 "it".to_string()
             };
-            let kind = if form == Form::Flat || self.is_exception(class) { ".kind" } else { "" };
+            let kind = if form == Form::Flat { ".kind" } else { "" };
             return (
                 format!(
                     "{}.is_some_and(|it| matches!({inner}{kind}, {pattern}))",
@@ -1962,8 +1958,7 @@ impl Gen<'_> {
             }
             return (format!("matches!({code}.kind, {pattern})"), ATOM);
         }
-        let kind = if self.is_exception(class) { ".kind" } else { "" };
-        (format!("matches!({code}{kind}, {pattern})"), ATOM)
+        (format!("matches!({code}, {pattern})"), ATOM)
     }
 
     fn kind_equal(&mut self, class: &str) {
@@ -2236,8 +2231,7 @@ impl Gen<'_> {
     pub fn handed_on<'v>(&mut self, e: &Expr, value: &'v str) -> Option<&'v str> {
         let ExprKind::Call { class, method, direct, .. } = &e.kind else { return None };
         let call = value.strip_suffix('?')?;
-        let within =
-            |a: &Around| matches!(a, Around::Function | Around::Closure { .. } | Around::Block { .. });
+        let within = |a: &Around| matches!(a, Around::Function | Around::Closure { .. });
         if !self.fails_here() || self.around.iter().any(within) {
             return None;
         }
@@ -2270,10 +2264,6 @@ impl Gen<'_> {
         let mut function = false;
         for a in self.around.iter().rev() {
             match a {
-                Around::Block { label, .. } => {
-                    self.helpers.insert("attempt");
-                    return (format!("attempt!('{label}, {code})"), ATOM);
-                }
                 Around::Closure { .. } => return (format!("{code}?"), ATOM),
                 Around::Function => {
                     function = true;
@@ -2802,7 +2792,7 @@ impl Gen<'_> {
         // Java looks for the place before it works the value out, and Rust after.
         if !crate::infer::pure(value) && ty.is_prim() && crate::failures::reaches(self.p, self.f, target) {
             let v = self.val_as_is(target, true);
-            if !v.null && (v.code.contains("attempt!(") || v.code.contains('?')) {
+            if !v.null && v.code.contains('?') {
                 let place = self.free_name("place");
                 let rest = self.update_place(&format!("*{place}"), op, value, at, &ty, None, first);
                 return format!("{{ let {place} = &mut {}; {rest}; }}", v.code);

@@ -31,26 +31,14 @@ macro_rules! file {
 }
 
 const PARTS: &[Part] = &[
-    part("exit_on_panic", &["exit_on_panic"], &[], file!("exit_on_panic")),
-    part("exit_on_unguarded", &["exit_on_panic"], &["guarded"], file!("exit_on_unguarded")),
-    part("guarded", &[], &[], file!("guarded")),
-    part("guard", &["guard"], &["guarded"], file!("guard")),
-    part("attempt", &["attempt"], &[], file!("attempt")),
+    part("guard", &["guard"], &[], file!("guard")),
     part("Error", &[], &[], ""),
     part("with_closed", &["with_closed"], &[], file!("with_closed")),
     part("at", &["at"], &["no_element"], file!("at")),
     part("at_mut", &["at_mut"], &["no_element"], file!("at_mut")),
-    part("item", &["item"], &["no_element"], file!("item")),
-    part("item_mut", &["item_mut"], &["no_element"], file!("item_mut")),
     part("no_element", &[], &[], file!("no_element")),
-    part("unit", &["unit"], &["no_element"], file!("unit")),
-    part("part", &["part"], &["substring", "length", "text_range"], file!("part")),
-    part("text_range", &["text_range"], &[], file!("text_range")),
-    part("text_index", &["text_index"], &["no_element"], file!("text_index")),
-    part("array_range", &["array_range"], &[], file!("array_range")),
-    part("list_range", &["list_range"], &[], file!("list_range")),
-    part("copy_bounds", &["copy_bounds"], &[], file!("copy_bounds")),
-    part("part_bounds", &["part_bounds"], &["copy_bounds"], file!("part_bounds")),
+    part("unit", &["unit"], &["no_element", "to_char"], file!("unit")),
+    part("part", &["part"], &["substring", "length"], file!("part")),
     part("HashCode", &["HashCode"], &[], file!("hash_code")),
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Random", &["Random"], &[], file!("random")),
@@ -91,7 +79,6 @@ const PARTS: &[Part] = &[
 /// round down. Only a program that has these
 /// operations gives up their names.
 const SIGNED: &[Part] = &[
-    part("debug_linked_map", &[], &["LinkedMap"], file!("debug_linked_map")),
     part("place", &["place"], &[], file!("place")),
     part("pick", &["pick"], &["place"], file!("pick")),
     part("pick_mut", &["pick_mut"], &["place"], file!("pick_mut")),
