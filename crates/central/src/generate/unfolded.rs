@@ -249,7 +249,10 @@ fn taken_out(
         Some(field) => field.strip_prefix("next_").unwrap_or(field).to_string(),
         None => "before".to_string(),
     };
-    let own = if used(later, &own) || own == root { "before".to_string() } else { own };
+    let called = text[at(s)].match_indices(&format!("{own}(")).any(|(i, _)| {
+        !text[at(s)][..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == ':')
+    });
+    let own = if used(later, &own) || own == root || called { "before".to_string() } else { own };
     let name = if used(later, &own) { free(&own) } else { own };
     edits.instead(c.whole, name.clone());
     edits.put(start, format!("let {name} = {};\n{act};\n", &text[at(c.place)]));

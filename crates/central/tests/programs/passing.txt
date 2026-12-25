@@ -418,6 +418,7 @@ whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CausesAndMessages
 whole-program/ChainsInTables
 whole-program/CharacterSteps
 whole-program/ChecksWithMessages

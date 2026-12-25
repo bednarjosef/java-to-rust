@@ -2063,8 +2063,19 @@ impl Gen<'_> {
     pub fn parsed(&mut self, name: &str, parse: String, from: &Expr, ty: Ty) -> Val {
         match self.seen(&self.failure_of(name)) {
             Some(class) => {
-                let shown = self.text_of(from);
-                let shown = shown.strip_prefix('&').unwrap_or(&shown).to_string();
+                let text = self.text_of(from);
+                let shown = text.strip_prefix('&').unwrap_or(&text).to_string();
+                // What a call gives is asked for once, for the number and for the message.
+                let mut calls = false;
+                walk_expr(from, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. }), &mut |_| {});
+                if calls && let Some(at) = parse.find(&shown) {
+                    let name = self.free_name("text");
+                    let error = format!("format!(\"For input string: \\\"{{{name}}}\\\"\")");
+                    let error = self.library_error(&class, Some(error));
+                    let parse = format!("{}{name}{}", &parse[..at], &parse[at + shown.len()..]);
+                    let code = self.unfold(format!("{parse}.map_err(|_| {error})"));
+                    return self.own_val(format!("{{ let {name} = {text}; {} }}", code.0), BLOCK, ty);
+                }
                 let message = match self.message_of(name, Some(from)) {
                     Some(message) => message,
                     None if is_name(&shown) => {
@@ -4705,6 +4716,7 @@ impl Gen<'_> {
                     return Val { ty: if self.is_copy(v.ty) { v.ty } else { ty }, ..v };
                 }
                 if *self.f.shape(v.ty) == Shape::Array && name == "text" {
+                    let v = self.container(&args[0], false);
                     return out!("{}.iter().collect::<String>()", tight(&v.code, v.prec, ATOM));
                 }
                 let piece = self.shown(&args[0]);

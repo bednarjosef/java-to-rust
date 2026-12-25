@@ -846,7 +846,7 @@ impl Gen<'_> {
         };
         let mut out = Vec::new();
         let mut text = String::new();
-        let mut next = 0;
+        let (mut next, mut before) = (0, 0);
         let mut chars = letters.into_iter().peekable();
         fn next_char<'e>(
             chars: &mut std::iter::Peekable<impl Iterator<Item = Letter<'e>>>,
@@ -866,6 +866,8 @@ impl Gen<'_> {
                 text.push(c);
                 continue;
             }
+            // `%<s`: the value before once more.
+            let mut numbered = next_char(&mut chars, |c| c == '<').map(|_| before);
             let mut flags = String::new();
             while let Some(c) = next_char(&mut chars, |c| "-+ 0,#(".contains(c)) {
                 flags.push(c);
@@ -874,7 +876,6 @@ impl Gen<'_> {
             while let Some(c) = next_char(&mut chars, |c| c.is_ascii_digit()) {
                 digits.push(c);
             }
-            let mut numbered = None;
             if next_char(&mut chars, |c| c == '$').is_some() {
                 // `%2$s`: the second value, whatever came before.
                 numbered = Some(std::mem::take(&mut digits).parse::<usize>().ok()?.checked_sub(1)?);
@@ -916,7 +917,8 @@ impl Gen<'_> {
                 }
                 _ => {}
             }
-            let arg = *list.get(numbered.unwrap_or(next))?;
+            before = numbered.unwrap_or(next);
+            let arg = *list.get(before)?;
             next += usize::from(numbered.is_none());
             let given: HashSet<String> =
                 list[next..].iter().flat_map(|q| crate::touches::assigned(q)).collect();
