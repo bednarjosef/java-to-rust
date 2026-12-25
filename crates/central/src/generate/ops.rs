@@ -4353,9 +4353,8 @@ pub fn adds(f: &Expr) -> bool {
     l != r && params.iter().any(|p| p.name == l) && params.iter().any(|p| p.name == r)
 }
 
-/// Whether two expressions are written the same and give the same each time.
 /// The value without what only puts a number into an object or takes it out.
-fn unwrapped(e: &Expr) -> &Expr {
+pub fn unwrapped(e: &Expr) -> &Expr {
     fn plain(t: &Type) -> &Type {
         if let Type::Boxed(t) = t { t } else { t }
     }
@@ -4365,6 +4364,7 @@ fn unwrapped(e: &Expr) -> &Expr {
     }
 }
 
+/// Whether two expressions are written the same and give the same each time.
 pub fn same_value(a: &Expr, b: &Expr) -> bool {
     fn text(e: &Expr) -> Option<String> {
         Some(match &e.kind {

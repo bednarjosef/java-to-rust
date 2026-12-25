@@ -100,6 +100,8 @@ pub struct Facts {
     pub errors: Vec<String>,
     /// Which whole numbers are positions.
     pub positions: Positions,
+    /// The lengths of the arrays that are Rust's own, by their nodes.
+    pub fixed: HashMap<u32, usize>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
 }
@@ -132,6 +134,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        fixed: HashMap::new(),
         paired: false,
     };
     let method = (String::new(), String::new());
@@ -228,6 +231,11 @@ impl Facts {
     /// The type of what the node is, for one that nothing is asked of but its node.
     pub fn whole(&self, node: u32) -> Ty {
         Ty { node, null: 0, dynamic: 0, wide: 0, frozen: 0, open: 0 }
+    }
+
+    /// The length of an array whose length is part of its type.
+    pub fn length(&self, t: Ty) -> Option<usize> {
+        self.fixed.get(&self.root(t.node)).copied()
     }
 
     pub fn shape(&self, t: Ty) -> &Shape {
@@ -2183,6 +2191,7 @@ pub fn pure(e: &Expr) -> bool {
                     | "entry.key"
                     | "entry.value"
                     | "str.is_empty"
+                    | "enum.ordinal"
                     | "math.abs"
                     | "math.min"
                     | "math.max"

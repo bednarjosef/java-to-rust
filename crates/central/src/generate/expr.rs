@@ -325,7 +325,8 @@ impl Gen<'_> {
             ExprKind::Items(items) => {
                 let elem = self.f.arg(ty, 0);
                 let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
-                self.made(format!("vec![{}]", items.join(", ")), ty)
+                let vec = if self.f.length(ty).is_some() { "" } else { "vec!" };
+                self.made(format!("{vec}[{}]", items.join(", ")), ty)
             }
         }
     }
@@ -2353,7 +2354,10 @@ impl Gen<'_> {
             self.helpers.insert("nones");
             return format!("nones({n})");
         }
-        format!("vec![{first}; {n}]")
+        match self.f.length(ty) {
+            Some(n) => format!("[{first}; {n}]"),
+            None => format!("vec![{first}; {n}]"),
+        }
     }
 
     /// What a place of the type holds before it is given a value.
@@ -2404,6 +2408,19 @@ impl Gen<'_> {
     pub fn assign(&mut self, target: &Expr, value: &Expr) -> String {
         self.can_fail(target);
         let to = self.f.of(target);
+        // `x = x - a` is `x -= a`.
+        if let ExprKind::Binary { op, l, r } = &value.kind
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+            && value.ty == target.ty
+            && r.ty == target.ty
+            && target.ty.is_number()
+            && crate::infer::pure(target)
+            && super::unwrapped(l).ty == target.ty
+            && super::same_value(super::unwrapped(l), target)
+            && !self.f.null(to)
+        {
+            return self.update(target, *op, r, &target.ty);
+        }
         if let ExprKind::Local(n) = &target.kind {
             return self.assign_local(n, value, to);
         }
@@ -2644,6 +2661,10 @@ impl Gen<'_> {
                     self.old_value(v, target)
                 });
                 let rest = self.update_place(&place, op, value, at, &ty, old);
+                let once = rest.matches(&format!("[{name}]")).count() == 1;
+                if once && crate::infer::pure(value) && !conflicts(&format!("{}[", a.code), &i) {
+                    return rest.replacen(&format!("[{name}]"), &format!("[{i}]"), 1);
+                }
                 return format!("{{ let {name} = {i}; {rest}; }}");
             }
         }
@@ -2670,7 +2691,7 @@ impl Gen<'_> {
         let r = self.prim(value);
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
-            && !matches!(value.kind, ExprKind::Int(n) if n != 0 && n != -1);
+            && !matches!(uncast(value).kind, ExprKind::Int(n) if n != 0 && n != -1);
         if let Some(before) = old {
             let old = Expr { id: 0, ty: ty.clone(), line: self.line, kind: ExprKind::Null };
             let t = self.f.of(value);
@@ -2829,6 +2850,14 @@ pub fn same_place(a: &Expr, b: &Expr) -> bool {
         }
         (ExprKind::Static { class: c, name: m }, ExprKind::Static { class: d, name: n }) => c == d && m == n,
         _ => false,
+    }
+}
+
+/// The number without the casts between kinds of whole numbers around it.
+pub fn uncast(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Cast(inner) if e.ty.is_int() && inner.ty.is_int() => uncast(inner),
+        _ => e,
     }
 }
 
