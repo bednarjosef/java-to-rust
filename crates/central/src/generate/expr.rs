@@ -223,6 +223,13 @@ impl Gen<'_> {
                 }
                 _ => {
                     let v = self.prim(inner);
+                    if *op == UnOp::Neg && self.d.has(&Repair::Wrap(inner.id)) {
+                        return self.own_val(format!("{}.wrapping_neg()", tight(&v.0, v.1, ATOM)), ATOM, ty);
+                    }
+                    if *op == UnOp::Neg && inner.ty.is_int() {
+                        let code = self.operation(format!("-{}", tight(&v.0, v.1, UNARY)), inner);
+                        return self.own_val(code, UNARY, ty);
+                    }
                     let sign = if *op == UnOp::Neg { "-" } else { "!" };
                     self.own_val(format!("{sign}{}", tight(&v.0, v.1, UNARY)), UNARY, ty)
                 }
@@ -1354,7 +1361,7 @@ impl Gen<'_> {
         l: &Expr,
         ty: Ty,
     ) -> Val {
-        let mut b = b;
+        let mut b = distance(op, at, r).unwrap_or(b);
         if matches!(op, BinOp::Div | BinOp::Rem)
             && at.is_int()
             && !matches!(r.kind, ExprKind::Int(n) if n != 0)
@@ -1377,6 +1384,22 @@ impl Gen<'_> {
         };
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
+        if at.is_int()
+            && self.d.has(&Repair::Wrap(r.id))
+            && let Some(name) = wrapping(op)
+        {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) {
+                let n = format!("{} as u32", tight(&b.0, b.1, AS));
+                if op == BinOp::UShr {
+                    let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
+                    let code = format!("({} as {unsigned}).{name}({n}) as {signed}", tight(&a.0, a.1, AS));
+                    return self.own_val(code, AS, ty);
+                }
+                let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
+                return self.own_val(format!("{a}.{name}({n})"), ATOM, ty);
+            }
+            return self.own_val(method(name), ATOM, ty);
+        }
         if at.is_int() {
             let big = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() >= 1 << 20);
             if op == BinOp::Mul
@@ -1404,9 +1427,9 @@ impl Gen<'_> {
         }
         if op == BinOp::UShr {
             let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let code =
-                format!("({} as {unsigned} >> {}) as {signed}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
-            return self.own_val(code, AS, ty);
+            let code = format!("{} as {unsigned} >> {}", tight(&a.0, a.1, AS), tight(&b.0, b.1, 71));
+            let code = self.operation(code, r);
+            return self.own_val(format!("({code}) as {signed}"), AS, ty);
         }
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
@@ -1415,11 +1438,19 @@ impl Gen<'_> {
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
         let left = if a.1 == AS && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) { ATOM } else { left };
-        self.own_val(
-            format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1)),
-            level,
-            ty,
-        )
+        let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
+        let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
+        self.own_val(code, level, ty)
+    }
+
+    /// Marks where the operation, whose last operand is `r`, starts and ends, if rustc has said of
+    /// one that it overflows.
+    fn operation(&mut self, code: String, r: &Expr) -> String {
+        if r.id == 0 || !self.d.has(&Repair::Wrap(0)) {
+            return code;
+        }
+        let mark = self.mark(Repair::Wrap(r.id));
+        format!("{mark}{code}{mark}")
     }
 
     /// `!e`, without the `!` where there is a way.
@@ -2560,6 +2591,8 @@ impl Gen<'_> {
         first: bool,
     ) -> String {
         let r = self.prim(value);
+        let r = distance(op, ty, value).unwrap_or(r);
+        let first = first || at.is_int() && self.d.has(&Repair::Wrap(value.id));
         let divides = matches!(op, BinOp::Div | BinOp::Rem)
             && ty.is_int()
             && !matches!(value.kind, ExprKind::Int(n) if n != 0 && n != -1);
@@ -2577,7 +2610,8 @@ impl Gen<'_> {
                 return format!("{place} = {old}.wrapping_mul({})", r.0);
             }
             if *ty == Type::Bool && matches!(op, BinOp::And | BinOp::Or) || *ty != Type::Char {
-                return format!("{place} {}= {}", sign(op), r.0);
+                let code = format!("{place} {}= {}", sign(op), r.0);
+                return if ty.is_int() { self.operation(code, value) } else { code };
             }
         }
         // Worked out in a wider type and cut back: `b += 1` on a byte, `n *= 0.5` on an int.
@@ -2609,6 +2643,30 @@ impl Gen<'_> {
 /// Whether the expression lists the items of an array or a list.
 pub fn is_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
+}
+
+/// The method that does the operation and wraps around.
+fn wrapping(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => "wrapping_add",
+        BinOp::Sub => "wrapping_sub",
+        BinOp::Mul => "wrapping_mul",
+        BinOp::Div => "wrapping_div",
+        BinOp::Rem => "wrapping_rem",
+        BinOp::Shl => "wrapping_shl",
+        BinOp::Shr | BinOp::UShr => "wrapping_shr",
+        _ => return None,
+    })
+}
+
+/// How far a shift by the literal `r` goes: the program counts by its low bits only.
+fn distance(op: BinOp, at: &Type, r: &Expr) -> Option<(String, u8)> {
+    match r.kind {
+        ExprKind::Int(n) if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::UShr) => {
+            Some(((n & if *at == Type::I64 { 63 } else { 31 }).to_string(), ATOM))
+        }
+        _ => None,
+    }
 }
 
 /// The byte that a character is made of: that of `s.as_bytes()[i] as char`, or of an ASCII literal.
