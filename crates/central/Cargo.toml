@@ -11,7 +11,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
-syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+syn = { version = "2", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 
 [lints.clippy]
 # The generator's `to_own` and `to_char` write code, for which it changes, and the inference's `new`

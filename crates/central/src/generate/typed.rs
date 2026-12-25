@@ -1,0 +1,231 @@
+//! The types of places in the written program, as far as its declarations tell them. References and
+//! boxes count as what they lead to.
+
+use super::edits::at;
+use super::syntax::{all_functions, type_name};
+use std::collections::HashMap;
+use syn::visit::{self, Visit};
+use syn::{Expr, Pat, Type};
+
+pub struct Types {
+    fields: HashMap<String, HashMap<String, Type>>,
+    /// What the functions give, by the type whose `impl` they are in and their name.
+    returns: HashMap<(String, String), Type>,
+}
+
+/// Where a local gets its value from.
+enum Source<'a> {
+    Typed(&'a Type),
+    Value(&'a Expr),
+    /// It is one element of it.
+    Element(&'a Expr),
+    /// It is what is in it, if something is.
+    Inside(&'a Expr),
+}
+
+/// The locals of a function, in the order in which they are declared.
+pub struct Locals<'a> {
+    of: String,
+    all: Vec<(String, usize, Source<'a>)>,
+}
+
+impl Types {
+    pub fn new(file: &syn::File) -> Types {
+        let mut fields = HashMap::new();
+        for item in &file.items {
+            if let syn::Item::Struct(s) = item {
+                let named =
+                    s.fields.iter().filter_map(|f| Some((f.ident.as_ref()?.to_string(), f.ty.clone())));
+                fields.insert(s.ident.to_string(), named.collect());
+            }
+        }
+        let mut returns = HashMap::new();
+        for (of, _, sig, _) in all_functions(file) {
+            if let syn::ReturnType::Type(_, ty) = &sig.output {
+                returns.insert((of, sig.ident.to_string()), (**ty).clone());
+            }
+        }
+        Types { fields, returns }
+    }
+
+    pub fn field(&self, of: &str, name: &str) -> Option<&Type> {
+        self.fields.get(of)?.get(name)
+    }
+
+    /// The type of an expression in the function that has the locals.
+    pub fn of(&self, e: &Expr, locals: &Locals) -> Option<Type> {
+        self.look(e, locals, 12)
+    }
+
+    fn look(&self, e: &Expr, locals: &Locals, deep: usize) -> Option<Type> {
+        let deep = deep.checked_sub(1)?;
+        let found = match e {
+            Expr::Paren(p) => self.look(&p.expr, locals, deep)?,
+            Expr::Reference(r) => self.look(&r.expr, locals, deep)?,
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => self.look(&u.expr, locals, deep)?,
+            Expr::Try(t) => part(&self.look(&t.expr, locals, deep)?, 0)?,
+            Expr::Path(p) => {
+                let name = p.path.get_ident()?.to_string();
+                if name == "self" {
+                    return named(&locals.of);
+                }
+                let here = at(e).start;
+                let known = locals.all.iter().filter(|l| l.0 == name && l.1 <= here).next_back()?;
+                match &known.2 {
+                    Source::Typed(ty) => (*ty).clone(),
+                    Source::Value(e) => self.look(e, locals, deep)?,
+                    Source::Element(e) => element(&self.look(e, locals, deep)?)?,
+                    Source::Inside(e) => part(&self.look(e, locals, deep)?, 0)?,
+                }
+            }
+            Expr::Field(f) => {
+                let of = type_name(&self.look(&f.base, locals, deep)?)?;
+                let syn::Member::Named(name) = &f.member else { return None };
+                self.field(&of, &name.to_string())?.clone()
+            }
+            Expr::Index(i) => element(&self.look(&i.expr, locals, deep)?)?,
+            Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
+            Expr::Call(c) => {
+                let Expr::Path(p) = &*c.func else { return None };
+                let mut names = p.path.segments.iter().rev().map(|s| s.ident.to_string());
+                let (name, of) = (names.next()?, names.next().unwrap_or_default());
+                if of == "mem" {
+                    return self.look(c.args.first()?, locals, deep);
+                }
+                let of = if of == "Self" { locals.of.clone() } else { of };
+                own(self.returns.get(&(of.clone(), name))?, &of)
+            }
+            Expr::MethodCall(m) => {
+                let on = self.look(&m.receiver, locals, deep)?;
+                let of = type_name(&on).unwrap_or_default();
+                if let Some(ty) = self.returns.get(&(of.clone(), m.method.to_string())) {
+                    return Some(plain(own(ty, &of)));
+                }
+                match m.method.to_string().as_str() {
+                    "iter" | "iter_mut" | "into_iter" | "drain" | "rev" | "skip" | "take" | "clone"
+                    | "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "borrow" | "borrow_mut"
+                    | "copied" | "cloned" => on,
+                    "unwrap" | "expect" | "unwrap_or_default" => part(&on, 0)?,
+                    "get" | "get_mut" | "first" | "last" | "front" | "back" | "first_mut" | "last_mut"
+                    | "front_mut" | "back_mut" | "pop" | "pop_front" | "pop_back" | "next" | "find"
+                    | "min_by_key" | "max_by_key" | "min_by" | "max_by" => {
+                        let inside = element(&on)?;
+                        syn::parse_quote!(Option<#inside>)
+                    }
+                    "values" | "values_mut" | "into_values" => {
+                        let inside = element(&on)?;
+                        syn::parse_quote!(Vec<#inside>)
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(plain(found))
+    }
+}
+
+/// The type behind references and boxes.
+fn plain(ty: Type) -> Type {
+    match &ty {
+        Type::Reference(r) => plain((*r.elem).clone()),
+        Type::Paren(p) => plain((*p.elem).clone()),
+        Type::Path(_) if type_name(&ty).is_some_and(|n| n == "Box" || n == "Rc") => {
+            part(&ty, 0).map_or(ty, plain)
+        }
+        _ => ty,
+    }
+}
+
+fn named(name: &str) -> Option<Type> {
+    syn::parse_str(name).ok()
+}
+
+/// `Self` as the type that it stands for.
+fn own(ty: &Type, of: &str) -> Type {
+    if type_name(ty).is_some_and(|n| n == "Self") { named(of).unwrap_or(ty.clone()) } else { ty.clone() }
+}
+
+/// The type that another one has between its brackets.
+fn part(ty: &Type, n: usize) -> Option<Type> {
+    let Type::Path(p) = ty else { return None };
+    let syn::PathArguments::AngleBracketed(all) = &p.path.segments.last()?.arguments else { return None };
+    let types = all.args.iter().filter_map(|a| match a {
+        syn::GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    types.cloned().nth(n)
+}
+
+/// What a list has, and the values of a map.
+fn element(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::Array(a) => Some((*a.elem).clone()),
+        Type::Slice(s) => Some((*s.elem).clone()),
+        _ => match type_name(ty)?.as_str() {
+            "FxHashMap" | "IndexMap" | "BTreeMap" | "HashMap" => part(ty, 1),
+            _ => part(ty, 0),
+        },
+    }
+}
+
+impl<'a> Locals<'a> {
+    /// The type whose function it is.
+    pub fn of(&self) -> &str {
+        &self.of
+    }
+
+    pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {
+        let mut locals = Locals { of: of.to_string(), all: Vec::new() };
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(p) = input
+                && let Pat::Ident(name) = &*p.pat
+            {
+                locals.all.push((name.ident.to_string(), 0, Source::Typed(&p.ty)));
+            }
+        }
+        locals.visit_block(block);
+        locals
+    }
+
+    fn known(&mut self, pat: &'a Pat, source: Source<'a>) {
+        match pat {
+            Pat::Ident(name) => self.all.push((name.ident.to_string(), at(name).start, source)),
+            Pat::Reference(r) => self.known(&r.pat, source),
+            Pat::Type(t) => self.known(&t.pat, Source::Typed(&t.ty)),
+            Pat::TupleStruct(t) if t.path.is_ident("Some") && t.elems.len() == 1 => {
+                if let Source::Value(e) = source {
+                    self.known(&t.elems[0], Source::Inside(e));
+                }
+            }
+            // `for (name, value) in &map`
+            Pat::Tuple(t) if t.elems.len() == 2 => {
+                if let Source::Element(e) = source {
+                    self.known(&t.elems[1], Source::Element(e));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Locals<'a> {
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        visit::visit_local(self, l);
+        match (&l.pat, &l.init) {
+            (Pat::Type(t), None) => self.known(&t.pat, Source::Typed(&t.ty)),
+            (_, Some(i)) => self.known(&l.pat, Source::Value(&i.expr)),
+            _ => {}
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, f: &'a syn::ExprForLoop) {
+        self.known(&f.pat, Source::Element(&f.expr));
+        visit::visit_expr_for_loop(self, f);
+    }
+
+    fn visit_expr_let(&mut self, l: &'a syn::ExprLet) {
+        self.known(&l.pat, Source::Value(&l.expr));
+        visit::visit_expr_let(self, l);
+    }
+}

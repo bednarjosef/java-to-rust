@@ -4,6 +4,7 @@
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
 use crate::generate::ids::{self, Pool};
+use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written};
 use crate::generate::{alike, arms, first, hashes, holders, methods, named, root, syntax, unfolded};
 use crate::infer::Facts;
@@ -161,6 +162,7 @@ pub fn settle(
     let (main, support) = oracle.indexed(main, support, &pools)?;
     let main = oracle.unfolded(main, &support)?;
     let main = oracle.armed(main, &support)?;
+    let main = oracle.narrowed(main, &support, &pools)?;
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let main = named::named(&main, &pools, &statics, &closed.entry.0).unwrap_or(main);
@@ -451,6 +453,58 @@ impl Oracle<'_> {
             }
         }
         Ok(main)
+    }
+
+    /// The accepted program with functions that take the part of everything that they need, and
+    /// with what was taken out of its place for the others left there.
+    fn narrowed(&self, main: String, support: &Option<String>, pools: &[Pool]) -> Result<String, Refusal> {
+        let mut worlds: HashSet<String> = HashSet::from(["World".to_string()]);
+        if let Ok(file) = syn::parse_file(&main) {
+            let types =
+                |f: &syn::Fields, p: &Pool| f.iter().any(|f| f.ident.as_ref().is_some_and(|i| *i == p.name));
+            for (of, fields) in syntax::all_fields(&file) {
+                if pools.iter().any(|p| types(fields, p)) {
+                    worlds.insert(of);
+                }
+            }
+        }
+        let step =
+            |main: String,
+             act: &dyn Fn(&str, &HashMap<String, Less>) -> Option<(String, HashSet<String>)>| {
+                let mut refused: HashMap<String, Less> = HashMap::new();
+                for _ in 0..8 {
+                    let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
+                    let written = Written { main: other, ..Written::default() };
+                    let draft = Draft { written, support: support.clone(), ..Draft::default() };
+                    let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+                    if checked.errors.is_empty() {
+                        return Ok(draft.written.main);
+                    }
+                    let mut found = HashSet::new();
+                    for e in &checked.errors {
+                        self.say(|| format!("not narrowed: {}", e.rendered));
+                        let places = e.about.iter().chain(&e.spans);
+                        found.extend(places.filter_map(|p| arms::function_at(&draft.written.main, p.0)));
+                    }
+                    // The functions that they call can be what is wrong, too.
+                    let mut wrong: HashSet<String> =
+                        found.iter().filter(|f| changed.contains(*f)).cloned().collect();
+                    if wrong.is_empty() {
+                        wrong = found.iter().flat_map(|f| narrowed::called(&draft.written.main, f)).collect();
+                        wrong.retain(|f| changed.contains(f));
+                    }
+                    if wrong.is_empty() {
+                        break;
+                    }
+                    for f in wrong {
+                        let less = if refused.contains_key(&f) { Less::Nothing } else { Less::Whole };
+                        refused.insert(f, less);
+                    }
+                }
+                Ok(main)
+            };
+        let main = step(main, &|text, refused| narrowed::narrowed(text, &worlds, refused))?;
+        step(main, &|text, refused| narrowed::in_place(text, refused))
     }
 
     /// The accepted program with patterns for its tests of what objects are, in the functions where

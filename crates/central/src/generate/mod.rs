@@ -26,6 +26,7 @@ mod matches;
 pub mod methods;
 mod moves;
 pub mod named;
+pub mod narrowed;
 mod numbers;
 mod opened;
 mod ops;
@@ -42,6 +43,7 @@ pub mod syntax;
 mod tables;
 mod text;
 mod tries;
+mod typed;
 mod types;
 pub mod unfolded;
 

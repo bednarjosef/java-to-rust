@@ -2603,11 +2603,16 @@ impl Gen<'_> {
             "map.remove_if" => {
                 let (b, t) = base!(&args[0], true);
                 let (k, v) = (self.f.arg(t, 0), self.f.arg(t, 1));
-                let (p, test) = self.inline(&args[1], &[(k, Mode::Ref), (v, Mode::Ref)], false, Inline::Own);
+                let not = opposite(&args[1]);
+                let test = not.as_ref().unwrap_or(&args[1]);
+                let (p, mut test) = self.inline(test, &[(k, Mode::Ref), (v, Mode::Ref)], false, Inline::Own);
+                if not.is_none() {
+                    test.code = format!("!{}", tight(&test.code, test.prec, UNARY));
+                }
                 let p = p.trim_start_matches('(').trim_end_matches(')');
                 // `retain` lends the values for change.
                 let p = p.replacen(", &", ", &mut ", 1);
-                out!("{b}.retain(|{p}| !{})", tight(&test.code, test.prec, UNARY))
+                out!("{b}.retain(|{p}| {})", test.code)
             }
             "remove_if" => {
                 let values = matches!(&args[0].kind, ExprKind::Op(view, _) if view == "map.values" || view == "map.keys" || view == "map.entries");
@@ -2620,10 +2625,15 @@ impl Gen<'_> {
                     }
                     let i = usize::from(view == "map.values");
                     let elem = self.f.arg(t, i);
-                    let (p, test) = self.inline(&args[1], &[(elem, Mode::Ref)], false, Inline::Own);
+                    let not = opposite(&args[1]);
+                    let test = not.as_ref().unwrap_or(&args[1]);
+                    let (p, mut test) = self.inline(test, &[(elem, Mode::Ref)], false, Inline::Own);
+                    if not.is_none() {
+                        test.code = format!("!{}", tight(&test.code, test.prec, UNARY));
+                    }
                     let both = if i == 1 { format!("_, {p}") } else { format!("{p}, _") };
                     let p = if i == 1 && p.starts_with('&') { format!("_, &mut {}", &p[1..]) } else { both };
-                    return out!("{b}.retain(|{p}| !{})", tight(&test.code, test.prec, UNARY));
+                    return out!("{b}.retain(|{p}| {})", test.code);
                 }
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
@@ -3813,29 +3823,14 @@ impl Gen<'_> {
     }
 
     fn negated_inline(&mut self, f: &Expr, elem: Ty) -> String {
-        if let ExprKind::Lambda { params, body, .. } = &f.kind
-            && let [Stmt { kind: StmtKind::Return(Some(test)), line }] = &body[..]
-        {
-            let not = Expr {
-                id: test.id,
-                ty: Type::Bool,
-                line: *line,
-                kind: ExprKind::Unary { op: UnOp::Not, e: Box::new(test.clone()) },
-            };
-            let lambda = Expr {
-                id: f.id,
-                ty: f.ty.clone(),
-                line: *line,
-                kind: ExprKind::Lambda {
-                    params: params.clone(),
-                    body: vec![Stmt { line: *line, kind: StmtKind::Return(Some(not)) }],
-                    method: None,
-                },
-            };
-            let (p, v) = self.inline(&lambda, &[(elem, Mode::Ref)], false, Inline::Own);
+        let (not, sign) = match opposite(f) {
+            Some(not) => (not, ""),
+            None => (f.clone(), "!"),
+        };
+        let (p, v) = self.inline(&not, &[(elem, Mode::Ref)], false, Inline::Own);
+        if sign.is_empty() {
             return format!("|{p}| {}", v.code);
         }
-        let (p, v) = self.inline(f, &[(elem, Mode::Ref)], false, Inline::Own);
         format!("|{p}| !{}", tight(&v.code, v.prec, UNARY))
     }
 
@@ -5381,4 +5376,45 @@ fn unboxed(e: &Expr) -> &Expr {
         (ExprKind::Cast(inner), Type::Boxed(t)) if inner.ty == **t => inner,
         _ => e,
     }
+}
+
+/// The function that is true where `f` is false: each value that it returns, turned round.
+fn opposite(f: &Expr) -> Option<Expr> {
+    fn turned(body: &mut [Stmt]) {
+        for s in body {
+            if let StmtKind::Return(Some(e)) = &mut s.kind {
+                let kind = match &e.kind {
+                    ExprKind::Bool(b) => ExprKind::Bool(!b),
+                    _ => ExprKind::Unary { op: UnOp::Not, e: Box::new(e.clone()) },
+                };
+                *e = Expr { id: e.id, ty: Type::Bool, line: e.line, kind };
+                continue;
+            }
+            match &mut s.kind {
+                StmtKind::If { t, e, .. } => {
+                    turned(t);
+                    turned(e);
+                }
+                StmtKind::Loop { body, .. }
+                | StmtKind::Each { body, .. }
+                | StmtKind::Block(body)
+                | StmtKind::Labeled { body, .. } => turned(body),
+                StmtKind::Try { body, catches, last, .. } => {
+                    turned(body);
+                    catches.iter_mut().for_each(|c| turned(&mut c.body));
+                    turned(last);
+                }
+                // The arms of a switch are left the same way, and what a function in it returns is its own.
+                StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => {
+                    arms.iter_mut().for_each(|a| turned(&mut a.body));
+                }
+                _ => {}
+            }
+        }
+    }
+    let ExprKind::Lambda { params, body, .. } = &f.kind else { return None };
+    let mut body = body.clone();
+    turned(&mut body);
+    let kind = ExprKind::Lambda { params: params.clone(), body, method: None };
+    Some(Expr { kind, ..f.clone() })
 }

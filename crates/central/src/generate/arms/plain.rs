@@ -133,6 +133,25 @@ impl Function<'_> {
         }
         let mut lets = Lets(Vec::new());
         lets.visit_block(&item.block);
+        // `if let Some(x) = found.copied() { Some(x.size) } else { None }`: clippy makes a `map` of it.
+        let only = |b: &syn::Block, name: &str| match &b.stmts[..] {
+            [Stmt::Expr(Expr::Call(c), None)] => matches!(&*c.func, Expr::Path(p) if p.path.is_ident(name)),
+            [Stmt::Expr(Expr::Path(p), None)] => p.path.is_ident(name),
+            _ => false,
+        };
+        let mapped: Vec<At> = all(item)
+            .into_iter()
+            .filter_map(|e| match e {
+                Expr::If(i) => match i.else_branch.as_ref().map(|e| &*e.1) {
+                    Some(Expr::Block(b)) if only(&i.then_branch, "Some") && only(&b.block, "None") => {
+                        Some(at(&*i.cond))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        lets.0.retain(|(_, value)| !mapped.iter().any(|m| m.end == at(*value).end));
         for (pat, value) in lets.0 {
             if let Pat::TupleStruct(t) = pat
                 && t.path.is_ident("Some")
