@@ -109,6 +109,20 @@ fn reaches(code: &str, b: &str) -> bool {
 impl Gen<'_> {
     // ---- lengths and texts
 
+    /// So many milliseconds, as a `Duration`.
+    fn milliseconds(&mut self, e: &Expr) -> String {
+        let own = self.p.classes.keys().any(|c| crate::simplify::simple(c) == "Duration");
+        let of = if own { "std::time::" } else { "" };
+        let time = match unboxed(e).kind {
+            ExprKind::Int(n) => n.to_string(),
+            _ => {
+                let v = self.prim(e);
+                format!("{} as u64", tight(&v.0, v.1, AS))
+            }
+        };
+        format!("{of}Duration::from_millis({time})")
+    }
+
     /// How many elements or characters, as a `usize`.
     pub fn length(&mut self, _name: &str, e: &Expr) -> String {
         if let ExprKind::Op(name, args) = &e.kind
@@ -1385,6 +1399,10 @@ impl Gen<'_> {
             ExprKind::Call { .. }
                 if super::signs::called(self.p, e).is_some_and(|k| self.f.orders.contains(&k)) =>
             {
+                let code = self.val(e, false).code;
+                (code.strip_suffix(" as i32").unwrap_or(&code).to_string(), ATOM)
+            }
+            ExprKind::Op(name, _) if name == "str.compare_ignore_case" => {
                 let code = self.val(e, false).code;
                 (code.strip_suffix(" as i32").unwrap_or(&code).to_string(), ATOM)
             }
@@ -2827,6 +2845,10 @@ impl Gen<'_> {
                         vec![(any(vec![low, Some(past)]), index, message), backwards()]
                     }
                     // A copy can go past the end.
+                    "array.copy_range" if args.len() > 3 => {
+                        let test = any(vec![low, Some(wrong), Some(format!("{end} > {length}"))]);
+                        vec![(test, index, message)]
+                    }
                     "array.copy_range" => {
                         vec![
                             backwards(),
@@ -6721,8 +6743,15 @@ impl Gen<'_> {
                 self.helpers.insert("clock");
                 out!("{}()", if name == "time.nanos" { "nanos" } else { "millis" })
             }
+            "time.yield" => out!("thread::yield_now()"),
+            "time.spin" => out!("std::hint::spin_loop()"),
+            "sys.cores" => {
+                let cores = "thread::available_parallelism().map_or(1, |n| n.get()) as i32";
+                self.own_val(cores.to_string(), AS, ty)
+            }
             "time.sleep" => {
-                out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
+                let time = self.milliseconds(&args[0]);
+                out!("thread::sleep({time})")
             }
             crate::guards::NEW => {
                 let value = self.own(&args[0], self.f.arg(ty, 0));
@@ -6736,7 +6765,7 @@ impl Gen<'_> {
                     }
                 )
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let at = self.container(&args[0], false);
                 let t = self.f.of(&args[0]);
                 let of = self.f.arg(t, 0);
@@ -6762,6 +6791,25 @@ impl Gen<'_> {
                 self.own_val(code, prec, ty)
             }
             "task.spawn" => out!("{}", self.spawned(e, &args[0])),
+            crate::waits::WAITED => {
+                let (guard, condvar) = (self.val(&args[0], false).code, self.val(&args[1], false).code);
+                let guard = guard.trim_start_matches('*');
+                match args.get(2) {
+                    None => out!("{guard} = {condvar}.wait({guard}).unwrap()"),
+                    Some(time) => {
+                        let time = self.milliseconds(time);
+                        out!("{guard} = {condvar}.wait_timeout({guard}, {time}).unwrap().0")
+                    }
+                }
+            }
+            "condvar.new" => out!("Condvar::new()"),
+            "condvar.notify" => out!("{}.notify_one()", self.val(&args[0], false).code),
+            "condvar.notify_all" => out!("{}.notify_all()", self.val(&args[0], false).code),
+            _ if name.starts_with("monitor.") => {
+                let code = self.error("waiting for an object like this");
+                self.own_val(code, ATOM, ty)
+            }
+            "thread.name" => out!("thread::current().name().unwrap().to_string()"),
             "task.join" => {
                 let t = self.f.of(&args[0]);
                 out!("{}.join().unwrap()", self.own(&args[0], t))
@@ -7347,7 +7395,8 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
             ExprKind::Index { array, index } => format!("{}[{}]", text(array)?, text(index)?),
             ExprKind::Op(name, args)
                 if crate::infer::pure(e)
-                    || matches!(name.as_str(), "list.get" | "str.char_at" | "compare" | "same_value") =>
+                    || matches!(name.as_str(), "list.get" | "str.char_at" | "compare" | "same_value")
+                    || name.starts_with("key.new") =>
             {
                 let args: Option<Vec<String>> = args.iter().map(text).collect();
                 format!("{name}({})", args?.join(","))

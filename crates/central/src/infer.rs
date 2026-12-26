@@ -632,8 +632,8 @@ impl Facts {
     }
 
     pub fn of(&self, e: &Expr) -> Ty {
-        self.exprs[e.id as usize]
-            .unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+        let known = self.exprs.get(e.id as usize).copied().flatten();
+        known.unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
     }
 }
 
@@ -867,6 +867,8 @@ impl Infer<'_> {
             }
             (_, Shape::Unknown) => {}
             (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
+            // An array that the program looks at as a list.
+            (Shape::Array, Shape::List) => into.shape = Shape::List,
             // The wider of the two, where one extends the other.
             (Shape::Class(x), Shape::Class(y)) if x != y && self.p.extends(x, y) => {
                 into.shape = from.shape.clone();
@@ -897,6 +899,7 @@ impl Infer<'_> {
         match (&self.f.nodes[a as usize].shape, &self.f.nodes[b as usize].shape) {
             (Shape::Unknown, _) | (_, Shape::Unknown) => false,
             (Shape::List | Shape::Deque, Shape::List | Shape::Deque) => false,
+            (Shape::Array, Shape::List) | (Shape::List, Shape::Array) => !self.p.listed,
             (Shape::Class(x), Shape::Class(y)) => {
                 let related = |x: &str, y: &str| {
                     self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
@@ -1812,7 +1815,7 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
-            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+            ExprKind::Op(name, args) if name == crate::guards::LOCK || name == crate::guards::READ => {
                 let of = self.expr(&args[0]);
                 self.arg(of, 0)
             }
@@ -1957,7 +1960,7 @@ impl Infer<'_> {
                 self.flow(t[0], to);
                 r
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
             }

@@ -2363,12 +2363,17 @@ impl Gen<'_> {
             out.push_str(&format!("use std::sync::atomic::{};\n", list(&atomics)));
         }
         let shared: Vec<&str> =
-            ["Arc", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
+            ["Arc", "Condvar", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
         if !shared.is_empty() {
             out.push_str(&format!("use std::sync::{};\n", list(&shared)));
         }
-        if code.contains("thread::scope") {
+        if code.contains("thread::") {
             out.push_str("use std::thread;\n");
+        }
+        if mentions(code, "Duration")
+            && !["struct", "enum", "trait"].iter().any(|w| code.contains(&format!("{w} Duration ")))
+        {
+            out.push_str("use std::time::Duration;\n");
         }
         if code.contains("fs::") {
             out.push_str("use std::fs;\n");

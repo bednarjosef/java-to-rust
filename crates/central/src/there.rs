@@ -636,7 +636,19 @@ fn walked_keys(over: &Expr) -> Option<&Expr> {
 }
 
 /// That the map has the key.
-fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
+fn entry(p: &Closed, map: &Expr, key: &Expr) -> Option<Fact> {
+    // A record of the same value is the same key.
+    let key = match (&key.kind, &key.ty) {
+        (ExprKind::New { args, .. }, Type::Class(c, _))
+            if p.classes.get(c).is_some_and(|c| c.kind == ClassKind::Record) =>
+        {
+            match &args[..] {
+                [value] => value,
+                _ => key,
+            }
+        }
+        _ => key,
+    };
     let (m, k) = (place(map)?, place(key)?);
     Some(Fact {
         name: format!("{}[{}]", m.name, k.name),
@@ -697,7 +709,7 @@ impl Walker<'_> {
                 }
             }
             ExprKind::Op(op, args) if op == "map.has" && truth => {
-                self.learn(entry(&args[0], &args[1]));
+                self.learn(entry(self.p, &args[0], &args[1]));
             }
             _ => {}
         }
@@ -776,7 +788,7 @@ impl Walker<'_> {
             body,
             &mut |e| {
                 let own = matches!(&e.kind, ExprKind::Op(op, args) if op == "map.remove"
-                    && self::entry(&args[0], &args[1]).is_some_and(|f| f.name == entry.name)
+                    && self::entry(self.p, &args[0], &args[1]).is_some_and(|f| f.name == entry.name)
                     && matches!(&args[1].kind, ExprKind::Local(n) if n == key));
                 if !own {
                     self.forget_after(e);
@@ -865,7 +877,7 @@ impl Walker<'_> {
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
                     ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
-                        self.knows(&entry(&args[0], &args[1]))
+                        self.knows(&entry(self.p, &args[0], &args[1]))
                     }
                     ExprKind::Op(op, args)
                         if matches!(
@@ -889,7 +901,7 @@ impl Walker<'_> {
                 self.forget_after(e);
                 if let ExprKind::Op(op, args) = &e.kind {
                     if matches!(op.as_str(), "map.put" | "map.compute_if_absent") {
-                        self.learn(entry(&args[0], &args[1]));
+                        self.learn(entry(self.p, &args[0], &args[1]));
                     } else if op == "list.push"
                         || op.starts_with("deque.push")
                         || op.starts_with("deque.offer")
@@ -976,7 +988,7 @@ impl Walker<'_> {
                 let before = self.known.clone();
                 if let Some(map) = walked_keys(over) {
                     let key = Expr { kind: ExprKind::Local(name.clone()), ..over.clone() };
-                    let there = self.stays(entry(map, &key), body, name);
+                    let there = self.stays(entry(self.p, map, &key), body, name);
                     self.learn(there);
                 }
                 self.stmts(body);

@@ -146,6 +146,11 @@ after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(te
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 
+A sorted map or set with an order of its own holds its keys in a record that has this order
+([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
+`ByLength`. An array that the program looks at as a list, `Arrays.asList(names)`, is that list
+([`listed.rs`](../crates/central/src/listed.rs)).
+
 **What is written out is known before the program runs**
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
 `const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
@@ -325,8 +330,14 @@ method or what stands between `lock()` and `unlock()` takes all the locks that i
 it, always in the same order. Before the threads start and after they have ended there are no locks, and
 where each thread of a loop writes to a place of its own in an array, there is none at all.
 
-Threads that run on where their method ends, those that wait for one another, and those that could come
-to because of the order in which they take their locks, stay open.
+Where threads wait for something in an object, `while (count == 0) wait();` or with a `Condition`, all
+that changes in it is behind one `Mutex`, with a `Condvar` beside it
+([`waits.rs`](../crates/central/src/waits.rs)): `count = self.changed.wait(count).unwrap();`. The
+library's queues between threads, its latch and its semaphore are such classes, written in the
+language of the program ([`frontends/java/library`](../frontends/java/library)).
+
+Threads that run on where their method ends, those that wait for an object from outside of its class,
+and those that could wait for one another's locks for ever, stay open.
 
 ## An example
 

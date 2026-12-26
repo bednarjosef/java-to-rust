@@ -415,6 +415,7 @@ fn inline(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
     let compared = only_compared(p, &targets);
+    let entrances = crate::waits::entrances(p, &targets);
     let mut short: BTreeMap<MethodKey, Short> = BTreeMap::new();
     for (k, m) in &p.methods {
         let (value, void) = match m.body.as_deref() {
@@ -430,6 +431,7 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            || entrances.contains(k)
             // What an iterator is asked is known as long as it is a call.
             || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
@@ -963,6 +965,7 @@ pub fn given_again(body: &[Stmt]) -> HashSet<String> {
 fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
+    let entrances = crate::waits::entrances(p, &targets);
     let filling = filling(p, &targets);
     let mut given = crate::drained::goes_on(p);
     given.retain(|k| !changes_others(p, &targets, k));
@@ -971,7 +974,8 @@ fn in_place(p: &mut Closed) -> bool {
         let Some(body) = &m.body else { continue };
         let zero =
             |s: &Stmt| matches!(&s.kind, StmtKind::Return(Some(e)) if matches!(e.kind, ExprKind::Int(0)));
-        if m.kind == MethodKind::Ctor || is_fixed(p, k) || body.last().is_some_and(zero) {
+        let fixed = is_fixed(p, k) || entrances.contains(k);
+        if m.kind == MethodKind::Ctor || fixed || body.last().is_some_and(zero) {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
@@ -2507,6 +2511,8 @@ fn unread(p: &mut Closed) -> bool {
                     filled.insert(n.clone());
                 }
             }
+            // What a guard is given is there for all who take the lock.
+            StmtKind::Let { init: Some(e), .. } if crate::guards::is_lock(e) => {}
             StmtKind::Let { name, init, .. } => {
                 names.insert(name.clone());
                 if !init.as_ref().is_some_and(made) {

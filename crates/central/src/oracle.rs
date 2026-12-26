@@ -14,10 +14,10 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
-    function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
-    spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied, unfolded, unlocked, unused,
-    usual, whole,
+    function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker,
+    matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated,
+    root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied, unfolded,
+    unlocked, unused, usual, walked, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -296,6 +296,9 @@ pub fn settle(
     let ways = |main: &str, what| Some(through::through(main, what, &HashSet::new())?.0);
     let ways_to: Step = &|main, support| Some((ways(main, through::What::Values)?, support));
     let ways_lent: Step = &|main, support| Some((ways(main, through::What::Loans)?, support));
+    let matched: Step = &|main, support| Some((matched::matched(main)?, support));
+    let sized: Step = &|main, support| Some((walked::sized(main)?, support));
+    let walked: Step = &|main, support| Some((walked::walked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
     let spared: Step = &|main, support| Some((spared::spared(main)?, support));
@@ -321,9 +324,12 @@ pub fn settle(
         shared_lent,
         shared,
         cases,
+        matched,
         changed,
         flat,
+        sized,
         gathered,
+        walked,
         direct,
         attempted,
         caught,

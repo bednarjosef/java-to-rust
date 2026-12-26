@@ -60,6 +60,8 @@ public class JavaFrontend {
     static final Map<String, String> resources = new TreeMap<>();
     /** Whether the program asks for any. */
     static boolean asks;
+    /** Whether the program asks what a thread is called. */
+    static boolean names;
     /** Whether the program reads its standard input. */
     static boolean reads;
 
@@ -279,6 +281,7 @@ public class JavaFrontend {
         boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
         library.use(units);
         ListPositions.rewrite(units);
+        Filled.rewrite(units);
         Iterators.rewrite(units);
         task.addTaskListener(new TaskListener() {
             @Override
@@ -464,10 +467,13 @@ final class Lowering {
         JavaFrontend.reads = false;
         JavaFrontend.foreign = false;
         JavaFrontend.asks = false;
+        JavaFrontend.names = false;
         JavaFrontend.resources.clear();
         new com.sun.tools.javac.tree.TreeScanner() {
             @Override
             public void visitSelect(JCFieldAccess s) {
+                JavaFrontend.names |= s.name.contentEquals("getName") && s.sym != null
+                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.Thread");
                 JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
                 JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")

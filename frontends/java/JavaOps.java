@@ -169,7 +169,8 @@ final class JavaOps {
             replaceFirst/2=str.replace_first compareToIgnoreCase/1=str.compare_ignore_case contentEquals/1=equals
             codePoints/0=str.units codePointAt/1=str.char_at""");
         ops("java.lang.Object java.lang.Enum java.lang.Record", """
-            toString/0=text equals/1=equals hashCode/0=hash""");
+            toString/0=text equals/1=equals hashCode/0=hash
+            wait/0=monitor.wait wait/1=monitor.wait notify/0=monitor.notify notifyAll/0=monitor.notify_all""");
         ops("java.lang.Enum", "ordinal/0=enum.ordinal name/0=enum.name compareTo/1=compare");
         ops("java.lang.Comparable", "compareTo/1=compare");
         ops("java.util.Objects", """
@@ -329,7 +330,9 @@ final class JavaOps {
         ops("java.util.random.RandomGenerator", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 getDefault/0=rand.new""");
-        ops("java.lang.Thread", "sleep/1=time.sleep start/0=thread.start join/0=thread.join join/1=thread.join");
+        ops("java.lang.Thread", """
+            sleep/1=time.sleep yield/0=time.yield onSpinWait/0=time.spin start/0=thread.start join/0=thread.join
+            join/1=thread.join""");
         ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong java.util.concurrent.atomic.AtomicBoolean", """
             get/0=atomic.load getPlain/0=atomic.load getAcquire/0=atomic.load set/1=atomic.store lazySet/1=atomic.store
             getAndSet/1=atomic.swap compareAndSet/2=atomic.exchange weakCompareAndSet/2=atomic.exchange""");

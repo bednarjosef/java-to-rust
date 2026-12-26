@@ -262,6 +262,7 @@ features/InnerIterators
 features/InnerSubclassesElsewhere
 features/InnerSubclassesOfGenericClasses
 features/InnerSuperclassesWithExplicitOuters
+features/InsertedInArrays
 features/InstanceOf
 features/InstanceOfClassValues
 features/InstanceOfComparable
@@ -302,6 +303,7 @@ features/LoopBoundGrowsInBody
 features/LoopBoundThroughBorrow
 features/LoopFieldReads
 features/LoopsInLoopsThatLook
+features/LoopsOverKnownLengths
 features/LoopsOverPossiblyNullArrays
 features/LoopsToTextLength
 features/MainArguments
@@ -318,6 +320,7 @@ features/MixedFloatArithmetic
 features/MixedImplementors
 features/MultiplyHigh
 features/NamedPlaces
+features/NamesForWhatIsKnown
 features/NamesThatMeet
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
@@ -399,6 +402,7 @@ features/PublicCloneOfDates
 features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
+features/QuestionsWithNames
 features/QuietInitializerCalls
 features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops
@@ -536,6 +540,7 @@ features/YieldThroughFinally
 porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
+threads/BoundedQueue
 threads/CachedBoxIdentity
 threads/ClosureFactoriesAcrossThreads
 threads/ClosureMethodsAcrossThreads
@@ -549,14 +554,21 @@ threads/LockObject
 threads/MainArgumentsThreads
 threads/MainOnlyStatics
 threads/MonitorsInSharedFamily
+threads/NamesOfWorkers
 threads/OperatorsAcrossThreads
+threads/ProducerConsumer
+threads/QueuesBetweenThreads
 threads/SharedArrayRaces
 threads/SharedArraySlices
 threads/SharedChain
 threads/SharedObjectsInText
 threads/StackObjectsKeptByAWorker
+threads/StaticSynchronized
 threads/SynchronizedCounter
 threads/ThreadedLoopBoundThroughBorrow
+threads/WaitingItsTurn
+threads/WaitsForAll
+threads/WorkersOnOneDepot
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/ActionsOfKinds
@@ -569,6 +581,7 @@ whole-program/AnythingToGoOver
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayFromOwn
 whole-program/ArrayVariants
+whole-program/ArraysAsLists
 whole-program/ArraysFromTheirNumbers
 whole-program/ArraysInStretches
 whole-program/ArraysOfNullFields
@@ -577,6 +590,7 @@ whole-program/AskedAnyway
 whole-program/AskedByInterface
 whole-program/AskedForNothing
 whole-program/AskedLater
+whole-program/AskedOfACopy
 whole-program/AskedProperties
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
@@ -614,6 +628,7 @@ whole-program/CharSequenceOrNull
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
 whole-program/CheckedConstants
+whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
@@ -678,6 +693,7 @@ whole-program/FilledBeforeGiven
 whole-program/FilledByOthers
 whole-program/FilledFromTheStart
 whole-program/FilledInAfterwards
+whole-program/FilledInBraces
 whole-program/FilledInSteps
 whole-program/FilledInTurn
 whole-program/FilledThenGiven
@@ -741,6 +757,7 @@ whole-program/KeysWithOwnEquals
 whole-program/KindOfItsOwn
 whole-program/KindsAsked
 whole-program/KindsHandedOn
+whole-program/KindsInOneMatch
 whole-program/KindsInPlay
 whole-program/KindsOfCharacters
 whole-program/KindsOfPaths
@@ -854,6 +871,7 @@ whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfAWorkshop
 whole-program/OrdersOfFields
+whole-program/OrdersOfTheirOwn
 whole-program/OrdersWithClasses
 whole-program/OrdersWithRuns
 whole-program/OriginOfAnyKind

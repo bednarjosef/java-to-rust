@@ -45,6 +45,10 @@ pub struct Closed {
     pub lone: BTreeSet<String>,
     /// The fields that a class has from an object that was a part of its own: where that had them.
     pub joined: BTreeMap<(String, String), (String, String)>,
+    /// The fields with what threads wait for: each has a lock of its own.
+    pub waits: BTreeSet<(String, String)>,
+    /// Whether some arrays are lists as well.
+    pub listed: bool,
     /// The class of the source that a method comes from which a class has from one above it.
     pub moved: BTreeMap<MethodKey, Class>,
     /// The parameters whose arrays have to be kept in the same way as those that they are given,
@@ -324,6 +328,7 @@ fn close_with(
 
 /// What can be said of the program as a whole once it is closed.
 fn made_simple(p: &mut Closed) {
+    pass("listed", p, crate::listed::listed);
     pass("threads", p, crate::threads::improve);
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);

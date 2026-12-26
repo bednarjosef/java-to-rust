@@ -505,6 +505,7 @@ pub enum ExprKind {
     /// | `sys.env` | a variable of the environment, or none |
     /// | `sys.property` | what is known of the machine by a name that Java has for it, or none |
     /// | `sys.gc` | nothing, where nobody has to look for what is not needed any more |
+    /// | `thread.name` | what the thread is called that asks |
     Op(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Match {
