@@ -5762,6 +5762,10 @@ impl Gen<'_> {
                 out!("{}.{}({} as u32)", number!(0), &name[4..], tight(&n.0, n.1, AS))
             }
             "int.highest_one" | "int.lowest_one" => out!("{}.isolate_{}()", number!(0), &name[4..]),
+            "int.fits_i8" | "int.fits_i16" | "int.fits_u16" | "int.fits_i32" => {
+                let n = self.prim(&args[0]);
+                out!("{}::try_from({}).is_ok()", &name[9..], n.0)
+            }
             "int.reverse_bits" | "int.swap_bytes" => out!("{}.{}()", number!(0), &name[4..]),
             "int.compare_unsigned"
             | "int.div_unsigned"

@@ -120,6 +120,13 @@ final class JavaOps {
                 "java.nio.file.CopyOption");
         // An encoding is its name.
         types("Str", "java.nio.charset.Charset");
+        // A language is its name, too.
+        types("Str", "java.util.Locale");
+        ops("java.util.Locale", "toString/0=same_value equals/1=equals hashCode/0=hash");
+        ops("java.lang.runtime.ExactConversionsSupport", """
+            isIntToByteExact/1=int.fits_i8 isIntToShortExact/1=int.fits_i16 isIntToCharExact/1=int.fits_u16
+            isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
+            isLongToIntExact/1=int.fits_i32""");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");

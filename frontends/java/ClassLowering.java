@@ -903,6 +903,9 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
             }
+            if (owner.getQualifiedName().contentEquals("java.util.Locale") && locale(v.name.toString()) instanceof String known) {
+                return literal(known, JavaFrontend.symbols.stringType, at);
+            }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
         Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
@@ -1102,7 +1105,10 @@ final class ClassLowering {
                 out.add(value(a));
                 continue;
             }
-            if (own || !understood(args.get(i))) {
+            boolean told = !own && List.of("java.util.Locale", "java.nio.charset.Charset").contains(String.valueOf(params.get(i).tsym.getQualifiedName()));
+            if (told && !understood(a) && params.get(i).tsym.getSimpleName().contentEquals("Locale")) {
+                out.add(unsupported(a, "the ways of a language that is not known here"));
+            } else if (!told || !understood(a)) {
                 out.add(value(args.get(i), params.get(i)));
             }
         }
@@ -1308,8 +1314,20 @@ final class ClassLowering {
         }
     }
 
+    /** The name of the language that the constant of {@code Locale} stands for, or null. */
+    private static String locale(String constant) {
+        try {
+            return Locale.class.getField(constant).get(null) instanceof Locale l ? l.toString() : null;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
     /** Whether the argument only says what is always so: that text is UTF-8, or no language's in particular. */
     static boolean understood(JCExpression e) {
+        if (TreeInfo.skipParens(e) instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol s) {
+            return s.name.contentEquals("getDefault") && s.owner.getQualifiedName().contentEquals("java.util.Locale") && m.args.isEmpty();
+        }
         return TreeInfo.symbol(TreeInfo.skipParens(e)) instanceof VarSymbol v && v.isStatic()
                 && Set.of("java.nio.charset.StandardCharsets.UTF_8", "java.util.Locale.ROOT", "java.util.Locale.US",
                         "java.util.Locale.ENGLISH", "java.util.Locale.UK").contains(v.owner.getQualifiedName() + "." + v.name);
@@ -1381,7 +1399,7 @@ final class ClassLowering {
                 case "java.util.ArrayDeque", "java.util.LinkedList" -> "deque.copy";
                 case "java.util.HashSet" -> "set.copy_hash";
                 case "java.util.LinkedHashSet" -> "set.copy_linked";
-                case "java.util.TreeSet" -> "set.copy_tree";
+                case "java.util.TreeSet", "java.util.EnumSet" -> "set.copy_tree";
                 case "java.util.HashMap" -> "map.copy_hash";
                 case "java.util.LinkedHashMap" -> "map.copy_linked";
                 case "java.util.TreeMap" -> "map.copy_tree";
@@ -1416,6 +1434,22 @@ final class ClassLowering {
             if (asked instanceof String s && encoding(s) instanceof String known) {
                 return literal(known, JavaFrontend.symbols.stringType, at);
             }
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Locale") && name.equals("getDefault")) {
+            // All that is written is written like this.
+            return literal("en_US", JavaFrontend.symbols.stringType, at);
+        }
+        if (owner.getQualifiedName().contentEquals("java.lang.reflect.Array") && name.equals("newInstance") && given.size() == 2
+                && given.getFirst() instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
+                && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
+                && TreeInfo.name(asked.meth).contentEquals("getClass") && asked.meth instanceof JCFieldAccess on
+                && on.selected.type.hasTag(TypeTag.ARRAY)) {
+            // `Array.newInstance(items.getClass().getComponentType(), n)`: one like that.
+            return expr(type(on.selected.type), at, Json.tuple("NewArray", Json.list(List.of(args.getLast()))));
+        }
+        if (owner.getQualifiedName().contentEquals("java.lang.Class") && name.equals("cast") && site != null
+                && TreeInfo.skipParens(site) instanceof JCIdent) {
+            return cast(args.getFirst(), type(result), at);
         }
         if (name.equals("getDeclaringClass") && owner.getQualifiedName().contentEquals("java.lang.Enum")) {
             return op("\"Any\"", at, "class_of", List.of(receiver));
