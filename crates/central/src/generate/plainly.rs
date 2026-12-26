@@ -42,9 +42,11 @@ fn once(text: &str) -> Option<String> {
     }
     let mut edits = Edits::new(text);
     let mut any = false;
+    let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
     for (of, _, sig, block) in all_functions(&file) {
         let locals = Locals::new(&of, sig, block);
-        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, found: Vec::new() };
+        let found = Vec::new();
+        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, whole_clones, found };
         look.visit_block(block);
         any |= !look.found.is_empty();
         for (at, new) in look.found {
@@ -87,6 +89,8 @@ struct Look<'t> {
     locals: &'t Locals<'t>,
     /// The constants that are whole numbers.
     numbers: &'t HashMap<String, i128>,
+    /// The program has no `clone` of its own, which could leave something out.
+    whole_clones: bool,
     found: Vec<(At, String)>,
 }
 
@@ -478,6 +482,31 @@ impl Look<'_> {
         Some(format!("{on}.{}({})", if least { "min" } else { "max" }, self.at(with)))
     }
 
+    /// What a copy is made of, where the copy holds no lock meanwhile that this would.
+    fn copied<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let Expr::MethodCall(m) = e else { return None };
+        let from = self.at(&*m.receiver);
+        let held = [".borrow", ".lock(", ".read(", ".write("].iter().any(|h| from.contains(h));
+        let copy = m.method == "clone" && self.whole_clones || m.method == "to_vec";
+        (copy && m.args.is_empty() && !held).then_some(&*m.receiver)
+    }
+
+    /// `(n + 1).to_string()` for `format!("{}", n + 1)`
+    fn alone(&self, m: &syn::Macro) -> Option<String> {
+        let args = arguments(m).filter(|_| m.path.is_ident("format"))?;
+        let [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. }), value] = args[..] else { return None };
+        let code = self.at(value);
+        let one = match value {
+            Expr::Binary(_) | Expr::Cast(_) | Expr::Unary(_) | Expr::Reference(_) => format!("({code})"),
+            Expr::Lit(_) | Expr::Paren(_) | Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => {
+                code.to_string()
+            }
+            Expr::MethodCall(_) | Expr::Call(_) => code.to_string(),
+            _ => return None,
+        };
+        (form.value() == "{}" && !code.contains(['\n', '?'])).then(|| format!("{one}.to_string()"))
+    }
+
     /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
     /// look for `x` in it.
     fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
@@ -491,6 +520,23 @@ impl Look<'_> {
         {
             let clone = if copied.method == "cloned" { ".clone()" } else { "" };
             return Some(format!("{}[{}]{clone}", self.at(&*get.receiver), self.at(&get.args[0])));
+        }
+        const ASKS: [&str; 9] = [
+            "len",
+            "is_empty",
+            "contains",
+            "contains_key",
+            "starts_with",
+            "ends_with",
+            "first",
+            "last",
+            "get",
+        ];
+        if let Some(copied) = self.copied(&m.receiver)
+            && ASKS.iter().any(|a| m.method == a)
+        {
+            let on = at(&*m.receiver);
+            return Some(format!("{}{}", self.at(copied), &self.text[on.end..at(m).end]));
         }
         let [arg] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
         if let Expr::MethodCall(inner) = &*m.receiver
@@ -947,6 +993,11 @@ impl<'a> Visit<'a> for Look<'_> {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
             Expr::If(i) => self.chosen(i),
             Expr::MethodCall(m) => self.called(m),
+            // `rows.clone()[n]`
+            Expr::Index(i) if let Some(rows) = self.copied(&i.expr) => {
+                Some(format!("{}[{}]", self.at(rows), self.at(&*i.index)))
+            }
+            Expr::Macro(m) => self.alone(&m.mac),
             Expr::Unary(u) => self.none(u),
             Expr::Match(m) => match self.arms(m) {
                 Some(found) => {
@@ -1018,6 +1069,21 @@ mod tests {
         becomes("g(rows.get(k).cloned().unwrap());", "g(rows[k].clone());");
         becomes("g(a.sizes.get(&x).copied().unwrap() + 1);", "g(a.sizes[&x] + 1);");
         stays("g(rows.get(k).unwrap());");
+    }
+
+    #[test]
+    fn copies_that_are_only_asked() {
+        becomes("g(rows.clone()[2] + rows[0].clone().len());", "g(rows[2] + rows[0].len());");
+        stays("let more = rows.clone();\ng(rows.borrow().clone().len());");
+    }
+
+    #[test]
+    fn a_value_alone_as_text() {
+        becomes(
+            "g(&format!(\"{}\", x + 1), format!(\"{}\", k.len()));",
+            "g(&(x + 1).to_string(), k.len().to_string());",
+        );
+        stays("g(format!(\"{:3}\", x + 1), format!(\"{}!\", k.len()));");
     }
 
     #[test]
