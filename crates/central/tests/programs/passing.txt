@@ -643,6 +643,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeysWithOwnEquals
+whole-program/KindsAsked
 whole-program/KindsOfFailures
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
