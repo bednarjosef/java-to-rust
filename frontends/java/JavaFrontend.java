@@ -522,7 +522,7 @@ final class Lowering {
             return name;
         }
         if (listed(m) != null) {
-            // One that gives the program's own collection stands beside the one that gives the library's.
+            // One that gives a collection of the program stands beside the one that gives one of the library, or the other way round.
             return methodName(root) + "~";
         }
         int same = 0;
@@ -577,13 +577,24 @@ final class Lowering {
                 && List.of("List", "Set", "Deque").contains(String.valueOf(JavaOps.type(to.tsym.getQualifiedName().toString())));
     }
 
-    /** The method that {@code m} overrides, where that gives one of the library's collections and {@code m} one of the program's; or null. */
+    /** The method that {@code m} overrides, where one of them gives a collection of the library and the other one of the program; or null. */
     MethodSymbol listed(MethodSymbol m) {
-        if (m.isConstructor() || m.isStatic() || collected(m.getReturnType()) == null) {
+        if (m.isConstructor() || m.isStatic() || m.getReturnType().isPrimitive() || m.getReturnType().hasTag(TypeTag.VOID)) {
             return null;
         }
         MethodSymbol root = root(m);
-        return root != m && ours((ClassSymbol) root.owner) && asCollection(m.getReturnType(), root.getReturnType()) ? root : null;
+        return root != m && ours((ClassSymbol) root.owner) && (asCollection(m.getReturnType(), root.getReturnType())
+                || elements(m.getReturnType(), root.getReturnType()) != null) ? root : null;
+    }
+
+    /** The class whose objects are the library's lists, or its sets, as an {@code Iterable} of the program; or null if none is wanted. */
+    ClassSymbol elements(Type from, Type to) {
+        if (from.tsym == null || to.tsym == null || !to.tsym.getQualifiedName().contentEquals("java.lang.Iterable") || !ours(to.tsym)
+                || !(from.tsym instanceof ClassSymbol) || ours(from.tsym)) {
+            return null;
+        }
+        return JavaFrontend.elements.getTypeElement(Library.elements((ClassSymbol) from.tsym)) instanceof ClassSymbol c
+                && classes.containsKey(c) && reached.runs(ClassLowering.member(c, "of")) ? c : null;
     }
 
     /** The types of the method's parameters, by their simple names unless `whole`. */

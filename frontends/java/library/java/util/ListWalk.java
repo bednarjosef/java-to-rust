@@ -12,7 +12,7 @@ public final class ListWalk<T> implements Iterator<T> {
     private final List<T> items;
     private int at;
 
-    private ListWalk(List<T> items) {
+    ListWalk(List<T> items) {
         this.items = items;
     }
 

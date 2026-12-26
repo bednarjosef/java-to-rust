@@ -591,7 +591,7 @@ fn walks(value: &Expr) -> bool {
         && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
         || crate::iterators::walked(value).is_some_and(|list| match &list.kind {
             ExprKind::Op(op, args) => op == "list.copy" && pure(&args[0]),
-            _ => false,
+            kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Local(_)) && pure(list),
         })
 }
 

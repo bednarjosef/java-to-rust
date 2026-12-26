@@ -1179,6 +1179,15 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 }
                 Some(one.kind)
             }
+            // `x == null ? null : x`
+            ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), ref l, ref r }
+                if matches!(r.kind, ExprKind::Null) && pure(l) =>
+            {
+                let (none, some) = if op == BinOp::Eq { (t, other) } else { (other, t) };
+                let whole =
+                    matches!(none.kind, ExprKind::Null) && some.ty == e.ty && crate::tidy::alike(l, some);
+                whole.then(|| take(some).kind)
+            }
             _ => None,
         },
         // `"" + c`
