@@ -2,12 +2,11 @@
 //! the compiler writes it out for each, as it does for the functions of its library. One that hands
 //! it on to others stays with `&dyn Fn`: it could be handed on for ever.
 
-use super::{Change, Part, Texts, tried};
+use super::{Change, Part, Texts, Tools, tried};
 use crate::visit::{self, Visit};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::Path;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -27,14 +26,14 @@ struct Taken {
 const TRIES: usize = 8;
 
 /// The program with all such functions that it builds with.
-pub fn written_out(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
+pub fn written_out(tools: &Tools, mut texts: Texts) -> Texts {
     let all: Vec<String> = generic(&texts.main).into_iter().map(|f| f.0).collect();
     let mut work = if all.is_empty() { Vec::new() } else { vec![all] };
     for _ in 0..TRIES {
         let Some(names) = work.pop() else { break };
         let mine = generic(&texts.main).into_iter().filter(|f| names.contains(&f.0));
         let change = Change(mine.flat_map(|f| f.1).collect());
-        match tried(directory, &texts, externs, &[change]) {
+        match tried(tools, &texts, &[change]) {
             Some(better) => texts = better,
             None if names.len() == 1 => {}
             None => {

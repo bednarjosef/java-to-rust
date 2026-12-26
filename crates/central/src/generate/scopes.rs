@@ -7,8 +7,8 @@ use super::*;
 use crate::spread::{Set, Thing};
 
 /// What can be reached from some values, by their types.
-#[derive(Default)]
-struct Reached {
+#[derive(Clone, Default)]
+pub struct Reached {
     families: HashSet<usize>,
     nodes: HashSet<u32>,
     /// A function value, which can hold anything.
@@ -32,9 +32,12 @@ impl Gen<'_> {
         }
         // What the round shares with what comes after it. The header counts: what it makes and what
         // it walks is there from round to round.
+        let mut out = self.common.shared.get_or_init(|| self.reached_by_all()).clone();
+        if out.unknown {
+            return Default::default();
+        }
         let header: Vec<Stmt> =
             header.iter().map(|e| Stmt { line: e.line, kind: StmtKind::Expr((*e).clone()) }).collect();
-        let mut out = Reached::default();
         let mut names: BTreeSet<&str> = BTreeSet::new();
         let mut this = false;
         for part in [&header[..], body, update] {
@@ -62,9 +65,6 @@ impl Gen<'_> {
         if this && self.plan.family_of.contains_key(&self.this_class) {
             let i = self.family_index(&self.this_class.clone());
             self.reach_family(i, &mut out);
-        }
-        for s in &self.p.statics {
-            self.reach_types(self.f.statics[&(s.class.clone(), s.name.clone())], &mut out);
         }
         if out.unknown {
             return Default::default();
@@ -135,8 +135,17 @@ impl Gen<'_> {
         out
     }
 
+    /// What the statics lead to.
+    fn reached_by_all(&self) -> Reached {
+        let mut out = Reached::default();
+        for s in &self.p.statics {
+            self.reach_types(self.f.statics[&(s.class.clone(), s.name.clone())], &mut out);
+        }
+        out
+    }
+
     fn reach_types(&self, t: Ty, out: &mut Reached) {
-        if !out.nodes.insert(self.f.root(t.node)) {
+        if out.unknown || !out.nodes.insert(self.f.root(t.node)) {
             return;
         }
         let n = self.f.node(t);
@@ -156,11 +165,7 @@ impl Gen<'_> {
         if !out.families.insert(i) {
             return;
         }
-        for c in &self.plan.families[i].classes {
-            for x in &self.p.classes[c].fields {
-                self.reach_types(self.f.fields[&(c.clone(), x.name.clone())], out);
-            }
-        }
+        self.common.fields[i].iter().for_each(|t| self.reach_types(*t, out));
     }
 
     /// Whether the loop with this body is in `main` and nothing outside of it makes anything for

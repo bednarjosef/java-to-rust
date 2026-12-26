@@ -7,7 +7,7 @@ use super::{Accessor, Function, Kinds, only_fails, place, plain};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::snake;
 use crate::generate::syntax::{
-    all_fields, all_functions, arguments, is_assignment, parsed, times, type_name,
+    all_fields, all_functions, arguments, function, is_assignment, parsed, times, type_name,
 };
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
@@ -54,12 +54,12 @@ struct Shared<'k> {
 }
 
 /// A read of a part of an object.
-struct Use<'a> {
+struct Use<'a, 't> {
     at: At,
     /// Where the object is found, from what the function is given on.
     key: String,
     /// The same as the code there has it.
-    found: &'static Expr,
+    found: &'t Expr,
     of: String,
     accessor: &'a Accessor,
     parent: Parent,
@@ -165,9 +165,8 @@ impl<'k> Shared<'k> {
     }
 
     fn rewritten(&self, text: &str, of: &str) -> Option<String> {
-        let item: syn::ImplItemFn = syn::parse_str(text).ok()?;
-        let item: &'static syn::ImplItemFn = Box::leak(Box::new(item));
-        let known = Names::of(item);
+        let item = function(text).ok()?;
+        let known = Names::of(&item);
         let body = [Part::Stmts(&item.block.stmts)];
         let mut uses: Vec<Use> = Vec::new();
         walk(
@@ -261,7 +260,7 @@ impl<'k> Shared<'k> {
 
 /// The names of a function, and what they are of.
 #[derive(Default)]
-struct Names {
+struct Names<'t> {
     /// Those that the code sees outside of functions that take one of the name themselves.
     all: HashSet<String>,
     /// Those that never get another value.
@@ -270,35 +269,35 @@ struct Names {
     given: HashMap<String, String>,
     lends: bool,
     /// Those of them that stand for a place, `let run = &self.runs[id];`, and where they do.
-    stands_for: HashMap<String, Vec<(At, &'static Expr)>>,
+    stands_for: HashMap<String, Vec<(At, &'t Expr)>>,
     /// The functions that are written there, and the names that they take.
     closures: Vec<(At, HashSet<String>)>,
 }
 
-impl Names {
-    fn of(item: &'static syn::ImplItemFn) -> Names {
+impl<'t> Names<'t> {
+    fn of(item: &'t syn::ImplItemFn) -> Names<'t> {
         #[derive(Default)]
-        struct All {
-            names: Names,
+        struct All<'t> {
+            names: Names<'t>,
             changes: HashSet<String>,
             hidden: Vec<HashSet<String>>,
             /// Where the block at hand ends.
             end: usize,
         }
-        impl All {
+        impl All<'_> {
             fn see(&mut self, name: String) {
                 if !self.hidden.iter().any(|h| h.contains(&name)) {
                     self.names.all.insert(name);
                 }
             }
         }
-        impl Visit<'static> for All {
-            fn visit_block(&mut self, b: &'static syn::Block) {
+        impl<'t> Visit<'t> for All<'t> {
+            fn visit_block(&mut self, b: &'t syn::Block) {
                 let end = std::mem::replace(&mut self.end, at(b).end);
                 visit::visit_block(self, b);
                 self.end = end;
             }
-            fn visit_pat_ident(&mut self, i: &'static syn::PatIdent) {
+            fn visit_pat_ident(&mut self, i: &'t syn::PatIdent) {
                 let name = i.ident.to_string();
                 if i.mutability.is_some() {
                     self.changes.insert(name.clone());
@@ -306,13 +305,13 @@ impl Names {
                 self.names.fixed.insert(name.clone());
                 self.see(name);
             }
-            fn visit_expr_path(&mut self, p: &'static syn::ExprPath) {
+            fn visit_expr_path(&mut self, p: &'t syn::ExprPath) {
                 p.path.get_ident().into_iter().for_each(|name| self.see(name.to_string()));
             }
-            fn visit_macro(&mut self, m: &'static syn::Macro) {
+            fn visit_macro(&mut self, m: &'t syn::Macro) {
                 arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
             }
-            fn visit_expr_closure(&mut self, c: &'static syn::ExprClosure) {
+            fn visit_expr_closure(&mut self, c: &'t syn::ExprClosure) {
                 let mut takes = HashSet::new();
                 c.inputs.iter().for_each(|p| names_of(p, &mut takes));
                 self.names.closures.push((at(c), takes.clone()));
@@ -320,7 +319,7 @@ impl Names {
                 visit::visit_expr_closure(self, c);
                 self.hidden.pop();
             }
-            fn visit_local(&mut self, l: &'static syn::Local) {
+            fn visit_local(&mut self, l: &'t syn::Local) {
                 if let (Pat::Ident(i), Some(syn::LocalInit { expr, diverge: None, .. })) = (&l.pat, &l.init)
                     && let Expr::Reference(r) = &**expr
                 {
@@ -346,7 +345,7 @@ impl Names {
     }
 
     /// The place that the name stands for where `e` is.
-    fn place(&self, name: &str, e: &Expr) -> Option<&'static Expr> {
+    fn place(&self, name: &str, e: &Expr) -> Option<&'t Expr> {
         let here = at(e).start;
         let of = self.stands_for.get(name)?.iter().filter(|(scope, _)| scope.contains(&here));
         of.max_by_key(|(scope, _)| scope.start).map(|(_, of)| *of)
@@ -355,8 +354,8 @@ impl Names {
 
 struct Work<'k, 't> {
     shared: &'k Shared<'k>,
-    known: &'t Names,
-    uses: Vec<Use<'k>>,
+    known: &'t Names<'t>,
+    uses: Vec<Use<'k, 't>>,
     /// The names that are new, each with where it is known.
     given: Vec<(At, String)>,
     edits: Edits<'t>,
@@ -371,7 +370,7 @@ fn within(inner: &At, outer: &At) -> bool {
 impl Work<'_, '_> {
     /// Takes the object at `key` apart in the block, or in those within it, where each part of the
     /// block needs it.
-    fn block(&mut self, b: &'static syn::Block, key: &str) {
+    fn block(&mut self, b: &syn::Block, key: &str) {
         let all = at(b);
         let inside: Vec<usize> = (0..self.uses.len())
             .filter(|i| self.uses[*i].key == key && within(&self.uses[*i].at, &all))
@@ -400,13 +399,13 @@ impl Work<'_, '_> {
     }
 
     /// The same in the blocks of a statement.
-    fn nested(&mut self, s: &'static Stmt, key: &str) {
-        struct Blocks(Vec<&'static syn::Block>);
-        impl Visit<'static> for Blocks {
-            fn visit_block(&mut self, b: &'static syn::Block) {
+    fn nested(&mut self, s: &Stmt, key: &str) {
+        struct Blocks<'t>(Vec<&'t syn::Block>);
+        impl<'t> Visit<'t> for Blocks<'t> {
+            fn visit_block(&mut self, b: &'t syn::Block) {
                 self.0.push(b);
             }
-            fn visit_expr_closure(&mut self, _: &'static syn::ExprClosure) {}
+            fn visit_expr_closure(&mut self, _: &'t syn::ExprClosure) {}
         }
         let mut blocks = Blocks(Vec::new());
         blocks.visit_stmt(s);
@@ -414,7 +413,7 @@ impl Work<'_, '_> {
     }
 
     /// `if !matches!(**order, Order::Timer { .. }) { panic!("..") }`: the kind that it wants.
-    fn check(&self, s: &'static Stmt, key: &str) -> Option<String> {
+    fn check(&self, s: &Stmt, key: &str) -> Option<String> {
         let Stmt::Expr(Expr::If(test), _) = s else { return None };
         let Expr::Unary(not) = &*test.cond else { return None };
         let Expr::Macro(m) = &*not.expr else { return None };
@@ -429,13 +428,7 @@ impl Work<'_, '_> {
     }
 
     /// Takes the object apart before the statement `i` of the block, for the reads `later`.
-    fn open(
-        &mut self,
-        b: &'static syn::Block,
-        i: usize,
-        later: &[usize],
-        checked: Option<String>,
-    ) -> Option<()> {
+    fn open(&mut self, b: &syn::Block, i: usize, later: &[usize], checked: Option<String>) -> Option<()> {
         let kinds = self.shared.kinds;
         let of = self.uses[later[0]].of.clone();
         let mut variants: Vec<String> = kinds.enums[&of].iter().map(|v| v.name.clone()).collect();
@@ -561,9 +554,9 @@ impl Work<'_, '_> {
     }
 
     /// Whether something before the place `last` can change what the function was given.
-    fn changes(&self, stmts: &'static [Stmt], last: usize) -> bool {
+    fn changes(&self, stmts: &[Stmt], last: usize) -> bool {
         let mut found = false;
-        let mut see = |e: &'static Expr, _: &Parent| {
+        let mut see = |e: &Expr, _: &Parent| {
             if at(e).start >= last || found {
                 return;
             }
@@ -617,10 +610,10 @@ fn roots(e: &Expr, known: &Names) -> bool {
 }
 
 /// The names that the patterns of a statement give.
-fn pats(s: &'static Stmt, out: &mut HashSet<String>) {
+fn pats(s: &Stmt, out: &mut HashSet<String>) {
     struct Pats<'o>(&'o mut HashSet<String>);
-    impl Visit<'static> for Pats<'_> {
-        fn visit_pat(&mut self, p: &'static Pat) {
+    impl<'t> Visit<'t> for Pats<'_> {
+        fn visit_pat(&mut self, p: &'t Pat) {
             names_of(p, self.0);
         }
     }
@@ -631,8 +624,8 @@ fn pats(s: &'static Stmt, out: &mut HashSet<String>) {
 #[derive(Default)]
 struct Certain(Vec<At>);
 
-impl Visit<'static> for Certain {
-    fn visit_expr(&mut self, e: &'static Expr) {
+impl<'t> Visit<'t> for Certain {
+    fn visit_expr(&mut self, e: &'t Expr) {
         match e {
             Expr::If(i) => self.visit_expr(&i.cond),
             Expr::While(w) => self.visit_expr(&w.cond),
@@ -650,21 +643,21 @@ impl Visit<'static> for Certain {
         }
     }
 
-    fn visit_local(&mut self, l: &'static syn::Local) {
+    fn visit_local(&mut self, l: &'t syn::Local) {
         if let Some(i) = &l.init {
             self.visit_expr(&i.expr);
         }
     }
 
-    fn visit_macro(&mut self, m: &'static syn::Macro) {
+    fn visit_macro(&mut self, m: &'t syn::Macro) {
         arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
     }
 }
 
 /// The function without the names for places that nothing uses any more.
 fn without_unused(text: String, known: &Names) -> String {
-    let Ok(item) = syn::parse_str::<syn::ImplItemFn>(&text) else { return text };
-    struct Lets<'n>(&'n Names, Vec<(At, syn::Ident)>);
+    let Ok(item) = function(&text) else { return text };
+    struct Lets<'n>(&'n Names<'n>, Vec<(At, syn::Ident)>);
     impl<'a> Visit<'a> for Lets<'_> {
         fn visit_local(&mut self, l: &'a syn::Local) {
             if let Pat::Ident(i) = &l.pat

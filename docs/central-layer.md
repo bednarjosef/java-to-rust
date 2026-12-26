@@ -233,9 +233,11 @@ out not to be needed are taken back. In a large program, the first draft also sa
 reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
-what each core found out can be joined. rustc sees such a program in pieces that begin where the text
-says so, and looks again only at those that changed ([`pieces.rs`](../crates/central/src/pieces.rs)). The
-complaints that are left after a few rounds without
+what each core found out can be joined. rustc sees such a program with the bodies left blank that it
+had nothing against before, unless the function names something that has another head now, and
+without such functions that nothing else names
+([`known_bodies.rs`](../crates/central/src/oracle/known_bodies.rs)). It sees all of it before the
+program counts as accepted. The complaints that are left after a few rounds without
 progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
 is still known, so that the rest of the program is written as if it were there.
 
@@ -303,12 +305,16 @@ plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x 
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
-([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). At the end, each long arm of a `match` in a
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)); one that a step makes something of which is
+not Rust at all does without that step at once. At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
 the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
 rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the
-steps come once more at the end, for what the suggestions have made simpler.
+steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy
+sees all at first and at the end, and in between what it does not know yet. If all of the text does not
+build in the end though the parts did, what made it so is done again with rustc looking at everything
+each time.
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,

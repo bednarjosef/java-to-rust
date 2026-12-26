@@ -2,12 +2,11 @@
 //! program that only hashes texts. All of these go at first, and those come back that the compiler
 //! misses.
 
-use super::{Change, Texts, built, changed};
+use super::{Change, Texts, Tools, changed, said_of};
 use crate::generate::edits::at;
 use quote::ToTokens;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
 use syn::{Item, Type};
 
 /// How often the compiler is asked: what comes back can need others.
@@ -16,7 +15,7 @@ const ROUNDS: usize = 5;
 /// Traits of the library whose absence changes nothing but whether the program builds.
 const PLAIN: [&str; 4] = ["Default", "Extend", "FromIterator", "IntoIterator"];
 
-pub fn needed(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
+pub fn needed(tools: &Tools, texts: Texts) -> Texts {
     let Some(mut left_out) = texts.support.as_deref().map(candidates).filter(|c| !c.is_empty()) else {
         return texts;
     };
@@ -24,7 +23,8 @@ pub fn needed(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         let changes: Vec<Change> =
             left_out.iter().map(|(_, from, to)| Change(vec![(false, *from, *to, String::new())])).collect();
         let better = changed(&texts, &changes);
-        let Some(report) = built(directory, &better, externs) else { return texts };
+        // Who needs one of them does not name it, so all of the program is looked at.
+        let Some(report) = said_of(tools, &better, true) else { return texts };
         let missed = missed(&report);
         if missed.is_empty() {
             let builds = !report

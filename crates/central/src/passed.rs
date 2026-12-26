@@ -1,6 +1,7 @@
 //! Parameters that say nothing new. Where each call hands over `battle` and `battle.random`, the
 //! method can ask the battle: one parameter less, and the battle can own what is only its own.
 
+use crate::dissolve::Made;
 use crate::generate::{same_value, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
@@ -39,12 +40,16 @@ struct Site<'a> {
 }
 
 /// The method that an expression names.
-fn called(e: &Expr) -> Option<MethodKey> {
+fn called(e: &Expr) -> Option<Made<'_>> {
     match (&e.kind, &e.ty) {
-        (ExprKind::Call { class, method, .. }, _) => Some((class.clone(), method.clone())),
-        (ExprKind::New { ctor, .. }, Type::Class(c, _)) => Some((c.clone(), ctor.clone())),
+        (ExprKind::Call { class, method, .. }, _) => Some(Made(class, method)),
+        (ExprKind::New { ctor, .. }, Type::Class(c, _)) => Some(Made(c, ctor)),
         _ => None,
     }
+}
+
+fn key(Made(class, method): Made) -> MethodKey {
+    (class.to_string(), method.to_string())
 }
 
 /// The methods that calls cannot tell apart, by the one that stands for them.
@@ -58,11 +63,20 @@ pub fn groups(p: &Closed) -> BTreeMap<MethodKey, MethodKey> {
         k.clone()
     }
     // A call can name a class that only says that there is such a method.
-    let mut named: BTreeSet<MethodKey> = p.methods.keys().cloned().collect();
+    let mut seen: HashSet<MethodKey> = p.methods.keys().cloned().collect();
     for m in p.methods.values() {
         let body = m.body.as_deref().unwrap_or_default();
-        walk(body, &mut |e| named.extend(called(e)), &mut |_| {});
+        walk(
+            body,
+            &mut |e| {
+                if let Some(k) = called(e).filter(|k| !seen.contains(k)) {
+                    seen.insert(key(k));
+                }
+            },
+            &mut |_| {},
+        );
     }
+    let named: BTreeSet<MethodKey> = seen.into_iter().collect();
     for key in &named {
         let (class, method) = key;
         if p.methods.get(key).is_some_and(|m| m.kind == MethodKind::Ctor) {
@@ -86,39 +100,43 @@ fn own_body(p: &Closed, class: &str, method: &str) -> Option<(String, String)> {
 
 /// The fields that methods give other values, and the methods that they call.
 #[derive(Default)]
-pub struct Writes {
-    fields: BTreeMap<MethodKey, HashSet<(String, String)>>,
-    calls: BTreeMap<MethodKey, BTreeSet<MethodKey>>,
+pub struct Writes<'a> {
+    fields: HashMap<&'a MethodKey, HashSet<(String, String)>>,
+    calls: HashMap<&'a MethodKey, HashSet<&'a MethodKey>>,
 }
 
-impl Writes {
+/// Whose are the changes that can happen at any time.
+static ANYONE: MethodKey = (String::new(), String::new());
+
+impl<'a> Writes<'a> {
     /// `group` gives the one that stands for all that a call cannot tell from a method.
-    pub fn of(p: &Closed, group: &dyn Fn(&MethodKey) -> Option<MethodKey>) -> Writes {
+    pub fn of(p: &'a Closed, group: &dyn Fn(Made) -> Option<&'a MethodKey>) -> Writes<'a> {
         let mut writes = Writes::default();
         // The library calls methods of the classes that extend or implement something of its own.
         let library = |c: &&str| p.supers(c).any(|s| !p.classes.contains_key(s));
         let known: HashSet<&str> = p.classes.keys().map(String::as_str).filter(library).collect();
         let known: HashSet<&str> = known.iter().flat_map(|c| [vec![*c], p.all_supers(c)].concat()).collect();
         for (from, m) in &p.methods {
-            let around = group(from).unwrap_or_else(|| from.clone());
+            let around = group(Made(&from.0, &from.1)).unwrap_or(from);
             if known_name(&from.1) || known.contains(from.0.as_str()) {
-                writes.calls.entry(anyone()).or_default().insert(around.clone());
+                writes.calls.entry(&ANYONE).or_default().insert(around);
             }
             let mut see = |e: &Expr| {
-                let mut write = |e: &Expr, by: &MethodKey| {
-                    let calls = called(e).and_then(|k| group(&k));
-                    writes.calls.entry(by.clone()).or_default().extend(calls);
+                let mut write = |e: &Expr, by| {
+                    if let Some(g) = called(e).and_then(group) {
+                        writes.calls.entry(by).or_default().insert(g);
+                    }
                     if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
                         && let ExprKind::Field { class, name, .. } = &target.kind
                         && !(m.kind == MethodKind::Ctor && from.0 == *class)
                     {
-                        writes.fields.entry(by.clone()).or_default().insert((class.clone(), name.clone()));
+                        writes.fields.entry(by).or_default().insert((class.clone(), name.clone()));
                     }
                 };
-                write(e, &around);
+                write(e, around);
                 // Who runs a function, and when, is not known.
                 if let ExprKind::Lambda { body, .. } = &e.kind {
-                    walk(body, &mut |e| write(e, &anyone()), &mut |_| {});
+                    walk(body, &mut |e| write(e, &ANYONE), &mut |_| {});
                 }
             };
             walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
@@ -128,9 +146,8 @@ impl Writes {
 
     /// The fields that can get another value while the method runs.
     pub fn while_running(&self, method: &MethodKey) -> HashSet<(String, String)> {
-        let anyone = anyone();
-        let mut seen: BTreeSet<&MethodKey> = [method, &anyone].into_iter().collect();
-        let mut left = vec![method, &anyone];
+        let mut seen: HashSet<&MethodKey> = [method, &ANYONE].into_iter().collect();
+        let mut left = vec![method, &ANYONE];
         let mut out = HashSet::new();
         while let Some(k) = left.pop() {
             out.extend(self.fields.get(k).into_iter().flatten().cloned());
@@ -140,14 +157,9 @@ impl Writes {
     }
 }
 
-/// Whose are the changes that can happen at any time.
-fn anyone() -> MethodKey {
-    MethodKey::default()
-}
-
 /// A parameter of the methods that a field of another argument has.
 struct Needless {
-    group: BTreeSet<MethodKey>,
+    group: HashSet<MethodKey>,
     at: usize,
     source: Source,
     /// Whether the field keeps its value while the methods run.
@@ -157,11 +169,11 @@ struct Needless {
 /// The first parameter that each call takes from a field of another argument.
 fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
     let mut out = Vec::new();
-    let groups = groups(p);
-    let group = |k: &MethodKey| {
-        groups.get(k).cloned().or_else(|| {
-            let owner = p.implementation(&k.0, &k.1)?;
-            groups.get(&(owner, k.1.clone())).cloned()
+    let groups: HashMap<MethodKey, MethodKey> = groups(p).into_iter().collect();
+    let group = |Made(class, method): Made| {
+        groups.get(&Made(class, method)).or_else(|| {
+            let owner = p.implementation(class, method)?;
+            groups.get(&Made(&owner, method))
         })
     };
     let mut of_group: HashMap<&MethodKey, Vec<&MethodKey>> = HashMap::new();
@@ -169,15 +181,15 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
     let bodies = |g: &MethodKey| -> BTreeSet<MethodKey> {
         of_group[g].iter().filter(|k| p.methods.contains_key::<MethodKey>(*k)).map(|k| (*k).clone()).collect()
     };
-    let mut sites: BTreeMap<MethodKey, Vec<Site>> = BTreeMap::new();
+    let mut sites: BTreeMap<&MethodKey, Vec<Site>> = BTreeMap::new();
     // What is not only called from the bodies of methods keeps its parameters.
-    let mut open: BTreeSet<MethodKey> = BTreeSet::new();
+    let mut open: BTreeSet<&MethodKey> = BTreeSet::new();
     let writes = Writes::of(p, &group);
     for (from, m) in &p.methods {
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| {
-                if let Some(g) = called(e).and_then(|k| group(&k)) {
+                if let Some(g) = called(e).and_then(group) {
                     match &e.kind {
                         ExprKind::Call { recv, args, .. } => {
                             sites.entry(g).or_default().push(Site { from, recv: recv.as_deref(), args });
@@ -191,21 +203,21 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             },
             &mut |s| {
                 if let StmtKind::Construct { on: Type::Class(c, _), ctor, .. } = &s.kind {
-                    open.extend(group(&(c.clone(), ctor.clone())));
+                    open.extend(group(Made(c, ctor)));
                 }
             },
         );
     }
     let mut outside = |e: &Expr| {
-        walk_expr(e, &mut |e| open.extend(called(e).and_then(|k| group(&k))), &mut |_| {});
+        walk_expr(e, &mut |e| open.extend(called(e).and_then(group)), &mut |_| {});
     };
     p.statics.iter().filter_map(|s| s.init.as_ref()).for_each(&mut outside);
     p.classes.values().flat_map(|c| &c.constants).flat_map(|k| &k.args).for_each(&mut outside);
     for (name, c) in &p.classes {
-        open.extend(c.constants.iter().filter_map(|k| group(&(name.clone(), k.ctor.clone()))));
+        open.extend(c.constants.iter().filter_map(|k| group(Made(name, &k.ctor))));
     }
     for (g, sites) in &sites {
-        if open.contains(g) || g == &p.entry || known_name(&g.1) {
+        if open.contains(g) || **g == p.entry || known_name(&g.1) {
             continue;
         }
         let args = 0..sites[0].args.len();

@@ -8,7 +8,7 @@ use crate::ir::*;
 use crate::passed::{Writes, groups};
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::usually::only_bodies;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeMap;
 
 /// How many fields of one object a method is given at least, and how many if it takes a lot.
@@ -58,8 +58,8 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
             &mut |_| {},
         );
     }
-    let of = groups(p);
-    let writes = Writes::of(p, &|k| of.get(k).cloned());
+    let of: HashMap<MethodKey, MethodKey> = groups(p).into_iter().collect();
+    let writes = Writes::of(p, &|k| of.get(&k));
     let written = |k: &MethodKey| {
         let owner = || p.implementation(&k.0, &k.1).map(|owner| (owner, k.1.clone()));
         let group = of.get(k).cloned().or_else(|| of.get(&owner()?).cloned());

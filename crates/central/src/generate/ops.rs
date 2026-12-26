@@ -5856,7 +5856,7 @@ impl Gen<'_> {
                 out!("{bytes}.iter().map(|&b| char::from(b as u8)).collect::<String>()")
             }
             "str.bytes" | "str.from_bytes"
-                if args.len() > 1 && !crate::settings::encoded(name, args, |e| e) =>
+                if args.len() > 1 && !crate::settings::encoded(name, args, |_| None) =>
             {
                 let of = match &args[1].kind {
                     ExprKind::Str(of) if of.starts_with("UTF-16") => of.as_str(),

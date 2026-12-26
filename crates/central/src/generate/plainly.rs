@@ -5,6 +5,7 @@
 //! without what the rest of them already says.
 
 use super::edits::{At, Edits, at};
+use super::rounds::each_function;
 use super::shorter::only;
 use super::spared::{is_constant, is_one};
 use super::syntax::{
@@ -47,15 +48,6 @@ const GIVING: [&str; 8] =
 
 /// The program with what can be said plainly.
 pub fn plainly(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(next);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
@@ -73,22 +65,22 @@ fn once(text: &str) -> Option<String> {
         if gives { &mut giving } else { &mut silent }.insert(sig.ident.to_string());
     }
     silent.retain(|name| !giving.contains(name));
-    let mut edits = Edits::new(text);
-    let mut any = false;
     let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
-    for (of, _, sig, block) in all_functions(&file) {
-        let locals = Locals::new(&of, sig, block);
+    each_function(text, &[(); ROUNDS], &mut |f, ()| {
+        let locals = Locals::new(f.of, f.sig, f.block);
         let (types, numbers) = (&types, &numbers);
         let found = Vec::new();
-        let mut look = Look { text, types, locals: &locals, numbers, whole_clones, silent: &silent, found };
-        look.visit_block(block);
-        look.last(sig, block);
-        any |= !look.found.is_empty();
+        let mut look =
+            Look { text: f.text, types, locals: &locals, numbers, whole_clones, silent: &silent, found };
+        look.visit_block(f.block);
+        look.last(f.sig, f.block);
+        let mut edits = Edits::new(f.text);
+        let any = !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
         }
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+        any.then_some(edits)
+    })
 }
 
 /// The program without the empty lines that statements left behind which are gone.
