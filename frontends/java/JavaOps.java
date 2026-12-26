@@ -131,6 +131,9 @@ final class JavaOps {
                 "java.nio.file.CopyOption");
         // An encoding is its name.
         types("Str", "java.nio.charset.Charset");
+        // So is what makes digests, for the class here that collects the bytes.
+        types("Str", "java.security.MessageDigest");
+        ops("java.security.MessageDigest", "getInstance/1=same_value getAlgorithm/0=same_value getDigestLength/0=digest.size digest/1=digest.of");
         // A language is its name, too.
         types("Str", "java.util.Locale");
         ops("java.util.Locale", "toString/0=same_value equals/1=equals hashCode/0=hash");

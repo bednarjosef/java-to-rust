@@ -46,7 +46,7 @@ pub trait Numbers {
             ExprKind::Cast(inner) => {
                 let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
                 let from = plain(&inner.ty);
-                wide && *from == Type::Char
+                wide && matches!(from, Type::Char | Type::U8)
                     || (from == plain(&e.ty) || wide && *from == Type::I32) && self.natural(inner)
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
@@ -78,7 +78,7 @@ pub trait Numbers {
             ExprKind::Cast(inner) => {
                 let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
                 let from = plain(&inner.ty);
-                wide && *from == Type::Char
+                wide && matches!(from, Type::Char | Type::U8)
                     || (from == plain(&e.ty) || wide && *from == Type::I32) && self.short(inner)
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
@@ -1367,7 +1367,8 @@ impl<'a> Find<'a> {
             ExprKind::Cast(inner) => {
                 // Whether it is in a box or not, it is the same number.
                 let same = plain(&inner.ty) == plain(&e.ty);
-                inner.ty == Type::Char || of(inner) && (same || self.most(m, inner, env) <= limit(&e.ty))
+                matches!(inner.ty, Type::Char | Type::U8)
+                    || of(inner) && (same || self.most(m, inner, env) <= limit(&e.ty))
             }
             ExprKind::Cond { t, e, .. } => of(t) && of(e),
             ExprKind::Assign { value, .. } => return of(value),
@@ -1505,6 +1506,7 @@ impl<'a> Find<'a> {
             ExprKind::Int(n) => return i128::from(*n).max(0),
             ExprKind::Cast(inner) => match plain(&inner.ty) {
                 Type::Char => 0xffff,
+                Type::U8 => 0xff,
                 Type::I32 | Type::I64 => of(inner),
                 _ => ANY,
             },
@@ -2441,8 +2443,11 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
 }
 
-/// Whether the character is one of a text that nothing in the loop can change: `to.charAt(0)`.
+/// Whether nothing in the loop can change the character: it has a name, or is one of a text, `to.charAt(0)`.
 fn stays(e: &Expr, body: &[Stmt]) -> bool {
+    if let ExprKind::Local(n) = &e.kind {
+        return !crate::specialize::assigns(body, n);
+    }
     let ExprKind::Op(name, args) = &e.kind else { return false };
     let [text, Expr { kind: ExprKind::Int(_), .. }] = &args[..] else { return false };
     if name != "str.char_at" {

@@ -380,6 +380,7 @@ pub struct Numbers {
     next: ExprId,
     needed: HashSet<ExprId>,
     untested: HashSet<ExprId>,
+    labels: HashMap<ExprId, (String, String)>,
     /// Those of the needed ones whose lack is a failure that the program catches.
     wanted: Wanted,
 }
@@ -391,11 +392,12 @@ impl Numbers {
             wanted: wanted(p),
             needed: std::mem::take(&mut p.needed),
             untested: std::mem::take(&mut p.untested),
+            labels: std::mem::take(&mut p.labels),
         }
     }
 
     pub fn give_back(self, p: &mut Closed) {
-        (p.exprs, p.needed, p.untested) = (self.next, self.needed, self.untested);
+        (p.exprs, p.needed, p.untested, p.labels) = (self.next, self.needed, self.untested, self.labels);
     }
 
     pub fn id(&mut self) -> ExprId {
@@ -426,6 +428,9 @@ impl Numbers {
         }
         if self.untested.contains(&from) {
             self.untested.insert(to);
+        }
+        if let Some(name) = self.labels.get(&from) {
+            self.labels.insert(to, name.clone());
         }
     }
 }
@@ -844,6 +849,7 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
                             "array.len"
                                 | "list.get"
                                 | "str.char_at"
+                                | "str.last"
                                 | "str.sub"
                                 | "str.sub_from"
                                 | "map.get"

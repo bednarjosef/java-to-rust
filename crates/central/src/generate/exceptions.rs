@@ -705,7 +705,7 @@ impl Gen<'_> {
                 Shape::Str => Some("String"),
                 Shape::Prim(Type::Bool) => Some("Boolean"),
                 Shape::Prim(Type::Char) => Some("Character"),
-                Shape::Prim(Type::I8) => Some("Byte"),
+                Shape::Prim(Type::I8 | Type::U8) => Some("Byte"),
                 Shape::Prim(Type::I16) => Some("Short"),
                 Shape::Prim(Type::I32) => Some("Integer"),
                 Shape::Prim(Type::I64) => Some("Long"),

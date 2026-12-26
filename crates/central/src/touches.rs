@@ -46,7 +46,7 @@ fn kinds(t: &Type) -> Kinds {
 fn prim(t: &Type) -> u32 {
     match t {
         Type::Bool => 0,
-        Type::I8 => 1,
+        Type::I8 | Type::U8 => 1,
         Type::I16 => 2,
         Type::I32 | Type::Size | Type::Index => 3,
         Type::I64 => 4,
@@ -877,7 +877,8 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 77] = [
+    const READERS: [&str; 78] = [
+        "digest.",
         "array.copy",
         "array.empty",
         "array.len",

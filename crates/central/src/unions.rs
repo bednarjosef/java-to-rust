@@ -912,7 +912,7 @@ impl<'a> Unions<'a> {
             Type::Str => "Text".into(),
             Type::Bool => "Bool".into(),
             Type::Char => "Char".into(),
-            Type::I8 => "Byte".into(),
+            Type::I8 | Type::U8 => "Byte".into(),
             Type::I16 => "Short".into(),
             Type::I32 => "Int".into(),
             Type::I64 => "Long".into(),

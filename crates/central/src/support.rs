@@ -66,6 +66,8 @@ const PARTS: &[Part] = &[
     part("encoded", &["encoded"], &[], file!("encoded")),
     part("decoded", &["decoded"], &[], file!("decoded")),
     part("property", &["property"], &[], file!("property")),
+    part("digest_by", &["digest_by"], &[], file!("digest_by")),
+    part("digest_size", &["digest_size"], &[], file!("digest_size")),
     part("split_by", &["split_by"], &[], file!("split_by")),
     part("split_where", &["split_by"], &[], file!("split_where")),
     part("split_runs", &["split_runs"], &[], file!("split_runs")),

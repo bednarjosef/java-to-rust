@@ -69,6 +69,7 @@ pub fn change(lint: &str, said: &Value, main: &str) -> Option<Change> {
     let (start, end) = (at("byte_start")?, at("byte_end")?);
     let parts: Vec<Part> = match lint {
         "unused_variables" => variable(main, start, end)?,
+        "unused_assignments" => vec![assigned(main, start)?],
         "unused_must_use" | "path_statements" | "unnecessary_operation" | "no_effect" => {
             let stop = end + usize::from(main[end..].starts_with(';'));
             let e: Expr = syn::parse_str(&main[start..end]).ok()?;
@@ -111,6 +112,18 @@ fn variable(main: &str, start: usize, end: usize) -> Option<Vec<Part>> {
     let more = main[end..].starts_with([',', ' ']) || main[end..].starts_with('\n');
     let shorthand = field && more && !before.contains('|') && !before.contains('(');
     Some(vec![(true, start, end, if shorthand { format!("{name}: _") } else { format!("_{name}") })])
+}
+
+/// `i += 1;`, where nothing looks at `i` after that.
+fn assigned(main: &str, start: usize) -> Option<Part> {
+    let stop = statement_end(main, start)?;
+    let Ok(Stmt::Expr(e, Some(_))) = syn::parse_str::<Stmt>(&main[start..stop]) else { return None };
+    let (to, value) = match &e {
+        Expr::Assign(a) => (&a.left, &a.right),
+        Expr::Binary(b) if crate::generate::syntax::is_assignment(&b.op) => (&b.left, &b.right),
+        _ => return None,
+    };
+    (matches!(**to, Expr::Path(_)) && quiet(value)).then(|| whole_lines(main, start, stop))
 }
 
 /// Where the statement that starts at a place ends.
@@ -219,6 +232,13 @@ mod tests {
             "self.known.get(&id).copied()",
             "fn f() {\n    g();\n}\n",
         );
+    }
+
+    #[test]
+    fn a_step_that_nobody_sees_goes() {
+        let code = "    all.insert(i, x);\n    i += 1;\n    break;\n";
+        check("unused_assignments", code, "i += 1", "    all.insert(i, x);\n    break;\n");
+        check("unused_assignments", code, "i +", "    all.insert(i, x);\n    break;\n");
     }
 
     #[test]

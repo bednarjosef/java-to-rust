@@ -31,6 +31,7 @@ pub mod flat;
 pub mod function_names;
 pub mod gathered;
 mod given;
+pub mod goes_last;
 pub mod guards;
 pub mod hashes;
 mod hidden;
@@ -68,6 +69,7 @@ pub mod outright;
 pub mod owned;
 pub mod parted;
 pub mod parts;
+pub mod passes_on;
 pub mod peeks;
 pub mod pieces;
 pub mod placed;
@@ -87,6 +89,7 @@ mod shown;
 mod signed;
 mod signs;
 pub mod spared;
+pub mod spelled;
 pub mod stacks;
 pub mod steady;
 pub mod steps;
@@ -105,6 +108,7 @@ mod tries;
 pub mod twins;
 pub mod typed;
 mod types;
+pub mod unbraced;
 mod unchanged;
 pub mod uncopied;
 pub mod unfolded;
@@ -1438,6 +1442,7 @@ pub fn prim(t: &Type) -> &'static str {
     match t {
         Type::Bool => "bool",
         Type::I8 => "i8",
+        Type::U8 => "u8",
         Type::I16 => "i16",
         Type::I32 => "i32",
         Type::Size => "usize",

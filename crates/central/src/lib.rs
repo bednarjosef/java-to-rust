@@ -43,6 +43,7 @@ mod construct;
 mod copies;
 mod counts;
 mod delegated;
+mod digests;
 mod dissolve;
 mod drained;
 mod early;
@@ -80,6 +81,7 @@ mod kept;
 mod keyed;
 mod kinds;
 mod laid;
+mod lasts;
 mod later;
 mod latest;
 mod layout;
@@ -98,6 +100,7 @@ mod missing;
 mod narrower;
 mod nexts;
 mod nobody;
+mod octets;
 mod one_kind;
 mod only;
 mod opened;
@@ -383,8 +386,9 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, assured, certain, chained, direct, itself, maybe, one_name, otherwise, placed, plainly,
-        repeated, shorter, spared, steady, sure, tails, through, unused, usual, which,
+        apart, assured, certain, chained, direct, goes_last, itself, maybe, one_name, otherwise, passes_on,
+        placed, plainly, repeated, shorter, spared, spelled, steady, sure, tails, through, unbraced, unused,
+        usual, which,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -401,6 +405,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "mostly" => usual::mostly(text),
         "one_name" => one_name::one_name(text),
         "otherwise" => otherwise::otherwise(text),
+        "passed_on" => passes_on::passed_on(text),
         "plainly" => plainly::plainly(text),
         "repeated" => repeated::repeated(text),
         "shorter" => shorter::shorter(text),
@@ -411,7 +416,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "parts" => steady::parts(text, &none),
         "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "spelled" => spelled::spelled(text),
         "sure" => sure::sure(text),
+        "unbraced" => unbraced::unbraced(text),
+        "goes_last" => goes_last::goes_last(text),
         "through" => ways(through::What::Values),
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
@@ -857,6 +865,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("letters", letters::improve),
         ("waits", waits::improve),
         ("guards", guards::improve),
+        ("octets", octets::improve),
     ];
     for &(name, improve) in passes {
         if facts.errors.is_empty()

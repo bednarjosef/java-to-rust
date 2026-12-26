@@ -429,6 +429,9 @@ impl Gen<'_> {
             "fs.read_bytes" => {
                 let path = self.path_of(&args[0]);
                 let bytes = self.or_io(format!("fs::read({path})"), ty);
+                if self.byte_type(ty) == "u8" {
+                    return bytes;
+                }
                 own(self, format!("{}.iter().map(|&b| b as i8).collect::<Vec<i8>>()", base(&bytes)))
             }
             "fs.read_lines" => {
@@ -448,6 +451,10 @@ impl Gen<'_> {
                     && let Some(all) = items.iter().map(byte).collect::<Option<Vec<String>>>()
                 {
                     (format!("&[{}]", all.join(", ")), format!("[{}]", all.join(", ")))
+                } else if name.ends_with("bytes") && self.byte_type(self.f.of(&args[1])) == "u8" {
+                    let v = self.val(&args[1], false);
+                    let v = self.solid(v, false);
+                    (self.adapt_ref(&v, false), v.code)
                 } else {
                     let items = self.source(&args[1]).code;
                     let items = if name.ends_with("lines") {
@@ -665,6 +672,41 @@ impl Gen<'_> {
             text = text.replace(&format!("-({code})"), &format!("-({code}_i32)"));
         }
         text
+    }
+
+    /// The digest of bytes, or how long one is.
+    pub fn digest(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        if name == "digest.size" {
+            self.helpers.insert("digest_size");
+            let of = self.text_of(&args[0]);
+            return self.own_val(format!("digest_size({of})"), ATOM, ty);
+        }
+        let known = match &args[0].kind {
+            ExprKind::Str(name) => crate::digests::named(name),
+            _ => None,
+        };
+        let by = if known.is_none() { self.text_of(&args[0]) } else { String::new() };
+        let v = self.val(&args[1], false);
+        let v = self.solid(v, false);
+        let mut bytes = self.adapt_ref(&v, false);
+        if self.byte_type(v.ty) != "u8" {
+            bytes =
+                format!("&{}.iter().map(|&b| b as u8).collect::<Vec<u8>>()", tight(&v.code, v.prec, ATOM));
+        }
+        let made = match known {
+            Some(digest) => format!("{}::digest({bytes}).to_vec()", digest.made),
+            None => {
+                self.helpers.insert("digest_by");
+                format!("digest_by({by}, {bytes})")
+            }
+        };
+        let code = if self.byte_type(ty) == "u8" {
+            made
+        } else {
+            format!("{}.iter().map(|&b| b as i8).collect::<Vec<i8>>()", made.trim_end_matches(".to_vec()"))
+        };
+        self.made(code, ty)
     }
 
     /// Names of 128 bits.

@@ -859,6 +859,11 @@ impl Gen<'_> {
     /// The place as an `Option`; that of an end is one although the program says that it is there.
     fn part_there(&mut self, place: &Expr, write: bool) -> Val {
         match crate::ends::end_of(place) {
+            Some((of, front)) if *self.f.shape(self.f.of(of)) == Shape::Str => {
+                let text = self.on(of);
+                let code = format!("{text}.chars().{}()", if front { "next" } else { "next_back" });
+                Val { null: true, ..self.own_val(code, ATOM, self.f.of(place)) }
+            }
             Some((of, front)) => self.end_there(of, front, write),
             None => self.val_there(place, write),
         }
@@ -1560,7 +1565,7 @@ impl Gen<'_> {
                 items.is_empty()
                     || matches!(
                         self.f.shape(self.f.arg(ty, 0)),
-                        Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32)
+                        Shape::Prim(Type::I64 | Type::I8 | Type::U8 | Type::I16 | Type::F32)
                     )
             }
             // Where a function is called, rustc has to know its type.
@@ -3494,6 +3499,23 @@ impl Gen<'_> {
 
     // ---- matches
 
+    /// The constant that the program names in place of the value, `OPERATOR => ..`, if it is of the type
+    /// that is matched.
+    fn label(&mut self, e: &Expr, on: Ty) -> Option<String> {
+        let key = self.p.labels.get(&e.id)?.clone();
+        let ty = *self.f.statics.get(&key)?;
+        let fits = match e.kind {
+            ExprKind::Int(_) | ExprKind::Char(_) => self.ty(ty) == self.ty(on),
+            ExprKind::Str(_) => *self.f.shape(on) == Shape::Str && *self.f.shape(ty) == Shape::Str,
+            _ => false,
+        };
+        if !fits || self.f.null(ty) || self.constant(&key.0, &key.1) != Some(false) {
+            return None;
+        }
+        self.statics_used.insert(key.clone());
+        Some(super::shout(&self.static_name(&key.0, &key.1)))
+    }
+
     pub fn match_value(&mut self, _e: &Expr, subject: &Expr, arms: &[Arm], ty: Ty) -> String {
         let label = self.fresh_label("value");
         self.yields.push((label, false, ty, self.around.len()));
@@ -3599,6 +3621,7 @@ impl Gen<'_> {
             _ => v.code.clone(),
         };
         let _ = single;
+        let said = !self.is_size(subject);
         let mut covered: BTreeSet<String> = BTreeSet::new();
         let everything: BTreeSet<String> = match (&class, form) {
             (Some(c), Some(Form::Constants)) => {
@@ -3649,6 +3672,7 @@ impl Gen<'_> {
                         local: subject_local.clone(),
                         null: has_null,
                         write,
+                        said,
                         body: &a.body,
                         guard: a.guard.as_ref(),
                     },
@@ -3758,6 +3782,9 @@ impl Gen<'_> {
                 {
                     covered.insert(name.clone());
                 }
+                if let Some(name) = self.label(e, on).filter(|_| m.said) {
+                    return some(name);
+                }
                 let v = self.val(e, false);
                 some(v.code)
             }
@@ -3854,8 +3881,14 @@ impl Gen<'_> {
                             (None, false) if boxed && v.mode == Mode::Ref => format!("**{}", v.code),
                             (None, _) => self.adapt_ref(&v, null),
                         };
-                        let inner =
-                            Matched { local: Some(l), null, write: false, body: m.body, guard: m.guard };
+                        let inner = Matched {
+                            local: Some(l),
+                            null,
+                            write: false,
+                            said: true,
+                            body: m.body,
+                            guard: m.guard,
+                        };
                         let at = self.deeper.len();
                         let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
                         self.deeper.insert(at, format!("let {text} = {there}"));
@@ -3889,7 +3922,14 @@ impl Gen<'_> {
                         }
                         _ => {
                             let write = m.write && self.is_pattern_changed(sub);
-                            let inner = Matched { local: None, null, write, body: m.body, guard: m.guard };
+                            let inner = Matched {
+                                local: None,
+                                null,
+                                write,
+                                said: true,
+                                body: m.body,
+                                guard: m.guard,
+                            };
                             let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
                             parts.push(format!("{f}: {text}"));
                         }
@@ -3937,7 +3977,7 @@ impl Gen<'_> {
                 self.locals.insert(n.clone(), l);
                 continue;
             }
-            let inner = Matched { local: None, null, write: false, body: m.body, guard: m.guard };
+            let inner = Matched { local: None, null, write: false, said: true, body: m.body, guard: m.guard };
             let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
             self.deeper.push(format!("let {text} = {place}"));
         }
@@ -3969,7 +4009,8 @@ impl Gen<'_> {
                     }
                 }
                 _ => {
-                    let inner = Matched { local: None, null, write: false, body: m.body, guard: m.guard };
+                    let inner =
+                        Matched { local: None, null, write: false, said: true, body: m.body, guard: m.guard };
                     parts.push(format!("{f}: {}", self.pattern(sub, t, &inner, &mut BTreeSet::new(), false)));
                 }
             }
@@ -4151,6 +4192,8 @@ struct Matched<'a> {
     null: bool,
     /// Something is changed through a name of the pattern.
     write: bool,
+    /// The value is of the type that the program gives it, and not a position.
+    said: bool,
     body: &'a [Stmt],
     guard: Option<&'a Expr>,
 }
