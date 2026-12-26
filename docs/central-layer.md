@@ -160,7 +160,9 @@ tell, takes a value that is there, and so does one that looks something up by it
 without. What was read through is there from then on, until it gets something else. What was looked up
 to be kept in a list has to be found, unless the program ever asks whether
 something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
-later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
+later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)), and a field that
+the first method running on a new object always fills, such as the `kind` of a reader that goes to its
+first token, begins as any other constant ([`filled.rs`](../crates/central/src/filled.rs)).
 The value that a round of a loop leaves for the next one in a variable has a name of its own until then
 ([`latest.rs`](../crates/central/src/latest.rs)): `let row = read(line, last); .. last = Some(row);`.
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
