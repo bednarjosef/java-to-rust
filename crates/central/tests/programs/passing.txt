@@ -588,6 +588,7 @@ whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuildersAsSequences
+whole-program/BuiltByName
 whole-program/BuiltFromAnother
 whole-program/ByOwner
 whole-program/BytesOfFiles
@@ -726,6 +727,7 @@ whole-program/KindsInPlay
 whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
+whole-program/KnownOnceRead
 whole-program/LabelledSet
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat

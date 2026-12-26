@@ -157,7 +157,8 @@ An array that a method only looks at says nothing about the others that go there
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
 tell, takes a value that is there, and so does one that looks something up by it that it cannot do
-without. What was looked up to be kept in a list has to be found, unless the program ever asks whether
+without. What was read through is there from then on, until it gets something else. What was looked up
+to be kept in a list has to be found, unless the program ever asks whether
 something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
 later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
 The value that a round of a loop leaves for the next one in a variable has a name of its own until then
