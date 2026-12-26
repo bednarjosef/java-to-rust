@@ -396,6 +396,7 @@ impl Builder {
         p.classes.remove(&self.class);
         p.created.remove(&self.class);
         p.created.insert(self.built.clone());
+        p.settle();
         p.declared.retain(|k| k.0 != self.class);
         let short = p.classes[&self.built].short.clone();
         for m in p.methods.values_mut() {

@@ -149,7 +149,9 @@ fn most_have(text: &str, fields: &[&syn::Field], all: &[&ExprStruct]) -> Option<
     }
     let given = usual.iter().filter(|u| u.is_none()).count();
     let common = fields.len() - given;
-    let worth = given <= GIVEN && common >= FIELDS && spared > 2 * fields.len() + 2 * all.len();
+    // One less is worth it where there are more than a few places.
+    let enough = common >= FIELDS || common + 1 == FIELDS && given <= FEW;
+    let worth = given <= GIVEN && enough && spared > 2 * fields.len() + 2 * all.len();
     worth.then_some(usual)
 }
 
@@ -325,6 +327,24 @@ mod tests {
         assert!(new.contains("fn new(kind: Kind) -> Self {"), "{new}");
         assert!(new.contains("fn a(kind: Kind) -> Run {\nRun::new(kind)\n}"), "{new}");
         assert!(new.contains("Run { side: -1, ..Run::new(kind) }"), "{new}");
+    }
+
+    #[test]
+    fn three_fields_are_enough_where_many_places_have_them() {
+        let made = |n: usize| {
+            let one = |i: usize| {
+                format!(
+                    "fn f{i}(kind: Kind, id: usize) -> Run {{\nRun {{ kind, id, left: 0, late: false, at: None }}\n}}\n"
+                )
+            };
+            let all: String = (0..n).map(one).collect();
+            format!(
+                "struct Run {{\nkind: Kind,\nid: usize,\nleft: i32,\nlate: bool,\nat: Option<usize>,\n}}\n\n{all}"
+            )
+        };
+        assert!(usual(&made(9)).is_none());
+        let new = usual(&made(12)).expect("there are twelve of them");
+        assert!(new.contains("fn f8(kind: Kind, id: usize) -> Run {\nRun::new(kind, id)\n}"), "{new}");
     }
 
     #[test]

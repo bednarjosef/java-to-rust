@@ -10,6 +10,8 @@
 
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::missing::Known;
+use crate::positions::Numbers as _;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +55,15 @@ pub struct Seen {
     pub expr: u32,
     pub line: u32,
     pub class: String,
+}
+
+/// Whether an operation that can fail by a number is given one that is fine.
+fn is_fine(op: &str, args: &[Expr]) -> bool {
+    match op {
+        "str.repeat" | "stream.limit" | "stream.skip" => counts(&args[1]),
+        "list.copies" => counts(&args[0]),
+        _ => false,
+    }
 }
 
 /// Core's name of the failure that an operation raises when it cannot do its work.
@@ -116,6 +127,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.copy_range" if args.len() > 3 => out.push("ArrayIndex"),
             "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")
@@ -396,6 +408,12 @@ pub fn find(it: &Program) -> Failures {
             seen.push(Seen { method: s.method.clone(), expr, line, class: s.class.clone() });
         }
     }
+    // What makes a failure gives that one, whatever else goes wrong in it.
+    let rigid = |k: &MethodKey| {
+        rigid(k)
+            || p.methods.get(k).is_some_and(|m| m.kind == MethodKind::Ctor)
+                && p.classes.get(&k.0).is_some_and(|c| c.kind == ClassKind::Exception)
+    };
     let mut work: Vec<(bool, usize, &str)> = Vec::new();
     for (i, s) in sites.iter().enumerate() {
         let from = &names[at[i]];
@@ -1094,7 +1112,8 @@ impl<'a> Visit<'a> {
                     self.call(self.called(&args[0]).unwrap_or_else(functions));
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
-                if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {
+                let raised = if frozen { Some("Unsupported") } else { raised_by(name) };
+                if let Some(f) = raised.filter(|_| !is_fine(name, args) && !self.counted(name, args)) {
                     // A program can say of one operation what it raises.
                     self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, By::Program);
                 }
@@ -1116,6 +1135,16 @@ impl<'a> Visit<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Whether an operation that fails for a count below zero is given another one.
+    fn counted(&self, name: &str, args: &[Expr]) -> bool {
+        let count = match name {
+            "stream.limit" | "stream.skip" | "str.repeat" => &args[1],
+            "list.copies" => &args[0],
+            _ => return false,
+        };
+        Known { positions: &self.it.f.positions, method: &self.method }.natural(count)
     }
 
     /// The program's own `toString`, `compareTo`, .. that an operation on its objects runs.

@@ -1,7 +1,7 @@
 //! The long arms of the long functions of an accepted program become functions of their own, which rustc
 //! has to accept as well: it says the types of what they are given, and after that what is wrong.
 
-use super::{Complaint, Draft, Oracle};
+use super::{Complaint, Draft, Of, Oracle};
 use crate::Refusal;
 use crate::generate::Written;
 use crate::generate::apart::{self, Part};
@@ -23,7 +23,7 @@ impl Oracle<'_> {
             let Some(new) = apart::apart(&main, &parts, &refused) else { break };
             let written = Written { main: new, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok(draft.written.main);
             }

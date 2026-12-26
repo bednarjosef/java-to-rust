@@ -7,6 +7,7 @@ use crate::ir::*;
 use crate::left::{pass, step};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{PoisonError, RwLock};
 
 /// The program, closed: classes and methods under names of their own, `Box<I32>` and `max/2<I32>`.
 #[derive(Clone, Debug, Default)]
@@ -45,11 +46,17 @@ pub struct Closed {
     pub lone: BTreeSet<String>,
     /// The fields that a class has from an object that was a part of its own: where that had them.
     pub joined: BTreeMap<(String, String), (String, String)>,
+    /// The fields with what threads wait for: each has a lock of its own.
+    pub waits: BTreeSet<(String, String)>,
+    /// Whether some arrays are lists as well.
+    pub listed: bool,
     /// The class of the source that a method comes from which a class has from one above it.
     pub moved: BTreeMap<MethodKey, Class>,
     /// The parameters whose arrays have to be kept in the same way as those that they are given,
     /// though the methods only look at them.
     pub tied: BTreeSet<(MethodKey, usize)>,
+    /// The methods after which nobody uses their object any more, and that hand on a part of it.
+    pub takes: BTreeSet<MethodKey>,
     /// Whether the two questions that iterators are asked have been made one.
     pub asked: bool,
     /// What a method calls a value of a kind that it tests for: `instanceof Integer count`.
@@ -59,9 +66,33 @@ pub struct Closed {
     /// That of them which what is shared is called after.
     pub whole: Option<String>,
     kin: Option<Kin>,
+    ran: Ran,
     /// The failures of the machine that something catches. In a large program they are looked for
     /// once: there can only be fewer later.
     pub(crate) machine: std::sync::OnceLock<BTreeSet<&'static str>>,
+}
+
+/// What the calls of a program can run, by class and method, once it does not change any more. A copy
+/// of the program is there to be changed, and begins without.
+#[derive(Debug, Default)]
+struct Ran(RwLock<Option<Implementations>>);
+
+/// Those of each class's methods.
+type Implementations = HashMap<String, HashMap<String, Vec<MethodKey>>>;
+
+impl Clone for Ran {
+    fn clone(&self) -> Ran {
+        Ran::default()
+    }
+}
+
+/// As long as this is there, nobody changes the program.
+pub struct Unchanged<'a>(&'a Closed);
+
+impl Drop for Unchanged<'_> {
+    fn drop(&mut self) {
+        *self.0.ran.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// Which classes extend which: a large program asks it very often.
@@ -324,6 +355,7 @@ fn close_with(
 
 /// What can be said of the program as a whole once it is closed.
 fn made_simple(p: &mut Closed) {
+    pass("listed", p, crate::listed::listed);
     pass("threads", p, crate::threads::improve);
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
@@ -332,6 +364,7 @@ fn made_simple(p: &mut Closed) {
     pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
+    pass("causes", p, crate::causes::given);
     pass("matchers", p, crate::matchers::matchers);
     pass("simplify", p, crate::simplify::simplify);
     pass("begun", p, crate::begun::begin);
@@ -340,6 +373,8 @@ fn made_simple(p: &mut Closed) {
     pass("views", p, crate::views::views);
     pass("texts", p, crate::texts::texts);
     pass("widened", p, crate::widened::widened);
+    pass("remembered", p, crate::remembered::forget);
+    pass("worded", p, crate::worded::word);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     if pass("builders", p, crate::builders::merge) {
@@ -426,7 +461,7 @@ impl Closed {
     /// Whether something in the program is of the class, for all that is known: an `Origin<?>` can be
     /// an `Origin<Reader>`.
     pub fn has_objects(&self, class: &str) -> bool {
-        let made = |of: &str| self.created.iter().any(|m| self.extends(m, of));
+        let made = |of: &str| self.made(of).next().is_some();
         let Some((source, args)) = self.kinds.get(class).filter(|_| !made(class)) else { return made(class) };
         !args.is_empty() && self.kinds.iter().any(|(k, (of, _))| of == source && made(k))
     }
@@ -524,9 +559,36 @@ impl Closed {
         known.into_iter().flatten().chain(own.into_iter().flatten())
     }
 
+    /// Remembers what calls can run, as long as the program stays as it is.
+    pub fn unchanged(&self) -> Unchanged<'_> {
+        self.ran.0.write().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
+        Unchanged(self)
+    }
+
     /// The implementations that a call of `method` on a `class` can run, by the object's class.
     pub fn targets(&self, class: &str, method: &str) -> Vec<(String, String)> {
-        self.made(class).filter_map(|c| Some((c.clone(), self.implementation(c, method)?))).collect()
+        let known = self.ran.0.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = known.as_ref().and_then(|k| k.get(class)?.get(method)) {
+            return found.clone();
+        }
+        let remembers = known.is_some();
+        drop(known);
+        let found: Vec<MethodKey> =
+            self.made(class).filter_map(|c| Some((c.clone(), self.implementation(c, method)?))).collect();
+        if remembers && let Some(known) = &mut *self.ran.0.write().unwrap_or_else(PoisonError::into_inner) {
+            known.entry_ref(class).or_default().insert(method.to_string(), found.clone());
+        }
+        found
+    }
+
+    /// The classes whose code such a call can run, each once.
+    pub fn owners<'a>(&'a self, class: &'a str, method: &str) -> Vec<&'a str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for of in self.made(class) {
+            out.extend(self.runs(of, method).filter(|o| seen.insert(o)));
+        }
+        out
     }
 
     pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {
@@ -841,6 +903,12 @@ impl<'a> Specializer<'a> {
             // The generator writes only those that something does ask for.
             for m in ASKED {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
+            }
+            // What an exception says of itself is part of what it is made with.
+            if self.out.classes.get(class).is_some_and(|c| c.kind == ClassKind::Exception)
+                && self.implementation(class, "getMessage/0").is_some()
+            {
+                self.virtual_calls.insert((class.to_string(), "getMessage/0".into(), Vec::new()));
             }
             self.statics_of(class);
         }
@@ -1899,6 +1967,7 @@ impl<'a> Specializer<'a> {
                 && self.out.classes[owner].kind != ClassKind::Enum
                 && !method.starts_with("toString/")
                 && !method.starts_with("hashCode/")
+                && !(method == "getMessage/0" && self.out.classes[owner].kind == ClassKind::Exception)
             {
                 accessors.insert((class, method), e.clone());
             }

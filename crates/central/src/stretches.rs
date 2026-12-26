@@ -813,7 +813,9 @@ impl Look {
         } else {
             shorter(to, named.and(&more, 1)).written(of.line)?
         };
-        let args = vec![of.clone(), shorter(from, named).written(of.line)?, to];
+        // The last one says that the program copies so many elements: fewer than none are a wrong index.
+        let sized = Expr { id: 0, ty: Type::Bool, line: of.line, kind: ExprKind::Bool(true) };
+        let args = vec![of.clone(), shorter(from, named).written(of.line)?, to, sized];
         Some(Piece::Part(Expr {
             id: 0,
             ty: of.ty.clone(),

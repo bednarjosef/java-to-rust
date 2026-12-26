@@ -3,12 +3,14 @@
 //! has. And the parameters that a method reads through before anything else: whoever calls it has to
 //! have a value for them.
 
-use crate::dissolve::takes_fields;
+use crate::dissolve::{Said, takes_fields};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Place, Places, spread};
 use hashbrown::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 mod gives;
 mod turns;
@@ -60,7 +62,7 @@ pub fn find(p: &Closed) -> There {
     }
     out.demanded = demanded(p, &effects);
     if !caught.contains("Null") {
-        out.empty = only_read_through(p, &out.demanded);
+        out.empty = only_read_through(p, &effects, &out.demanded);
     }
     {
         for (k, m) in &p.methods {
@@ -212,6 +214,7 @@ pub fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
 
 /// What running a method, and what it calls, does.
 struct Effects {
+    calls: Calls,
     assigns: HashMap<MethodKey, Places>,
     /// The fields that code assigns which no call names: functions kept as values, and what
     /// printing and comparing objects runs.
@@ -257,7 +260,8 @@ impl Sees {
 impl Effects {
     fn new(p: &Closed, caught: &BTreeSet<&'static str>) -> Effects {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
-        let (handled, around) = handled(p);
+        let known = Calls::default();
+        let (handled, around) = handled(p, &known);
         let handled = Sees::new(p, handled, caught);
         let sees: HashMap<MethodKey, Sees> =
             around.into_iter().map(|(k, classes)| (k, Sees::new(p, classes, caught))).collect();
@@ -281,7 +285,7 @@ impl Effects {
             walk(
                 body,
                 &mut |e| {
-                    called.extend(targets(p, e));
+                    called.extend(known.of(p, e).iter().cloned());
                     assigned_field(e).into_iter().for_each(|f| assigned.insert(f));
                     ends |=
                         matches!(&e.kind, ExprKind::Op(op, _) if op == "sys.exit") || fails(e, &sees.machine);
@@ -291,8 +295,8 @@ impl Effects {
                             body,
                             &mut |x| {
                                 assigned_field(x).into_iter().for_each(|f| unseen.insert(f));
-                                hidden.extend(targets(p, x));
-                                functions.extend(targets(p, x));
+                                hidden.extend(known.of(p, x).iter().cloned());
+                                functions.extend(known.of(p, x).iter().cloned());
                                 functions_end |= fails(x, &handled.machine);
                             },
                             &mut |s| functions_throw |= throws(p, s, &handled.classes),
@@ -329,7 +333,9 @@ impl Effects {
             walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |_| {});
         }
         let finds = HashSet::new();
+        let calls = known;
         let mut out = Effects {
+            calls,
             assigns,
             unseen,
             loud,
@@ -360,7 +366,7 @@ impl Effects {
                 if !returns
                     && !param.ty.is_prim()
                     && !matches!(e.kind, ExprKind::Local(_))
-                    && !self.finds.contains(&(k.clone(), i))
+                    && !self.finds.contains(&Param(k, i))
                     && d.lacks(e)
                     && !crate::specialize::assigns(before, &param.name)
                 {
@@ -381,8 +387,8 @@ impl Effects {
     fn assigned(&self, p: &Closed, e: &Expr) -> Places {
         let mut out = Places::default();
         assigned_field(e).into_iter().for_each(|f| out.insert(f));
-        for k in targets(p, e) {
-            self.assigns.get(&k).into_iter().for_each(|a| _ = out.join(a));
+        for k in self.calls.of(p, e).iter() {
+            self.assigns.get(k).into_iter().for_each(|a| _ = out.join(a));
         }
         let given = |args: &[Expr]| args.iter().any(|a| runs(&a.ty));
         if match &e.kind {
@@ -459,7 +465,7 @@ fn is_unseen(k: &MethodKey) -> bool {
 
 /// The classes of failures that something in the program catches; and for each method, those that
 /// something catches around a call of it, the calls of its callers included, or in it.
-fn handled(p: &Closed) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>>) {
+fn handled(p: &Closed, known: &Calls) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>>) {
     let mut all = BTreeSet::new();
     let mut around: HashMap<MethodKey, BTreeSet<String>> = HashMap::new();
     // A function value can be called from anywhere, and so can what it calls.
@@ -477,12 +483,13 @@ fn handled(p: &Closed) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>
             anywhere.insert(k.clone());
         }
         let mut look = |e: &Expr| {
-            targets(p, e).into_iter().for_each(|t| _ = callers.entry(t).or_default().insert(k.clone()));
+            let to = known.of(p, e);
+            to.iter().for_each(|t| _ = callers.entry(t.clone()).or_default().insert(k.clone()));
             if let ExprKind::Lambda { body, .. } = &e.kind
                 && !at_once.iter().any(|a| std::ptr::eq(*a, e))
             {
                 within.push((k.clone(), None));
-                walk(body, &mut |e| anywhere.extend(targets(p, e)), &mut |_| {});
+                walk(body, &mut |e| anywhere.extend(known.of(p, e).iter().cloned()), &mut |_| {});
             }
         };
         walk(body, &mut look, &mut |_| {});
@@ -492,8 +499,8 @@ fn handled(p: &Closed) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>
             all.extend(classes.iter().cloned());
             within.push((k.clone(), Some(classes.clone())));
             let mut called = |e: &Expr| {
-                for t in targets(p, e) {
-                    around.entry(t).or_default().extend(classes.iter().cloned());
+                for t in known.of(p, e).iter() {
+                    around.entry(t.clone()).or_default().extend(classes.iter().cloned());
                 }
             };
             walk(body, &mut called, &mut |_| {});
@@ -558,13 +565,44 @@ pub fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
             vec![(owner, method.clone())]
         }
         ExprKind::Call { class, method, .. } => {
-            p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())).collect()
+            p.owners(class, method).into_iter().map(|o| (o.to_string(), method.clone())).collect()
         }
         ExprKind::New { ctor, .. } => match &e.ty {
             Type::Class(c, _) => vec![(c.clone(), ctor.clone())],
             _ => Vec::new(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// The methods that the calls of a program can run, each looked up once: by what the call says.
+#[derive(Default)]
+struct Calls(RefCell<HashMap<Call, Rc<[MethodKey]>>>);
+
+/// A class, a method, and whether it is meant as that class has it.
+type Call = (String, String, bool);
+
+impl Calls {
+    fn of(&self, p: &Closed, e: &Expr) -> Rc<[MethodKey]> {
+        let ExprKind::Call { class, method, direct, .. } = &e.kind else {
+            return if matches!(e.kind, ExprKind::New { .. }) { targets(p, e).into() } else { Rc::default() };
+        };
+        if let Some(known) = self.0.borrow().get(&Said(class, method, *direct)) {
+            return known.clone();
+        }
+        let found: Rc<[MethodKey]> = targets(p, e).into();
+        self.0.borrow_mut().insert((class.clone(), method.clone(), *direct), found.clone());
+        found
+    }
+}
+
+/// A method and the number of a parameter, to look for them without making a key of the two.
+#[derive(Hash)]
+struct Param<'a>(&'a MethodKey, usize);
+
+impl hashbrown::Equivalent<(MethodKey, usize)> for Param<'_> {
+    fn equivalent(&self, key: &(MethodKey, usize)) -> bool {
+        *self.0 == key.0 && self.1 == key.1
     }
 }
 
@@ -647,7 +685,19 @@ fn walked_keys(over: &Expr) -> Option<&Expr> {
 }
 
 /// That the map has the key.
-fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
+fn entry(p: &Closed, map: &Expr, key: &Expr) -> Option<Fact> {
+    // A record of the same value is the same key.
+    let key = match (&key.kind, &key.ty) {
+        (ExprKind::New { args, .. }, Type::Class(c, _))
+            if p.classes.get(c).is_some_and(|c| c.kind == ClassKind::Record) =>
+        {
+            match &args[..] {
+                [value] => value,
+                _ => key,
+            }
+        }
+        _ => key,
+    };
     let (m, k) = (place(map)?, place(key)?);
     Some(Fact {
         name: format!("{}[{}]", m.name, k.name),
@@ -708,7 +758,7 @@ impl Walker<'_> {
                 }
             }
             ExprKind::Op(op, args) if op == "map.has" && truth => {
-                self.learn(entry(&args[0], &args[1]));
+                self.learn(entry(self.p, &args[0], &args[1]));
             }
             _ => {}
         }
@@ -787,7 +837,7 @@ impl Walker<'_> {
             body,
             &mut |e| {
                 let own = matches!(&e.kind, ExprKind::Op(op, args) if op == "map.remove"
-                    && self::entry(&args[0], &args[1]).is_some_and(|f| f.name == entry.name)
+                    && self::entry(self.p, &args[0], &args[1]).is_some_and(|f| f.name == entry.name)
                     && matches!(&args[1].kind, ExprKind::Local(n) if n == key));
                 if !own {
                     self.forget_after(e);
@@ -876,7 +926,7 @@ impl Walker<'_> {
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
                     ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
-                        self.knows(&entry(&args[0], &args[1]))
+                        self.knows(&entry(self.p, &args[0], &args[1]))
                     }
                     ExprKind::Op(op, args)
                         if matches!(
@@ -900,7 +950,7 @@ impl Walker<'_> {
                 self.forget_after(e);
                 if let ExprKind::Op(op, args) = &e.kind {
                     if matches!(op.as_str(), "map.put" | "map.compute_if_absent") {
-                        self.learn(entry(&args[0], &args[1]));
+                        self.learn(entry(self.p, &args[0], &args[1]));
                     } else if op == "list.push"
                         || op.starts_with("deque.push")
                         || op.starts_with("deque.offer")
@@ -987,7 +1037,7 @@ impl Walker<'_> {
                 let before = self.known.clone();
                 if let Some(map) = walked_keys(over) {
                     let key = Expr { kind: ExprKind::Local(name.clone()), ..over.clone() };
-                    let there = self.stays(entry(map, &key), body, name);
+                    let there = self.stays(entry(self.p, map, &key), body, name);
                     self.learn(there);
                 }
                 self.stmts(body);
@@ -1077,12 +1127,15 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
             }
         }
         // One that overrides another is called in its place.
-        for (k, _) in
+        for (k, m) in
             p.methods.iter().filter(|(_, m)| !matches!(m.kind, MethodKind::Ctor | MethodKind::Static))
         {
-            for (class, _) in p.classes.iter().filter(|(c, _)| p.extends(&k.0, c)) {
+            if !(0..m.params.len()).any(|i| found.contains(&(k.clone(), i))) {
+                continue;
+            }
+            for class in p.all_supers(&k.0) {
                 let all: Vec<MethodKey> =
-                    p.targets(class, &k.1).into_iter().map(|(_, o)| (o, k.1.clone())).collect();
+                    p.owners(class, &k.1).into_iter().map(|o| (o.to_string(), k.1.clone())).collect();
                 if !all.contains(k) {
                     continue;
                 }
@@ -1125,7 +1178,11 @@ pub fn reads_through(op: &str) -> bool {
 
 /// The fields and variables that nothing looks at but to read through them: that they have no value
 /// at first cannot be told from their being empty, unless the program fails.
-fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> HashSet<FieldKey> {
+fn only_read_through(
+    p: &Closed,
+    effects: &Effects,
+    demanded: &HashSet<(MethodKey, usize)>,
+) -> HashSet<FieldKey> {
     let mut out: HashSet<FieldKey> = HashSet::new();
     let holds = |ty: &Type| {
         matches!(
@@ -1157,14 +1214,14 @@ fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> Hash
             ExprKind::Op(op, args) if reads_through(op) || op == "array.fill" => args.first(),
             _ => None,
         };
-        let to = targets(p, e);
+        let to = effects.calls.of(p, e);
         let args: &[Expr] = match &e.kind {
             ExprKind::Call { args, .. } | ExprKind::New { args, .. } => args,
             _ => &[],
         };
         let needed = |x: &Expr| {
             let at = args.iter().position(|a| std::ptr::eq(a, x));
-            at.is_some_and(|i| !to.is_empty() && to.iter().all(|t| demanded.contains(&(t.clone(), i))))
+            at.is_some_and(|i| !to.is_empty() && to.iter().all(|t| demanded.contains(&Param(t, i))))
         };
         children(
             e,
@@ -1287,7 +1344,7 @@ impl<'a> Demand<'a> {
             }
             ExprKind::Call { args, .. } if !self.effects.finds.is_empty() => {
                 let gone: Vec<usize> = (0..args.len()).filter(|i| self.lacks(&args[*i])).collect();
-                let to = if gone.is_empty() { Vec::new() } else { targets(self.p, e) };
+                let to = if gone.is_empty() { Rc::default() } else { self.effects.calls.of(self.p, e) };
                 let finds =
                     |t: &MethodKey| gone.iter().any(|i| self.effects.finds.contains(&(t.clone(), *i)));
                 !to.is_empty() && to.iter().all(finds)
@@ -1333,7 +1390,7 @@ impl<'a> Demand<'a> {
             ExprKind::Concat(parts) => given(parts),
             ExprKind::Op(op, args) => (is_loud(op) || op == "str.of") && given(args),
             ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
-                given(args) && targets(self.p, e).iter().any(|t| self.effects.loud.contains(t))
+                given(args) && self.effects.calls.of(self.p, e).iter().any(|t| self.effects.loud.contains(t))
             }
             _ => false,
         }
@@ -1379,11 +1436,11 @@ impl<'a> Demand<'a> {
                     if recv.as_ref().is_some_and(|r| self.lacks(r)) {
                         return First::Reads;
                     }
-                    let to = targets(self.p, e);
+                    let to = self.effects.calls.of(self.p, e);
                     let passed = args.iter().enumerate().any(|(i, a)| {
                         self.lacks(a)
                             && !to.is_empty()
-                            && to.iter().all(|t| self.known.contains(&(t.clone(), i)))
+                            && to.iter().all(|t| self.known.contains(&Param(t, i)))
                     });
                     if passed {
                         First::Reads
@@ -1395,9 +1452,9 @@ impl<'a> Demand<'a> {
                 })
             }
             ExprKind::New { args, .. } => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
-                let to = targets(self.p, e);
+                let to = self.effects.calls.of(self.p, e);
                 let passed = |(i, a): (usize, &Expr)| {
-                    self.lacks(a) && !to.is_empty() && to.iter().all(|t| self.known.contains(&(t.clone(), i)))
+                    self.lacks(a) && !to.is_empty() && to.iter().all(|t| self.known.contains(&Param(t, i)))
                 };
                 if args.iter().enumerate().any(passed) {
                     First::Reads
@@ -1444,7 +1501,7 @@ impl<'a> Demand<'a> {
                 body,
                 &mut |e| {
                     shows |= matches!(&e.kind, ExprKind::Op(op, _) if self.is_loud(op))
-                        || self.can_show(&targets(self.p, e));
+                        || self.can_show(&self.effects.calls.of(self.p, e));
                 },
                 &mut |s| {
                     leaves |= matches!(

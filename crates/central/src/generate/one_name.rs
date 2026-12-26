@@ -5,8 +5,9 @@
 //! gets the name of the field that it is.
 
 use super::edits::{At, Edits, at};
+use super::rounds::{Function, each_function};
 use super::same::same;
-use super::syntax::{all_fields, all_functions, arguments, is_name, parsed, renamed, times_alone};
+use super::syntax::{all_fields, arguments, is_name, parsed, renamed, times_alone};
 use super::this::this;
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
@@ -15,37 +16,35 @@ use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
-    let mut now = this(text);
-    now = once(now.as_deref().unwrap_or(text), false).or(now);
-    for moves in [false, true, true, true] {
-        now = once(now.as_deref().unwrap_or(text), moves).or(now);
-    }
-    now = same(now.as_deref().unwrap_or(text)).or(now);
-    for _ in 0..2 {
-        now = without_numbers(now.as_deref().unwrap_or(text)).or(now);
-    }
-    now
-}
-
-/// The program with better names than `target2`.
-fn without_numbers(text: &str) -> Option<String> {
+    let named = this(text);
+    let text = named.as_deref().unwrap_or(text);
     let file = parsed(text)?;
     let mut fields = HashSet::new();
     for (_, all) in all_fields(&file) {
         fields.extend(all.iter().filter_map(|f| f.ident.as_ref()).map(ToString::to_string));
     }
-    let mut edits = Edits::new(text);
-    let mut found = false;
-    for (_, _, sig, block) in all_functions(&file) {
-        let mut bound = Bound(Vec::new());
-        bound.visit_signature(sig);
-        bound.visit_block(block);
-        let bound = bound.0.iter().map(|p| p.ident.to_string()).collect();
-        let mut numbers = Numbers { bound, fields: &fields, edits: &mut edits, touched: HashSet::new() };
-        numbers.visit_block(block);
-        found |= !numbers.touched.is_empty();
-    }
-    found.then(|| edits.rendered(&(0..text.len())))
+    let now = each_function(text, &[false, false, true, true, true], &mut |f, moves| {
+        let mut names = Names { edits: Edits::new(f.text), moves, found: false };
+        names.visit_block(f.block);
+        names.found.then_some(names.edits)
+    });
+    let now = same(now.as_deref().unwrap_or(text)).or(now);
+    let last =
+        each_function(now.as_deref().unwrap_or(text), &[(); 2], &mut |f, ()| without_numbers(f, &fields));
+    last.or(now).or_else(|| named.clone())
+}
+
+/// The function with better names than `target2`.
+fn without_numbers<'t>(f: &Function<'t>, fields: &HashSet<String>) -> Option<Edits<'t>> {
+    let mut bound = Bound(Vec::new());
+    bound.visit_signature(f.sig);
+    bound.visit_block(f.block);
+    let bound = bound.0.iter().map(|p| p.ident.to_string()).collect();
+    let mut edits = Edits::new(f.text);
+    let mut numbers = Numbers { bound, fields, edits: &mut edits, touched: HashSet::new() };
+    numbers.visit_block(f.block);
+    let found = !numbers.touched.is_empty();
+    found.then_some(edits)
 }
 
 struct Numbers<'e, 't> {
@@ -245,14 +244,6 @@ fn filled(l: &syn::ExprLit, from: &syn::Ident, to: &syn::Ident, out: &mut Vec<(A
     if new != text {
         out.push((at(l), new));
     }
-}
-
-/// `moves`: whether to look for values that get another name after they are made.
-fn once(text: &str, moves: bool) -> Option<String> {
-    let file = parsed(text)?;
-    let mut names = Names { edits: Edits::new(text), moves, found: false };
-    all_functions(&file).for_each(|(_, _, _, block)| names.visit_block(block));
-    names.found.then(|| names.edits.rendered(&(0..text.len())))
 }
 
 struct Names<'t> {

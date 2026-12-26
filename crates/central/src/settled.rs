@@ -552,10 +552,12 @@ impl<'a, 'b> Walk<'a, 'b> {
         match &e.kind {
             ExprKind::NewArray(_) | ExprKind::Items(_) => true,
             ExprKind::Op(name, _) => {
-                matches!(name.as_str(), "array.clone" | "str.chars" | "str.split" | "str.split_limit")
-                    || name.split('.').nth(1).is_some_and(|n| {
-                        n.starts_with("new") || n.contains("copy") || matches!(n, "sized" | "empty")
-                    })
+                matches!(
+                    name.as_str(),
+                    "array.clone" | "str.chars" | "str.split" | "str.split_limit" | crate::spent::MOVED
+                ) || name.split('.').nth(1).is_some_and(|n| {
+                    n.starts_with("new") || n.contains("copy") || matches!(n, "sized" | "empty")
+                })
             }
             ExprKind::New { .. } => {
                 let (to, all) = self.runs(e);

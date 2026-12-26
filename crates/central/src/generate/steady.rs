@@ -21,7 +21,7 @@ use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
-pub use elements::{elements, parts};
+pub use elements::{Takes, elements, parts};
 pub use lent::lent;
 
 /// Library methods that change what they are called on.

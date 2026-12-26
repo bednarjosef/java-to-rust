@@ -77,10 +77,7 @@ pub fn shows(sig: &syn::Signature, block: &Block) -> bool {
 
 /// The program with a name for each element, or part of one, that a function needs again and again.
 fn lent_ones(text: &str, file: &syn::File, known: &Known, refused: &HashSet<String>) -> Option<String> {
-    let mut takes = Takes::default();
-    for (_, _, sig, _) in all_functions(file) {
-        takes.add(sig);
-    }
+    let takes = Takes::of(file);
     each_function(text, file, refused, |of, text| {
         let mut now = text.to_string();
         for _ in 0..MOST {
@@ -99,6 +96,12 @@ pub struct Takes {
 }
 
 impl Takes {
+    pub fn of(file: &syn::File) -> Takes {
+        let mut takes = Takes::default();
+        all_functions(file).for_each(|(_, _, sig, _)| takes.add(sig));
+        takes
+    }
+
     pub fn add(&mut self, sig: &syn::Signature) {
         let name = sig.ident.to_string();
         let mut arguments = Vec::new();
@@ -117,7 +120,8 @@ impl Takes {
         known.iter_mut().zip(arguments).for_each(|(known, new)| *known |= new);
     }
 
-    fn receiver(&self, name: &str) -> bool {
+    /// Whether a method of this name changes what it is called on.
+    pub fn receiver(&self, name: &str) -> bool {
         let library = CHANGING.contains(&name) || MORE.contains(&name) || name.ends_with("_mut");
         self.receivers.get(name).is_some_and(|m| *m) || library
     }

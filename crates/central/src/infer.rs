@@ -74,6 +74,8 @@ pub enum Made {
     Hash,
     Linked,
     Tree,
+    /// Its keys are found by where they are, whatever their equals says.
+    Identity,
     Heap,
 }
 
@@ -489,6 +491,20 @@ impl Facts {
         self.lent.iter().filter(move |(_, to, _)| self.first_alike(*to) == first).map(|(p, ..)| p)
     }
 
+    /// Some of the places that have values of the kind, for messages.
+    pub fn places_of(&self, node: u32) -> String {
+        let is = |t: &Ty| self.root(t.node) == self.root(node);
+        let fields = self.fields.iter().filter(|(_, t)| is(t)).map(|((c, x), _)| format!("{c}.{x}"));
+        let locals = self.locals.iter().filter(|(_, t)| is(t));
+        let mut all: Vec<String> = fields.collect();
+        if all.is_empty() {
+            all.extend(locals.map(|(((c, m), n), _)| format!("{n} of {c}.{m}")));
+        }
+        all.sort();
+        all.truncate(4);
+        all.join(", ")
+    }
+
     pub fn root(&self, mut n: u32) -> u32 {
         while self.nodes[n as usize].parent != n {
             n = self.nodes[n as usize].parent;
@@ -650,8 +666,8 @@ impl Facts {
     }
 
     pub fn of(&self, e: &Expr) -> Ty {
-        self.exprs[e.id as usize]
-            .unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+        let known = self.exprs.get(e.id as usize).copied().flatten();
+        known.unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
     }
 }
 
@@ -885,6 +901,8 @@ impl Infer<'_> {
             }
             (_, Shape::Unknown) => {}
             (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
+            // An array that the program looks at as a list.
+            (Shape::Array, Shape::List) => into.shape = Shape::List,
             // The wider of the two, where one extends the other.
             (Shape::Class(x), Shape::Class(y)) if x != y && self.p.extends(x, y) => {
                 into.shape = from.shape.clone();
@@ -915,6 +933,7 @@ impl Infer<'_> {
         match (&self.f.nodes[a as usize].shape, &self.f.nodes[b as usize].shape) {
             (Shape::Unknown, _) | (_, Shape::Unknown) => false,
             (Shape::List | Shape::Deque, Shape::List | Shape::Deque) => false,
+            (Shape::Array, Shape::List) | (Shape::List, Shape::Array) => !self.p.listed,
             (Shape::Class(x), Shape::Class(y)) => {
                 let related = |x: &str, y: &str| {
                     self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
@@ -972,6 +991,15 @@ impl Infer<'_> {
 
     /// Values that are compared: of the same type, but not the same containers.
     fn alike(&mut self, a: Ty, b: Ty) {
+        self.alike_within(a, b, &mut Vec::new());
+    }
+
+    /// `around`: the containers that the two are parts of. One can hold others of its own type.
+    fn alike_within(&mut self, a: Ty, b: Ty, around: &mut Vec<(u32, u32)>) {
+        let pair = (self.root(a.node), self.root(b.node));
+        if pair.0 == pair.1 || around.contains(&pair) {
+            return;
+        }
         let (x, y) = (self.node(a).clone(), self.node(b).clone());
         if x.shape != y.shape
             || x.args.is_empty()
@@ -981,12 +1009,14 @@ impl Infer<'_> {
             self.unify(a.node, b.node);
             return;
         }
+        around.push(pair);
         for (x, y) in x.args.iter().zip(&y.args) {
             // What can be missing in one is an `Option` in the other as well.
             self.edge(x.null, y.null);
             self.edge(y.null, x.null);
-            self.alike(*x, *y);
+            self.alike_within(*x, *y, around);
         }
+        around.pop();
     }
 
     /// A set that is looked for among others is one of their kind.
@@ -1810,6 +1840,13 @@ impl Infer<'_> {
                         self.widen(*t, to);
                     }
                 }
+                // A text of numbers that stand for characters.
+                if name == "str.from_range" {
+                    let of = self.arg(tys[0], 0);
+                    if *self.f.shape(of) != Shape::Prim(Type::Char) {
+                        self.mark(out.wide);
+                    }
+                }
                 if name.starts_with("input.next") {
                     self.mark(out.wide);
                 }
@@ -1892,7 +1929,7 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
-            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+            ExprKind::Op(name, args) if name == crate::guards::LOCK || name == crate::guards::READ => {
                 let of = self.expr(&args[0]);
                 self.arg(of, 0)
             }
@@ -1998,6 +2035,7 @@ impl Infer<'_> {
         let kind = |n: &str| match n.rsplit('_').next() {
             Some("hash" | "concurrent") => Made::Hash,
             Some("linked") => Made::Linked,
+            Some("identity") => Made::Identity,
             _ => Made::Tree,
         };
         match name {
@@ -2036,7 +2074,7 @@ impl Infer<'_> {
                 self.flow(t[0], to);
                 r
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
             }
@@ -2135,6 +2173,7 @@ impl Infer<'_> {
                 }
                 r
             }
+            crate::spent::MOVED => t[0],
             "list.view" => {
                 let from = t[0];
                 let never = self.q();
@@ -2316,6 +2355,14 @@ impl Infer<'_> {
             | "set.new_linked" | "set.new_tree" => {
                 let r = out(self);
                 self.made(r, kind(name))
+            }
+            "map.new_identity" | "set.new_identity" => {
+                let r = out(self);
+                let key = self.arg(r, 0);
+                if let Shape::Class(c) = self.f.shape(key).clone() {
+                    self.f.identity.insert(c);
+                }
+                self.made(r, Made::Identity)
             }
             "map.new_tree_by" | "set.new_tree_by" => {
                 let r = out(self);
@@ -2848,6 +2895,11 @@ impl Infer<'_> {
                 let r = out(self);
                 self.mark(r.dynamic);
                 r
+            }
+            "sys.property" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.missing(r)
             }
             "found.text" | "match.text" | "match.maybe" => {
                 let r = out(self);

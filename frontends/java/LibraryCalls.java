@@ -21,6 +21,8 @@ final class LibraryCalls {
             case "regionMatches" -> on != null && steady(on) && given.subList(given.size() - 4, given.size()).stream().allMatch(LibraryCalls::steady);
             case "isValidCodePoint" -> steady(given.getFirst());
             case "setAll" -> filled(given);
+            case "forName", "isSupported" -> method.owner.getQualifiedName().contentEquals("java.nio.charset.Charset")
+                    && given.getFirst().type.constValue() != null;
             default -> false;
         };
     }
@@ -43,33 +45,29 @@ final class LibraryCalls {
 
     // ---- System
 
-    /** What the JVM says of itself and of the machine. */
-    private static final List<String> KNOWN = List.of("java.", "os.", "user.", "file.", "path.", "line.", "native.", "sun.", "jdk.", "std");
+    /** What the JVM says of itself, which a port knows nothing of. */
+    private static final List<String> OWN = List.of("java.", "sun.", "jdk.", "os.version", "user.language", "user.country", "std");
 
-    /** What only old ones said. */
-    private static final Set<String> GONE = Set.of("java.ext.dirs", "java.endorsed.dirs", "sun.boot.class.path");
+    /** Those of these that are never there, or that are about the machine. */
+    private static final Set<String> OTHERS = Set.of("java.ext.dirs", "java.endorsed.dirs", "sun.boot.class.path", "java.io.tmpdir");
 
-    /** A property that only an option of the JVM sets is never there. */
+    /** What every machine says. */
+    private static final Set<String> ALWAYS = Set.of("line.separator", "file.separator", "path.separator", "user.dir", "user.home",
+            "java.io.tmpdir", "os.name", "os.arch", "file.encoding", "native.encoding");
+
+    /** What is known of the machine, or an option of the JVM sets. */
     private String property(List<String> args, List<JCExpression> given, Type result) {
-        if (!(given.getFirst().type.constValue() instanceof String name) || to.all.reached.sets()) {
+        if (to.all.reached.sets() || given.getFirst().type.constValue() instanceof String name
+                && OWN.stream().anyMatch(name::startsWith) && !OTHERS.contains(name)) {
             return null;
         }
-        String known = switch (name) {
-            case "line.separator" -> "\n";
-            case "file.separator" -> "/";
-            case "path.separator" -> ":";
-            default -> null;
-        };
-        if (known != null) {
-            return to.literal(known, result, at);
+        String kind = to.type(result);
+        String known = to.op(kind, at, "sys.property", args.subList(0, 1));
+        if (given.size() < 2 || given.getFirst().type.constValue() instanceof String name && ALWAYS.contains(name)) {
+            return known;
         }
-        if (Set.of("user.dir", "user.home", "java.io.tmpdir", "os.name").contains(name)) {
-            return to.op(to.type(result), at, "sys.known", args.subList(0, 1));
-        }
-        if (KNOWN.stream().anyMatch(name::startsWith) && !GONE.contains(name)) {
-            return null;
-        }
-        return given.size() == 2 ? args.get(1) : to.expr(to.type(result), at, "\"Null\"");
+        String may = to.op(Json.tuple("Opt", kind), at, "opt.of_nullable", List.of(known));
+        return to.op(kind, at, "opt.or_else", List.of(may, args.get(1)));
     }
 
     // ---- texts
@@ -148,7 +146,7 @@ final class LibraryCalls {
             return all(List.of(binary("Ge", null, args.getFirst(), to.literal(0, number, at)),
                     binary("Le", null, args.getFirst(), to.literal(Character.MAX_CODE_POINT, number, at))));
         }
-        return null;
+        return given.isEmpty() || given.getFirst().type.hasTag(TypeTag.ARRAY) ? null : counted(name, args);
     }
 
     // ---- parts

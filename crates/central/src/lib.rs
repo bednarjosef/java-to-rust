@@ -30,6 +30,7 @@ mod bridges;
 mod builders;
 mod built;
 mod cached;
+mod causes;
 mod characters;
 mod chosen;
 mod collections;
@@ -72,6 +73,7 @@ mod iterators;
 pub mod java;
 mod joined;
 mod keepers;
+mod kept;
 mod keyed;
 mod kinds;
 mod laid;
@@ -81,6 +83,7 @@ mod layout;
 pub mod left;
 mod lent;
 mod letters;
+mod listed;
 mod locks;
 mod loose;
 mod made;
@@ -94,6 +97,7 @@ mod one_kind;
 mod only;
 mod opened;
 mod oracle;
+mod ordered;
 mod other;
 mod outset;
 mod parts;
@@ -101,13 +105,13 @@ mod passed;
 mod patterns;
 mod peeked;
 mod phantom;
-mod pieces;
 mod plan;
 mod pointers;
 mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod remembered;
 mod said;
 mod same;
 mod selfsame;
@@ -120,6 +124,7 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spent;
 mod spread;
 mod still;
 mod stores;
@@ -130,6 +135,7 @@ mod support;
 mod tested;
 mod texts;
 mod there;
+mod thread_names;
 mod threads;
 mod thrown;
 mod tidy;
@@ -137,6 +143,7 @@ mod titles;
 mod tokens;
 mod touches;
 mod trim;
+mod truths;
 mod turned;
 mod twice;
 mod unchanged;
@@ -145,11 +152,13 @@ mod unrelated;
 mod usually;
 mod views;
 mod visit;
+mod waits;
 mod walked;
 mod walks;
 mod whole;
 mod why;
 mod widened;
+mod worded;
 mod wrappers;
 mod young;
 
@@ -476,6 +485,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    selfsame::own(&mut program);
     flags::improve(&mut program);
     held::improve(&mut program);
     heads::improve(&mut program);
@@ -803,12 +813,15 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 17] = [
+    let passes: &[Pass] = &[
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
+        ("truths", truths::improve),
         ("turned", turned::improve),
+        ("ordered", ordered::improve),
         ("twice", twice::improve),
         ("given", given::improve),
+        ("spent", spent::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),
         ("keyed values", keyed::with_values),
@@ -820,9 +833,10 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("parts", parts::improve),
         ("latest", latest::improve),
         ("letters", letters::improve),
+        ("waits", waits::improve),
         ("guards", guards::improve),
     ];
-    for (name, improve) in passes {
+    for &(name, improve) in passes {
         if facts.errors.is_empty()
             && let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten()
         {

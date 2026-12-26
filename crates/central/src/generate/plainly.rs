@@ -5,9 +5,12 @@
 //! without what the rest of them already says.
 
 use super::edits::{At, Edits, at};
+use super::rounds::each_function;
 use super::shorter::only;
 use super::spared::{is_constant, is_one};
-use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, renamed, times};
+use super::syntax::{
+    all_functions, arguments, bare, is_assignment, is_name, parsed, renamed, times, type_name,
+};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
@@ -45,15 +48,6 @@ const GIVING: [&str; 8] =
 
 /// The program with what can be said plainly.
 pub fn plainly(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(next);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
@@ -71,19 +65,22 @@ fn once(text: &str) -> Option<String> {
         if gives { &mut giving } else { &mut silent }.insert(sig.ident.to_string());
     }
     silent.retain(|name| !giving.contains(name));
-    let mut edits = Edits::new(text);
-    let mut any = false;
-    for (of, _, sig, block) in all_functions(&file) {
-        let locals = Locals::new(&of, sig, block);
+    let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
+    each_function(text, &[(); ROUNDS], &mut |f, ()| {
+        let locals = Locals::new(f.of, f.sig, f.block);
         let (types, numbers) = (&types, &numbers);
-        let mut look = Look { text, types, locals: &locals, numbers, silent: &silent, found: Vec::new() };
-        look.visit_block(block);
-        any |= !look.found.is_empty();
+        let found = Vec::new();
+        let mut look =
+            Look { text: f.text, types, locals: &locals, numbers, whole_clones, silent: &silent, found };
+        look.visit_block(f.block);
+        look.last(f.sig, f.block);
+        let mut edits = Edits::new(f.text);
+        let any = !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
         }
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+        any.then_some(edits)
+    })
 }
 
 /// The program without the empty lines that statements left behind which are gone.
@@ -113,12 +110,45 @@ pub fn without_gaps(text: &str) -> Option<String> {
     any.then(|| edits.rendered(&(0..text.len())))
 }
 
+/// The program with each type before what is implemented for it.
+pub fn defined_first(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let defined = |i: &syn::Item| match i {
+        syn::Item::Struct(s) => Some(s.ident.to_string()),
+        syn::Item::Enum(e) => Some(e.ident.to_string()),
+        _ => None,
+    };
+    // Each item with the comments before it.
+    let mut ends = vec![0];
+    ends.extend(file.items.iter().map(|i| at(i).end));
+    let mut order: Vec<usize> = (0..file.items.len()).collect();
+    for (i, item) in file.items.iter().enumerate() {
+        let Some(name) = defined(item) else { continue };
+        let of = |i: &usize| matches!(&file.items[*i], syn::Item::Impl(b) if type_name(&b.self_ty).is_some_and(|n| n == name));
+        let first = order.iter().position(of);
+        let own = order.iter().position(|n| *n == i)?;
+        // What stands before the first item belongs to the file.
+        if let Some(first) = first.filter(|first| *first < own && order[*first] > 0) {
+            order.remove(own);
+            order.insert(first, i);
+        }
+    }
+    if order.is_sorted() {
+        return None;
+    }
+    let mut out: String = order.iter().map(|i| &text[ends[*i]..ends[i + 1]]).collect();
+    out.push_str(&text[*ends.last()?..]);
+    Some(out)
+}
+
 struct Look<'t> {
     text: &'t str,
     types: &'t Types,
     locals: &'t Locals<'t>,
     /// The constants that are whole numbers.
     numbers: &'t HashMap<String, i128>,
+    /// The program has no `clone` of its own, which could leave something out.
+    whole_clones: bool,
     /// The functions that give nothing, by their names.
     silent: &'t HashSet<String>,
     found: Vec<(At, String)>,
@@ -235,7 +265,42 @@ fn set_of(e: &Expr) -> Option<Vec<&Expr>> {
     Some(a.elems.iter().collect())
 }
 
+/// The last name of a type without what is in it, and the first type in it.
+fn head(t: &syn::Type) -> Option<(&syn::Ident, Option<&syn::Type>)> {
+    let syn::Type::Path(p) = t else { return None };
+    let last = p.path.segments.last()?;
+    let inner = match &last.arguments {
+        syn::PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| match a {
+            syn::GenericArgument::Type(t) => Some(t),
+            _ => None,
+        }),
+        _ => None,
+    };
+    Some((&last.ident, inner))
+}
+
 impl Look<'_> {
+    /// `let all: Vec<_> = numbers.collect(); all` at the end of a function that says what it gives.
+    fn last(&mut self, sig: &syn::Signature, block: &Block) {
+        let [.., Stmt::Local(l), Stmt::Expr(e, None)] = &block.stmts[..] else { return };
+        let (Pat::Type(p), Some(init), syn::ReturnType::Type(_, ret)) = (&l.pat, &l.init, &sig.output) else {
+            return;
+        };
+        let Pat::Ident(name) = &*p.pat else { return };
+        let (value, ret) = match e {
+            Expr::Call(c) if matches!(self.at(&*c.func), "Ok" | "Some") && c.args.len() == 1 => {
+                (&c.args[0], head(ret).and_then(|h| h.1))
+            }
+            e => (e, Some(&**ret)),
+        };
+        let same = ret.and_then(head).zip(head(&p.ty)).is_some_and(|(a, b)| a.0 == b.0);
+        if same && is_name(value, &name.ident.to_string()) && init.diverge.is_none() && l.attrs.is_empty() {
+            let (all, place) = (at(l).start..at(e).end, at(value));
+            let (before, after) = (&self.text[at(e).start..place.start], &self.text[place.end..all.end]);
+            self.found.push((all, format!("{before}{}{after}", self.at(&*init.expr))));
+        }
+    }
+
     fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
@@ -341,6 +406,43 @@ impl Look<'_> {
         }
         let given = &self.text[at(c).start..at(&*c.body).start];
         Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
+    }
+
+    /// `if at == Some(0)`, for `if let Some(n) = at && n == 0`, where nothing else asks for `n`.
+    fn known(&self, cond: &Expr, body: &Block) -> Option<String> {
+        let mut all = Vec::new();
+        parts(cond, true, &mut all);
+        let mut said: Vec<&str> = all.iter().map(|e| self.at(*e)).collect();
+        for (n, part) in all.iter().enumerate() {
+            let Expr::Let(l) = part else { continue };
+            let Pat::TupleStruct(some) = &*l.pat else { continue };
+            let Some(Pat::Ident(name)) = some.elems.first().filter(|_| some.path.is_ident("Some")) else {
+                continue;
+            };
+            if name.by_ref.is_some() || times(cond.to_token_stream(), &name.ident) != 2 {
+                continue;
+            }
+            let number =
+                |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_) | syn::Lit::Char(_)));
+            let test = |e: &&Expr| match e {
+                Expr::Binary(b) if matches!(b.op, BinOp::Eq(_)) && number(&b.right) => {
+                    super::syntax::is_name(&b.left, &name.ident.to_string()).then(|| at(&*b.right))
+                }
+                _ => None,
+            };
+            let Some((m, value)) = all.iter().enumerate().skip(n + 1).find_map(|(m, e)| Some((m, test(e)?)))
+            else {
+                continue;
+            };
+            if times(body.to_token_stream(), &name.ident) > 0 {
+                continue;
+            }
+            let new = format!("{} == Some({})", self.at(&*l.expr), &self.text[value]);
+            said[n] = &new;
+            said.remove(m);
+            return Some(said.join(" && "));
+        }
+        None
     }
 
     /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
@@ -527,6 +629,31 @@ impl Look<'_> {
         Some(format!("{on}.{}({})", if least { "min" } else { "max" }, self.at(with)))
     }
 
+    /// What a copy is made of, where the copy holds no lock meanwhile that this would.
+    fn copied<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let Expr::MethodCall(m) = e else { return None };
+        let from = self.at(&*m.receiver);
+        let held = [".borrow", ".lock(", ".read(", ".write("].iter().any(|h| from.contains(h));
+        let copy = m.method == "clone" && self.whole_clones || m.method == "to_vec";
+        (copy && m.args.is_empty() && !held).then_some(&*m.receiver)
+    }
+
+    /// `(n + 1).to_string()` for `format!("{}", n + 1)`
+    fn alone(&self, m: &syn::Macro) -> Option<String> {
+        let args = arguments(m).filter(|_| m.path.is_ident("format"))?;
+        let [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. }), value] = args[..] else { return None };
+        let code = self.at(value);
+        let one = match value {
+            Expr::Binary(_) | Expr::Cast(_) | Expr::Unary(_) | Expr::Reference(_) => format!("({code})"),
+            Expr::Lit(_) | Expr::Paren(_) | Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => {
+                code.to_string()
+            }
+            Expr::MethodCall(_) | Expr::Call(_) => code.to_string(),
+            _ => return None,
+        };
+        (form.value() == "{}" && !code.contains(['\n', '?'])).then(|| format!("{one}.to_string()"))
+    }
+
     /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
     /// look for `x` in it.
     fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
@@ -540,6 +667,23 @@ impl Look<'_> {
         {
             let clone = if copied.method == "cloned" { ".clone()" } else { "" };
             return Some(format!("{}[{}]{clone}", self.at(&*get.receiver), self.at(&get.args[0])));
+        }
+        const ASKS: [&str; 9] = [
+            "len",
+            "is_empty",
+            "contains",
+            "contains_key",
+            "starts_with",
+            "ends_with",
+            "first",
+            "last",
+            "get",
+        ];
+        if let Some(copied) = self.copied(&m.receiver)
+            && ASKS.iter().any(|a| m.method == a)
+        {
+            let on = at(&*m.receiver);
+            return Some(format!("{}{}", self.at(copied), &self.text[on.end..at(m).end]));
         }
         let [arg] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
         if let Expr::MethodCall(inner) = &*m.receiver
@@ -1056,8 +1200,19 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
-            Expr::If(i) => self.chosen(i).or_else(|| self.only_otherwise(i)),
+            Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
+                Some(new) => {
+                    self.found.push((at(&*i.cond), new));
+                    return;
+                }
+                None => self.chosen(i).or_else(|| self.only_otherwise(i)),
+            },
             Expr::MethodCall(m) => self.called(m),
+            // `rows.clone()[n]`
+            Expr::Index(i) if let Some(rows) = self.copied(&i.expr) => {
+                Some(format!("{}[{}]", self.at(rows), self.at(&*i.index)))
+            }
+            Expr::Macro(m) => self.alone(&m.mac),
             Expr::Unary(u) => self.none(u),
             Expr::Cast(c) => self.cast(c),
             Expr::Match(m) => match self.arms(m) {
@@ -1144,10 +1299,44 @@ mod tests {
     }
 
     #[test]
+    fn types_come_before_what_they_do() {
+        let text = "use std::fmt;\n\nimpl A {}\n\n/// It.\nstruct A;\n\nstruct B;\n\nimpl B {}\n";
+        let new = "use std::fmt;\n\n/// It.\nstruct A;\n\nimpl A {}\n\nstruct B;\n\nimpl B {}\n";
+        assert_eq!(super::defined_first(text).as_deref(), Some(new));
+        assert_eq!(super::defined_first(new), None);
+    }
+
+    #[test]
+    fn what_a_function_ends_with() {
+        let text = "fn f(n: &[i32]) -> Vec<i32> {\nlet all: Vec<_> = n.iter().copied().collect();\nall\n}\n\
+                    fn g(n: &[i32]) -> Result<Vec<i32>, String> {\nlet all: Vec<_> = n.to_vec();\nOk(all)\n}\n\
+                    fn h(n: &[i32]) -> usize {\nlet all: HashSet<_> = n.iter().collect();\nall.len()\n}\n";
+        let new = plainly(text).unwrap();
+        assert!(new.contains("{\nn.iter().copied().collect()\n}"), "{new}");
+        assert!(new.contains("{\nOk(n.to_vec())\n}"), "{new}");
+        assert!(new.contains("all.len()"), "{new}");
+    }
+
+    #[test]
     fn what_is_there_is_looked_up() {
         becomes("g(rows.get(k).cloned().unwrap());", "g(rows[k].clone());");
         becomes("g(a.sizes.get(&x).copied().unwrap() + 1);", "g(a.sizes[&x] + 1);");
         stays("g(rows.get(k).unwrap());");
+    }
+
+    #[test]
+    fn copies_that_are_only_asked() {
+        becomes("g(rows.clone()[2] + rows[0].clone().len());", "g(rows[2] + rows[0].len());");
+        stays("let more = rows.clone();\ng(rows.borrow().clone().len());");
+    }
+
+    #[test]
+    fn a_value_alone_as_text() {
+        becomes(
+            "g(&format!(\"{}\", x + 1), format!(\"{}\", k.len()));",
+            "g(&(x + 1).to_string(), k.len().to_string());",
+        );
+        stays("g(format!(\"{:3}\", x + 1), format!(\"{}!\", k.len()));");
     }
 
     #[test]
@@ -1170,6 +1359,17 @@ mod tests {
         becomes("g((!s || x > 1) && s);", "g(x > 1 && s);");
         becomes("g(x > 1 && (0 & 1 == 0 || y > 2));", "g(x > 1);");
         stays("g(h() || h());");
+    }
+
+    #[test]
+    fn what_is_known_inside_is_compared_as_a_whole() {
+        becomes("if let Some(n) = at && n == 0 && s {\ng(x);\n}", "if at == Some(0) && s {\ng(x);\n}");
+        becomes(
+            "if s && let Some(c) = next() && y > 1 && c == 'a' {\ng(x);\n}",
+            "if s && next() == Some('a') && y > 1 {\ng(x);\n}",
+        );
+        stays("if let Some(n) = at && n == 0 {\ng(n);\n}");
+        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}\"));\n}");
     }
 
     #[test]
