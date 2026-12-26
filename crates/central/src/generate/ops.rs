@@ -5026,6 +5026,11 @@ impl Gen<'_> {
             | "map.copy_linked"
             | "map.copy_tree"
             | "map.frozen_copy" => {
+                if let ExprKind::Op(of, entries) = &args[0].kind
+                    && of == "map.of"
+                {
+                    return self.map_of(entries, ty);
+                }
                 self.need_key(ty);
                 let m = self.container(&args[0], false);
                 if self.container_ty(m.ty) == self.container_ty(ty) && self.is_value(self.f.arg(ty, 1)) {
@@ -5065,17 +5070,7 @@ impl Gen<'_> {
                 let code = self.owned_items(from, elem);
                 self.made(format!("{code}{}.collect()", if first { ".rev()" } else { "" }), ty)
             }
-            "map.of" => {
-                self.need_key(ty);
-                let (kt, vt) = (self.f.arg(ty, 0), self.f.arg(ty, 1));
-                let items: Vec<&Expr> = match args.first().map(|a| &a.kind) {
-                    Some(ExprKind::Items(items)) => items.iter().collect(),
-                    _ => args.iter().collect(),
-                };
-                let pairs = self.pairs(&items, kt, vt);
-                let code = self.filled(ty, &pairs);
-                self.made(code, ty)
-            }
+            "map.of" => self.map_of(args, ty),
             "map.has_value" => {
                 let (b, t) = base!(&args[0], false);
                 let test = self.equals_element(&args[1], self.f.arg(t, 1));
@@ -7477,6 +7472,19 @@ impl Gen<'_> {
                 self.own_val(code, ATOM, ty)
             }
         }
+    }
+
+    /// A map with these keys and values, one after the other.
+    fn map_of(&mut self, args: &[Expr], ty: Ty) -> Val {
+        self.need_key(ty);
+        let (kt, vt) = (self.f.arg(ty, 0), self.f.arg(ty, 1));
+        let items: Vec<&Expr> = match args.first().map(|a| &a.kind) {
+            Some(ExprKind::Items(items)) => items.iter().collect(),
+            _ => args.iter().collect(),
+        };
+        let pairs = self.pairs(&items, kt, vt);
+        let code = self.filled(ty, &pairs);
+        self.made(code, ty)
     }
 
     /// An `Option` as one of loans or copies, for `map` and the like.
