@@ -131,6 +131,8 @@ struct Bind {
     field: String,
     name: String,
     by_ref: bool,
+    /// `ref mut`.
+    changes: bool,
 }
 
 /// One of the kinds in a pattern.
@@ -394,13 +396,14 @@ impl Kinds {
                         let (syn::Member::Named(field), Pat::Ident(i)) = (&f.member, &*f.pat) else {
                             return None;
                         };
-                        if i.mutability.is_some() || i.subpat.is_some() {
+                        if i.mutability.is_some() && i.by_ref.is_none() || i.subpat.is_some() {
                             return None;
                         }
                         binds.push(Bind {
                             field: field.to_string(),
                             name: i.ident.to_string(),
                             by_ref: i.by_ref.is_some(),
+                            changes: i.mutability.is_some(),
                         });
                     }
                     (&s.path, binds)
@@ -408,11 +411,16 @@ impl Kinds {
                 Pat::TupleStruct(t) => {
                     let binds = match t.elems.iter().collect::<Vec<_>>()[..] {
                         [Pat::Rest(_) | Pat::Wild(_)] => Vec::new(),
-                        [Pat::Ident(i)] if i.mutability.is_none() && i.subpat.is_none() => vec![Bind {
-                            field: "0".into(),
-                            name: i.ident.to_string(),
-                            by_ref: i.by_ref.is_some(),
-                        }],
+                        [Pat::Ident(i)]
+                            if (i.mutability.is_none() || i.by_ref.is_some()) && i.subpat.is_none() =>
+                        {
+                            vec![Bind {
+                                field: "0".into(),
+                                name: i.ident.to_string(),
+                                by_ref: i.by_ref.is_some(),
+                                changes: i.mutability.is_some(),
+                            }]
+                        }
                         _ => return None,
                     };
                     (&t.path, binds)
@@ -441,7 +449,11 @@ impl Kinds {
             }
             let mut parts: Vec<String> = Vec::new();
             for b in &a.binds {
-                let by = if b.by_ref { "ref " } else { "" };
+                let by = match (b.by_ref, b.changes) {
+                    (true, true) => "ref mut ",
+                    (true, false) => "ref ",
+                    _ => "",
+                };
                 let whole = v.tuple || b.field == b.name;
                 parts.push(if whole {
                     format!("{by}{}", b.name)
@@ -1227,7 +1239,7 @@ impl Function<'_> {
                         continue;
                     };
                     let by_ref = !lends && !(accessor.copies && self.steady(item, site.head));
-                    Bind { field: accessor.field.clone(), name, by_ref }
+                    Bind { field: accessor.field.clone(), name, by_ref, changes: false }
                 }
             };
             let mut edits = Edits::new(&self.text);
@@ -1376,7 +1388,11 @@ impl Function<'_> {
                 continue;
             }
             let mut edits = Edits::new(&self.text);
-            edits.put(at(site.head), self.new_head(item, site.head));
+            let mut head = self.new_head(item, site.head);
+            if let Some(place) = head.strip_prefix('&').filter(|_| binds().any(|b| b.changes)) {
+                head = format!("&mut {place}");
+            }
+            edits.put(at(site.head), head);
             let mut fine = true;
             for s in all {
                 let mut pattern = s.pattern.clone();
@@ -1393,7 +1409,7 @@ impl Function<'_> {
                     );
                 }
                 let binds = pattern.alts.iter_mut().flat_map(|a| &mut a.binds);
-                binds.for_each(|b| b.by_ref = false);
+                binds.for_each(|b| (b.by_ref, b.changes) = (false, false));
                 fine &= !pattern.alts.is_empty();
                 edits.put(s.pat_at.clone(), self.kinds.written(&pattern));
             }

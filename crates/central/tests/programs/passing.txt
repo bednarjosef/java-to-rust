@@ -44,6 +44,7 @@ features/ArraysOfArraysAsObjectArrays
 features/ArraysSortInts
 features/ArraysSortStrings
 features/AsciiCharAt
+features/AskedForTheNext
 features/AssertionErrorThrown
 features/AssignedInNullTest
 features/AssignedInTryOrThrown
@@ -480,6 +481,7 @@ whole-program/CastOfABoxToItsOwnType
 whole-program/CastsInside
 whole-program/CausesAndMessages
 whole-program/ChainsInTables
+whole-program/ChangedInside
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
 whole-program/ChecksWithMessages

@@ -843,6 +843,10 @@ impl Gen<'_> {
                 .and_then(|f| f.get(name))
                 .cloned()
         {
+            if write && !self.is_copy(l.ty) {
+                let key = (self.method.clone(), format!("{n}.{name}"));
+                self.d.changed |= self.d.exclusive_locals.insert(key);
+            }
             return self.local_val(&l);
         }
         let (ty, null) = self.repr_of_field(class, name);
@@ -2265,6 +2269,11 @@ impl Gen<'_> {
             ExprKind::Op(name, args) if name == "equals" => {
                 return self.equality(&args[0], &args[1], true);
             }
+            ExprKind::Call { method, recv: Some(recv), .. } => {
+                if let Some(own) = self.asked_of_parts(recv, method) {
+                    return self.negated(&own);
+                }
+            }
             _ => {}
         }
         let v = self.prim(e);
@@ -2714,7 +2723,8 @@ impl Gen<'_> {
             return format!("{head} {{ {} }}", parts.join(", "));
         }
         let bare = |p: &String| {
-            let (by, p) = p.strip_prefix("ref ").map_or(("", p.as_str()), |p| ("ref ", p));
+            let by = ["ref mut ", "ref "].into_iter().find(|by| p.starts_with(by)).unwrap_or("");
+            let p = &p[by.len()..];
             format!("{by}{}", p.strip_prefix("value: ").unwrap_or(p))
         };
         format!("{head}({})", parts.iter().map(bare).collect::<Vec<_>>().join(", "))
@@ -3098,6 +3108,40 @@ impl Gen<'_> {
         *self.f.shape(t) == Shape::Array && self.f.length(t).is_none_or(short) && !self.pooled_node(t)
     }
 
+    /// What a method of the object itself gives, where a match has the object's fields lent to be
+    /// changed: a question about these fields, such as `at < line.len()`, can be asked right there.
+    fn asked_of_parts(&self, recv: &Expr, method: &str) -> Option<Expr> {
+        let of = &self.method.0;
+        if !matches!(recv.kind, ExprKind::This) || self.family(of).form != Form::Enum {
+            return None;
+        }
+        let [one] = &self.members_of(of)[..] else { return None };
+        let lent =
+            |name: &String| self.d.mutable_locals.contains(&(self.method.clone(), format!("this.{name}")));
+        if !self.built.keys().any(lent) {
+            return None;
+        }
+        let owner = self.p.implementation(one, method)?;
+        let body = self.p.methods.get(&(owner, method.to_string()))?.body.as_deref()?;
+        let [Stmt { kind: StmtKind::Return(Some(own)), .. }] = body else { return None };
+        let mut fine = crate::infer::pure(own);
+        let (mut this, mut fields) = (0, 0);
+        walk_expr(
+            own,
+            &mut |e| match &e.kind {
+                ExprKind::This => this += 1,
+                ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => {
+                    fields += 1;
+                    fine &= self.built.contains_key(name);
+                }
+                ExprKind::Local(_) | ExprKind::Call { .. } | ExprKind::Lambda { .. } => fine = false,
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        (fine && this == fields).then(|| own.clone())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn call(
         &mut self,
@@ -3171,6 +3215,9 @@ impl Gen<'_> {
             && matches!(on[..], [Expr { kind: ExprKind::This, .. }])
         {
             return self.op(e, &op.clone(), std::slice::from_ref(r), false);
+        }
+        if let Some(own) = recv.and_then(|r| self.asked_of_parts(r, method)) {
+            return self.val(&own, false);
         }
         let group = self.group_of(&key);
         let name = if owners.len() == 1 && (direct || !self.plan.for_all(class, method)) {
