@@ -279,11 +279,22 @@ or else after the one that the most places held, and is made by its `new` ([`mak
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back. In a large program, the first draft also says which fields nothing
-reads, before rustc is asked at all, and a decision has only those functions written
-again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
+out not to be needed are taken back.
+
+Before a class goes to a pool, another way to write the program is tried
+([`other.rs`](../crates/central/src/other.rs)): its objects are named by their position in the one list
+that has them, by their key in a map, or by where they were given to. If that does not do and the class
+goes to a pool after all, the program goes back to the one before the first way that was for this class,
+and keeps the ways that were for others before it: each is remembered with the class that it was for and
+with what had been tried until then. A way that follows an object to where it was given is looked at
+again, since it can be another one for objects in a pool. Where a draft by itself puts objects in a pool,
+this is asked before rustc is.
+
+In a program of more than 100 methods, a decision has only those functions written again that it can
+matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
-what each core found out can be joined. rustc sees such a program with the bodies left blank that it
+what each core found out can be joined. In a large program, the first draft also says which fields
+nothing reads, before rustc is asked at all. rustc sees such a program with the bodies left blank that it
 had nothing against before, unless the function names something that has another head now, and
 without such functions that nothing else names
 ([`known_bodies.rs`](../crates/central/src/oracle/known_bodies.rs)). It sees all of it before the
