@@ -6,7 +6,7 @@
 
 use super::edits::{At, Edits, at};
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
+use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times, type_name};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
@@ -79,6 +79,37 @@ pub fn without_gaps(text: &str) -> Option<String> {
     let any = !gaps.found.is_empty();
     gaps.found.into_iter().for_each(|gap| edits.put(gap, "\n"));
     any.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// The program with each type before what is implemented for it.
+pub fn defined_first(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let defined = |i: &syn::Item| match i {
+        syn::Item::Struct(s) => Some(s.ident.to_string()),
+        syn::Item::Enum(e) => Some(e.ident.to_string()),
+        _ => None,
+    };
+    // Each item with the comments before it.
+    let mut ends = vec![0];
+    ends.extend(file.items.iter().map(|i| at(i).end));
+    let mut order: Vec<usize> = (0..file.items.len()).collect();
+    for (i, item) in file.items.iter().enumerate() {
+        let Some(name) = defined(item) else { continue };
+        let of = |i: &usize| matches!(&file.items[*i], syn::Item::Impl(b) if type_name(&b.self_ty).is_some_and(|n| n == name));
+        let first = order.iter().position(of);
+        let own = order.iter().position(|n| *n == i)?;
+        // What stands before the first item belongs to the file.
+        if let Some(first) = first.filter(|first| *first < own && order[*first] > 0) {
+            order.remove(own);
+            order.insert(first, i);
+        }
+    }
+    if order.is_sorted() {
+        return None;
+    }
+    let mut out: String = order.iter().map(|i| &text[ends[*i]..ends[i + 1]]).collect();
+    out.push_str(&text[*ends.last()?..]);
+    Some(out)
 }
 
 struct Look<'t> {
@@ -1054,6 +1085,14 @@ mod tests {
             plainly(&format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{text}\n}}\n")),
             None
         );
+    }
+
+    #[test]
+    fn types_come_before_what_they_do() {
+        let text = "use std::fmt;\n\nimpl A {}\n\n/// It.\nstruct A;\n\nstruct B;\n\nimpl B {}\n";
+        let new = "use std::fmt;\n\n/// It.\nstruct A;\n\nimpl A {}\n\nstruct B;\n\nimpl B {}\n";
+        assert_eq!(super::defined_first(text).as_deref(), Some(new));
+        assert_eq!(super::defined_first(new), None);
     }
 
     #[test]

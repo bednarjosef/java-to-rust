@@ -346,6 +346,7 @@ pub fn settle(
     let main = oracle.apart(main, &support)?;
     let main = named::plain(&main).unwrap_or(main);
     let main = plainly::without_gaps(&main).unwrap_or(main);
+    let main = plainly::defined_first(&main).unwrap_or(main);
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));

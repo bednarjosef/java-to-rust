@@ -137,6 +137,7 @@ mod titles;
 mod tokens;
 mod touches;
 mod trim;
+mod truths;
 mod turned;
 mod twice;
 mod unchanged;
@@ -795,9 +796,10 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 15] = [
+    let passes: [Pass; 16] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
+        ("truths", truths::improve),
         ("turned", turned::improve),
         ("twice", twice::improve),
         ("given", given::improve),
