@@ -1,5 +1,6 @@
 # The programs that do not do as Java does yet, and the first thing that stands in their way.
-programs/ParallelMatrixRows: java.lang.Thread.start/0
+targets/PriorityScheduler: exit 0, Java 0; 
+programs/ParallelMatrixRows: error[E0382]: use of moved value: `world`
 programs/PropertyBag: exit 0, Java 0; 
 projects/local_enums_and_interfaces: a second reference to a builder that changes
 projects/missing_class_unused: error: cannot find symbol

@@ -4,7 +4,7 @@
 //! them where nothing else in it does, and before it otherwise.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, renamed};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, renamed};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -24,7 +24,7 @@ pub fn unfolded(text: &str, refused: &HashSet<String>) -> Option<(String, HashSe
 }
 
 fn once(text: &str, refused: &HashSet<String>, changed: &mut HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for (of, _, sig, block) in all_functions(&file) {

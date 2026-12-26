@@ -6,7 +6,7 @@ mod walk;
 use super::edits::{At, at};
 use super::ids::Pool;
 use super::snake;
-use super::syntax::{names_in, takes_world, type_name};
+use super::syntax::{names_in, parsed, takes_world, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use walk::Walk;
@@ -87,7 +87,7 @@ pub fn of_world(
     if !text.contains("struct World {") {
         return None;
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut stay = stay.clone();
     loop {
         let mut functions = found(&file, pools, &stay);

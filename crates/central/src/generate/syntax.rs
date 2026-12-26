@@ -3,8 +3,31 @@
 use super::edits::{At, Edits, at};
 use hashbrown::HashSet;
 use proc_macro2::{TokenStream, TokenTree};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
+
+/// How many programs [`parsed`] remembers.
+const REMEMBERED: usize = 2;
+
+/// The program as a tree. Many steps look at the same text, one after the other: it is read once.
+pub fn parsed(text: &str) -> Option<Rc<syn::File>> {
+    thread_local! {
+        static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
+    }
+    let known = LAST.with_borrow(|last| last.iter().find(|(t, _)| t == text).map(|(_, file)| file.clone()));
+    if known.is_some() {
+        return known;
+    }
+    let file = Rc::new(syn::parse_file(text).ok()?);
+    LAST.with_borrow_mut(|last| {
+        last.truncate(REMEMBERED - 1);
+        last.push_front((text.to_string(), file.clone()));
+    });
+    Some(file)
+}
 
 /// The expressions that a macro is given. They stay in memory, as the program does.
 pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
@@ -292,7 +315,7 @@ pub fn is_assignment(op: &syn::BinOp) -> bool {
 /// The program with the functions of a type that stand together in one block, and what makes one of
 /// its objects first there.
 pub fn joined(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut out = String::new();
     let (mut last, mut from) = (None, 0);
     // The start of the block, what it has, and what goes first.

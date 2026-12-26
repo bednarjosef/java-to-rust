@@ -2,7 +2,7 @@
 //! nothing else has is a `for`.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, is_name, times, type_name};
+use super::syntax::{all_functions, is_name, parsed, times, type_name};
 use hashbrown::HashSet;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -13,7 +13,7 @@ use syn::{Expr, ImplItem, ImplItemFn, Item, Stmt};
 /// The program with `impl Iterator` for such types, but for those of the `refused` functions, and
 /// which functions are others now.
 pub fn iterated(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut borrow: HashSet<String> = HashSet::new();
     let mut taken = false;
     for i in &file.items {

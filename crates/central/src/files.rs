@@ -8,7 +8,7 @@
 
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::snake;
-use crate::generate::syntax::{names_in, type_name};
+use crate::generate::syntax::{names_in, parsed, type_name};
 use crate::generate::typed::element;
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
@@ -54,7 +54,7 @@ pub fn apart(
     if main.lines().count() < LARGE {
         return None;
     }
-    let file = syn::parse_file(main).ok()?;
+    let file = parsed(main)?;
     let program = Program::new(main, &file)?;
     let homes = program.homes();
     let names = program.directories(&homes, program.file_names(&homes, externs));

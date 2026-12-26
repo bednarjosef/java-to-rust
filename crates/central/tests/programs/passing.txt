@@ -22,10 +22,12 @@ features/ArrayIndexOutOfBounds
 features/ArrayJaggedRowOutOfBounds
 features/ArrayMovesAndAliases
 features/ArrayNegativeInnerSize
+features/ArrayNewInstance
 features/ArrayNullRowsNarrowed
 features/ArrayParams
 features/ArrayRowLoops
 features/ArrayRowOutOfBounds
+features/ArraySearchLoops
 features/ArraySlicedLoopMissingRow
 features/ArraySlicedLoopNegativeStart
 features/ArraySlicedLoopPastEnd
@@ -136,6 +138,7 @@ features/CubeObjects
 features/DateLikeHierarchies
 features/DefaultBodiesForEachClass
 features/DefaultMethodPassesThis
+features/DiscardedGenericResults
 features/Dispatch
 features/DispatchParameterNamedO
 features/DivisionAndRemainder
@@ -154,6 +157,7 @@ features/EnumCallOnTestedObject
 features/EnumConstantBodies
 features/EnumConstantBodyHelpers
 features/EnumConstantFields
+features/EnumConstantsAsObjects
 features/EnumConstructorChainsAndNulls
 features/EnumConstructorCode
 features/EnumConstructorThrows
@@ -364,7 +368,9 @@ features/NumberValues
 features/ObjectAliasing
 features/ObjectArrays
 features/ObjectHeldPrimitives
+features/ObjectIdentityOfObjectsOnly
 features/ObjectLevelInheritance
+features/ObjectValueIdentity
 features/Objects
 features/ObjectsMadeInLambdaBodies
 features/OnlyOneBelow
@@ -514,6 +520,7 @@ features/UncreatedClassUpcast
 features/UncreatedGenericDowncast
 features/UnnamedPatterns
 features/UnrelatedComparisons
+features/UnsignedParseNull
 features/ValuesOfManyKinds
 features/Varargs
 features/WhileNegatedPattern
@@ -583,8 +590,10 @@ whole-program/CastFarFromCatch
 whole-program/CastOfABoxToItsOwnType
 whole-program/CastsInside
 whole-program/CastsOfValuesKnownToPass
+whole-program/CastsOfWhatIsFound
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
+whole-program/CertainToFailWithout
 whole-program/ChainsInTables
 whole-program/ChangedInside
 whole-program/CharSequenceOrNull
@@ -610,7 +619,9 @@ whole-program/CopiedObjects
 whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
+whole-program/CountersInTheirLoops
 whole-program/CovariantStringJoiner
+whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
@@ -644,6 +655,7 @@ whole-program/FieldsWithOneValue
 whole-program/FilledByOthers
 whole-program/FilledFromTheStart
 whole-program/FilledInAfterwards
+whole-program/FilledInSteps
 whole-program/FilledInTurn
 whole-program/FilledThenGiven
 whole-program/FilledWhereTheyAreMade
@@ -668,10 +680,14 @@ whole-program/FuturesOfAPool
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
 whole-program/GivenEitherWay
+whole-program/GivenFromTheOutset
+whole-program/GuardsAndKinds
 whole-program/HandedIterators
+whole-program/HandedOnByAMethod
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
+whole-program/HarbourInParts
 whole-program/HeldTwice
 whole-program/HitsThatWait
 whole-program/HuffmanCoder
@@ -688,6 +704,7 @@ whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
+whole-program/KeptWhenFound
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
 whole-program/KindsOfPaths
@@ -699,6 +716,7 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
 whole-program/LastFew
+whole-program/LentClosures
 whole-program/LentFunctions
 whole-program/LentIfThere
 whole-program/LibraryCounters
@@ -719,8 +737,10 @@ whole-program/LocalsUsedAgain
 whole-program/LockedFormats
 whole-program/LocksAndReferences
 whole-program/LookedUpInTables
+whole-program/LookedUpWhereThere
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
+whole-program/LoopsOfTwoCounters
 whole-program/LoopsOverElements
 whole-program/LoopsOverFixedArrayFields
 whole-program/LoopsOverWhatChanges
@@ -729,10 +749,12 @@ whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
 whole-program/MadeEntries
 whole-program/MadeOfRows
+whole-program/MadeWhenAsked
 whole-program/MadeWhereMissing
 whole-program/MadeWhole
 whole-program/MakersAndMade
 whole-program/ManyFieldsMostlyEmpty
+whole-program/ManyValues
 whole-program/ManyVariables
 whole-program/MaybeSetsForLists
 whole-program/Merges
@@ -743,9 +765,12 @@ whole-program/MissingElements
 whole-program/MissingNumbers
 whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
+whole-program/MostKindsAlike
 whole-program/MovedEntries
+whole-program/NamedAfterwards
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
+whole-program/NamesGivenLater
 whole-program/NamesInSets
 whole-program/NamesInText
 whole-program/Narrowed
@@ -757,6 +782,7 @@ whole-program/NextAtTheEnd
 whole-program/NobodyListens
 whole-program/NotesCopied
 whole-program/NullMessagesOfBoundReferences
+whole-program/NullMessagesOfChainedCalls
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAmong
 whole-program/NumbersAndLetters
@@ -781,6 +807,7 @@ whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
+whole-program/OrdersWithRuns
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
@@ -837,6 +864,7 @@ whole-program/RowsOfMaps
 whole-program/RowsOfText
 whole-program/RowsWalked
 whole-program/RunningEffects
+whole-program/SaidPlainly
 whole-program/SameBoxes
 whole-program/SameFromTheStart
 whole-program/SameNamedAnonymousClasses
@@ -865,6 +893,7 @@ whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
+whole-program/StartsAndRests
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
@@ -881,6 +910,7 @@ whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TablesFilledAtStart
 whole-program/TakenAtOnce
+whole-program/TakesOverTheRest
 whole-program/TestsForThere
 whole-program/TestsThatFail
 whole-program/TextLayout
@@ -893,6 +923,7 @@ whole-program/ThingsByKey
 whole-program/ThreadsThatAreJoined
 whole-program/ThreadsThatTakeTurns
 whole-program/TokensThatReset
+whole-program/ToldApart
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
 whole-program/TryAssignedWithResources
@@ -912,8 +943,11 @@ whole-program/WalkedAsStream
 whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
+whole-program/WhatAllKindsHave
 whole-program/WholeObjectParameterNamedObj
 whole-program/WidenedOnTheWay
+whole-program/WithOneThingChanged
+whole-program/WordsLent
 whole-program/WorldAsked
 whole-program/WrittenAndRead
 whole-program/WrittenInto

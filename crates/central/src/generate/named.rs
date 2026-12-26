@@ -4,7 +4,7 @@
 use super::edits::at;
 use super::ids::Pool;
 use super::snake;
-use super::syntax::{all_functions, names_in};
+use super::syntax::{all_functions, names_in, parsed};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -26,7 +26,7 @@ pub fn named(
     whole: &[&str],
     entry: &str,
 ) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let world = file.items.iter().find_map(|i| match i {
         syn::Item::Struct(s) if s.ident == "World" => Some(s),
         _ => None,
@@ -110,7 +110,7 @@ pub fn plain(text: &str) -> Option<String> {
     if !text.contains("world_") {
         return None;
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     // A field or a function of the name is known in other places, too.
     let known = |words: TokenStream| {
         let mut found = HashSet::new();
@@ -200,7 +200,7 @@ impl Locals {
 /// The program with the name `World` for its own class of that name, which had to have another for as
 /// long as what is shared could need it.
 pub fn returned(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let ours = file.items.iter().find_map(|i| {
         match i {
             syn::Item::Struct(s) => Some(&s.ident),

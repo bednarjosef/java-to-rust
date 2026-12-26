@@ -3,7 +3,7 @@
 //! is worked out before them gets a name, so that everything still happens in the same order.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, first_in, is_assignment, names_in, renamed, still};
+use super::syntax::{all_functions, arguments, first_in, is_assignment, names_in, parsed, renamed, still};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -22,7 +22,7 @@ pub fn flat(text: &str) -> Option<String> {
 
 /// Moves the first statements that can be moved in each function.
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for (_, _, sig, block) in all_functions(&file) {

@@ -74,6 +74,7 @@ mod keyed;
 mod kinds;
 mod laid;
 mod later;
+mod latest;
 mod layout;
 pub mod left;
 mod lent;
@@ -143,6 +144,7 @@ mod whole;
 mod why;
 mod widened;
 mod wrappers;
+mod young;
 
 use crate::plan::Repair;
 use hashbrown::HashSet;
@@ -644,12 +646,14 @@ fn accepted(
                 }
                 Ask::Arrays(node) => {
                     let tied: Vec<_> = facts.tied(node).cloned().collect();
+                    if tied.is_empty() {
+                        return Answer::No;
+                    }
                     first.program.tied.extend(tied.iter().cloned());
-                    (!tied.is_empty()).then(|| {
-                        let mut with = closed.clone();
-                        with.tied.extend(tied);
-                        with
-                    })
+                    // Several things can be asked for at once.
+                    let mut with = next.take().unwrap_or_else(|| closed.clone());
+                    with.tied.extend(tied);
+                    Some(with)
                 }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(first.get(), &closed, &facts, family, methods),
@@ -710,18 +714,13 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
-    for (name, run) in [
-        ("statics", constants::improve as fn(&mut _)),
-        ("alone", alone::improve),
-        ("drained", drained::improve),
-        ("ahead", ahead::improve),
-        ("made", made::improve),
-    ] {
-        left::pass(name, &mut closed, |p| {
-            run(p);
-            true
-        });
-    }
+    left::passes(&mut closed, |p| {
+        left::pass("statics", p, constants::improve);
+        left::pass("alone", p, alone::improve);
+        left::pass("drained", p, drained::improve);
+        left::pass("ahead", p, ahead::improve);
+        left::pass("made", p, made::improve);
+    });
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
     if !facts.errors.is_empty()
@@ -756,7 +755,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 14] = [
+    let passes: [Pass; 15] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
@@ -769,6 +768,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("layout", layout::improve),
         ("asked", asked::improve),
         ("parts", parts::improve),
+        ("latest", latest::improve),
         ("letters", letters::improve),
         ("guards", guards::improve),
     ];
@@ -790,5 +790,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     passed_step("  missing");
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("young", &mut out, |p| {
+        young::share(p);
+        true
+    });
     Ok(out)
 }

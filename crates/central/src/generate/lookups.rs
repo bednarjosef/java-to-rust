@@ -2,12 +2,12 @@
 //! `stack.last().copied().unwrap()`, and `counts[&key]` for `counts.get(&key).copied().unwrap()`.
 
 use super::edits::{Edits, at};
-use super::syntax::arguments;
+use super::syntax::{arguments, parsed};
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprMethodCall, Stmt};
 
 pub fn lookups(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut look = Look { edits: Edits::new(text), found: false };
     look.visit_file(&file);
     look.found.then(|| look.edits.rendered(&(0..text.len())))

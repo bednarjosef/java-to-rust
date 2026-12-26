@@ -5,7 +5,7 @@
 use super::arms::Functions;
 use super::certain::copied;
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_name, times_alone, type_name};
+use super::syntax::{all_functions, arguments, bare, is_name, parsed, times_alone, type_name};
 use super::typed::{Locals, Types, element};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -17,7 +17,7 @@ const SHORT: usize = 40;
 
 /// The program with such patterns, but in the functions that are `refused`.
 pub fn guarded(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let copied = copied(&file);
     let named = Functions::of(text);

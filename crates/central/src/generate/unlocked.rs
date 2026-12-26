@@ -3,7 +3,7 @@
 
 use super::edits::{At, Edits, at};
 use super::locks::{TAKEN, Use, Uses, again_and_again, is_lock};
-use super::syntax::{all_functions, arguments, is_name, times_alone};
+use super::syntax::{all_functions, arguments, is_name, parsed, times_alone};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
@@ -12,7 +12,7 @@ use syn::{Expr, Pat, Stmt};
 pub fn unlocked(text: &str) -> Option<String> {
     let places = by_place(text);
     again_and_again(places.as_deref().unwrap_or(text), |text| {
-        let file = syn::parse_file(text).ok()?;
+        let file = parsed(text)?;
         let mut alone = Alone { text, found: None };
         all_functions(&file).for_each(|(_, _, _, block)| alone.visit_block(block));
         alone.found
@@ -159,7 +159,7 @@ fn is_own(e: &Expr, name: &syn::Ident, text: &str) -> bool {
 /// it is behind a lock then.
 fn by_place(text: &str) -> Option<String> {
     again_and_again(text, |text| {
-        let file = syn::parse_file(text).ok()?;
+        let file = parsed(text)?;
         let mut arrays = Arrays { text, found: None };
         all_functions(&file).for_each(|(_, _, _, block)| arrays.visit_block(block));
         arrays.found

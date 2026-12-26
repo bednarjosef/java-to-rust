@@ -4,7 +4,7 @@
 
 use super::edits::{At, Edits, at};
 use super::shorter::{is_empty, only};
-use super::syntax::{bare, is_name};
+use super::syntax::{bare, is_name, parsed};
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
@@ -13,13 +13,13 @@ const LINE: usize = 70;
 
 /// The program with less words for it.
 pub fn maybe(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut found = Found::default();
     found.visit_file(&file);
     let mut edits = Edits::new(text);
     let mut changed = false;
     // The inner ones first: they are in what is made within the outer ones.
-    found.all.sort_by_key(|(e, _)| at(*e).len());
+    found.all.sort_by_cached_key(|(e, _)| at(*e).len());
     for (e, after) in found.all {
         let new = match e {
             Expr::If(i) => chosen(i, &edits, after),

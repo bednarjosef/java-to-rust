@@ -300,6 +300,13 @@ impl Gen<'_> {
                 }
             },
             ExprKind::Str(s) => self.own_val(super::text::literal(s), ATOM, ty),
+            ExprKind::Local(n)
+                if self.f.young.given.contains(&e.id)
+                    && matches!(&e.ty, Type::Class(c, _) if self.is_shared(c)) =>
+            {
+                let v = self.local(n, false);
+                self.own_val(format!("Rc::new({})", v.code), ATOM, ty)
+            }
             ExprKind::Local(n) => {
                 if self.locals.get(n).is_some_and(|l| l.closure) {
                     // Someone keeps it: it has to live where it can be shared.
@@ -723,7 +730,9 @@ impl Gen<'_> {
             let code = format!("({}, {})", part(k), part(v));
             return self.own_val(code, ATOM, self.f.locals[&(self.method.clone(), n.to_string())]);
         }
-        if write && !self.is_copy(l.ty) {
+        // A small object that is still filled in is no copy of another one.
+        let object = |c: &String| self.family(c).copy && self.family(c).form != Form::Constants;
+        if write && (!self.is_copy(l.ty) || matches!(self.f.shape(l.ty), Shape::Class(c) if object(c))) {
             self.touch_local(n);
         }
         self.local_val(&l)
@@ -895,8 +904,13 @@ impl Gen<'_> {
                 boxed: false,
             };
         }
-        if self.family(class).parts && (form == Form::Enum || self.varied(class, name)) {
-            let kind = self.members_of(class).pop().unwrap_or_else(|| class.to_string());
+        // What several kinds have is asked for as where each kind's own is not a struct.
+        if self.family(class).parts
+            && (form == Form::Enum || self.varied(class, name))
+            && let members = self.members_of(class)
+            && members.len() < 2
+        {
+            let kind = members.into_iter().next().unwrap_or_else(|| class.to_string());
             let base = self.object(obj, class, write);
             self.want(Wanted::Part(kind.clone(), write));
             let part = self.part_accessor(&kind, write);
@@ -3643,6 +3657,8 @@ impl Gen<'_> {
             return self.own_val(code, ATOM, ty);
         }
         let key = (class.clone(), ctor.to_string());
+        // It gets behind its pointer once it is filled in.
+        let young = self.f.young.made.contains(&e.id);
         let m = self.p.methods.get(&key).unwrap_or_else(|| panic!("{class} has no {ctor}"));
         let mut codes: Vec<(String, String)> = Vec::new();
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
@@ -3689,7 +3705,7 @@ impl Gen<'_> {
             let head =
                 if family == Form::Enum { format!("{name}::{}", self.variant(class)) } else { name.clone() };
             let code = self.braced(class, &head, &parts);
-            let code = if self.is_shared(class) { format!("Rc::new({code})") } else { code };
+            let code = if self.is_shared(class) && !young { format!("Rc::new({code})") } else { code };
             return self.own_val(code, ATOM, ty);
         }
         self.want(Wanted::Method(key.clone()));
@@ -3704,7 +3720,7 @@ impl Gen<'_> {
         let (code, prec) =
             if self.failures.fails.contains(&self.group_of(&key)) { self.unfold(code) } else { (code, ATOM) };
         let (code, prec) =
-            if self.is_shared(class) { (format!("Rc::new({code})"), ATOM) } else { (code, prec) };
+            if self.is_shared(class) && !young { (format!("Rc::new({code})"), ATOM) } else { (code, prec) };
         self.own_val(code, prec, ty)
     }
 

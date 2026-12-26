@@ -3,7 +3,7 @@
 //! takes the same thing out again and again, it does so once: `let engine = self.engine.as_mut().unwrap();`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, names_in};
+use super::syntax::{all_functions, arguments, is_assignment, names_in, parsed};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -20,7 +20,7 @@ const CHANGING: &str = " push push_back push_front push_str pop pop_back pop_fro
 /// The program with names for what is there. Those at the places in `refused` are left alone. Each
 /// begins and ends with a mark, by which [`refuses`] finds it again.
 pub fn outright(text: &str, refused: &HashSet<usize>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut changing = Changing::default();
     for (_, _, sig, _) in all_functions(&file) {
         let name = sig.ident.to_string();

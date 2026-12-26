@@ -2,7 +2,7 @@
 //! part: `self.clock.text()`, for a `text` that reads nothing but `self.clock`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{arguments, is_name, times, type_name};
+use super::syntax::{arguments, is_name, parsed, times, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -73,7 +73,7 @@ impl<'a> Visit<'a> for Calls<'_> {
 /// The program with such methods where they belong, and the functions that are not as they were.
 /// `refused` are those of them that rustc has something against.
 pub fn parted(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let structs: HashMap<String, &syn::ItemStruct> = file
         .items
         .iter()

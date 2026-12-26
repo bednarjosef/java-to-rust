@@ -143,6 +143,8 @@ pub struct Facts {
     pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
+    /// The objects that are filled in before anyone else has them.
+    pub young: crate::young::Young,
 }
 
 /// Where something of a kind is: that is the same in the next version of the program, where the kinds
@@ -258,6 +260,7 @@ pub fn infer(p: &Closed) -> Facts {
         pointers: HashSet::new(),
         within: HashSet::new(),
         called: HashSet::new(),
+        young: Default::default(),
         orders: BTreeSet::new(),
         growing: Vec::new(),
         paired: false,
@@ -376,6 +379,7 @@ pub fn infer(p: &Closed) -> Facts {
     }
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    i.f.young = crate::young::find(p);
     i.f.lends();
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
     i.f.there = std::mem::take(&mut i.there.values);
@@ -1126,7 +1130,7 @@ impl Infer<'_> {
             ExprKind::Local(n) => self.known.contains(n),
             ExprKind::Op(op, _) => op.ends_with(".new"),
             ExprKind::Cast(inner) => inner.ty.is_prim(),
-            _ => false,
+            _ => self.there.sure.contains(&e.id) || self.there.values.contains(&e.id),
         };
         if there && !e.ty.is_prim() {
             self.known.insert(name.to_string());

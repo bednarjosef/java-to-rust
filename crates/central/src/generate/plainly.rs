@@ -6,7 +6,7 @@
 
 use super::edits::{At, Edits, at};
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, times};
+use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
 use super::typed::{Locals, Types};
 use hashbrown::HashMap;
 use quote::ToTokens;
@@ -30,7 +30,7 @@ pub fn plainly(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
     for i in &file.items {
@@ -72,7 +72,7 @@ pub fn without_gaps(text: &str) -> Option<String> {
             visit::visit_block(self, b);
         }
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut gaps = Gaps { text, found: Vec::new() };
     gaps.visit_file(&file);
     let mut edits = Edits::new(text);
@@ -197,7 +197,7 @@ fn set_of(e: &Expr) -> Option<Vec<&Expr>> {
 }
 
 impl Look<'_> {
-    fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
+    fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
 
@@ -448,6 +448,17 @@ impl Look<'_> {
     /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
     /// look for `x` in it.
     fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
+        // `rows[name].clone()` for `rows.get(name).cloned().unwrap()`
+        if m.method == "unwrap"
+            && let Expr::MethodCall(copied) = &*m.receiver
+            && (copied.method == "cloned" || copied.method == "copied")
+            && let Expr::MethodCall(get) = &*copied.receiver
+            && get.method == "get"
+            && get.args.len() == 1
+        {
+            let clone = if copied.method == "cloned" { ".clone()" } else { "" };
+            return Some(format!("{}[{}]{clone}", self.at(&*get.receiver), self.at(&get.args[0])));
+        }
         let [arg] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
         if let Expr::MethodCall(inner) = &*m.receiver
             && let [other] = &inner.args.iter().collect::<Vec<_>>()[..]
@@ -471,7 +482,7 @@ impl Look<'_> {
         }
         let texts = matches!(all[0], Expr::Lit(l) if matches!(l.lit, syn::Lit::Str(_)));
         let of = |e: &Expr| self.types.of(e, self.locals).map(|t| t.to_token_stream().to_string());
-        let asked = match arg {
+        let asked = match *arg {
             Expr::Reference(r) if !texts => self.at(&*r.expr).to_string(),
             e if texts && of(e).is_some_and(|t| t == "String") => format!("{}.as_str()", self.at(e)),
             e if texts => self.at(e).to_string(),
@@ -966,6 +977,13 @@ mod tests {
             plainly(&format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{text}\n}}\n")),
             None
         );
+    }
+
+    #[test]
+    fn what_is_there_is_looked_up() {
+        becomes("g(rows.get(k).cloned().unwrap());", "g(rows[k].clone());");
+        becomes("g(a.sizes.get(&x).copied().unwrap() + 1);", "g(a.sizes[&x] + 1);");
+        stays("g(rows.get(k).unwrap());");
     }
 
     #[test]

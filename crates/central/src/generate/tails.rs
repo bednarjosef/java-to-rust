@@ -5,7 +5,7 @@
 
 use super::edits::{At, Edits, at};
 use super::maybe::opposite;
-use super::syntax::{all_functions, bare, names_in, still};
+use super::syntax::{all_functions, bare, names_in, parsed, still};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -26,7 +26,7 @@ pub fn tails(text: &str) -> Option<String> {
 
 /// The program without what comes after something that never goes on: `let copy = return Err(..);`.
 fn ended(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut over = Over { edits: Edits::new(text), found: false };
     all_functions(&file).for_each(|f| over.visit_block(f.3));
     over.found.then(|| over.edits.rendered(&(0..text.len())))
@@ -72,7 +72,7 @@ impl<'a> Visit<'a> for Over<'_> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut look = Look { edits: Edits::new(text), opened: Vec::new(), again: Vec::new(), found: false };
     all_functions(&file).for_each(|f| look.visit_block(f.3));
     look.found.then(|| look.edits.rendered(&(0..text.len())))

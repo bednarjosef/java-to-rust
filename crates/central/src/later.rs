@@ -202,14 +202,15 @@ fn read_by(p: &Closed, fields: &HashSet<FieldKey>) -> HashMap<FieldKey, HashSet<
 }
 
 /// Where a text can be.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Place {
     Field(String, String),
     Static(String, String),
     Local(MethodKey, String),
     Returned(MethodKey),
-    /// In one of the containers and arrays of the program.
-    Element,
+    /// In the container or array of a place, or of the expression that makes it.
+    In(Box<Place>),
+    Made(ExprId),
 }
 
 /// What becomes of a text.
@@ -297,9 +298,45 @@ impl<'a> Flows<'a> {
             ExprKind::Local(n) => self.local(n),
             ExprKind::Field { class, name, .. } => Place::Field(class.clone(), name.clone()),
             ExprKind::Static { class, name } => Place::Static(class.clone(), name.clone()),
-            ExprKind::Index { .. } => Place::Element,
+            ExprKind::Index { array, .. } => self.inside(array),
             _ => return None,
         })
+    }
+
+    /// Where the texts in the container are.
+    fn inside(&self, e: &Expr) -> Place {
+        let place = match &e.kind {
+            ExprKind::Cast(e) => return self.inside(e),
+            ExprKind::Assign { target, .. } => return self.inside(target),
+            // A part of it, or a copy: what is in the one is in the other.
+            ExprKind::Op(op, args) if keeps(op) && !args.is_empty() && holds_texts(&args[0].ty) => {
+                return self.inside(&args[0]);
+            }
+            _ => self.place(e).unwrap_or(Place::Made(e.id)),
+        };
+        Place::In(Box::new(place))
+    }
+
+    /// Notes that what is in the one container is in the other one.
+    fn same(&mut self, a: Place, b: Place) {
+        if a != b {
+            self.to.entry(a.clone()).or_default().push(b.clone());
+            self.to.entry(b).or_default().push(a);
+        }
+    }
+
+    /// The container is used like that.
+    fn container(&mut self, e: &Expr, used: &Use) {
+        let here = self.inside(e);
+        match used {
+            Use::Shown => {}
+            Use::Asked => _ = self.asked.insert(here),
+            Use::To(places) => {
+                for q in places {
+                    self.same(here.clone(), Place::In(Box::new(q.clone())));
+                }
+            }
+        }
     }
 
     fn arguments(&mut self, to: &[MethodKey], args: &'a [Expr]) {
@@ -317,6 +354,9 @@ impl<'a> Flows<'a> {
     /// The expression, whose value is used like that.
     fn value(&mut self, e: &'a Expr, used: &Use) {
         let text = e.ty == Type::Str;
+        if holds_texts(&e.ty) && !matches!(e.kind, ExprKind::Null | ExprKind::Cond { .. }) {
+            self.container(e, used);
+        }
         match &e.kind {
             ExprKind::Null => self.lacks(used),
             ExprKind::Local(_)
@@ -359,6 +399,14 @@ impl<'a> Flows<'a> {
                         self.lacks(used);
                     }
                     to.into_iter().for_each(|k| self.goes(Place::Returned(k), used));
+                } else if holds_texts(&e.ty) {
+                    let here = self.inside(e);
+                    if to.is_empty() {
+                        self.missing.insert(here.clone());
+                    }
+                    for k in to {
+                        self.same(here.clone(), Place::In(Box::new(Place::Returned(k))));
+                    }
                 }
             }
             ExprKind::New { ctor, args } => {
@@ -393,17 +441,28 @@ impl<'a> Flows<'a> {
                 self.yields.pop();
             }
             ExprKind::Op(op, args) => {
-                let kept = ["list.", "deque.", "stream.", "array."].iter().any(|k| op.starts_with(k));
+                let kept = keeps(op);
+                let of = if kept { args.first().filter(|a| holds_texts(&a.ty)) } else { None };
+                let here = of.map_or_else(|| self.inside(e), |a| self.inside(a));
                 let asks =
                     matches!(op.as_str(), "opt.of_nullable" | "null.map" | "non_null" | "todo" | "call");
                 let each = match () {
-                    () if kept => Use::To(vec![Place::Element]),
+                    () if kept => Use::To(vec![here.clone()]),
                     () if asks => Use::Asked,
                     () => Use::Shown,
                 };
-                args.iter().for_each(|a| self.value(a, &each));
+                for (i, a) in args.iter().enumerate() {
+                    if kept && holds_texts(&a.ty) {
+                        // All that is in it goes there, or it is the one that the operation is on.
+                        let other = self.inside(a);
+                        self.same(other, here.clone());
+                        self.value(a, &Use::Shown);
+                    } else {
+                        self.value(a, if kept && i == 0 && of.is_some() { &Use::Shown } else { &each });
+                    }
+                }
                 if text && kept {
-                    self.goes(Place::Element, used);
+                    self.goes(here, used);
                 }
                 let none = ["map.", "input.", "sys.", "null.", "opt.", "deque.p", "todo", "call"];
                 if text && none.iter().any(|k| op.starts_with(k)) {
@@ -411,13 +470,14 @@ impl<'a> Flows<'a> {
                 }
             }
             ExprKind::NewArray(_) => {
-                if holds_texts(&e.ty) {
-                    self.missing.insert(Place::Element);
+                if array_of_texts(&e.ty) {
+                    self.missing.insert(self.inside(e));
                 }
                 children(e, &mut |x| self.value(x, &Use::Shown), &mut |_| {});
             }
             ExprKind::Items(items) => {
-                items.iter().for_each(|x| self.value(x, &Use::To(vec![Place::Element])));
+                let here = self.inside(e);
+                items.iter().for_each(|x| self.value(x, &Use::To(vec![here.clone()])));
             }
             _ => {
                 children(e, &mut |x| self.value(x, &Use::Shown), &mut |_| {});
@@ -443,10 +503,14 @@ impl<'a> Flows<'a> {
                 let used = self.yields.last().cloned().unwrap_or(Use::Asked);
                 self.value(e, &used);
             }
-            StmtKind::Each { name, over, body, .. } => {
+            StmtKind::Each { name, ty, over, body, .. } => {
                 self.value(over, &Use::Shown);
-                let to = Use::To(vec![self.local(name)]);
-                self.goes(Place::Element, &to);
+                let (from, each) = (self.inside(over), self.local(name));
+                if holds_texts(ty) {
+                    self.same(Place::In(Box::new(from)), Place::In(Box::new(each)));
+                } else {
+                    self.goes(from, &Use::To(vec![each]));
+                }
                 self.stmts(body);
             }
             StmtKind::Construct { on, ctor, args } => {
@@ -467,8 +531,18 @@ impl<'a> Flows<'a> {
 }
 
 /// Whether it is an array of texts, or of such arrays.
+fn array_of_texts(ty: &Type) -> bool {
+    matches!(ty, Type::Array(t) if **t == Type::Str || array_of_texts(t))
+}
+
+/// Whether it is a container of texts, or of such containers.
 fn holds_texts(ty: &Type) -> bool {
-    matches!(ty, Type::Array(t) if **t == Type::Str || holds_texts(t))
+    !matches!(ty, Type::Class(..)) && ty.parts().iter().any(|t| *t == Type::Str || holds_texts(t))
+}
+
+/// Whether what the operation is given, or works on, is in what it gives, or stays where it is.
+fn keeps(op: &str) -> bool {
+    ["list.", "deque.", "stream.", "array."].iter().any(|k| op.starts_with(k))
 }
 
 fn spread<'q>(from: &'q HashSet<Place>, next: impl Fn(&Place) -> Vec<&'q Place>) -> HashSet<Place> {

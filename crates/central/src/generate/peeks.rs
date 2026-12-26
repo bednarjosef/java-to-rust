@@ -2,7 +2,7 @@
 //! `it.next() != Some(x)`, and two that are taken from together, `for (a, b) in left.zip(right)`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, goes_first, is_name, names_in, still, times};
+use super::syntax::{all_functions, arguments, bare, goes_first, is_name, names_in, parsed, still, times};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -12,7 +12,7 @@ pub fn peeks(text: &str) -> Option<String> {
     if !text.contains(".peekable()") {
         return None;
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for (.., block) in all_functions(&file) {
