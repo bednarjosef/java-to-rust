@@ -691,7 +691,14 @@ fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, st
                 deeds.prints |= prints;
                 // What it prints stays as it is.
                 deeds.acts |= prints;
-                if ["fs.", "json.read", "sys.", "time."].iter().any(|n| name.starts_with(n)) {
+                if crate::waits::lets_others(name) {
+                    let fields =
+                        p.classes.iter().flat_map(|(c, k)| k.fields.iter().map(move |x| (c, &x.name)));
+                    let fields = fields.chain(p.statics.iter().map(|s| (&s.class, &s.name)));
+                    fields.for_each(|(c, n)| deeds.given.insert((c.clone(), n.clone())));
+                    (deeds.acts, deeds.outside) = (true, true);
+                    (deeds.loose, deeds.changes) = (Kinds::MAX, Kinds::MAX);
+                } else if ["fs.", "json.read", "sys.", "time."].iter().any(|n| name.starts_with(n)) {
                     (deeds.acts, deeds.outside) = (true, true);
                 } else if name == crate::made::MADE {
                     deeds.acts = true;
@@ -864,7 +871,7 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 74] = [
+    const READERS: [&str; 77] = [
         "array.copy",
         "array.empty",
         "array.len",
@@ -876,12 +883,14 @@ pub fn reads(op: &str) -> bool {
         crate::guards::MARK,
         crate::guards::NEW,
         crate::guards::OPEN,
+        crate::guards::READ,
         "big.",
         "uuid.",
         "char.",
         "class.",
         "cmp.",
         "tuple.",
+        crate::spent::MOVED,
         "deque.new",
         "deque.peek",
         "each.index",
@@ -893,6 +902,7 @@ pub fn reads(op: &str) -> bool {
         "heap.new",
         "int.",
         "into.",
+        "key.new",
         "iter.has_next",
         "json.",
         "list.binary_search",
@@ -966,6 +976,7 @@ fn silent(op: &str) -> bool {
         op,
         "len"
             | "is_empty"
+            | crate::spent::MOVED
             | "clear"
             | "list.push"
             | "list.push_first"

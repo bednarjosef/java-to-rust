@@ -34,7 +34,7 @@ pub fn read_at_once<'a>(demand: &Demand<'a>, m: &'a Method) -> (Vec<&'a Expr>, V
     );
     for name in assigned.difference(&kept) {
         let mut turns = Turns {
-            demand: Demand { name, ..*demand },
+            demand: demand.of(name),
             around: Vec::new(),
             given: (!tests(body, name)).then_some(&mut given),
             read: false,
@@ -87,12 +87,13 @@ impl<'a> Turns<'a, '_> {
     fn list(&mut self, body: &'a [Stmt], after: bool) -> bool {
         let mut after = after;
         for (i, s) in body.iter().enumerate().rev() {
-            // `Row row = rows.get(name); .. row.cost`: without a name, there is no row.
+            // `Row row = rows.get(name); .. row.cost`: without a name, there is no row either.
             let found = match &s.kind {
                 StmtKind::Let { name, init: Some(e), .. } if name != self.demand.name => {
+                    let more = Lacking { name, next: self.demand.more };
                     self.demand.lacks(e)
                         && !crate::specialize::assigns(&body[i + 1..], name)
-                        && (Demand { name, ..self.demand }).fails_without(&body[i + 1..])
+                        && (Demand { more: Some(&more), ..self.demand }).fails_without(&body[i + 1..])
                 }
                 _ => false,
             };
@@ -112,8 +113,12 @@ impl<'a> Turns<'a, '_> {
             let last = !arms.iter().any(|a| a.pats.iter().any(|q| matches!(q, Pat::Default)));
             let all = arms.iter().fold(after || !last, |all, a| self.list(&a.body, after) && all);
             self.yields.pop();
-            self.read |= self.demand.is(subject);
-            return self.demand.is(subject) || self.value(subject, all);
+            self.read |= self.demand.lacks(subject);
+            return self.demand.lacks(subject) || self.value(subject, all);
+        }
+        if let ExprKind::Cond { c, t, e } = &e.kind {
+            let (then, other) = (self.value(t, after), self.value(e, after));
+            return self.test(c, then, other);
         }
         let mut other = false;
         let mut look = |e: &Expr| {
@@ -156,8 +161,12 @@ impl<'a> Turns<'a, '_> {
                 self.read = true;
                 if *op == BinOp::Eq { then } else { other }
             }
-            ExprKind::Is { e, .. } if self.demand.is(e) => other,
+            ExprKind::Is { e, .. } if self.demand.lacks(e) => other,
             ExprKind::Unary { op: UnOp::Not, e } => self.test(e, other, then),
+            _ if let Some(holds) = self.demand.truth(c) => {
+                self.read = true;
+                self.value(c, if holds { then } else { other })
+            }
             _ => self.value(c, then && other),
         }
     }

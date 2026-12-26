@@ -47,6 +47,7 @@ mod early;
 mod elements;
 mod endings;
 mod ends;
+mod entire;
 mod entries;
 mod enums;
 mod erased;
@@ -55,6 +56,7 @@ mod facts;
 mod failures;
 mod files;
 mod fill;
+mod filled;
 mod flags;
 mod formats;
 mod functional;
@@ -72,6 +74,7 @@ mod iterators;
 pub mod java;
 mod joined;
 mod keepers;
+mod kept;
 mod keyed;
 mod kinds;
 mod laid;
@@ -81,6 +84,7 @@ mod layout;
 pub mod left;
 mod lent;
 mod letters;
+mod listed;
 mod locks;
 mod loose;
 mod made;
@@ -95,6 +99,7 @@ mod one_kind;
 mod only;
 mod opened;
 mod oracle;
+mod ordered;
 mod other;
 mod outset;
 mod parts;
@@ -102,7 +107,6 @@ mod passed;
 mod patterns;
 mod peeked;
 mod phantom;
-mod pieces;
 mod plan;
 mod pointers;
 mod polish;
@@ -122,6 +126,7 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spent;
 mod spread;
 mod still;
 mod stores;
@@ -132,6 +137,7 @@ mod support;
 mod tested;
 mod texts;
 mod there;
+mod thread_names;
 mod threads;
 mod thrown;
 mod tidy;
@@ -139,13 +145,16 @@ mod titles;
 mod tokens;
 mod touches;
 mod trim;
+mod truths;
 mod turned;
 mod twice;
 mod unchanged;
 mod unions;
 mod unrelated;
+mod usually;
 mod views;
 mod visit;
+mod waits;
 mod walked;
 mod walks;
 mod whole;
@@ -362,6 +371,43 @@ impl Output {
             if checks { "stop the program" } else { "wrap around" },
         );
         std::fs::write(manifest, text).map_err(fail)
+    }
+}
+
+/// For work on the porter: a Rust program after one of the steps that make it read well, if it does
+/// anything to it.
+pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
+    use generate::{
+        apart, assured, certain, chained, direct, maybe, one_name, otherwise, plainly, repeated, shorter,
+        spared, steady, tails, through, unused, usual, which,
+    };
+    let none = HashSet::new();
+    let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
+    match name {
+        "asked" => apart::asked(text, &apart::parts(text)),
+        "assured" => assured::assured(text),
+        "certain" => certain::certain(text, &none),
+        "chained" => chained::chained(text),
+        "direct" => direct::direct(text),
+        "elements" => steady::elements(text, &none),
+        "lent" => steady::lent(text, &none),
+        "maybe" => maybe::maybe(text),
+        "mostly" => usual::mostly(text),
+        "one_name" => one_name::one_name(text),
+        "otherwise" => otherwise::otherwise(text),
+        "plainly" => plainly::plainly(text),
+        "repeated" => repeated::repeated(text),
+        "shorter" => shorter::shorter(text),
+        "shared" => steady::shared(text, false, &none),
+        "shared_lent" => steady::shared(text, true, &none),
+        "steady" => steady::steady(text, &none),
+        "tails" => tails::tails(text),
+        "spared" => spared::spared(text),
+        "through" => ways(through::What::Values),
+        "through_loans" => ways(through::What::Loans),
+        "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
+        "which" => which::which(text),
+        _ => None,
     }
 }
 
@@ -765,24 +811,30 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 15] = [
+    let passes: &[Pass] = &[
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
+        ("truths", truths::improve),
         ("turned", turned::improve),
+        ("ordered", ordered::improve),
         ("twice", twice::improve),
         ("given", given::improve),
+        ("spent", spent::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),
         ("keyed values", keyed::with_values),
         ("passed", passed::improve),
+        ("entire", entire::improve),
+        ("usually", usually::improve),
         ("layout", layout::improve),
         ("asked", asked::improve),
         ("parts", parts::improve),
         ("latest", latest::improve),
         ("letters", letters::improve),
+        ("waits", waits::improve),
         ("guards", guards::improve),
     ];
-    for (name, improve) in passes {
+    for &(name, improve) in passes {
         if facts.errors.is_empty()
             && let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten()
         {

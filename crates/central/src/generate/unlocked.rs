@@ -310,7 +310,7 @@ impl<'a> Visit<'a> for Places<'a, '_> {
                 self.visit_block(&l.body);
                 self.loops.pop();
             }
-            Expr::MethodCall(m) if m.method == "spawn" => {
+            Expr::MethodCall(m) if m.method == "spawn" || m.method == "spawn_scoped" => {
                 // Straight in the loop: once for each place.
                 let was = self.loops.last().map(|l| l.1);
                 if let Some(l) = self.loops.last_mut() {

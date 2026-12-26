@@ -3,213 +3,100 @@ package library.java.nio;
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 
-/** Bytes with a place in them where the next ones are written or read. */
-public class ByteBuffer {
-    private final byte[] bytes;
-    private final int start;
-    private final int capacity;
-    private int limit;
-    private int at;
-    private int mark = -1;
-    private boolean little;
+/** Bytes in a part of an array, and numbers made of several of them. */
+public final class ByteBuffer extends Buffer implements Comparable<ByteBuffer> {
+    private final byte[] all;
+    private boolean smallFirst;
 
-    private ByteBuffer(byte[] bytes, int start, int capacity) {
-        this.bytes = bytes;
-        this.start = start;
-        this.capacity = capacity;
-        this.limit = capacity;
+    private ByteBuffer(byte[] all, int start, int capacity, int position, int limit) {
+        super(start, capacity, position, limit);
+        this.all = all;
     }
 
-    public static ByteBuffer allocate(int size) {
-        return new ByteBuffer(new byte[size], 0, size);
-    }
-
-    public static ByteBuffer allocateDirect(int size) {
-        return allocate(size);
-    }
-
-    public static ByteBuffer wrap(byte[] bytes) {
-        return new ByteBuffer(bytes, 0, bytes.length);
-    }
-
-    public static ByteBuffer wrap(byte[] bytes, int from, int count) {
-        ByteBuffer out = wrap(bytes);
-        out.at = from;
-        out.limit = from + count;
-        return out;
-    }
-
-    public ByteOrder order() {
-        return little ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
-    }
-
-    public ByteBuffer order(ByteOrder order) {
-        little = order == ByteOrder.LITTLE_ENDIAN;
-        return this;
-    }
-
-    public int capacity() {
-        return capacity;
-    }
-
-    public int limit() {
-        return limit;
-    }
-
-    public ByteBuffer limit(int limit) {
-        if (limit < 0 || limit > capacity) {
-            throw new IllegalArgumentException("newLimit > capacity: (" + limit + " > " + capacity + ")");
+    public static ByteBuffer allocate(int capacity) {
+        if (capacity < 0) {
+            throw new IllegalArgumentException("capacity < 0: (" + capacity + " < 0)");
         }
-        this.limit = limit;
-        at = Math.min(at, limit);
-        return this;
+        return new ByteBuffer(new byte[capacity], 0, capacity, 0, capacity);
     }
 
-    public int position() {
-        return at;
+    public static ByteBuffer allocateDirect(int capacity) {
+        return allocate(capacity);
     }
 
-    public ByteBuffer position(int position) {
-        if (position < 0 || position > limit) {
-            throw new IllegalArgumentException("newPosition > limit: (" + position + " > " + limit + ")");
-        }
-        at = position;
-        return this;
+    public static ByteBuffer wrap(byte[] all) {
+        return new ByteBuffer(all, 0, all.length, 0, all.length);
     }
 
-    public int remaining() {
-        return limit - at;
-    }
-
-    public boolean hasRemaining() {
-        return at < limit;
-    }
-
-    public boolean hasArray() {
-        return true;
+    public static ByteBuffer wrap(byte[] all, int start, int count) {
+        inside(start, count, all.length);
+        return new ByteBuffer(all, 0, all.length, start, start + count);
     }
 
     public byte[] array() {
-        return bytes;
+        return all;
     }
 
-    public int arrayOffset() {
-        return start;
+    public ByteOrder order() {
+        return smallFirst ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
     }
 
-    public ByteBuffer clear() {
-        at = 0;
-        limit = capacity;
-        mark = -1;
-        return this;
-    }
-
-    public ByteBuffer flip() {
-        limit = at;
-        at = 0;
-        mark = -1;
-        return this;
-    }
-
-    public ByteBuffer rewind() {
-        at = 0;
-        mark = -1;
-        return this;
-    }
-
-    public ByteBuffer mark() {
-        mark = at;
-        return this;
-    }
-
-    public ByteBuffer reset() {
-        at = mark;
-        return this;
-    }
-
-    public ByteBuffer compact() {
-        int left = remaining();
-        System.arraycopy(bytes, start + at, bytes, start, left);
-        clear();
-        at = left;
+    public ByteBuffer order(ByteOrder order) {
+        smallFirst = order == ByteOrder.LITTLE_ENDIAN;
         return this;
     }
 
     public ByteBuffer slice() {
-        return new ByteBuffer(bytes, start + at, remaining());
+        return new ByteBuffer(all, start + position(), remaining(), 0, remaining());
+    }
+
+    public ByteBuffer slice(int from, int count) {
+        inside(from, count, limit());
+        return new ByteBuffer(all, start + from, count, 0, count);
     }
 
     public ByteBuffer duplicate() {
-        ByteBuffer out = new ByteBuffer(bytes, start, capacity);
-        out.limit = limit;
-        out.at = at;
-        out.mark = mark;
-        return out;
+        return new ByteBuffer(all, start, capacity(), position(), limit());
     }
 
-    /** Where the next {@code size} bytes to read are, which are read then. */
-    private int next(int size) {
-        if (size > limit - at) {
-            throw new BufferUnderflowException();
-        }
-        at += size;
-        return at - size;
+    public ByteBuffer asReadOnlyBuffer() {
+        return duplicate();
     }
 
-    /** Where the next {@code size} bytes to write go. */
-    private int room(int size) {
-        if (size > limit - at) {
-            throw new BufferOverflowException();
-        }
-        at += size;
-        return at - size;
-    }
-
-    private long number(int index, int size) {
-        if (index < 0 || size > limit - index) {
-            throw new IndexOutOfBoundsException();
-        }
-        long number = 0;
-        for (int i = 0; i < size; i++) {
-            number = number << 8 | bytes[start + index + (little ? size - 1 - i : i)] & 0xff;
-        }
-        return number;
-    }
-
-    private ByteBuffer write(int index, int size, long number) {
-        if (index < 0 || size > limit - index) {
-            throw new IndexOutOfBoundsException();
-        }
-        for (int i = 0; i < size; i++) {
-            bytes[start + index + (little ? i : size - 1 - i)] = (byte) (number >> 8 * i);
-        }
+    public ByteBuffer compact() {
+        int left = remaining();
+        System.arraycopy(all, start + position(), all, start, left);
+        clear();
+        position(left);
         return this;
     }
 
     public byte get() {
-        return bytes[start + next(1)];
+        return all[taken(1)];
     }
 
     public byte get(int index) {
-        return (byte) number(index, 1);
+        return all[at(index, 1)];
     }
 
-    public ByteBuffer get(byte[] to) {
-        return get(to, 0, to.length);
+    public ByteBuffer get(byte[] into) {
+        return get(into, 0, into.length);
     }
 
-    public ByteBuffer get(byte[] to, int from, int count) {
-        System.arraycopy(bytes, start + next(count), to, from, count);
+    public ByteBuffer get(byte[] into, int from, int count) {
+        inside(from, count, into.length);
+        System.arraycopy(all, taken(count), into, from, count);
         return this;
     }
 
     public ByteBuffer put(byte b) {
-        bytes[start + room(1)] = b;
+        all[given(1)] = b;
         return this;
     }
 
     public ByteBuffer put(int index, byte b) {
-        return write(index, 1, b);
+        all[at(index, 1)] = b;
+        return this;
     }
 
     public ByteBuffer put(byte[] from) {
@@ -217,97 +104,214 @@ public class ByteBuffer {
     }
 
     public ByteBuffer put(byte[] from, int first, int count) {
-        System.arraycopy(from, first, bytes, start + room(count), count);
+        inside(first, count, from.length);
+        System.arraycopy(from, first, all, given(count), count);
         return this;
     }
 
     public ByteBuffer put(ByteBuffer from) {
         int count = from.remaining();
-        System.arraycopy(from.bytes, from.start + from.next(count), bytes, start + room(count), count);
+        int to = given(count);
+        System.arraycopy(from.all, from.taken(count), all, to, count);
         return this;
     }
 
     public short getShort() {
-        return (short) number(next(2), 2);
+        return (short) number(taken(2), 2);
     }
 
     public short getShort(int index) {
-        return (short) number(index, 2);
+        return (short) number(at(index, 2), 2);
     }
 
-    public ByteBuffer putShort(short number) {
-        return write(room(2), 2, number);
+    public ByteBuffer putShort(short value) {
+        return set(given(2), 2, value);
     }
 
-    public ByteBuffer putShort(int index, short number) {
-        return write(index, 2, number);
+    public ByteBuffer putShort(int index, short value) {
+        return set(at(index, 2), 2, value);
     }
 
     public char getChar() {
-        return (char) number(next(2), 2);
+        return (char) number(taken(2), 2);
     }
 
     public char getChar(int index) {
-        return (char) number(index, 2);
+        return (char) number(at(index, 2), 2);
     }
 
-    public ByteBuffer putChar(char c) {
-        return write(room(2), 2, c);
+    public ByteBuffer putChar(char value) {
+        return set(given(2), 2, value);
+    }
+
+    public ByteBuffer putChar(int index, char value) {
+        return set(at(index, 2), 2, value);
     }
 
     public int getInt() {
-        return (int) number(next(4), 4);
+        return (int) number(taken(4), 4);
     }
 
     public int getInt(int index) {
-        return (int) number(index, 4);
+        return (int) number(at(index, 4), 4);
     }
 
-    public ByteBuffer putInt(int number) {
-        return write(room(4), 4, number);
+    public ByteBuffer putInt(int value) {
+        return set(given(4), 4, value);
     }
 
-    public ByteBuffer putInt(int index, int number) {
-        return write(index, 4, number);
+    public ByteBuffer putInt(int index, int value) {
+        return set(at(index, 4), 4, value);
     }
 
     public long getLong() {
-        return number(next(8), 8);
+        return number(taken(8), 8);
     }
 
     public long getLong(int index) {
-        return number(index, 8);
+        return number(at(index, 8), 8);
     }
 
-    public ByteBuffer putLong(long number) {
-        return write(room(8), 8, number);
+    public ByteBuffer putLong(long value) {
+        return set(given(8), 8, value);
     }
 
-    public ByteBuffer putLong(int index, long number) {
-        return write(index, 8, number);
+    public ByteBuffer putLong(int index, long value) {
+        return set(at(index, 8), 8, value);
     }
 
     public float getFloat() {
-        return Float.intBitsToFloat(getInt());
+        return Float.intBitsToFloat((int) number(taken(4), 4));
     }
 
     public float getFloat(int index) {
-        return Float.intBitsToFloat(getInt(index));
+        return Float.intBitsToFloat((int) number(at(index, 4), 4));
     }
 
-    public ByteBuffer putFloat(float number) {
-        return putInt(Float.floatToIntBits(number));
+    public ByteBuffer putFloat(float value) {
+        return set(given(4), 4, Float.floatToIntBits(value));
+    }
+
+    public ByteBuffer putFloat(int index, float value) {
+        return set(at(index, 4), 4, Float.floatToIntBits(value));
     }
 
     public double getDouble() {
-        return Double.longBitsToDouble(getLong());
+        return Double.longBitsToDouble(number(taken(8), 8));
     }
 
     public double getDouble(int index) {
-        return Double.longBitsToDouble(getLong(index));
+        return Double.longBitsToDouble(number(at(index, 8), 8));
     }
 
-    public ByteBuffer putDouble(double number) {
-        return putLong(Double.doubleToLongBits(number));
+    public ByteBuffer putDouble(double value) {
+        return set(given(8), 8, Double.doubleToLongBits(value));
+    }
+
+    public ByteBuffer putDouble(int index, double value) {
+        return set(at(index, 8), 8, Double.doubleToLongBits(value));
+    }
+
+    private int taken(int count) {
+        int at = next(count);
+        if (at < 0) {
+            throw new BufferUnderflowException();
+        }
+        return at;
+    }
+
+    private int given(int count) {
+        int at = next(count);
+        if (at < 0) {
+            throw new BufferOverflowException();
+        }
+        return at;
+    }
+
+    private long number(int at, int count) {
+        long value = 0;
+        for (int i = 0; i < count; i++) {
+            value = value << 8 | all[smallFirst ? at + count - 1 - i : at + i] & 0xff;
+        }
+        return value;
+    }
+
+    private ByteBuffer set(int at, int count, long value) {
+        for (int i = 0; i < count; i++) {
+            all[smallFirst ? at + i : at + count - 1 - i] = (byte) (value >> 8 * i);
+        }
+        return this;
+    }
+
+    @Override
+    public ByteBuffer position(int place) {
+        super.position(place);
+        return this;
+    }
+
+    @Override
+    public ByteBuffer limit(int end) {
+        super.limit(end);
+        return this;
+    }
+
+    @Override
+    public ByteBuffer mark() {
+        super.mark();
+        return this;
+    }
+
+    @Override
+    public ByteBuffer reset() {
+        super.reset();
+        return this;
+    }
+
+    @Override
+    public ByteBuffer clear() {
+        super.clear();
+        return this;
+    }
+
+    @Override
+    public ByteBuffer flip() {
+        super.flip();
+        return this;
+    }
+
+    @Override
+    public ByteBuffer rewind() {
+        super.rewind();
+        return this;
+    }
+
+    @Override
+    public int compareTo(ByteBuffer other) {
+        for (int i = 0; i < remaining() && i < other.remaining(); i++) {
+            int order = Byte.compare(get(position() + i), other.get(other.position() + i));
+            if (order != 0) {
+                return order;
+            }
+        }
+        return Integer.compare(remaining(), other.remaining());
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof ByteBuffer that && remaining() == that.remaining() && compareTo(that) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        int code = 1;
+        for (int i = limit() - 1; i >= position(); i--) {
+            code = 31 * code + get(i);
+        }
+        return code;
+    }
+
+    @Override
+    public String toString() {
+        return "java.nio.HeapByteBuffer[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]";
     }
 }

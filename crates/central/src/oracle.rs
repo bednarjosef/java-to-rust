@@ -3,6 +3,8 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+mod apart;
+pub mod known_bodies;
 mod stepped;
 
 use crate::afresh::Links;
@@ -12,25 +14,27 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
-    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, owned, parted, peeks, pieces, plainly, repeated, root,
-    shorter, spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
+    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
+    first, flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups,
+    maker, matched, maybe, methods, named, one_name, otherwise, outright, owned, parted, peeks, pieces,
+    plainly, repeated, root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins,
+    uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
 use crate::plan::{Decisions, Found, Plan, Repair, User};
-use crate::polish::Texts;
+use crate::polish::{Texts, Tools};
 use crate::specialize::{Closed, MethodKey};
 use crate::{Options, Output, Refusal, passed_step, support, trim};
 use hashbrown::{HashMap, HashSet};
+use known_bodies::{Accepted, Look};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
@@ -38,6 +42,10 @@ const ROUNDS: usize = 400;
 
 /// How many rounds a large program goes on without having fewer mistakes than before.
 const STUCK: usize = 4;
+
+/// With so few complaints left, a large program is written once more from the start by who knows
+/// what it shares, which is what comes next anyway.
+const ALMOST: usize = 8;
 
 /// The checks that run at the same time.
 const WORKERS: usize = 4;
@@ -143,6 +151,7 @@ pub fn settle(
         open
     };
     let checker = Checker::new(closed)?;
+    let _unchanged = closed.unchanged();
     let (share, found) = (Cell::new(true), Arc::default());
     let large = closed.methods.len() > crate::MANY;
     let (explain, last, calls) = (options.explain, RefCell::default(), RefCell::default());
@@ -168,7 +177,24 @@ pub fn settle(
             open,
         )));
     }
-    let repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead);
+    let enough = if large { ALMOST } else { 0 };
+    let mut repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, enough, instead);
+    // Whether it was written again by who knows what it shares, and whether that is what there is now.
+    let mut again = None;
+    if let Ok(Repaired::Almost(repairs)) = repaired {
+        let better = oracle.known_better(&repairs);
+        again = Some(better.is_some());
+        repaired = match better {
+            Some((draft, checked)) if oracle.reads_less(&draft, &checked, instead) => {
+                Ok(Repaired::Instead(draft.repairs))
+            }
+            Some((draft, checked)) => Ok(Repaired::Fine(draft, checked)),
+            None => {
+                oracle.last.take();
+                oracle.repaired(repairs, &HashSet::new(), ROUNDS, 0, instead)
+            }
+        };
+    }
     if repaired.is_err() {
         *known = oracle.refused.take();
     }
@@ -180,10 +206,11 @@ pub fn settle(
     {
         oracle.say(|| "nothing is shared".to_string());
         oracle.share.set(false);
-        repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, instead)?;
+        repaired = oracle.repaired(HashSet::new(), &HashSet::new(), ROUNDS, 0, instead)?;
     }
     let (draft, checked) = match repaired {
         Repaired::Fine(draft, checked) => (draft, checked),
+        Repaired::Almost(_) => unreachable!("nobody asked for that"),
         Repaired::Instead(repairs) => {
             *known = repairs;
             return Ok(None);
@@ -201,7 +228,12 @@ pub fn settle(
             ));
         }
     };
-    let (draft, checked) = oracle.reconsidered(draft, checked)?;
+    let better = if large && again.is_none() { oracle.known_better(&draft.repairs) } else { None };
+    let (draft, checked) = match better {
+        Some(better) => better,
+        None if again == Some(true) => (draft, checked),
+        None => oracle.reconsidered(draft, checked)?,
+    };
     oracle.goes_on.set(false);
     passed_step("what the program does without");
     let open = open(&draft);
@@ -219,134 +251,35 @@ pub fn settle(
             None => oracle.say(|| format!("{class} does not hold what is shared")),
         }
     }
-    let main = oracle.held(main, &support, &pools)?;
-    passed_step("objects held by what knows of them");
-    let main = syntax::joined(&main).unwrap_or(main);
-    let (main, support) = oracle.indexed(main, support, &pools)?;
-    passed_step("objects found by their ids");
-    let taken: Step = &|main, support| Some((locks::taken(main)?, support));
-    let main = oracle.but_refused((main, support.clone()), taken)?.0;
-    let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
-    passed_step("statements of their own");
-    let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
-    passed_step("objects taken apart");
-    let main = oracle.armed(main, &support)?;
-    passed_step("patterns");
-    let main = oracle.where_fine(main, &support, &parted::parted)?;
-    passed_step("methods of the parts that they are about");
-    let main = oracle.narrowed(main, &support, &pools)?;
-    passed_step("functions that take what they need");
-    let statics: Vec<(String, String)> =
-        closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
-    let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    let whole = crate::only::whole(closed);
-    let main = named::named(&main, &pools, &statics, &whole, &closed.entry.0).unwrap_or(main);
-    let main = named::plain(&main).unwrap_or(main);
-    let world = closed.classes.values().any(|c| c.short == "World");
-    let main = if world { named::returned(&main).unwrap_or(main) } else { main };
-    let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
-    let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
-    // What a part of a thing gets a name for is asked of the thing's own name.
-    let (main, support) = oracle.stepped(main, support, &[repeated, elements])?;
-    let main = oracle.outright(main, &support)?;
-    passed_step("names for what is there");
-    let main = oracle.where_fine(main, &support, &iterated::iterated)?;
-    passed_step("iterators");
-    let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
-    let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
-    let made: Step = &|main, support| Some((maker::made(main, true)?, support));
-    let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
-    let usual: Step = &|main, support| Some((usual::usual(main)?, support));
-    let whole: Step = &|main, support| Some((whole::whole(main)?, support));
-    let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
-    let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
-    let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
-    let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
-    let direct: Step = &|main, support| Some((direct::direct(main)?, support));
-    let flat: Step = &|main, support| Some((flat::flat(main)?, support));
-    let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
-    let otherwise: Step = &|main, support| Some((otherwise::otherwise(main)?, support));
-    let attempted: Step = &|main, support| Some((attempted::attempted(main)?, support));
-    let caught: Step = &|main, support| Some((caught::caught(main)?, support));
-    let tails: Step = &|main, support| Some((tails::tails(main)?, support));
-    let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
-    let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
-    let changed: Step = &|main, support| Some((changed::changed(main)?, support));
-    let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
-    let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
-    let released: Step = &|main, support| Some((locks::released(main)?, support));
-    let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
-    let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
-    let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
-    let looked: Step = &|main, support| Some((looked::looked(main)?, support));
-    let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
-    let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
-    let added: Step = &|main, support| Some((added::added(main)?, support));
-    let spared: Step = &|main, support| Some((spared::spared(main)?, support));
-    let fields: Step = &|main, support| Some((fields::named(main)?, support));
-    let kept: Step = &|main, support| Some((fields::kept(main)?, support));
-    let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
-    let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
-    let owned: Step = &|main, support| Some((owned::owned(main)?, support));
-    let steps = [
-        spared,
-        added,
-        certain,
-        peeks,
-        made,
-        made_by_steps,
-        usual,
-        whole,
-        steady,
-        unlocked,
-        guards,
-        elements,
-        lent,
-        cases,
-        changed,
-        flat,
-        gathered,
-        direct,
-        attempted,
-        caught,
-        otherwise,
-        shorter,
-        tails,
-        lookups,
-        looked,
-        stripped,
-        repeated,
-        plain,
-        maybe,
-        pieces,
-        names,
-        fields,
-        maybe,
-        cloned,
-        kept,
-        defaults,
-        owned,
-        plain,
-        released,
-        one_name,
-    ];
-    let (main, support) = oracle.stepped(main, support, &steps)?;
-    let main = named::plain(&main).unwrap_or(main);
-    let main = plainly::without_gaps(&main).unwrap_or(main);
-    passed_step("names and constructors");
-    let support = std::thread::scope(|s| {
-        let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
-        (format(&without_marks(&main)), support.join().expect("formatting does not panic"))
-    });
-    let texts = Texts { main: support.0, support: support.1 };
-    passed_step("the format");
+    let known = oracle.spares(&main).then(|| (main.clone(), support.clone()));
+    let mut texts = oracle.written_well(main, support, &pools)?;
     crate::passes_took();
-    let externs = crate::kinds::externs(&texts.main)?;
-    let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
+    let checker = &oracle.checker;
+    let mut tools = Tools::new(&checker.directory, crate::kinds::externs(&texts.main)?, &checker.accepted);
+    // This is also the first look at all of a program of which rustc only saw some at a time.
+    let mut seen = crate::polish::look(&tools, &texts, true);
+    if let Some((main, support)) = known
+        && seen.as_ref().is_none_or(|s| !s.builds)
+        && !oracle.holds(&texts)?
+    {
+        checker.spares.set(false);
+        texts = oracle.written_well(main, support, &pools)?;
+        tools = Tools::new(&checker.directory, crate::kinds::externs(&texts.main)?, &checker.accepted);
+        seen = crate::polish::look(&tools, &texts, true);
+    }
+    let texts = crate::polish::polished(&tools, texts, seen);
     passed_step("the advice of clippy");
-    let support = (format(&texts.main), texts.support.map(|s| format(&s)));
-    Ok(Some(output(support.0, support.1, open)))
+    let texts = oracle.once_more(texts)?;
+    passed_step("what the advice leads to");
+    Ok(Some(output(texts.main, texts.support, open)))
 }
+
+/// Where an error is, and what it is about.
+type Places = Vec<(usize, usize)>;
+
+/// Which of the changes that an act has marked in a text rustc has something against, by its errors, in
+/// which round.
+type Refuses<'a> = &'a dyn Fn(&str, &[&Places], usize) -> Vec<usize>;
 
 /// Gives the program with other functions, all but the refused ones, and which are new.
 type Act<'a> = &'a dyn Fn(&str, &HashSet<String>) -> Option<(String, HashSet<String>)>;
@@ -371,11 +304,16 @@ impl Drafted {
 /// What becomes of a program whose decisions are moved until rustc accepts it.
 enum Repaired {
     Fine(Draft, Checked),
+    /// Few enough complaints are left, and this is what the next text would be written with.
+    Almost(HashSet<Repair>),
     /// The last draft, and what is wrong with it.
     Refused(Draft, Vec<Complaint>),
     /// There is another way to write the program; and the decisions that were moved so far.
     Instead(HashSet<Repair>),
 }
+
+/// The program and its support library.
+type Text = (String, Option<String>);
 
 impl Oracle<'_> {
     fn say(&self, text: impl FnOnce() -> String) {
@@ -442,6 +380,7 @@ impl Oracle<'_> {
                     decisions = again(decisions);
                 } else {
                     settled = true;
+                    decisions.worked_out = together::worked_out(self.closed, self.facts, &decisions);
                 }
                 continue;
             }
@@ -533,12 +472,14 @@ impl Oracle<'_> {
         (classes.map(|(c, _)| c.clone()).collect(), methods)
     }
 
-    /// Moves decisions, but none of `banned`, until rustc accepts the program.
+    /// Moves decisions, but none of `banned`, until rustc accepts the program. With no more than
+    /// `enough` complaints left that ask for nothing which stays, that is as good as done.
     fn repaired(
         &self,
         mut repairs: HashSet<Repair>,
         banned: &HashSet<Repair>,
         rounds: usize,
+        enough: usize,
         instead: &mut dyn FnMut(Ask) -> Answer,
     ) -> Result<Repaired, Refusal> {
         // The methods that rustc complained about: other forms of what they do can ask for a pool.
@@ -569,17 +510,14 @@ impl Oracle<'_> {
                     return Ok(Repaired::Instead(HashSet::new()));
                 }
             }
-            let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let mut checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 // A build also follows constants through the operations, and refuses those that overflow.
-                checked = self.checker.check(&[&draft], true)?.pop().expect("one for the draft");
+                checked = self.checker.check(&[&draft], Of::Build)?.pop().expect("one for the draft");
             }
             self.say(|| format!("round {round}: {} errors from rustc", checked.errors.len()));
             if checked.errors.is_empty() {
-                let unread = checked.unread.iter().filter_map(|f| draft.written.fields.get(f));
-                let unread: Vec<(String, String)> = unread.flatten().cloned().collect();
-                if !unread.is_empty() && instead(Ask::Unread(&unread)) == Answer::Yes {
-                    self.say(|| format!("nothing reads {unread:?}"));
+                if self.reads_less(&draft, &checked, instead) {
                     return Ok(Repaired::Instead(draft.repairs));
                 }
                 return Ok(Repaired::Fine(draft, checked));
@@ -668,6 +606,9 @@ impl Oracle<'_> {
             if instead(Ask::Whole) == Answer::Yes {
                 return Ok(Repaired::Instead(repairs));
             }
+            if moved && checked.errors.len() <= enough && !repairs.difference(&draft.repairs).any(stays) {
+                return Ok(Repaired::Almost(repairs));
+            }
             if checked.errors.len() < fewest.0 {
                 fewest = (checked.errors.len(), round);
             }
@@ -689,16 +630,25 @@ impl Oracle<'_> {
 
     /// The program written again by someone who knows from the start what is shared: what the places
     /// around it needed before that was known may be needless.
-    fn known_better(&self, best: &Draft) -> Option<(Draft, Checked)> {
-        let stays = |r: &&Repair| {
-            cost(r) >= POOL || matches!(r, Repair::Wrap(_) | Repair::Parts(_) | Repair::Level(..))
-        };
-        let kept: HashSet<Repair> = best.repairs.iter().filter(stays).cloned().collect();
+    fn known_better(&self, best: &HashSet<Repair>) -> Option<(Draft, Checked)> {
+        let kept: HashSet<Repair> = best.iter().filter(|r| stays(r)).cloned().collect();
         self.last.take();
-        let again = self.repaired(kept, &HashSet::new(), AGAIN, &mut |_| Answer::No);
+        let again = self.repaired(kept, &HashSet::new(), AGAIN, 0, &mut |_| Answer::No);
         let Ok(Repaired::Fine(draft, checked)) = again else { return None };
-        self.say(|| format!("known from the start, it costs {} for {}", draft.cost(), best.cost()));
-        (draft.cost() < best.cost()).then_some((draft, checked))
+        let costs: u32 = best.iter().map(cost).sum();
+        self.say(|| format!("known from the start, it costs {} for {costs}", draft.cost()));
+        (draft.cost() < costs).then_some((draft, checked))
+    }
+
+    /// Whether there is another way to write the program as nothing reads some of its fields.
+    fn reads_less(&self, draft: &Draft, checked: &Checked, instead: &mut dyn FnMut(Ask) -> Answer) -> bool {
+        let unread = checked.unread.iter().filter_map(|f| draft.written.fields.get(f));
+        let unread: Vec<(String, String)> = unread.flatten().cloned().collect();
+        let less = !unread.is_empty() && instead(Ask::Unread(&unread)) == Answer::Yes;
+        if less {
+            self.say(|| format!("nothing reads {unread:?}"));
+        }
+        less
     }
 
     /// Takes back the repairs that the program does without: those that a later one made needless,
@@ -706,11 +656,6 @@ impl Oracle<'_> {
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
         let most = if self.large { FEW } else { TRIES };
-        if self.large
-            && let Some(better) = self.known_better(&best)
-        {
-            return Ok(better);
-        }
         // What wraps around has to stay: only a build can tell.
         let mut open: Vec<Repair> =
             best.repairs.iter().filter(|r| !matches!(r, Repair::Wrap(_))).cloned().collect();
@@ -741,7 +686,7 @@ impl Oracle<'_> {
                     _ => needed.extend(group),
                 }
             }
-            let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>(), false)?;
+            let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>(), Of::All)?;
             let mut better = None;
             // Alone each of them would do; whether they all do with the other one gone, too, is next.
             let mut fine: Vec<Repair> = Vec::new();
@@ -775,7 +720,8 @@ impl Oracle<'_> {
             let mut fewer = best.repairs.clone();
             fewer.remove(&r);
             let banned = HashSet::from([r.clone()]);
-            if let Ok(Repaired::Fine(draft, checked)) = self.repaired(fewer, &banned, 6, &mut |_| Answer::No)
+            if let Ok(Repaired::Fine(draft, checked)) =
+                self.repaired(fewer, &banned, 6, 0, &mut |_| Answer::No)
                 && draft.cost() < best.cost()
             {
                 self.say(|| format!("does better without {r:?}"));
@@ -785,23 +731,240 @@ impl Oracle<'_> {
         Ok((best, accepted))
     }
 
+    /// The accepted program as someone would write it, and in rustfmt's form.
+    fn written_well(&self, main: String, support: Option<String>, pools: &[Pool]) -> Result<Texts, Refusal> {
+        let (main, support) = self.acts(main, support, pools)?;
+        let texts = std::thread::scope(|s| {
+            let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
+            let main = format(&without_marks(&main));
+            Texts { main, support: support.join().expect("formatting does not panic") }
+        });
+        passed_step("the format");
+        Ok(texts)
+    }
+
+    /// What the advice has made simpler can be a case for some of the steps again.
+    fn once_more(&self, texts: Texts) -> Result<Texts, Refusal> {
+        let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
+        let assured: Step = &|main, support| Some((assured::assured(main)?, support));
+        let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
+        let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
+        let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+        let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
+        let again = [certain, assured, repeated, plain, maybe, one_name];
+        let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
+        let main = self.used(main, &support)?;
+        let new = Texts { main: format(&main), support: support.map(|s| format(&s)) };
+        let holds = new.main == texts.main || !self.spares(&new.main) || self.holds(&new)?;
+        Ok(if holds { new } else { texts })
+    }
+
+    /// The program without what nothing uses.
+    fn used(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        self.where_fine(main, support, &|main, refused| unused::unused(main, support.as_deref(), refused))
+    }
+
+    /// Whether rustc is only asked about some of a program with this text at a time.
+    fn spares(&self, main: &str) -> bool {
+        self.checker.spares.get() && main.len() > known_bodies::LARGE
+    }
+
+    /// Whether rustc accepts all of the program.
+    fn holds(&self, texts: &Texts) -> Result<bool, Refusal> {
+        let written = Written { main: texts.main.clone(), ..Written::default() };
+        let draft = Draft { written, support: texts.support.clone(), ..Draft::default() };
+        let checked = self.checker.check(&[&draft], Of::All)?.pop().expect("one for the draft");
+        if let Some(first) = checked.errors.first() {
+            self.say(|| format!("with all that rustc has to say, it does not hold: {}", first.rendered));
+        }
+        Ok(checked.errors.is_empty())
+    }
+
+    /// The steps to that, each of which rustc agrees to.
+    fn acts(&self, main: String, support: Option<String>, pools: &[Pool]) -> Result<Text, Refusal> {
+        let main = self.held(main, &support, pools)?;
+        passed_step("objects held by what knows of them");
+        let main = syntax::joined(&main).unwrap_or(main);
+        let (main, support) = self.indexed(main, support, pools)?;
+        passed_step("objects found by their ids");
+        let taken: Step = &|main, support| Some((locks::taken(main)?, support));
+        let main = self.but_refused((main, support.clone()), taken)?.0;
+        let main = self.where_fine(main, &support, &unfolded::unfolded)?;
+        passed_step("statements of their own");
+        let main = self.where_fine(main, &support, &arms::unpacked::unpacked)?;
+        passed_step("objects taken apart");
+        let main = self.armed(main, &support)?;
+        passed_step("patterns");
+        let main = self.where_fine(main, &support, &parted::parted)?;
+        passed_step("methods of the parts that they are about");
+        let main = self.narrowed(main, &support, pools)?;
+        passed_step("functions that take what they need");
+        let main = self.used(main, &support)?;
+        passed_step("what nothing uses");
+        let statics: Vec<(String, String)> =
+            self.closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
+        let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !self.closed.lone.contains(c)).collect();
+        let whole = crate::only::whole(self.closed);
+        let main = named::named(&main, pools, &statics, &whole, &self.closed.entry.0).unwrap_or(main);
+        let main = named::plain(&main).unwrap_or(main);
+        let world = self.closed.classes.values().any(|c| c.short == "World");
+        let main = if world { named::returned(&main).unwrap_or(main) } else { main };
+        let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
+        let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+        // What a part of a thing gets a name for is asked of the thing's own name.
+        let (main, support) = self.stepped(main, support, &[(&[repeated, elements], false)])?;
+        let main = self.uncopied(main, &support)?;
+        passed_step("loans instead of copies");
+        let main = self.outright(main, &support)?;
+        passed_step("names for what is there");
+        let main = self.where_fine(main, &support, &iterated::iterated)?;
+        passed_step("iterators");
+        let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
+        let chained: Step = &|main, support| Some((chained::chained(main)?, support));
+        let assured: Step = &|main, support| Some((assured::assured(main)?, support));
+        let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
+        let made: Step = &|main, support| Some((maker::made(main, true)?, support));
+        let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
+        let usual: Step = &|main, support| Some((usual::usual(main)?, support));
+        let whole: Step = &|main, support| Some((whole::whole(main)?, support));
+        let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+        let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
+        let shared_lent: Step =
+            &|main, support| Some((steady::shared(main, true, &HashSet::new())?, support));
+        let shared: Step = &|main, support| Some((steady::shared(main, false, &HashSet::new())?, support));
+        let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
+        let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
+        let direct: Step = &|main, support| Some((direct::direct(main)?, support));
+        let flat: Step = &|main, support| Some((flat::flat(main)?, support));
+        let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
+        let otherwise: Step = &|main, support| Some((otherwise::otherwise(main)?, support));
+        let attempted: Step = &|main, support| Some((attempted::attempted(main)?, support));
+        let caught: Step = &|main, support| Some((caught::caught(main)?, support));
+        let tails: Step = &|main, support| Some((tails::tails(main)?, support));
+        let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
+        let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+        let changed: Step = &|main, support| Some((changed::changed(main)?, support));
+        let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+        let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
+        let released: Step = &|main, support| Some((locks::released(main)?, support));
+        let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
+        let asides: Step = &|main, support| Some((asides::asides(main)?, support));
+        let lone: Step = &|main, support| Some((lone::lone(main)?, support));
+        let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
+        let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
+        let looked: Step = &|main, support| Some((looked::looked(main)?, support));
+        let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
+        let ways = |main: &str, what| Some(through::through(main, what, &HashSet::new())?.0);
+        let ways_to: Step = &|main, support| Some((ways(main, through::What::Values)?, support));
+        let ways_lent: Step = &|main, support| Some((ways(main, through::What::Loans)?, support));
+        let matched: Step = &|main, support| Some((matched::matched(main)?, support));
+        let sized: Step = &|main, support| Some((walked::sized(main)?, support));
+        let walked: Step = &|main, support| Some((walked::walked(main)?, support));
+        let which: Step = &|main, support| Some((which::which(main)?, support));
+        let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+        let added: Step = &|main, support| Some((added::added(main)?, support));
+        let spared: Step = &|main, support| Some((spared::spared(main)?, support));
+        let fields: Step = &|main, support| Some((fields::named(main)?, support));
+        let kept: Step = &|main, support| Some((fields::kept(main)?, support));
+        let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+        let owned: Step = &|main, support| Some((owned::owned(main)?, support));
+        let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
+        let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
+        let steps = [
+            spared,
+            added,
+            certain,
+            assured,
+            peeks,
+            made,
+            made_by_steps,
+            usual,
+            whole,
+            steady,
+            unlocked,
+            guards,
+            elements,
+            lent,
+            shared_lent,
+            shared,
+            cases,
+            matched,
+            changed,
+            flat,
+            sized,
+            gathered,
+            walked,
+            chained,
+            direct,
+            attempted,
+            caught,
+            otherwise,
+            shorter,
+            tails,
+            lookups,
+            looked,
+            stripped,
+            repeated,
+            plain,
+        ];
+        // Each place that these change is a matter of its own.
+        let singly = [ways_to, ways_lent, which, maybe];
+        let last = [
+            pieces, names, fields, maybe, cloned, kept, defaults, mostly, owned, plain, released, one_name,
+            asides, lone,
+        ];
+        let (main, support) =
+            self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+        let main = self.used(main, &support)?;
+        let main = self.apart(main, &support)?;
+        let main = named::plain(&main).unwrap_or(main);
+        let main = plainly::without_gaps(&main).unwrap_or(main);
+        let main = plainly::defined_first(&main).unwrap_or(main);
+        passed_step("names and constructors");
+        Ok((main, support))
+    }
+
     /// The program with names for what is there, but where rustc has something against one.
     fn outright(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        let refuses = |text: &str, places: &[&Places], _| {
+            places.iter().flat_map(|p| outright::refuses(text, p).into_iter().flatten()).collect()
+        };
+        self.where_marked(main, support, &outright::outright, &refuses)
+    }
+
+    /// The program with loans of what is only looked at, but where rustc has something against one.
+    fn uncopied(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        const SEARCHED: usize = 4;
+        let refuses = |text: &str, places: &[&Places], round| {
+            let functions = arms::Functions::of(text);
+            let refuses = |p: &&Places| uncopied::refuses(text, p, &functions, round >= SEARCHED);
+            places.iter().flat_map(refuses).collect()
+        };
+        self.where_marked(main, support, &uncopied::uncopied, &refuses)
+    }
+
+    /// The program after an act that marks each of its changes, without those that rustc refuses.
+    fn where_marked(
+        &self,
+        main: String,
+        support: &Option<String>,
+        act: &dyn Fn(&str, &HashSet<usize>) -> Option<String>,
+        refuses: Refuses,
+    ) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
-        for _ in 0..12 {
-            let Some(text) = outright::outright(&main, &refused) else { break };
+        for round in 0..12 {
+            let Some(text) = act(&main, &refused) else { break };
             let written = Written { main: text, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok(outright::unmarked(&draft.written.main));
             }
             let known = refused.len();
-            for e in &checked.errors {
-                self.say(|| format!("without this name: {}", e.rendered));
-                let places: Vec<_> = e.about.iter().chain(&e.spans).copied().collect();
-                refused.extend(outright::refuses(&draft.written.main, &places).into_iter().flatten());
-            }
+            let places: Vec<Places> =
+                checked.errors.iter().map(|e| e.about.iter().chain(&e.spans).copied().collect()).collect();
+            checked.errors.iter().for_each(|e| self.say(|| format!("without this: {}", e.rendered)));
+            refused.extend(refuses(&draft.written.main, &places.iter().collect::<Vec<_>>(), round));
             if refused.len() == known {
                 break;
             }
@@ -816,7 +979,7 @@ impl Oracle<'_> {
         for _ in 0..8 {
             let written = Written { main, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             main = draft.written.main;
             if checked.errors.is_empty() {
                 return Ok(Some(main));
@@ -846,7 +1009,7 @@ impl Oracle<'_> {
             let Some((other, changed)) = new else { return Ok(main) };
             let written = Written { main: other, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok(draft.written.main);
             }
@@ -885,7 +1048,7 @@ impl Oracle<'_> {
                 let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
                 let written = Written { main: other, ..Written::default() };
                 let draft = Draft { written, support: support.clone(), ..Draft::default() };
-                let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+                let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
                 if checked.errors.is_empty() {
                     return Ok(draft.written.main);
                 }
@@ -926,7 +1089,10 @@ impl Oracle<'_> {
             let Some((text, changed)) = arms::armed(&main, &refused) else { return Ok(main) };
             let written = Written { main: text, ..Written::default() };
             let mut draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let mut checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
+            if checked.errors.is_empty() && checked.some {
+                checked = self.checker.check(&[&draft], Of::All)?.pop().expect("one for the draft");
+            }
             if !checked.errors.is_empty() {
                 let functions = arms::Functions::of(&draft.written.main);
                 let mut found = HashSet::new();
@@ -959,7 +1125,7 @@ impl Oracle<'_> {
                     support: support.clone(),
                     ..Draft::default()
                 };
-                let again = self.checker.check(&[&less], false)?.pop().expect("one for the draft");
+                let again = self.checker.check(&[&less], self.less())?.pop().expect("one for the draft");
                 if !again.errors.is_empty() {
                     break;
                 }
@@ -968,6 +1134,12 @@ impl Oracle<'_> {
             return Ok(draft.written.main);
         }
         Ok(main)
+    }
+
+    /// What rustc is asked about a program without what it did not use. It said that of all that only
+    /// such things use as well, and so a large one has little left that nothing uses, for clippy to say.
+    fn less(&self) -> Of {
+        if self.large { Of::Errors } else { Of::All }
     }
 
     /// The program with the lists of objects that only one type knows of in that.
@@ -996,7 +1168,7 @@ impl Oracle<'_> {
         let mut repairs = draft.repairs.clone();
         repairs.insert(Repair::Pool(class.clone()));
         self.say(|| format!("with {class} for what is shared"));
-        match self.repaired(repairs, &HashSet::new(), 8, &mut |_| Answer::No).ok()? {
+        match self.repaired(repairs, &HashSet::new(), 8, 0, &mut |_| Answer::No).ok()? {
             Repaired::Fine(draft, checked) => {
                 let short = self.closed.classes[&class].short.clone();
                 Some((draft, checked, short))
@@ -1019,7 +1191,7 @@ impl Oracle<'_> {
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
         let twins: Step = &|main, support| Some((twins::merged(main)?, support));
-        let (main, support) = self.stepped(main, support, &[alike, twins, quick])?;
+        let (main, support) = self.stepped(main, support, &[(&[alike, twins, quick], false)])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");
@@ -1040,7 +1212,7 @@ impl Oracle<'_> {
             let Some((text, keys)) = methods::of_world(&main, pools, &stay, root) else { break };
             let written = Written { main: text, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok(methods::unmarked(&draft.written.main));
             }
@@ -1086,7 +1258,7 @@ impl Oracle<'_> {
         for _ in 0..3 {
             let written = Written { main: by_id.clone(), ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+            let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
                 return Ok((by_id, support));
             }
@@ -1133,7 +1305,7 @@ impl Oracle<'_> {
             let mut library = trim::Library::new(&whole);
             loop {
                 draft.support = Some(library.text(&draft.written.main));
-                let again = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+                let again = self.checker.check(&[&draft], Of::All)?.pop().expect("one for the draft");
                 if again.errors.is_empty() {
                     checked = again;
                     break;
@@ -1170,7 +1342,7 @@ impl Oracle<'_> {
             let main = less(true, &draft.written.main);
             let support = draft.support.as_deref().map(|s| less(false, s));
             let less = Draft { written: Written { main, ..Written::default() }, support, ..Draft::default() };
-            let again = self.checker.check(&[&less], false)?.pop().expect("one for the draft");
+            let again = self.checker.check(&[&less], self.less())?.pop().expect("one for the draft");
             if !again.errors.is_empty() {
                 self.say(|| format!("what is unused is not: {}", again.errors[0].rendered));
                 break;
@@ -1237,6 +1409,8 @@ struct Complaint {
     vague: bool,
     /// Rust works out that an operation overflows, or divides by zero.
     overflow: bool,
+    /// It does not keep rustc from looking at the rest of the program.
+    whole: bool,
     rendered: String,
     /// All that it says, without what it quotes of the program and what it proposes.
     says: String,
@@ -1258,7 +1432,9 @@ struct Fix {
 
 /// What rustc says of a draft.
 #[derive(Default)]
-struct Checked {
+pub struct Checked {
+    /// Rustc was only asked for errors, and for no more than that.
+    some: bool,
     errors: Vec<Complaint>,
     fixes: Vec<Fix>,
     /// Where the names of the functions and types are that nothing uses, and in which file.
@@ -1269,8 +1445,33 @@ struct Checked {
     imports: Vec<(bool, usize, usize)>,
 }
 
+/// What rustc is asked about a draft.
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    /// Only what is wrong with it. In a large one that is only looked for in the functions that rustc
+    /// does not know yet, or that name something that is another thing now.
+    Errors,
+    /// Also what it does not need.
+    All,
+    /// Also what only a build tells rustc; that takes twice as long.
+    Build,
+}
+
+impl Checked {
+    /// Notes which of the functions that rustc looked at it has nothing against.
+    pub fn taught(&self, accepted: &mut Accepted, look: &Look) {
+        let places = |e: &Complaint| e.about.iter().chain(&e.spans).map(|s| s.0).collect();
+        let complaints: Vec<Vec<usize>> = self.errors.iter().map(places).collect();
+        let whole = self.errors.iter().all(|e| e.whole);
+        accepted.learn(look, whole.then_some(&complaints));
+    }
+}
+
 struct Checker {
     directory: PathBuf,
+    accepted: RefCell<Accepted>,
+    /// Whether what rustc accepted once is left out where only errors are asked for.
+    spares: Cell<bool>,
 }
 
 impl Checker {
@@ -1279,58 +1480,61 @@ impl Checker {
         let named = |name: &String| format!("resources/{}", name.trim_start_matches('/'));
         let files: Vec<_> = p.resources.iter().map(|(name, text)| (named(name), text.clone())).collect();
         crate::write_files(&directory, &files).map_err(|e| format!("{}: {e}", directory.display()))?;
-        Ok(Checker { directory })
+        Ok(Checker { directory, accepted: RefCell::default(), spares: Cell::new(true) })
     }
 
-    /// Checks the drafts, all at the same time. With `built`, rustc also looks at what only a build
-    /// tells it; that takes twice as long.
-    fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, Refusal> {
+    /// Checks the drafts, all at the same time.
+    fn check(&self, drafts: &[&Draft], of: Of) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
+        // What was read for the last steps is of no use for the next text.
+        syntax::forget();
         passed_step("  a text for rustc");
         let mut runs = Vec::new();
+        let if_built = [if of == Of::Build { "--emit=mir" } else { "--emit=metadata" }];
         for (i, draft) in drafts.iter().enumerate() {
-            let kept = kept.as_ref().map(|d| d.join(key(draft, built)));
+            let (main, support) = (&draft.written.main, draft.support.as_deref().unwrap_or_default());
+            let large = main.len() > known_bodies::LARGE;
+            let some = large && of == Of::Errors;
+            let built = of == Of::Build;
+            let look = large.then(|| {
+                let accepted = self.accepted.borrow();
+                accepted.look(main, support, !some || !self.spares.get())
+            });
+            let less = look.as_ref().and_then(|l| Some((l.text.as_ref()?, main.len() - l.spared)));
+            let whole = main.len();
+            let (main, size) = less.unwrap_or((main, whole));
+            if large {
+                passed_step(&format!("    {} of {} KB of it", size / 1000, whole / 1000));
+            }
+            let kept = kept.as_ref().map(|d| d.join(key(main, support, built, some)));
             if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
-                runs.push(Err(report));
+                runs.push((Err(report), look));
                 continue;
             }
-            let directory = self.directory.join(i.to_string());
-            let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
-            std::fs::create_dir_all(&directory).map_err(fail)?;
-            let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
-            std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
-                .map_err(fail)?;
-            let mut run = Command::new("rustc");
-            if let [one] = drafts {
-                with_threads(&mut run, one.written.main.len());
-            }
-            remembers(&mut run, draft.written.main.len(), &directory);
-            let run = run
-                .args(crate::kinds::externs(&draft.written.main)?)
-                .args(["--edition", "2024", "--error-format=json"])
-                .arg(if built { "--emit=mir" } else { "--emit=metadata" })
-                .args(["-C", "overflow-checks=off", "--out-dir"])
-                .arg(&directory)
-                .arg(directory.join("main.rs"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            runs.push(Ok((run, laid, kept)));
+            let externs = crate::kinds::externs(&draft.written.main)?;
+            let given = Given { main, support, externs, size, some };
+            let run = self.run(i, given, drafts.len() == 1, &if_built)?;
+            runs.push((Ok((run, kept)), look));
         }
         let mut out = Vec::new();
-        for run in runs {
-            let (run, laid, kept) = match run {
+        for (run, look) in runs {
+            let taught = |mut checked: Checked| {
+                if let Some(look) = &look {
+                    checked.taught(&mut self.accepted.borrow_mut(), look);
+                    checked.some = of == Of::Errors;
+                }
+                checked
+            };
+            let (run, kept) = match run {
                 Ok(run) => run,
                 Err(report) => {
-                    out.push(read(&report));
+                    out.push(taught(read(&report)));
                     continue;
                 }
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            let report = laid.back(&String::from_utf8_lossy(&run.stderr));
+            let report = String::from_utf8_lossy(&run.stderr);
             let mut checked = read(&report);
             // A full disk or memory says nothing about the text.
             if let Some(e) = checked
@@ -1340,7 +1544,7 @@ impl Checker {
             {
                 return Err(Refusal::mistake(format!("rustc failed: {}", e.message)));
             }
-            if wide(drafts) {
+            if drafts.len() == 1 && drafts[0].written.main.len() > WIDE {
                 // Which thread is first is another matter each time.
                 checked.errors.sort_by(|a, b| (&a.spans, &a.message).cmp(&(&b.spans, &b.message)));
             }
@@ -1352,31 +1556,75 @@ impl Checker {
             }
             if let Some(kept) = kept {
                 let part = kept.with_extension(std::process::id().to_string());
-                let _ = std::fs::write(&part, &report).and_then(|()| std::fs::rename(&part, &kept));
+                let _ = std::fs::write(&part, &*report).and_then(|()| std::fs::rename(&part, &kept));
             }
-            out.push(checked);
+            out.push(taught(checked));
         }
         let errors: Vec<String> = out.iter().map(|c| c.errors.len().to_string()).collect();
         passed_step(&format!("  {} errors from rustc", errors.join(", ")));
         Ok(out)
     }
+
+    /// What rustc says of the values in the text that have another type than they should, with the types
+    /// in full, by their places.
+    fn types(&self, main: &str, support: &Option<String>) -> Result<Vec<(usize, String)>, Refusal> {
+        let support = support.as_deref().unwrap_or_default();
+        let spares = main.len() > known_bodies::LARGE && self.spares.get();
+        let look = spares.then(|| self.accepted.borrow().look(main, support, false));
+        let less = look.as_ref().and_then(|l| Some((l.text.as_deref()?, main.len() - l.spared)));
+        let (text, size) = less.unwrap_or((main, main.len()));
+        let given = Given { main: text, support, externs: crate::kinds::externs(main)?, size, some: spares };
+        let run = self.run(0, given, true, &["--emit=metadata", "--diagnostic-width=5000"])?;
+        let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        let checked = read(&String::from_utf8_lossy(&run.stderr));
+        passed_step("  types from rustc");
+        Ok(checked.errors.into_iter().filter_map(|e| Some((e.about?.0, e.says))).collect())
+    }
+
+    /// Has rustc look at a text in a directory of its own, `n`.
+    fn run(&self, n: usize, given: Given, alone: bool, more: &[&str]) -> Result<Child, Refusal> {
+        let Given { main, support, externs, size, some } = given;
+        let directory = self.directory.join(n.to_string());
+        let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        std::fs::create_dir_all(&directory).map_err(fail)?;
+        std::fs::write(directory.join("main.rs"), main).map_err(fail)?;
+        std::fs::write(directory.join("support.rs"), support).map_err(fail)?;
+        let mut run = Command::new("rustc");
+        if alone {
+            with_threads(&mut run, size);
+        }
+        if some {
+            run.args(["--cap-lints", "allow"]);
+        }
+        let run = run
+            .args(externs)
+            .args(["--edition", "2024", "--error-format=json"])
+            .args(more)
+            .args(["-C", "overflow-checks=off", "--out-dir"])
+            .arg(&directory)
+            .arg(directory.join("main.rs"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        Ok(run)
+    }
+}
+
+/// A text for rustc to look at, with its support library.
+struct Given<'a> {
+    main: &'a str,
+    support: &'a str,
+    externs: Vec<String>,
+    /// How much there is to look at.
+    size: usize,
+    /// It is not all of the program, and only errors matter.
+    some: bool,
 }
 
 /// How large a program is that rustc has threads for.
 const WIDE: usize = 500_000;
-
-/// Whether rustc has threads for its check: for one large program at a time.
-fn wide(drafts: &[&Draft]) -> bool {
-    matches!(drafts, [one] if one.written.main.len() > WIDE)
-}
-
-/// Has rustc keep in the directory what it knows of a program of the size, if it is a large one: most
-/// functions of the next text are those of the last one.
-pub(crate) fn remembers(run: &mut Command, size: usize, directory: &std::path::Path) {
-    if size > crate::pieces::LARGE {
-        run.arg("-C").arg(format!("incremental={}", directory.join("known").display()));
-    }
-}
 
 /// Has rustc look at a program of the size with several threads, if it is a large one.
 pub(crate) fn with_threads(run: &mut Command, size: usize) {
@@ -1387,17 +1635,17 @@ pub(crate) fn with_threads(run: &mut Command, size: usize) {
 }
 
 /// The name that what rustc says of a draft is kept under.
-fn key(draft: &Draft, built: bool) -> String {
+fn key(main: &str, support: &str, built: bool, some: bool) -> String {
     let hash = |seed: u8| {
         let mut h = std::hash::DefaultHasher::new();
-        (seed, built, &draft.written.main, &draft.support).hash(&mut h);
+        (seed, built, some, main, support).hash(&mut h);
         h.finish()
     };
     format!("{:016x}{:016x}", hash(0), hash(1))
 }
 
 /// Reads what rustc reports, one JSON object to a line.
-fn read(report: &str) -> Checked {
+pub fn read(report: &str) -> Checked {
     let mut out = Checked::default();
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
@@ -1427,7 +1675,12 @@ fn read(report: &str) -> Checked {
             }
             let rendered = d["rendered"].as_str().unwrap_or_default().to_string();
             let overflow = matches!(code, "arithmetic_overflow" | "unconditional_panic" | "E0080");
-            out.errors.push(Complaint { message, borrows, vague, overflow, rendered, says, spans, about });
+            // What cannot be read has no number, and neither have some that are found last.
+            let last = ["lifetime may not", "captured variable cannot", "implementation of"];
+            let whole = !code.is_empty() || last.iter().any(|l| message.starts_with(l));
+            let complaint =
+                Complaint { message, borrows, vague, overflow, whole, rendered, says, spans, about };
+            out.errors.push(complaint);
         } else if code == "unused_imports" {
             for s in list(&d["spans"]).iter().filter(|s| s["is_primary"] == true) {
                 let (start, end) = (at(s, "byte_start"), at(s, "byte_end"));
@@ -1523,11 +1776,17 @@ fn shares(r: &Repair) -> Option<Option<&str>> {
 /// What the forms that share objects through a pool cost, at the least.
 const POOL: u32 = 7;
 
+/// Whether the form is about what the program shares, or what it is made of: it is known again where
+/// the program is written once more from the start.
+fn stays(r: &Repair) -> bool {
+    cost(r) >= POOL || matches!(r, Repair::Wrap(_) | Repair::Parts(_) | Repair::Level(..))
+}
+
 /// How much a form costs the program: the least comes first.
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
-        Repair::Lend(..) | Repair::Unnamed(..) => 1,
+        Repair::Lend(..) | Repair::Unnamed(..) | Repair::Keep(_) => 1,
         Repair::Clone(_) | Repair::Changing(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
@@ -1887,7 +2146,7 @@ pub fn format(text: &str) -> String {
 fn opened(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut done = 0;
-    for (at, line) in crate::pieces::lines(text) {
+    for (at, line) in lines(text) {
         let Some(from) = line.find("matches!(").filter(|_| line.chars().count() > WIDTH) else { continue };
         let from = at + from + "matches!".len();
         let Some(end) = closing(&text[from..]).map(|n| from + n) else { continue };
@@ -1910,7 +2169,7 @@ fn opened(text: &str) -> Option<String> {
 /// The text in which a long text in quotes that is one of several things in a line has a name of its
 /// own before that: `let number = r"^((-\s*)?[0-9]+..";`. rustfmt leaves the whole line as it is, too.
 fn lifted(text: &str) -> Option<String> {
-    let lines: Vec<(usize, &str)> = crate::pieces::lines(text).collect();
+    let lines: Vec<(usize, &str)> = lines(text).collect();
     let mut out = String::new();
     let mut done = 0;
     for (i, &(at, line)) in lines.iter().enumerate() {
@@ -1927,7 +2186,7 @@ fn lifted(text: &str) -> Option<String> {
         let (mut lets, mut rest, mut left) = (String::new(), String::new(), line);
         let bare = line.trim_start().len();
         let indent = &line[..line.len() - bare];
-        while let Some((from, to)) = crate::pieces::quoted(left) {
+        while let Some((from, to)) = quoted(left) {
             let (head, said) = (&left[..from], &left[from..to]);
             let name = field_before(head).filter(|_| said.len() > SHORT && bare > said.len() + SHORT);
             let name =
@@ -1988,6 +2247,51 @@ fn formatted(text: &str) -> String {
         }
         _ => text.to_string(),
     }
+}
+
+/// Where the first text in quotes begins and ends in the code.
+fn quoted(code: &str) -> Option<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let mut at = 0;
+    while let Some(&c) = bytes.get(at) {
+        match c {
+            b'"' => {
+                let mut end = at + 1;
+                while *bytes.get(end)? != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                return Some((at, end + 1));
+            }
+            b'r' if raw(code, at).is_some() => return raw(code, at).map(|end| (at, end + 1)),
+            b'\'' if bytes.get(at + 1) == Some(&b'\\') => at += 3,
+            b'\'' if bytes.get(at + 2) == Some(&b'\'') => at += 2,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Where the text without escapes ends that begins at the place, if one does.
+fn raw(text: &str, at: usize) -> Option<usize> {
+    let before = text[..at].chars().next_back();
+    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let rest = &text[at + 1..];
+    let marks = rest.len() - rest.trim_start_matches('#').len();
+    let said = rest[marks..].strip_prefix('"')?;
+    let end = format!("\"{}", "#".repeat(marks));
+    said.find(&end).map(|n| at + 1 + marks + 1 + n + end.len() - 1)
+}
+
+/// The lines of the text, and where each begins.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    text.split_inclusive('\n').map(move |line| {
+        at += line.len();
+        (at - line.len(), line.trim_end())
+    })
 }
 
 #[cfg(test)]

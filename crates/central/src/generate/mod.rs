@@ -3,14 +3,19 @@
 
 pub mod added;
 pub mod alike;
+pub mod apart;
 mod arguments;
 pub mod arms;
+pub mod asides;
+pub mod assured;
 pub mod attempted;
 mod bindings;
 mod body;
+mod by_equals;
 pub mod cases;
 pub mod caught;
 pub mod certain;
+pub mod chained;
 mod chains;
 pub mod changed;
 mod compared;
@@ -35,14 +40,17 @@ mod items;
 pub mod iterated;
 mod known;
 mod lasting;
+pub mod lengths;
 mod lent;
 mod library;
 mod literal;
 pub mod locks;
+pub mod lone;
 pub mod looked;
 pub mod lookups;
 mod made;
 pub mod maker;
+pub mod matched;
 mod matches;
 pub mod maybe;
 pub mod methods;
@@ -69,6 +77,8 @@ mod regexes;
 mod renewed;
 pub mod repeated;
 pub mod root;
+mod rounds;
+mod same;
 mod scopes;
 pub mod shorter;
 mod shown;
@@ -85,19 +95,25 @@ mod tables;
 pub mod tails;
 mod text;
 mod threads;
+pub mod through;
 pub mod together;
 mod tries;
 pub mod twins;
 pub mod typed;
 mod types;
 mod unchanged;
+pub mod uncopied;
 pub mod unfolded;
+pub mod units;
 pub mod unlocked;
+pub mod unused;
 pub mod usual;
+pub mod walked;
+pub mod which;
 pub mod whole;
 
 pub use body::frozen;
-pub use expr::mentions;
+pub use expr::{Words, mentions};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
@@ -231,6 +247,8 @@ pub enum This {
     Borrowed,
     /// `self`, copied.
     Copied,
+    /// `self`, which the method takes from its caller.
+    Taken,
     /// `&self`, of a type that is copied elsewhere.
     Lent,
     /// `self` is an index into the pool.
@@ -278,7 +296,7 @@ pub enum MapKind {
 }
 
 /// The names of the functions of a type, or of those that are in none.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Names {
     taken: HashSet<String>,
     /// The names, by what has them.
@@ -295,12 +313,15 @@ pub struct Gen<'a> {
     variants_known: std::cell::RefCell<HashMap<usize, HashMap<String, String>>>,
     pub failures: Arc<Failures>,
     pub errors: BTreeSet<Place>,
+    /// What comparing or hashing the objects of a family is refused for.
+    refused: HashMap<(usize, &'static str), Vec<String>>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
     pub marks: Vec<Repair>,
     mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
+    common: Arc<together::Common>,
     names: HashMap<usize, String>,
     /// The statics that are in a part of what the program shares: the field for that, and what they are
     /// called there.
@@ -613,7 +634,7 @@ impl<'a> Gen<'a> {
     }
 
     fn from(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, start: &Start) -> Gen<'a> {
-        let mut g = Gen {
+        Gen {
             p,
             f,
             d,
@@ -622,14 +643,16 @@ impl<'a> Gen<'a> {
             variants_known: std::cell::RefCell::default(),
             failures: start.failures.clone(),
             errors: BTreeSet::new(),
+            refused: HashMap::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
             mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
-            names: HashMap::new(),
-            shares: HashMap::new(),
-            share_types: BTreeMap::new(),
-            taken: HashMap::new(),
+            common: start.common.clone(),
+            names: start.names.families.clone(),
+            shares: start.names.shares.clone(),
+            share_types: start.names.share_types.clone(),
+            taken: start.names.taken.clone(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
             counters: HashMap::new(),
@@ -721,16 +744,16 @@ impl<'a> Gen<'a> {
             untold: HashSet::new(),
             given_up: None,
             parting: HashSet::new(),
-        };
-        g.name_families();
-        g.name_shares();
-        g
+        }
     }
 
     /// Names the parts of what the program shares after the objects that they were.
     fn name_shares(&mut self) {
         let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
         parts.sort();
+        if parts.is_empty() {
+            return;
+        }
         let left = crate::only::left(self.p);
         for (key, (of, field)) in parts {
             let short = self.p.classes[&of].short.clone();
@@ -796,7 +819,29 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Takes the decision, and says to someone who wants the explanations what gets several holders here.
+    pub fn repair(&mut self, r: Repair) {
+        let pools = matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Several(_));
+        if pools && !self.d.has(&r) {
+            let what = match &r {
+                Repair::PoolNode(node) | Repair::Several(node) => self.f.places_of(*node),
+                r => format!("{r:?}"),
+            };
+            let place = self.p.place_in(&self.method, self.line);
+            crate::explained(&format!(
+                "several holders: {what}, {place}, in {}.{}",
+                self.method.0, self.method.1
+            ));
+        }
+        self.d.repair(r);
+    }
+
     pub fn error(&mut self, what: impl Into<String>) -> String {
+        self.error_in(what, vec![self.method.clone()])
+    }
+
+    /// One that is gone only when all of the methods are left open.
+    pub fn error_in(&mut self, what: impl Into<String>, methods: Vec<MethodKey>) -> String {
         let place = if self.line > 0 {
             format!("{}: ", self.p.place_in(&self.method, self.line))
         } else {
@@ -804,7 +849,7 @@ impl<'a> Gen<'a> {
         };
         let what = what.into();
         let text = format!("{place}{what}");
-        self.errors.insert(Place { text, what, methods: vec![self.method.clone()], line: self.line });
+        self.errors.insert(Place { text, what, methods, line: self.line });
         "unreachable!()".to_string()
     }
 
@@ -895,14 +940,10 @@ impl<'a> Gen<'a> {
 
     /// This function reads the world, or changes it.
     pub fn world(&mut self, level: u8) {
-        let known = match self.function {
-            Some(node) => self.d.fn_world.entry(node).or_insert(0),
-            None => self.d.world.entry(self.group.clone()).or_insert(0),
+        self.d.changed |= match self.function {
+            Some(node) => self.d.fn_world.raise(&node, level),
+            None => self.d.world.raise(&self.group, level),
         };
-        if *known < level {
-            *known = level;
-            self.d.changed = true;
-        }
     }
 
     pub fn world_of(&self, k: &MethodKey) -> u8 {
@@ -984,7 +1025,7 @@ impl<'a> Gen<'a> {
             format!("{words}s")
         };
         // The program's own statics are beside it.
-        if self.p.statics.iter().any(|s| snake(&s.name) == name) {
+        if self.common.statics.contains(&name) {
             name.insert_str(0, "all_");
         }
         while self.pools.values().any(|v| *v == name) {
@@ -1082,6 +1123,10 @@ impl<'a> Gen<'a> {
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;
+                if self.by_equals(t).is_some() {
+                    let name = self.equal_container(map);
+                    return format!("{name}<{}>", args.join(", "));
+                }
                 let name = match (self.map_kind(t), map) {
                     (MapKind::Tree, true) => "BTreeMap",
                     (MapKind::Tree, false) => "BTreeSet",
@@ -1295,6 +1340,7 @@ impl<'a> Gen<'a> {
         }
         self.gate();
         self.d.known().wanted = self.seen.iter().cloned().collect();
+        self.d.known().statics = std::mem::take(&mut self.statics_used);
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }

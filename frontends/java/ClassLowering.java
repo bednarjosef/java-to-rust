@@ -360,6 +360,9 @@ final class ClassLowering {
             }
             return cast(e, Json.tuple("Boxed", type(from)), at);
         }
+        if (to.tsym.getQualifiedName().contentEquals("java.util.Map.Entry") && all.ours(from.tsym)) {
+            return unsupported(at, to, "an object of the program's own that is kept as a Map.Entry");
+        }
         if (asList(from, to)) {
             return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
         }
@@ -509,7 +512,7 @@ final class ClassLowering {
             if (c != base && c.isSubClass(base, JavaFrontend.types)
                     && (c.isSubClass(list.tsym, JavaFrontend.types) || list.tsym.isSubClass(c, JavaFrontend.types))) {
                 for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isConstructor())) {
-                    if (base.members().getSymbolsByName(s.name).iterator().hasNext()) {
+                    if (base.members().getSymbolsByName(s.name, o -> o instanceof MethodSymbol).iterator().hasNext()) {
                         out.add(s.name.toString());
                     }
                 }
@@ -1535,6 +1538,14 @@ final class ClassLowering {
             m.args.forEach(a -> args.add(isChars(a.type) ? op("\"Str\"", m, "text", List.of(value(a))) : value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
         }
+        if (sym.name.contentEquals("getName") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("currentThread")) {
+            return op("\"Str\"", m, "thread.name", List.of());
+        }
+        if (sym.name.contentEquals("availableProcessors") && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("getRuntime")) {
+            return op("\"I32\"", m, "sys.cores", List.of());
+        }
         if (sym.name.contentEquals("interrupt") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
                 && TreeInfo.name(c.meth).contentEquals("currentThread")) {
             // It asks itself to stop where it stops already.
@@ -1956,6 +1967,9 @@ final class ClassLowering {
             Object asked = name.equals("defaultCharset") ? "UTF-8" : name.equals("forName") ? given.getFirst().type.constValue() : null;
             if (asked instanceof String s && encoding(s) instanceof String known) {
                 return literal(known, JavaFrontend.symbols.stringType, at);
+            }
+            if (name.equals("isSupported") && given.getFirst().type.constValue() instanceof String s) {
+                return expr("\"Bool\"", at, Json.tuple("Bool", String.valueOf(encoding(s) != null)));
             }
         }
         if (owner.getQualifiedName().contentEquals("java.util.Locale") && name.equals("getDefault")) {
@@ -2472,7 +2486,7 @@ final class ClassLowering {
             args.add(name.endsWith("Boolean") ? expr("\"Bool\"", n, Json.tuple("Bool", "false"))
                     : literal(0, name.endsWith("Long") ? JavaFrontend.symbols.longType : JavaFrontend.symbols.intType, n));
         }
-        if (operation.equals("thread.with") && args.size() == 2 && LibraryCalls.steady(n.args.get(1)) || operation.equals("thread.with") && args.size() == 1) {
+        if (operation.equals("thread.with") && args.size() == 2 && !JavaFrontend.names && LibraryCalls.steady(n.args.get(1))) {
             // Nothing asks for its name.
             args = args.subList(0, 1);
         }
@@ -2613,7 +2627,7 @@ final class ClassLowering {
                 } else {
                     String operation = switch (c.getQualifiedName().toString()) {
                         case "java.util.ArrayList" -> "list.new";
-                        case "java.util.HashMap" -> "map.new_hash";
+                        case "java.util.HashMap", "java.util.WeakHashMap" -> "map.new_hash";
                         case "java.util.LinkedHashMap" -> "map.new_linked";
                         case "java.util.TreeMap" -> "map.new_tree";
                         case "java.util.HashSet" -> "set.new_hash";
@@ -2733,6 +2747,12 @@ final class ClassLowering {
                 out.addAll(statements(i.thenpart instanceof JCBlock b ? b.stats : List.of(i.thenpart)));
                 return out;
             }
+            if (absent(s) instanceof JCMethodInvocation asks) {
+                String name = value(asks.args.head);
+                Type missing = JavaFrontend.elements.getTypeElement("java.lang.ClassNotFoundException").type;
+                out.add(stmt(s, Json.tuple("Throw", expr(type(missing), asks, Json.node("New", "ctor", "\"library\"", "args", Json.list(List.of(name)))))));
+                return out;
+            }
             List<String> outer = before;
             before = new ArrayList<>();
             here = s;
@@ -2798,6 +2818,18 @@ final class ClassLowering {
             }
             return stmt(s, Json.tuple("Expr", unsupported(s, what)));
         }
+    }
+
+    /** {@code Class.forName("some.other.Library")}, which the statement begins with, of a class that is not there. */
+    private static JCMethodInvocation absent(JCStatement s) {
+        JCExpression first = s instanceof JCVariableDecl v ? v.init : s instanceof JCExpressionStatement e ? e.expr : null;
+        if (first instanceof JCAssign a) {
+            first = a.rhs;
+        }
+        return first instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol asked
+                && asked.name.contentEquals("forName") && asked.owner.getQualifiedName().contentEquals("java.lang.Class")
+                && m.args.head.type.constValue() instanceof String name && !name.startsWith("[")
+                && JavaFrontend.elements.getTypeElement(name.replace('$', '.')) == null ? m : null;
     }
 
     List<String> body(JCStatement s) {
@@ -3859,6 +3891,7 @@ final class ClassLowering {
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
                     && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.CharSequence")
+                    && !i.tsym.getQualifiedName().contentEquals("java.util.Map.Entry")
                     && JavaOps.functional(i) == null && all.reached.created.contains(self) && all.collected(self.type) == null
                     && all.reached.knows(i)) {
                 leftOut(tree, "a class that implements " + i.tsym.getQualifiedName());

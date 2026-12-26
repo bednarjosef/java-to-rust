@@ -10,6 +10,8 @@
 
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::missing::Known;
+use crate::positions::Numbers as _;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +127,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.copy_range" if args.len() > 3 => out.push("ArrayIndex"),
             "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")
@@ -1142,8 +1145,8 @@ impl<'a> Visit<'a> {
                     self.call(self.called(&args[0]).unwrap_or_else(functions));
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
-                let raised = raised_by(name).filter(|_| !is_fine(name, args));
-                if let Some(f) = if frozen { Some("Unsupported") } else { raised } {
+                let raised = if frozen { Some("Unsupported") } else { raised_by(name) };
+                if let Some(f) = raised.filter(|_| !is_fine(name, args) && !self.counted(name, args)) {
                     // A program can say of one operation what it raises.
                     self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, By::Program);
                 }
@@ -1165,6 +1168,16 @@ impl<'a> Visit<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Whether an operation that fails for a count below zero is given another one.
+    fn counted(&self, name: &str, args: &[Expr]) -> bool {
+        let count = match name {
+            "stream.limit" | "stream.skip" | "str.repeat" => &args[1],
+            "list.copies" => &args[0],
+            _ => return false,
+        };
+        Known { positions: &self.it.f.positions, method: &self.method }.natural(count)
     }
 
     /// The program's own `toString`, `compareTo`, .. that an operation on its objects runs.

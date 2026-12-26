@@ -1,10 +1,9 @@
 //! Texts that a function only looks at are `&str`: that they last as long as the program is for
 //! what the program keeps.
 
-use super::{Change, Texts, built, changed, errors};
+use super::{Change, Texts, Tools, built, changed, errors};
 use crate::generate::closing;
 use std::ops::Range;
-use std::path::Path;
 
 const STATIC: &str = "'static ";
 
@@ -22,7 +21,7 @@ struct Function {
 }
 
 /// The program with the lifetimes away that it builds without.
-pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
+pub fn shorter(tools: &Tools, texts: Texts) -> Texts {
     // Within a function, the compiler finds out how long a text lasts.
     if !texts.main.contains(STATIC) {
         return texts;
@@ -38,13 +37,13 @@ pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
     let known: Vec<usize> = known.filter(|at| inside(*at) && !outside(*at)).collect();
     let part = |at| (true, at, at + STATIC.len(), String::new());
     let least = changed(&texts, &[Change(known.into_iter().map(part).collect())]);
-    let fine = built(directory, &least, externs).is_some_and(|report| errors(&report).is_empty());
+    let fine = built(tools, &least).is_some_and(|report| errors(&report).is_empty());
     let least = if fine { least } else { texts };
-    params(directory, least, externs)
+    params(tools, least)
 }
 
 /// The program with the lifetimes away from the parameters of its functions.
-fn params(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
+fn params(tools: &Tools, texts: Texts) -> Texts {
     let part = |at| (true, at, at + STATIC.len(), String::new());
     let mut functions = functions(&texts.main);
     for _ in 0..12 {
@@ -59,7 +58,7 @@ fn params(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         let mut gone: Vec<usize> = functions.iter().flat_map(places).collect();
         gone.sort_unstable();
         let better = changed(&texts, &[Change(gone.iter().copied().map(part).collect())]);
-        let Some(report) = built(directory, &better, externs) else { return texts };
+        let Some(report) = built(tools, &better) else { return texts };
         // A place of the new text, in the one before.
         let before = |at: usize| gone.iter().fold(at, |at, g| if *g <= at { at + STATIC.len() } else { at });
         let errors = errors(&report);

@@ -226,7 +226,7 @@ impl Gen<'_> {
             if !self.is_value(s.elem)
                 && let Some(r) = self.sharing(s.elem)
             {
-                self.d.repair(r);
+                self.repair(r);
             }
             code = if self.is_copy(s.elem) {
                 super::queues::copied(&code)
@@ -340,7 +340,7 @@ impl Gen<'_> {
             if !self.is_value(part)
                 && let Some(r) = self.sharing(part)
             {
-                self.d.repair(r);
+                self.repair(r);
             }
         }
         let code = format!("{}.clone()", tight(&v.code, v.prec, ATOM));

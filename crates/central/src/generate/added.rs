@@ -81,11 +81,13 @@ pub fn added(text: &str) -> Option<String> {
             let rest = m.name.strip_prefix("add_").unwrap_or(&m.name);
             let is_all = word == rest || word.ends_with(&format!("_{rest}"));
             let said = if is_all { "new" } else { rest.strip_suffix(&format!("_{word}")).unwrap_or(rest) };
-            let mut name =
-                if syn::parse_str::<syn::Ident>(said).is_ok() { said } else { m.name.as_str() }.to_string();
-            while !names.insert(name.clone()) {
-                name = if name == m.name { format!("{name}_{word}") } else { m.name.clone() };
-            }
+            // It adds nothing any more: `new_healer`, where `healer` is a method that has another meaning.
+            let new = format!("new_{}", said.strip_prefix("new_").unwrap_or(said));
+            let mut all = [said.to_string(), new, m.name.clone()].into_iter();
+            let name = all
+                .find(|n| syn::parse_str::<syn::Ident>(n).is_ok() && !names.contains(n))
+                .unwrap_or_else(|| format!("{}_{word}_{i}", m.name));
+            names.insert(name.clone());
             let params = m.params.as_ref().map_or("", |q| &text[q.clone()]);
             let before = m.before.as_ref().map_or(String::new(), |b| format!("{}\n", &text[b.clone()]));
             functions.push_str(&format!(
@@ -269,5 +271,9 @@ mod tests {
         assert!(new.contains("self.add_view(View::new(\"a\")); self.add_view(View::far(2));"), "{new}");
         assert!(new.contains("fn add_view(&mut self, view: View) -> usize {"), "{new}");
         assert_eq!(new.matches(".push(").count(), 1, "{new}");
+        // One whose name the type has for something else already.
+        let far = format!("{text}impl View {{\nfn far(&self) -> bool {{ self.side > 9 }}\n}}\n");
+        let new = super::added(&far).unwrap();
+        assert!(new.contains("self.add_view(View::new_far(2));"), "{new}");
     }
 }

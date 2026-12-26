@@ -74,7 +74,7 @@ pub fn outright(text: &str, refused: &HashSet<usize>) -> Option<String> {
 }
 
 /// The marks around what the name at the place `key` is for.
-fn marks(key: usize) -> (String, String) {
+pub fn marks(key: usize) -> (String, String) {
     (format!("/*+{key}+*/"), format!("/*-{key}-*/"))
 }
 

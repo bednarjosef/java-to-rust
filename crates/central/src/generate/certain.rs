@@ -72,6 +72,8 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
     let functions = Functions::of(text);
     let mut edits = Edits::new(text);
     let mut found = false;
+    // The methods of those that had none.
+    let mut blocks: BTreeMap<String, String> = BTreeMap::new();
     for ((of, name), mut places) in places {
         places.retain(|(i, _)| functions.at(*i).is_some_and(|f| !refused.contains(&f)));
         let of_it = |i: &syn::ItemImpl| matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&of));
@@ -91,14 +93,26 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
             (None, ty) if copied.contains(ty) => (ty.to_string(), ""),
             (None, ty) => (format!("&{ty}"), "as_ref()."),
         };
-        let block = impls.find(|i| i.trait_.is_none());
-        let Some(block) = block.map(|i| i.brace_token.span.open().byte_range().end) else { continue };
         let method = format!("\nfn {name}(&self) -> {gives} {{\nself.{name}.{how}unwrap()\n}}\n");
-        edits.put(block..block, method);
+        match impls.find(|i| i.trait_.is_none()) {
+            Some(block) => {
+                let start = block.brace_token.span.open().byte_range().end;
+                edits.put(start..start, method);
+            }
+            None => blocks.entry(of).or_default().push_str(&method),
+        }
         for (from, way) in places {
             edits.put(from..from + way.len(), "()");
         }
         found = true;
+    }
+    for i in &file.items {
+        if let Item::Struct(s) = i
+            && let Some(methods) = blocks.get(&s.ident.to_string())
+        {
+            let end = at(s).end;
+            edits.put(end..end, format!("\n\nimpl {} {{{methods}}}", s.ident));
+        }
     }
     found.then(|| edits.rendered(&(0..text.len())))
 }
@@ -183,6 +197,10 @@ mod tests {
         let new = certain(&text, &HashSet::new()).expect("it is asked for often");
         assert!(new.contains("fn data(&self) -> &Data {\nself.data.as_deref().unwrap()\n}"), "{new}");
         assert!(new.contains("fn run3(u: &Unit) -> i32 {\nu.data().speed\n}"), "{new}");
+        // It is the first method.
+        let without = text.replace("impl Unit {\nfn new() -> Unit {\nUnit { data: None }\n}\n}\n\n", "");
+        let new = certain(&without, &HashSet::new()).expect("it is asked for often");
+        assert!(new.contains("}\n\nimpl Unit {\nfn data(&self) -> &Data {\nself.data"), "{new}");
         // Whose field it is follows from what has it.
         let text = text + "struct Row {\ndata: Option<i32>,\n}\n";
         assert!(certain(&text, &HashSet::new()).is_some_and(|t| t.contains("u.data().speed")));

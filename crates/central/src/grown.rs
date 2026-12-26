@@ -9,7 +9,7 @@ use crate::fill::same;
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -283,28 +283,32 @@ fn inside(s: &mut Stmt, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
 
 /// The names of the methods that come to one of `keys`.
 fn reaching(p: &Closed, keys: &[MethodKey]) -> HashSet<String> {
-    let mut names: HashSet<String> = keys.iter().map(|k| k.1.clone()).collect();
-    loop {
-        let before = names.len();
-        for (k, m) in &p.methods {
-            let mut found = false;
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| match &e.kind {
-                    ExprKind::Call { method, .. } => found |= names.contains(method),
-                    ExprKind::New { ctor, .. } => found |= names.contains(ctor),
-                    _ => {}
-                },
-                &mut |_| {},
-            );
-            if found {
-                names.insert(k.1.clone());
+    // The names of the methods that call one of a name.
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (k, m) in &p.methods {
+        let mut called = |name| {
+            let all: &mut Vec<&str> = callers.entry(name).or_default();
+            if all.last() != Some(&k.1.as_str()) {
+                all.push(&k.1);
             }
-        }
-        if names.len() == before {
-            return names;
+        };
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| match &e.kind {
+                ExprKind::Call { method: name, .. } | ExprKind::New { ctor: name, .. } => called(name),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+    }
+    let mut names: HashSet<String> = HashSet::new();
+    let mut open: Vec<&str> = keys.iter().map(|k| k.1.as_str()).collect();
+    while let Some(name) = open.pop() {
+        if names.insert(name.to_string()) {
+            open.extend(callers.get(name).into_iter().flatten());
         }
     }
+    names
 }
 
 /// The list that starts empty where the array was made; its size is what there is room for.

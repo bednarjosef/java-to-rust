@@ -80,7 +80,7 @@ fn expr(e: &mut Expr, known: &Values) {
         ExprKind::Lambda { body, .. } => list(body, known),
         ExprKind::Cast(inner) => {
             if let Some(rest) = kept_anyway(&e.ty, inner, known) {
-                *inner = Box::new(rest);
+                **inner = rest;
             }
         }
         ExprKind::Match { arms, .. } => {

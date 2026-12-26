@@ -1136,13 +1136,15 @@ impl Gen<'_> {
         };
         if let ExprKind::Op(op, _) = &e.kind
             && op == crate::guards::LOCK
-            && (null || self.is_copy(ty) || self.assigned(core))
+            && (null || self.is_copy(ty) || self.assigned(core) || crate::waits::waits_with(rest, core))
         {
             // The name is that of the guard, and the value what it leads to.
             let lock = self.val(e, false).code;
             let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Place, ty) });
             self.locals.get_mut(core).expect("just declared").rust = format!("*{name}");
-            return (format!("let {}{name} = {};", self.mut_word(core), lock.trim_start_matches('*')), 0);
+            // Waiting gives the lock back and gets another guard.
+            let word = if crate::waits::waits_with(rest, core) { "mut " } else { self.mut_word(core) };
+            return (format!("let {word}{name} = {};", lock.trim_start_matches('*')), 0);
         }
         if let ExprKind::Op(op, args) = &e.kind
             && (op == "iter" || op == "deque.iter_back")
@@ -1753,7 +1755,7 @@ impl Gen<'_> {
                 }));
                 let bare = self.is_counted(ty) && self.is_bare_loan(e);
                 if v.mode == Mode::Own && !literal || local || bare {
-                    self.d.repair(Repair::Return(self.group.clone()));
+                    self.repair(Repair::Return(self.group.clone()));
                 }
                 let mark = self.mark(Repair::Return(self.group.clone()));
                 let code =
@@ -1852,15 +1854,22 @@ impl Gen<'_> {
             let error = self.library_error(&class, Some("\"a missing value\".to_string()".into()));
             return self.raise(error, None, fate, tail);
         }
-        self.top = true;
-        let v = self.val(e, false);
-        self.top = false;
-        let error = self.to_own(v, Some(e), false, true).0;
         let fate = match &e.ty {
             Type::Class(..) if crate::failures::of_cast(e) => self.cast_fate(),
             Type::Class(c, _) => self.fate(c, false),
             _ => Fate::End,
         };
+        if fate == Fate::End
+            && let Some(code) = self.panic_text(e)
+        {
+            // Nobody gets the failure, so that it need not keep what it tells.
+            self.panics = true;
+            return format!("panic!({code}){}", if tail { "" } else { ";" });
+        }
+        self.top = true;
+        let v = self.val(e, false);
+        self.top = false;
+        let error = self.to_own(v, Some(e), false, true).0;
         self.raise(error, Some(e), fate, tail)
     }
 
@@ -2637,7 +2646,25 @@ impl Gen<'_> {
         };
         let from = tight(&v.code, v.prec, ATOM);
         let (pattern, items) = if others > reads {
-            (format!("({rust}, {word}{c})"), format!("{from}.chars().enumerate()"))
+            // A place in a text is one of its bytes.
+            let mut place = false;
+            walk(
+                body,
+                &mut |e| {
+                    if let ExprKind::Op(op, args) = &e.kind
+                        && op.starts_with("str.")
+                        && op != "str.char_at"
+                    {
+                        let named = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+                        args.iter()
+                            .skip(1)
+                            .for_each(|a| walk_expr(a, &mut |e| place |= named(e), &mut |_| {}));
+                    }
+                },
+                &mut |_| {},
+            );
+            let each = if place { "char_indices()" } else { "chars().enumerate()" };
+            (format!("({rust}, {word}{c})"), format!("{from}.{each}"))
         } else {
             (format!("{word}{c}"), format!("{from}.chars(){}", if back { ".rev()" } else { "" }))
         };
@@ -2700,8 +2727,9 @@ impl Gen<'_> {
                     let is_final =
                         self.p.statics.iter().any(|s| s.class == *class && s.name == *name && s.is_final);
                     ok &= is_final
-                        || !self.calls_with(body, &|k| self.plan.assigns(k, &key))
-                            && !assigns_static(body, &key);
+                        || !self.calls_with(body, self.plan.unseen_assigns.contains(&key), &|k| {
+                            self.plan.assigns(k, &key)
+                        }) && !assigns_static(body, &key);
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
@@ -2799,10 +2827,13 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        found || self.calls_with(body, &|k| self.plan.resizes(k, node))
+        let unseen = self.plan.unseen_resizes.contains(&node);
+        found || self.calls_with(body, unseen, &|k| self.plan.resizes(k, node))
     }
 
-    fn calls_with(&self, body: &[Stmt], test: &dyn Fn(&MethodKey) -> bool) -> bool {
+    /// Whether something in `body` calls a method that passes the test, or a function value, where
+    /// one of these does it.
+    fn calls_with(&self, body: &[Stmt], unseen: bool, test: &dyn Fn(&MethodKey) -> bool) -> bool {
         let mut found = false;
         walk(
             body,
@@ -2823,8 +2854,7 @@ impl Gen<'_> {
                         found |= test(&(c.clone(), ctor.clone()));
                     }
                 }
-                // What a function value does is not known here.
-                ExprKind::Op(name, _) if name == "call" => found = true,
+                ExprKind::Op(name, _) if name == "call" => found |= unseen,
                 _ => {}
             },
             &mut |_| {},
@@ -3182,7 +3212,7 @@ impl Gen<'_> {
     pub fn not_apart(&mut self, t: Ty) {
         if !self.is_copy(t) && !self.is_value(t) {
             match self.sharing(t) {
-                Some(r) => self.d.repair(r),
+                Some(r) => self.repair(r),
                 None => {
                     self.error("a copy of something that changes".to_string());
                 }

@@ -114,7 +114,7 @@ final class JavaOps {
         types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
-        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
+        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer", "java.lang.Appendable");
         types("Str", "java.lang.String", "java.lang.CharSequence");
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
@@ -138,6 +138,7 @@ final class JavaOps {
             isIntToByteExact/1=int.fits_i8 isIntToShortExact/1=int.fits_i16 isIntToCharExact/1=int.fits_u16
             isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
             isLongToIntExact/1=int.fits_i32""");
+        ops("java.nio.charset.UnsupportedCharsetException java.nio.charset.IllegalCharsetNameException", "getCharsetName/0=exc.message");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
@@ -172,7 +173,8 @@ final class JavaOps {
             replaceFirst/2=str.replace_first compareToIgnoreCase/1=str.compare_ignore_case contentEquals/1=equals
             codePoints/0=str.units codePointAt/1=str.char_at""");
         ops("java.lang.Object java.lang.Enum java.lang.Record", """
-            toString/0=text equals/1=equals hashCode/0=hash""");
+            toString/0=text equals/1=equals hashCode/0=hash
+            wait/0=monitor.wait wait/1=monitor.wait notify/0=monitor.notify notifyAll/0=monitor.notify_all""");
         ops("java.lang.Enum", "ordinal/0=enum.ordinal name/0=enum.name compareTo/1=compare");
         ops("java.lang.Comparable", "compareTo/1=compare");
         ops("java.util.Objects", """
@@ -332,7 +334,9 @@ final class JavaOps {
         ops("java.util.random.RandomGenerator", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 getDefault/0=rand.new""");
-        ops("java.lang.Thread", "sleep/1=time.sleep start/0=thread.start join/0=thread.join join/1=thread.join");
+        ops("java.lang.Thread", """
+            sleep/1=time.sleep yield/0=time.yield onSpinWait/0=time.spin start/0=thread.start join/0=thread.join
+            join/1=thread.join""");
         ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong java.util.concurrent.atomic.AtomicBoolean", """
             get/0=atomic.load getPlain/0=atomic.load getAcquire/0=atomic.load set/1=atomic.store lazySet/1=atomic.store
             getAndSet/1=atomic.swap compareAndSet/2=atomic.exchange weakCompareAndSet/2=atomic.exchange""");
