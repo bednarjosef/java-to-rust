@@ -358,6 +358,13 @@ final class ClassLowering {
         if (all.asMap(from, to)) {
             return all.leaves(at) && all.plainMap(from) ? all(e, from, to, at) : unsupported(at, to, "a map of the program's own that is kept as one of the library's");
         }
+        if (all.asCollections(from, to)) {
+            Type of = all.part(from);
+            if (!frozen(of) || all.collected(from) != null && !frozen(from)) {
+                return unsupported(at, to, "collections of the program's own that are kept as the library's");
+            }
+            return shared("allOf", all.collected(from) != null ? all(e, from, to, at) : e, all.collected(of).getTypeArguments().head, at);
+        }
         if (all.asCollection(from, to)) {
             return frozen(from) ? all(e, from, to, at) : unsupported(at, to, "a collection of the program's own that is kept as one of the library's");
         }
@@ -439,13 +446,25 @@ final class ClassLowering {
         Type base = this.all.collected(from) != null ? this.all.collected(from) : this.all.mapped(from);
         MethodSymbol all = member(base.tsym, "all");
         Type list = JavaFrontend.types.memberType(base, all).getReturnType();
-        String items = invoke(at, all, all.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null,
-                list, false);
+        boolean there = this.all.collected(from) == null || at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass;
+        String items;
+        if (there) {
+            items = invoke(at, all, all.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null, list, false);
+        } else {
+            items = shared("allIn", e, base.getTypeArguments().head, at);
+        }
         return switch (JavaOps.type(to.tsym.getQualifiedName().toString())) {
             case "Set" -> op(Json.tuple("Set", type(list.getTypeArguments().head)), at, "set.copy_linked", List.of(items));
             case "Deque" -> op(Json.tuple("Deque", type(list.getTypeArguments().head)), at, "deque.copy", List.of(items));
             default -> items;
         };
+    }
+
+    /** A call of a static method of the superclass of the program's own collections, of those of the elements {@code of}. */
+    private String shared(String name, String e, Type of, JCTree at) {
+        MethodSymbol m = member(JavaFrontend.elements.getTypeElement(COLLECTION), name);
+        Type method = JavaFrontend.types.subst(((Type.ForAll) m.type).qtype, m.type.getTypeArguments(), com.sun.tools.javac.util.List.of(of));
+        return invoke(at, m, method, null, m.owner.type, null, List.of(e), null, method.getReturnType(), false);
     }
 
     /** Whether the type is one of the library's lists or sets. */

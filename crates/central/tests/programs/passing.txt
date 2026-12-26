@@ -575,6 +575,7 @@ whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
+whole-program/EitherWay
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll

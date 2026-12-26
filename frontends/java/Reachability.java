@@ -611,6 +611,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 .filter(l -> l != null && c.isSubClass((ClassSymbol) l, JavaFrontend.types)).map(l -> (ClassSymbol) l).findFirst().orElse(null);
         if (list != null && list.getQualifiedName().contentEquals(ClassLowering.COLLECTION)) {
             call(ClassLowering.member(list, "all"), false);
+            call(ClassLowering.member(list, "allIn"), false);
+            call(ClassLowering.member(list, "allOf"), false);
             call(ClassLowering.member(list, "iterator"), false);
             list = c;
         }
