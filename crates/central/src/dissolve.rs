@@ -1020,6 +1020,45 @@ struct Few {
     function: Option<usize>,
 }
 
+/// The fields that `e` reads, if it does no more than work with some of them and with locals that stay
+/// what they are.
+fn fields_read<'e>(e: &'e Expr, steady: &dyn Fn(&Expr) -> bool) -> Option<HashSet<&'e str>> {
+    let mut out = HashSet::new();
+    let mut fine = true;
+    walk_expr(
+        e,
+        &mut |x| match &x.kind {
+            ExprKind::Field { name, .. } => _ = out.insert(&name[..]),
+            ExprKind::Local(_) | ExprKind::This => fine &= steady(x),
+            ExprKind::Binary { op, .. } => fine &= !matches!(op, BinOp::Div | BinOp::Rem),
+            ExprKind::Unary { .. } => {}
+            _ => fine &= is_const(x),
+        },
+        &mut |_| {},
+    );
+    fine.then_some(out)
+}
+
+/// The fields that get a value before the first statement that uses the local, where no statement up to
+/// there does anything else.
+fn set_before<'b>(body: &'b [Stmt], local: &str) -> Option<HashSet<&'b str>> {
+    let mut out = HashSet::new();
+    for s in body {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else {
+            return None;
+        };
+        let ExprKind::Field { obj, name, .. } = &target.kind else { return None };
+        if !crate::infer::pure(obj) || !crate::infer::pure(value) {
+            return None;
+        }
+        if uses_local(std::slice::from_ref(s), local) > 0 {
+            return Some(out);
+        }
+        out.insert(&name[..]);
+    }
+    None
+}
+
 /// Whether the method runs the one method of the object that it is given, as a statement of its
 /// own, and does nothing else with it.
 fn runs_object(q: &Param, body: &[Stmt]) -> bool {
@@ -1327,13 +1366,21 @@ fn run_here(
         receiver = Some(own);
     }
     let mut made = Vec::new();
+    let reads: Option<Vec<HashSet<&str>>> = args.iter().map(|a| fields_read(a, &steady)).collect();
+    let mut stays: HashSet<&str> = HashSet::new();
+    for (q, reads) in params.iter().zip(reads.iter().flatten()) {
+        if set_before(&body, &q.name).is_some_and(|set| set.is_disjoint(reads)) {
+            stays.insert(&q.name);
+        }
+    }
     for (a, q) in args.iter().zip(params) {
         let uses = uses(&q.name);
         if uses == 0 && idle(a, &numbers.wanted) {
             continue;
         }
         let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
-        if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
+        let asked = stays.contains(&q.name[..]) && uses == 1;
+        if (steady(a) || once && uses < 2 || asked) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
             if matches!(a.kind, ExprKind::New { .. })
                 || matches!(a.kind, ExprKind::Local(_)) && !a.ty.is_prim() && !matches!(a.ty, Type::Null)

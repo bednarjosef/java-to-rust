@@ -1664,6 +1664,12 @@ pub fn stmts(body: &mut Vec<Stmt>) {
     while let Some(mut s) = left.next() {
         match &mut s.kind {
             StmtKind::Each { over, .. } if empty(over) => continue,
+            // It has that value already.
+            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                if crate::fill::same(target, value) && crate::infer::pure(target) =>
+            {
+                continue;
+            }
             StmtKind::If { c, t, e } => {
                 missing(c, true, t);
                 missing(c, false, e);
