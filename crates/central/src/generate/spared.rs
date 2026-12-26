@@ -2,7 +2,7 @@
 //! has the `None`s that a new node begins with.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_name, parsed, times, times_alone};
+use super::syntax::{all_functions, all_times, arguments, is_name, parsed, times_alone};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
@@ -17,13 +17,14 @@ pub fn spared(text: &str) -> Option<String> {
     for (_, _, sig, _) in all_functions(&file) {
         *count.entry(sig.ident.to_string()).or_default() += 1;
     }
+    let named = all_times(file.to_token_stream());
     let mut edits = Edits::new(text);
     let mut shorter: Vec<(&Call, Vec<usize>)> = Vec::new();
     for (_, of_trait, sig, body) in all_functions(&file) {
         let name = sig.ident.to_string();
         let Some(calls) = calls.0.get(&name) else { continue };
         // Each of them is called, and not used in any other way.
-        if of_trait || count[&name] != 1 || times(file.to_token_stream(), &sig.ident) != calls.len() + 1 {
+        if of_trait || count[&name] != 1 || named[&name] != calls.len() + 1 {
             continue;
         }
         let on = usize::from(sig.receiver().is_some());

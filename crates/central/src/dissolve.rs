@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 21] = [
+    let steps: [Step; 22] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -37,6 +37,7 @@ pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool
         ("receivers", receivers),
         ("unread", unread),
         ("quiet", quiet),
+        ("over nothing", over_nothing),
         ("stores", stores),
     ];
     let mut any = false;
@@ -2514,6 +2515,52 @@ fn unread(p: &mut Closed) -> bool {
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     any
+}
+
+/// Takes away the loops over a list that is made empty, and that nothing but such loops names.
+fn over_nothing(p: &mut Closed) -> bool {
+    let any = std::cell::Cell::new(false);
+    for m in p.methods.values_mut() {
+        let Some(body) = &mut m.body else { continue };
+        let (mut empty, mut named) = (HashSet::new(), HashMap::new());
+        let mut loops = false;
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Local(n) = &e.kind {
+                    *named.entry(n.clone()).or_insert(0) += 1;
+                }
+            },
+            &mut |s| match &s.kind {
+                StmtKind::Let { name, init: Some(e), .. } if crate::infer::fresh_empty(e) => {
+                    empty.insert(name.clone());
+                }
+                StmtKind::Each { .. } => loops = true,
+                _ => {}
+            },
+        );
+        if !loops {
+            continue;
+        }
+        let mut walked: HashMap<String, usize> = HashMap::new();
+        walk(body, &mut |_| {}, &mut |s| {
+            if let StmtKind::Each { over: Expr { kind: ExprKind::Local(n), .. }, .. } = &s.kind {
+                *walked.entry(n.clone()).or_default() += 1;
+            }
+        });
+        empty.retain(|n| walked.get(n) == named.get(n));
+        drop_stmts(body, &|s| match &s.kind {
+            StmtKind::Each { over, .. }
+                if crate::infer::fresh_empty(over)
+                    || matches!(&over.kind, ExprKind::Local(n) if empty.contains(n)) =>
+            {
+                any.set(true);
+                Some(None)
+            }
+            _ => None,
+        });
+    }
+    any.get()
 }
 
 /// Takes away the calls of methods that do nothing.

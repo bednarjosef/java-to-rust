@@ -730,21 +730,16 @@ fn run_for(p: &Closed, types: HashSet<&Type>, methods: &[&'static str]) -> Optio
     Some(classes.iter().flat_map(|c| methods.iter().flat_map(move |m| targets(c, m))).collect())
 }
 
-/// The classes of the objects that the library may compare, or make a text of, as a whole. `None` where
-/// they can be of any type.
-pub fn taken_whole(p: &Closed) -> Option<HashSet<String>> {
+/// The classes of the objects that the library may make a text of, as a whole. `None` where they can be
+/// of any type.
+pub fn told_whole(p: &Closed) -> Option<HashSet<String>> {
+    let tells = |op: &str| {
+        ["out.", "err.", "str.", "sb."].iter().any(|of| op.starts_with(of)) || op.ends_with("text")
+    };
     let mut types: HashSet<&Type> = HashSet::new();
     crate::dissolve::each_expr(p, &mut |e| match &e.kind {
         ExprKind::Concat(args) => types.extend(args.iter().map(|a| &a.ty)),
-        ExprKind::Op(name, args) if !silent(name) && name != "call" => {
-            for a in args {
-                match &a.ty {
-                    // Only its keys are looked for.
-                    Type::Map(key, _) if name.starts_with("map.") => _ = types.insert(key),
-                    ty => _ = types.insert(ty),
-                }
-            }
-        }
+        ExprKind::Op(name, args) if tells(name) => types.extend(args.iter().map(|a| &a.ty)),
         _ => {}
     });
     types.retain(|t| holds_objects(t));
