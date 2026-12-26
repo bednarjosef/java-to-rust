@@ -1531,8 +1531,6 @@ impl Gen<'_> {
                         Shape::Prim(Type::I64 | Type::I8 | Type::I16 | Type::F32)
                     )
             }
-            // Where a function is called, rustc has to know its type.
-            ExprKind::Lambda { .. } => self.f.is_pointer(ty),
             ExprKind::Cond { .. } => *self.f.shape(ty) == Shape::Fn,
             _ => false,
         };
@@ -1542,6 +1540,8 @@ impl Gen<'_> {
         }
         let written = matches!(made.kind, ExprKind::Op(..) | ExprKind::NewArray(_) | ExprKind::Items(_));
         let functions = written && self.f.node(ty).args.iter().any(|a| *self.f.shape(*a) == Shape::Fn);
+        // Where a function is called, rustc has to know its type.
+        let needed = needed || matches!(made.kind, ExprKind::Lambda { .. }) && self.f.is_pointer(ty);
         if needed || functions { format!(": {}", self.ty_with(ty, null)) } else { String::new() }
     }
 
