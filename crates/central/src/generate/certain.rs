@@ -94,7 +94,10 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
         let body = known.map(|k| text[at(k)].split_once('{').map_or("", |(_, body)| body.trim_start()));
         let is = |how: &str| body.is_some_and(|b| b.starts_with(&format!("self.{name}.{how}unwrap()")));
         shared |= is("as_ref().");
-        places.retain(|(_, way)| shared || *way != AGAIN);
+        // The method itself is where the value is asked for.
+        let own = known.map(at);
+        let outside = |i: usize| own.as_ref().is_none_or(|own| !own.contains(&i));
+        places.retain(|(i, way)| (shared || *way != AGAIN) && outside(*i));
         let ours = is("") || is("as_ref().") || is("as_deref().");
         if places.is_empty() || if known.is_some() { !ours } else { places.len() < OFTEN } {
             continue;
@@ -243,6 +246,7 @@ self.data.as_ref().unwrap()
         let more = format!("{new}fn age(u: &Unit) -> i32 {{\nu.data.as_ref().unwrap().age\n}}\n");
         let more = certain(&more, &HashSet::new()).expect("there is a method for that");
         assert!(more.contains("u.data().age") && more.matches("fn data(").count() == 1, "{more}");
+        assert!(more.contains("{\nself.data.as_ref().unwrap()\n}"), "{more}");
         // Whose field it is follows from what has it.
         let text = text + "struct Row {\ndata: Option<i32>,\n}\n";
         assert!(certain(&text, &HashSet::new()).is_some_and(|t| t.contains("u.data().speed")));

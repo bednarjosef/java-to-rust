@@ -5,7 +5,7 @@
 use super::edits::{At, Edits, at};
 use super::plainly::before;
 use super::shorter::{is_empty, only};
-use super::syntax::{bare, is_name, parsed};
+use super::syntax::{arguments, bare, is_name, parsed, times};
 use crate::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
@@ -30,6 +30,12 @@ pub fn maybe(text: &str) -> Option<String> {
             Expr::MethodCall(c) => owned(c, &edits).or_else(|| at_hand(c, &edits)),
             Expr::Binary(b) => turned(b, &edits),
             Expr::Unary(u) => straight(u, &edits, after),
+            Expr::ForLoop(l) => {
+                let Some(found) = at_hand_already(l) else { continue };
+                found.into_iter().for_each(|(at, new)| edits.instead(at, new));
+                changed = true;
+                continue;
+            }
             _ => None,
         };
         if let Some(new) = new {
@@ -50,6 +56,71 @@ pub fn maybe(text: &str) -> Option<String> {
         }
     }
     changed.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// `for line in lines.iter()` for `for line in lines.iter().cloned().collect::<Vec<_>>()`: a loop goes
+/// through what is there already. Rustc knows whether the loop changes that.
+fn at_hand_already(l: &syn::ExprForLoop) -> Option<Vec<(At, String)>> {
+    const WAYS: [&str; 9] =
+        ["as_array", "copied", "cloned", "flatten", "into_iter", "iter", "keys", "values", "rev"];
+    let Expr::MethodCall(all) = &*l.expr else { return None };
+    let mut on = &*all.receiver;
+    while let Expr::MethodCall(m) = on {
+        if !m.args.is_empty() || !WAYS.iter().any(|w| m.method == w) {
+            return None;
+        }
+        on = &m.receiver;
+    }
+    if all.method != "collect" || matches!(on, Expr::Range(_)) {
+        return None;
+    }
+    let mut found = Vec::new();
+    let mut end = at(&all.receiver).end;
+    // What is only lent in the loop is not copied for it.
+    if let (Expr::MethodCall(m), Pat::Ident(p)) = (&*all.receiver, &*l.pat)
+        && m.method == "cloned"
+        && p.mutability.is_none()
+    {
+        let mut only = Only { name: &p.ident, lent: Vec::new(), fine: true };
+        only.visit_block(&l.body);
+        if only.fine {
+            end = at(&m.receiver).end;
+            found.extend(only.lent.into_iter().map(|at| (at, p.ident.to_string())));
+        }
+    }
+    found.push((end..at(all).end, String::new()));
+    Some(found)
+}
+
+/// Where the elements of a loop are lent, if nothing else is done with them but to ask them something.
+struct Only<'n> {
+    name: &'n syn::Ident,
+    lent: Vec<At>,
+    fine: bool,
+}
+
+impl<'a> Visit<'a> for Only<'_> {
+    fn visit_expr(&mut self, e: &'a Expr) {
+        let is = |e: &Expr| matches!(e, Expr::Path(p) if p.path.is_ident(self.name));
+        match e {
+            Expr::Reference(r) if is(&r.expr) && r.mutability.is_none() => self.lent.push(at(e)),
+            Expr::Field(f) if is(&f.base) => {}
+            Expr::MethodCall(m) if is(&m.receiver) => m.args.iter().for_each(|a| self.visit_expr(a)),
+            _ if is(e) => self.fine = false,
+            _ => visit::visit_expr(self, e),
+        }
+    }
+
+    fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+        self.fine &= p.ident != *self.name;
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        match arguments(m) {
+            Some(all) => all.into_iter().for_each(|a| self.visit_expr(a)),
+            None => self.fine &= times(m.tokens.clone(), self.name) == 0,
+        }
+    }
 }
 
 /// `!seen && first.is_some()` for `!(seen || first.is_none())`: what is said without the brackets, if
@@ -567,6 +638,10 @@ impl<'a> Visit<'a> for Found<'a> {
                 }
             }
             Expr::Cast(c) => self.side(&c.expr, false),
+            Expr::ForLoop(_) => {
+                self.all.push((e, false));
+                visit::visit_expr(self, e);
+            }
             Expr::Unary(_) => {
                 let beside = std::mem::take(&mut self.beside);
                 self.all.push((e, beside));
@@ -584,6 +659,17 @@ mod tests {
     fn of(value: &str) -> Option<String> {
         let new = maybe(&format!("fn f() {{\nlet x = {value};\n}}\n"))?;
         Some(new.strip_prefix("fn f() {\nlet x = ")?.strip_suffix(";\n}\n")?.to_string())
+    }
+
+    #[test]
+    fn a_loop_goes_through_what_is_there() {
+        let of = |all: &str, one: &str| {
+            format!("fn f() {{\nfor row in rows.iter().flatten(){all} {{\ng({one}, row.n);\n}}\n}}\n")
+        };
+        let copies = ".cloned().collect::<Vec<_>>()";
+        assert_eq!(maybe(&of(copies, "&row")), Some(of("", "row")));
+        assert_eq!(maybe(&of(copies, "row")), Some(of(".cloned()", "row")));
+        assert_eq!(maybe(&of(".map(h).collect::<Vec<_>>()", "row")), None);
     }
 
     #[test]
