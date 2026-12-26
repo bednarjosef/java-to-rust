@@ -780,7 +780,7 @@ impl<'a> Find<'a> {
     fn of_map(&self, map: &Expr, i: usize) -> Option<(Place, Type)> {
         let ty = self.type_of(map)?;
         let node = self.facts.node(ty);
-        if node.shape != Shape::Map || std::env::var_os("CENTRAL_NO_MAPS").is_some() {
+        if node.shape != Shape::Map {
             return None;
         }
         match self.facts.shape(*node.args.get(i)?) {

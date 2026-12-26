@@ -79,20 +79,6 @@ pub fn improve(p: &Closed, facts: &Facts) -> Option<Closed> {
         let all: HashSet<Place> =
             old.iter().cloned().chain(names.iter().flatten().map(|n| n.1.clone())).collect();
         let now = weighed(&with, facts, &all);
-        if std::env::var_os("CENTRAL_ONCE").is_some() {
-            for (point, new) in points.iter().zip(&names) {
-                eprintln!("{} {} {:?} {:?}", point.method.0, point.at, point.within, point.names);
-                for (name, place) in new {
-                    let old = &was[&Place::Local(point.method.clone(), name.clone())];
-                    let new = &now[&Place::Local(point.method.clone(), name.clone())];
-                    let it = &now[place];
-                    eprintln!(
-                        "  {name} size {} conversions {} to {} and {}",
-                        it.is_size, old.conversions, new.conversions, it.conversions
-                    );
-                }
-            }
-        }
         let mut fine = true;
         for (point, new) in points.iter_mut().zip(&names) {
             // What is a number still is worth no name.
@@ -234,8 +220,8 @@ impl Look<'_> {
                 self.done.extend(rest.ids);
                 self.add(list, at, within, name);
             }
-            for i in 0..from.map_or(0, |i| i + 1) {
-                if let Some((within, used)) = self.asking(&body[i], name)
+            for (i, s) in body.iter().enumerate().take(from.map_or(0, |i| i + 1)) {
+                if let Some((within, used)) = self.asking(s, name)
                     && used.finds > 1
                 {
                     self.done.extend(used.ids);

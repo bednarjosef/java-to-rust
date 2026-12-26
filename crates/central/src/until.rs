@@ -158,11 +158,9 @@ impl Move<'_> {
                 return;
             }
             StmtKind::Expr(e) => return self.act(e),
-            StmtKind::Construct { on, ctor, args } => {
-                if let Type::Class(c, _) = on {
-                    let to = [(c.clone(), ctor.clone())];
-                    return self.arguments(&to, args);
-                }
+            StmtKind::Construct { on: Type::Class(c, _), ctor, args } => {
+                let to = [(c.clone(), ctor.clone())];
+                return self.arguments(&to, args);
             }
             StmtKind::Loop { update, .. } => self.stmts(update),
             StmtKind::Try { resources, .. } => resources.iter_mut().for_each(|r| self.expr(&mut r.close)),
