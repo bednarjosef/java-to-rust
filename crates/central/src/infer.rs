@@ -770,6 +770,7 @@ impl Infer<'_> {
     fn overrides(&mut self) {
         let p = self.p;
         let keys: Vec<&MethodKey> = p.methods.keys().collect();
+        let mut held = None;
         for (class, method) in &keys {
             if method.starts_with('<')
                 || p.methods[&(class.clone(), method.clone())].kind != MethodKind::Instance
@@ -780,9 +781,14 @@ impl Infer<'_> {
             owners.push(class.clone());
             for c in p.all_supers(class) {
                 // An interface that has no code of its own still brings its classes together, and
-                // every object has a text, whether its class says so or not.
+                // every object has a text, whether its class says so or not. Nobody asks for it where
+                // no place of the program has objects of the interface.
+                let mut asked = || {
+                    crate::ir::ASKED.contains(&method.as_str())
+                        && held.get_or_insert_with(|| crate::plan::held_types(p)).contains(c)
+                };
                 if c != class
-                    && (p.declares(c, method) || crate::ir::ASKED.contains(&method.as_str()))
+                    && (p.declares(c, method) || asked())
                     && p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Exception)
                 {
                     owners.extend(p.targets(c, method).into_iter().map(|(_, o)| o));
