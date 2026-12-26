@@ -229,6 +229,8 @@ struct Infer<'a> {
     sought: Vec<Q>,
     /// What the program tests for being there, or shows.
     asked: Vec<Q>,
+    /// The elements that a loop reads through each time, with its name for them.
+    walked: HashSet<(Q, Q)>,
     /// The changes of containers: what is changed, and its node.
     writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
@@ -291,6 +293,7 @@ pub fn infer(p: &Closed) -> Facts {
         kept: Vec::new(),
         sought: Vec::new(),
         asked: Vec::new(),
+        walked: HashSet::new(),
         writes: Vec::new(),
         there: crate::there::find(p),
         lent: crate::lent::find(p),
@@ -656,6 +659,14 @@ impl Infer<'_> {
         }
     }
 
+    /// The program tests whether it is there, or shows it.
+    fn ask(&mut self, q: Q) {
+        self.asked.push(q);
+        if let Some(why) = &mut self.why {
+            why.asks(q, &self.method, self.line);
+        }
+    }
+
     fn solve(&mut self) {
         let mut work: Vec<Q> = (0..self.f.on.len() as Q).filter(|q| self.f.on[*q as usize]).collect();
         while let Some(q) = work.pop() {
@@ -1014,6 +1025,9 @@ impl Infer<'_> {
     fn keep(&mut self, from: Ty, to: Ty) {
         self.flow(Ty { null: 0, ..from }, to);
         self.kept.push((from.null, to.null));
+        if let Some(why) = &mut self.why {
+            why.leads(from.null, to.null, &self.method, self.line);
+        }
     }
 
     /// What was looked up and found missing would only be noticed once something takes it out of the
@@ -1029,7 +1043,9 @@ impl Infer<'_> {
             back[*to as usize].push(*from);
         }
         for (from, all) in self.f.edges.iter().enumerate() {
-            all.iter().for_each(|to| back[*to as usize].push(from as Q));
+            // Whatever the program asks then, a loop has read through it before.
+            let handed = all.iter().filter(|to| !self.walked.contains(&(from as Q, **to)));
+            handed.for_each(|to| back[*to as usize].push(from as Q));
         }
         let reached = |start: Vec<Q>, next: &dyn Fn(Q) -> Vec<Q>| {
             let mut seen = vec![false; count];
@@ -1045,6 +1061,11 @@ impl Infer<'_> {
         let given: Vec<Q> = (0..count as Q).filter(|q| self.f.on[*q as usize]).collect();
         let given = reached(given, &|q| [&edges[q as usize][..], &on[q as usize]].concat());
         let asked = reached(std::mem::take(&mut self.asked), &|q| back[q as usize].clone());
+        if let Some(why) = &mut self.why {
+            let next = |q: Q| [&edges[q as usize][..], &on[q as usize]].concat();
+            let only_asked = |q: &Q| !given[*q as usize] && asked[*q as usize];
+            why.keeps(kept.iter().map(|k| k.1).filter(only_asked), &next);
+        }
         for (from, to) in kept {
             if given[to as usize] || asked[to as usize] {
                 self.edge(from, to);
@@ -1235,6 +1256,9 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 let from = self.arg(list, 0);
                 self.flow(from, to);
+                if self.there.walked.contains(&(self.method.clone(), name.clone())) {
+                    self.walked.insert((from.null, to.null));
+                }
                 match self.order_free(body) {
                     Some(into) => {
                         for n in into {
@@ -1451,7 +1475,8 @@ impl Infer<'_> {
                 let (a, b) = (self.expr(l), self.expr(r));
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) {
-                        self.asked.extend([a.null, b.null]);
+                        self.ask(a.null);
+                        self.ask(b.null);
                         self.unify(a.node, b.node);
                     } else {
                         for t in [a, b] {
@@ -1651,13 +1676,13 @@ impl Infer<'_> {
                 if looks
                     && !matches!(name.as_str(), "len" | "is_empty" | "has" | "stream" | "iter" | "add_all")
                 {
-                    self.asked.extend(tys.iter().map(|t| t.null));
+                    tys.iter().for_each(|t| self.ask(t.null));
                 }
                 let out = self.operation(e, name, args, &tys);
                 if matches!(name.as_str(), "is_null" | "non_null_test")
                     && let Some(tested) = self.node(out).args.first().copied()
                 {
-                    self.asked.push(tested.null);
+                    self.ask(tested.null);
                 }
                 for s in sources {
                     // A number or a truth has no order to give away.
@@ -1818,7 +1843,7 @@ impl Infer<'_> {
     }
 
     fn show(&mut self, t: Ty, depth: u32) {
-        self.asked.push(t.null);
+        self.ask(t.null);
         let n = self.node(t);
         n.ordered = true;
         if depth < 6 {

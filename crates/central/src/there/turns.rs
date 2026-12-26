@@ -116,6 +116,10 @@ impl<'a> Turns<'a, '_> {
             self.read |= self.demand.lacks(subject);
             return self.demand.lacks(subject) || self.value(subject, all);
         }
+        if let ExprKind::Cond { c, t, e } = &e.kind {
+            let (then, other) = (self.value(t, after), self.value(e, after));
+            return self.test(c, then, other);
+        }
         let mut other = false;
         let mut look = |e: &Expr| {
             other |= matches!(&e.kind, ExprKind::Assign { target, .. } if is_name(target, self.demand.name));

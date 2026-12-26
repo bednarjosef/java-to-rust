@@ -22,6 +22,9 @@ pub struct There {
     pub demanded: HashSet<(MethodKey, usize)>,
     /// The same for locals: they get a value that has to be there.
     pub locals: HashSet<(MethodKey, String)>,
+    /// The names of elements that a loop reads through each time: a list in which one is missing fails
+    /// there.
+    pub walked: HashSet<(MethodKey, String)>,
     /// The same for values that a local gets which is assigned again.
     pub turns: HashSet<ExprId>,
     /// Fields and variables for which it does as well to be empty at first.
@@ -94,6 +97,14 @@ pub fn find(p: &Closed) -> There {
                     {
                         out.locals.insert((k.clone(), name.clone()));
                         sides(e, &mut out.turns);
+                    }
+                    if let StmtKind::Each { name, ty, body, .. } = &s.kind
+                        && !ty.is_prim()
+                        && !crate::specialize::assigns(body, name)
+                        && !tests(body, name)
+                        && demand.of(name).fails_without(body)
+                    {
+                        out.walked.insert((k.clone(), name.clone()));
                     }
                     // `root = queue.poll(); root.assign(..)`: a field that is read through at once.
                     if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
@@ -495,8 +506,10 @@ fn handled(p: &Closed) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>
 /// Whether the statement ends in a failure that something in the program can catch.
 fn throws(p: &Closed, s: &Stmt, handled: &BTreeSet<String>) -> bool {
     let StmtKind::Throw(e) = &s.kind else { return false };
+    // One that is made here is of that very class.
+    let exact = matches!(e.kind, ExprKind::New { .. });
     match &e.ty {
-        Type::Class(c, _) => handled.iter().any(|k| p.extends(c, k) || p.extends(k, c)),
+        Type::Class(c, _) => handled.iter().any(|k| p.extends(c, k) || !exact && p.extends(k, c)),
         _ => !handled.is_empty(),
     }
 }
@@ -1347,9 +1360,8 @@ impl<'a> Demand<'a> {
                     ExprKind::Field { obj: on, .. } | ExprKind::Index { array: on, .. } if self.lacks(on));
                 then(self.all(&parts), &|| read(through))
             }
-            ExprKind::Is { e, .. } => {
-                then(self.expr(e), &|| if self.is(e) { First::Other } else { First::Nothing })
-            }
+            // `None` is of no class, which nobody sees.
+            ExprKind::Is { e, .. } => self.expr(e),
             ExprKind::Call { recv, args, .. } => {
                 let parts: Vec<&Expr> = recv.iter().map(|r| &**r).chain(args).collect();
                 then(self.all(&parts), &|| {
