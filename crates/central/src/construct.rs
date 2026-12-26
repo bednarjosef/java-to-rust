@@ -169,8 +169,8 @@ pub fn counted(body: &mut Vec<Stmt>) {
                             Some(Some(known)) => *known,
                             None => (0, None),
                         };
-                        let n = if *op == BinOp::Add { *n } else { -n };
-                        (before.abs() < 1000)
+                        let n = if *op == BinOp::Add { *n } else { n.wrapping_neg() };
+                        (before.abs() < 1000 && n.unsigned_abs() < 1000)
                             .then(|| (name, before + n, Some((target.clone(), value.clone(), at))))
                     }
                     _ => None,

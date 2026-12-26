@@ -21,6 +21,9 @@ pub fn always(p: &mut Closed) {
     if p.needed.is_empty() {
         return;
     }
+    if stop_at_nothing(p) {
+        crate::simplify::simplify(p);
+    }
     let mut sure: HashSet<ExprId> = HashSet::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -385,4 +388,62 @@ fn ends(s: &Stmt) -> bool {
     let mut found = false;
     walk(std::slice::from_ref(s), &mut |_| {}, &mut |s| found |= matches!(s.kind, StmtKind::Return(_)));
     found
+}
+
+/// `copy(null, 0, to, 0, 8);`: all that a statement does is to fail, where a field that is never
+/// given anything stood for what it needs. Nothing after it runs.
+fn stop_at_nothing(p: &mut Closed) -> bool {
+    let mut gone: HashSet<ExprId> = HashSet::new();
+    each_expr(p, &mut |e| {
+        if matches!(e.kind, ExprKind::Null) && p.needed.contains(&e.id) {
+            gone.insert(e.id);
+        }
+    });
+    if gone.is_empty() {
+        return false;
+    }
+    let mut any = false;
+    for m in p.methods.values_mut() {
+        if let Some(body) = &mut m.body {
+            any |= stop(body, &gone);
+        }
+    }
+    any
+}
+
+/// Ends each list of statements at one that surely needs something of `gone`.
+pub fn stop(body: &mut Vec<Stmt>, gone: &HashSet<ExprId>) -> bool {
+    let mut any = false;
+    for i in 0..body.len() {
+        let s = &mut body[i];
+        let e = match &s.kind {
+            StmtKind::Let { init: Some(e), .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => Some(e),
+            _ => None,
+        };
+        if e.is_some_and(|e| fails(e, gone)) {
+            let missing = Expr { id: 0, ty: Type::Null, line: s.line, kind: ExprKind::Null };
+            let kind = ExprKind::Op("non_null".into(), vec![missing]);
+            s.kind = StmtKind::Throw(Expr { id: 0, ty: Type::Null, line: s.line, kind });
+            body.truncate(i + 1);
+            return true;
+        }
+        own_bodies(s, &mut |b| any |= stop(b, gone));
+        inner_bodies(s, &mut |b| any |= stop(b, gone));
+    }
+    any
+}
+
+/// Whether something that the expression surely needs is missing, before anything else happens.
+fn fails(e: &Expr, gone: &HashSet<ExprId>) -> bool {
+    if gone.contains(&e.id) {
+        return true;
+    }
+    let mut parts: Vec<&Expr> = Vec::new();
+    match &e.kind {
+        ExprKind::Logic { l, .. } => parts.push(l),
+        ExprKind::Cond { c, .. } => parts.push(c),
+        ExprKind::Lambda { .. } | ExprKind::Match { .. } => {}
+        _ => children(e, &mut |part| parts.push(part), &mut |_| {}),
+    }
+    parts.iter().any(|part| fails(part, gone)) && parts.iter().all(|part| pure(part) || fails(part, gone))
 }

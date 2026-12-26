@@ -1,10 +1,12 @@
 //! Each long arm of a `match` in a long function has a function of its own: `Step::Wait { time, .. } =>
-//! self.run_wait(*time, clock)`. The types of what such a function is given are asked of rustc.
+//! self.run_wait(*time, clock)`. So has what a function tries as a whole, which was a closure that is
+//! called where it stands: `match self.try_transfer(from, to) {`. The types of what such a function is
+//! given are asked of rustc.
 
 use super::arms::Functions;
 use super::certain::copied;
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, parsed, times, type_name};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, parsed, times, type_name};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
@@ -22,7 +24,7 @@ const ARM: usize = 350;
 /// How many things such a function is given at most.
 const GIVEN: usize = 6;
 
-/// What an arm of a `match` becomes.
+/// What an arm of a `match` becomes, or what is tried.
 pub struct Part {
     pub name: String,
     /// The function that it is in.
@@ -31,7 +33,12 @@ pub struct Part {
     on: Option<String>,
     given: Vec<Given>,
     body: At,
-    /// Whether that is a block, whose brackets the new function has.
+    /// What the call of the new function stands for: the body, or the closure with it and its call.
+    whole: At,
+    /// The statement that gives what comes of it a name, and where the next one asks for that name, if
+    /// nothing else does.
+    named: Option<(At, At)>,
+    /// Whether the body is a block, whose brackets the new function has.
     block: bool,
     gives: Gives,
     /// Where the new function goes.
@@ -89,10 +96,24 @@ pub fn parts(text: &str) -> Vec<Part> {
     all_functions(&file).for_each(|(of, _, sig, _)| _ = taken.insert((of, sig.ident.to_string())));
     let mut out = Vec::new();
     for (of, of_trait, sig, block) in all_functions(&file) {
-        if of_trait || size(at(block)) < LONG || !sig.generics.params.is_empty() || sig.ident == "main" {
+        if of_trait || !sig.generics.params.is_empty() {
+            continue;
+        }
+        let mut tried = Tried::default();
+        tried.visit_block(block);
+        let long = size(at(block)) >= LONG && sig.ident != "main";
+        if !long && tried.found.len() != 1 {
             continue;
         }
         let locals = Locals::new(&of, sig, block);
+        if let [one] = tried.found[..] {
+            let whole = size(at(one.0)) * 2 > size(at(block));
+            let look = Arm { text, of: &of, sig, locals: &locals, types: &types, enums: &enums, ids: &ids };
+            out.extend(look.tried(one, whole, block, &mut taken));
+        }
+        if !long {
+            continue;
+        }
         let gives = match &sig.output {
             syn::ReturnType::Default => "()".to_string(),
             syn::ReturnType::Type(_, ty) => text[at(&**ty)].to_string(),
@@ -117,6 +138,68 @@ pub fn parts(text: &str) -> Vec<Part> {
         }
     }
     out
+}
+
+/// The closures without parameters that are called where they stand, `(|| -> Result<(), Error> { .. })()`,
+/// but for those in others: each call with its closure, and whether it is in a loop.
+#[derive(Default)]
+struct Tried<'a> {
+    found: Vec<(&'a Expr, &'a syn::ExprClosure, bool)>,
+    again: bool,
+}
+
+impl<'a> Visit<'a> for Tried<'a> {
+    fn visit_expr(&mut self, e: &'a Expr) {
+        if let Expr::Call(c) = e
+            && c.args.is_empty()
+            && let Expr::Paren(p) = &*c.func
+            && let Expr::Closure(of) = &*p.expr
+            && of.inputs.is_empty()
+        {
+            self.found.push((e, of, self.again));
+            return;
+        }
+        let repeats = matches!(e, Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) | Expr::Closure(_));
+        let before = self.again;
+        self.again |= repeats;
+        visit::visit_expr(self, e);
+        self.again = before;
+    }
+}
+
+/// The `let` that the value at a place is given to, and where the statement after it takes that apart, if
+/// nothing else has the name.
+fn asked_next(of: &syn::Block, value: &At) -> Option<(At, At)> {
+    struct Find<'v>(&'v At, Option<(At, At)>);
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_block(&mut self, b: &'a syn::Block) {
+            for (i, s) in b.stmts.iter().enumerate() {
+                let Stmt::Local(l) = s else { continue };
+                let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { continue };
+                if at(&*init.expr) != *self.0 || init.diverge.is_some() {
+                    continue;
+                }
+                let asks = match b.stmts.get(i + 1) {
+                    Some(Stmt::Expr(Expr::Match(m), _)) => &*m.expr,
+                    Some(Stmt::Expr(Expr::If(i), _)) => match &*i.cond {
+                        Expr::Let(l) => &*l.expr,
+                        _ => return,
+                    },
+                    _ => return,
+                };
+                let rest: usize =
+                    b.stmts[i + 1..].iter().map(|s| times(s.to_token_stream(), &name.ident)).sum();
+                if is_name(asks, &name.ident.to_string()) && rest == 1 {
+                    self.1 = Some((at(l), at(asks)));
+                }
+                return;
+            }
+            visit::visit_block(self, b);
+        }
+    }
+    let mut find = Find(value, None);
+    find.visit_block(of);
+    find.1
 }
 
 /// A `match` that is a statement, or gives a function or a variable its value.
@@ -239,9 +322,93 @@ impl Arm<'_> {
                 Gives::Part { value, fails }
             }
         };
+        let later =
+            |name: &syn::Ident| m.again || m.then.iter().any(|s| times(s.to_token_stream(), name) > 0);
+        let (on, given) = self.given(&arm.body, Some(&arm.pat), &flow, &later)?;
+        if given.len() > GIVEN {
+            return None;
+        }
+        let name = self.name(&arm.pat, taken)?;
+        taken.insert((self.of.to_string(), name.clone()));
+        let block = matches!(&*arm.body, Expr::Block(b) if b.label.is_none() && b.attrs.is_empty());
+        let whole = body.clone();
+        Some(Part {
+            name,
+            within: self.within(),
+            on,
+            given,
+            body,
+            whole,
+            named: None,
+            block,
+            gives,
+            after,
+            as_is: false,
+            lasting: false,
+        })
+    }
+
+    fn within(&self) -> String {
+        format!("{}::{}", self.of, self.sig.ident)
+    }
+
+    /// What a function tries. `most`: whether that is most of what it does.
+    fn tried(
+        &self,
+        (call, closure, again): (&Expr, &syn::ExprClosure, bool),
+        most: bool,
+        of: &syn::Block,
+        taken: &mut HashSet<(String, String)>,
+    ) -> Option<Part> {
+        let syn::ReturnType::Type(_, gives) = &closure.output else { return None };
+        let gives = self.text[at(&**gives)].to_string();
+        let mut flow = Flow::default();
+        flow.visit_expr(&closure.body);
+        if flow.leaves || gives.contains('&') || gives.contains("impl ") {
+            return None;
+        }
+        let name = match self.sig.ident.to_string() {
+            main if main == "main" && self.of.is_empty() => most.then(|| "run".to_string())?,
+            tried if tried.starts_with("try_") => return None,
+            name => format!("try_{name}"),
+        };
+        if !taken.insert((self.of.to_string(), name.clone())) {
+            return None;
+        }
+        let whole = at(call);
+        let mut names = Vec::new();
+        find(of.to_token_stream(), &HashSet::new(), &mut names);
+        let later = |name: &syn::Ident| again || names.iter().any(|(n, at)| name == n && *at >= whole.end);
+        let (on, given) = self.given(&closure.body, None, &flow, &later)?;
+        Some(Part {
+            name,
+            within: self.within(),
+            on,
+            given,
+            body: at(&*closure.body),
+            named: asked_next(of, &whole),
+            whole,
+            block: true,
+            gives: Gives::All(gives),
+            after: at(of).end,
+            as_is: false,
+            lasting: false,
+        })
+    }
+
+    /// The `self` that some code needs, and what else it has from outside of it. `pat`: what gives it
+    /// some of its names; `later`: whether something after it needs a name.
+    fn given(
+        &self,
+        code: &Expr,
+        pat: Option<&Pat>,
+        flow: &Flow,
+        later: &dyn Fn(&syn::Ident) -> bool,
+    ) -> Option<(Option<String>, Vec<Given>)> {
+        let body = at(code);
         let mut uses = Uses::default();
-        uses.visit_expr(&arm.body);
-        find(arm.body.to_token_stream(), &uses.bound, &mut uses.all);
+        uses.visit_expr(code);
+        find(code.to_token_stream(), &uses.bound, &mut uses.all);
         let on = if uses.all.iter().any(|(name, _)| name == "self") {
             let on = self.sig.receiver()?;
             Some(self.text[at(on)].to_string())
@@ -257,11 +424,12 @@ impl Arm<'_> {
         let mut given: Vec<Given> = Vec::new();
         // In the order in which the function has them.
         let mut in_pattern = Vec::new();
-        find(arm.pat.to_token_stream(), &HashSet::new(), &mut in_pattern);
+        pat.into_iter().for_each(|p| find(p.to_token_stream(), &HashSet::new(), &mut in_pattern));
+        let starts = pat.map_or(body.start, |p| at(p).start);
         let place = |name: &String| {
             let named = in_pattern.iter().find(|(n, _)| n == name).map(|(_, place)| *place);
             let begins = self.locals.begins(name, body.start);
-            if begins < at(&arm.pat).start { begins } else { named.unwrap_or(begins) }
+            if begins < starts { begins } else { named.unwrap_or(begins) }
         };
         let mut names: Vec<String> = uses.all.iter().map(|(name, _)| name.clone()).collect();
         names.sort_by_cached_key(|name| (place(name), self.input(name), name.clone()));
@@ -288,25 +456,18 @@ impl Arm<'_> {
                 all.iter().filter(|(_, place)| places.contains(place)).map(|(at, _)| at.clone()).collect()
             };
             given.push(Given {
-                id: self.id(&ident, &arm.body),
+                id: self.id(&ident, code),
                 uses: places.len(),
                 stars: of(&uses.stars),
                 lent: of(&uses.lent),
-                later: m.again || m.then.iter().any(|s| times(s.to_token_stream(), &ident) > 0),
+                later: later(&ident),
                 changed: flow.changed.contains(&name),
                 name,
                 asked: ty.is_none(),
                 ty,
             });
         }
-        if given.len() > GIVEN {
-            return None;
-        }
-        let name = self.name(&arm.pat, taken)?;
-        taken.insert((self.of.to_string(), name.clone()));
-        let block = matches!(&*arm.body, Expr::Block(b) if b.label.is_none() && b.attrs.is_empty());
-        let within = format!("{}::{}", self.of, self.sig.ident);
-        Some(Part { name, within, on, given, body, block, gives, after, as_is: false, lasting: false })
+        Some((on, given))
     }
 
     /// Which of the parameters has the name.
@@ -733,8 +894,14 @@ pub fn apart(text: &str, parts: &[Part], refused: &HashSet<String>) -> Option<St
         };
         let gives = if gives == "()" { String::new() } else { format!(" -> {gives}") };
         // A block takes no comma after it, and a call does.
-        let comma = if p.block && !text[p.body.end..].trim_start().starts_with(',') { "," } else { "" };
-        edits.instead(p.body.clone(), format!("{call}{comma}"));
+        let comma = p.block && p.whole == p.body && !text[p.body.end..].trim_start().starts_with(',');
+        match &p.named {
+            Some((given, asked)) => {
+                edits.without(given.clone());
+                edits.instead(asked.clone(), call);
+            }
+            None => edits.instead(p.whole.clone(), format!("{call}{}", if comma { "," } else { "" })),
+        }
         functions.push((p.after, format!("\n\nfn {}({}){gives} {body}", p.name, inputs.join(", "))));
     }
     let mut after: Vec<usize> = functions.iter().map(|(at, _)| *at).collect();
@@ -900,6 +1067,45 @@ Ok(left)
         let place = new.find("self.run_wait(").expect("it is called");
         assert_eq!(against(&new, &parts, &[place]), HashSet::from(["Clock::run_wait".to_string()]));
         assert_eq!(apart(&text, &parts, &HashSet::from(["Clock::run_wait".to_string()])), None);
+    }
+
+    #[test]
+    fn what_is_tried_has_a_function() {
+        let text = "impl Bank {
+fn transfer(&mut self, from: &str, amount: i64) {
+let limit = self.limit();
+let outcome = (|| -> Result<(), Error> {
+let source = self.find(from)?;
+if amount > limit { return Err(Error::Limit(limit)); }
+self.take(source, amount)
+})();
+if let Err(e) = outcome { println!(\"{from}: {e}\"); }
+}
+}
+fn main() {
+let mut bank = Bank::new();
+(|| -> Result<(), Error> { bank.open()?; bank.close() })().unwrap();
+}
+";
+        let parts = parts(text);
+        assert_eq!(parts.iter().map(Part::key).collect::<Vec<_>>(), ["Bank::try_transfer", "::run"]);
+        let asked = asked(text, &parts).expect("the types of locals are not said");
+        let place = |question: &str| asked.find(question).expect(question) + "let _: () = ".len();
+        let said = [
+            (place("let _: () = limit;"), "expected `()`, found `i64`".to_string()),
+            (place("let _: () = bank;"), "expected `()`, found `Bank`".to_string()),
+        ];
+        let mut parts = answered(text, &asked, parts, &said);
+        assert!(parts[1].changes("bank"));
+        let new = apart(text, &parts, &HashSet::new()).expect("there is something tried");
+        assert!(new.contains("if let Err(e) = self.try_transfer(from, amount, limit) {"), "{new}");
+        let head = "fn try_transfer(&mut self, from: &str, amount: i64, limit: i64) -> Result<(), Error> {";
+        assert!(new.contains(head), "{new}");
+        assert!(new.contains("run(&mut bank).unwrap();\n"), "{new}");
+        assert!(
+            new.contains("fn run(bank: &mut Bank) -> Result<(), Error> { bank.open()?; bank.close() }"),
+            "{new}"
+        );
     }
 
     #[test]

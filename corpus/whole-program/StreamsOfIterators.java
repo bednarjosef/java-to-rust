@@ -1,83 +1,105 @@
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Spliterator;
 import java.util.Spliterators;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
-/** Streams over an iterator of the program's own, which reads as it is asked. */
+/** Streams of what iterators of the program give, which variables keep and methods take. */
 public class StreamsOfIterators {
-    static final class Words implements Iterable<String> {
-        private final String text;
-        private int at;
-        private int read;
+    static class Tree {
+        final String name;
+        final List<Tree> parts = new ArrayList<>();
+        Tree above;
+        int looks;
 
-        Words(String text) {
-            this.text = text;
-        }
-
-        private String read() {
-            while (at < text.length() && text.charAt(at) == ' ') {
-                at++;
+        Tree(String name, Tree... parts) {
+            this.name = name;
+            for (Tree part : parts) {
+                part.above = this;
+                this.parts.add(part);
             }
-            if (at == text.length()) {
-                return null;
-            }
-            int start = at;
-            while (at < text.length() && text.charAt(at) != ' ') {
-                at++;
-            }
-            read++;
-            return text.substring(start, at);
         }
 
-        @Override
-        public Iterator<String> iterator() {
-            return new Iterator<>() {
-                private String next;
-
-                @Override
-                public boolean hasNext() {
-                    if (next == null) {
-                        next = read();
-                    }
-                    return next != null;
-                }
-
-                @Override
-                public String next() {
-                    if (!hasNext()) {
-                        throw new NoSuchElementException("no more words");
-                    }
-                    String word = next;
-                    next = null;
-                    return word;
-                }
-            };
+        Stream<Tree> stream() {
+            return StreamSupport.stream(Spliterators.spliteratorUnknownSize(new Walk(this), Spliterator.ORDERED), false);
         }
 
-        Stream<String> stream() {
-            return StreamSupport.stream(Spliterators.spliteratorUnknownSize(iterator(), Spliterator.ORDERED), false);
+        Stream<Tree> ends() {
+            return stream().filter(t -> t.parts.isEmpty());
         }
 
-        List<String> all() {
-            return stream().collect(Collectors.toList());
+        int place() {
+            return above.parts.indexOf(this);
         }
     }
 
-    public static void main(String[] args) {
-        System.out.println(new Words("  the quick brown  fox ").all());
-        Words words = new Words("jumps over the lazy dog");
-        System.out.println(words.stream().filter(w -> w.length() > 3).findFirst().orElse("none") + " " + words.read);
-        System.out.println(words.stream().map(String::toUpperCase).limit(2).collect(Collectors.joining("-")) + " " + words.read);
-        Deque<Integer> numbers = new ArrayDeque<>(List.of(4, 5, 6));
-        System.out.println(StreamSupport.stream(numbers.spliterator(), false).mapToInt(n -> n).sum());
+    /** All that is in a tree, from the top on. */
+    static class Walk implements Iterator<Tree> {
+        private final Tree root;
+        private Tree next;
+
+        Walk(Tree root) {
+            this.root = root;
+            next = root;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return next != null;
+        }
+
+        @Override
+        public Tree next() {
+            if (next == null) {
+                throw new NoSuchElementException();
+            }
+            Tree now = next;
+            now.looks++;
+            next = after(now);
+            return now;
+        }
+
+        private Tree after(Tree tree) {
+            if (!tree.parts.isEmpty()) {
+                return tree.parts.get(0);
+            }
+            while (tree != root) {
+                int place = tree.place() + 1;
+                if (place < tree.above.parts.size()) {
+                    return tree.above.parts.get(place);
+                }
+                tree = tree.above;
+            }
+            return null;
+        }
+    }
+
+    static List<Tree> collect(Tree root, boolean ends, Predicate<Tree> test) {
+        Stream<Tree> stream = ends ? root.ends() : root.stream();
+        return stream.filter(test).collect(Collectors.toList());
+    }
+
+    static String names(Stream<Tree> trees) {
         StringBuilder out = new StringBuilder();
-        numbers.spliterator().forEachRemaining(n -> out.append(n).append(';'));
-        System.out.println(out);
+        trees.map(t -> t.name).forEach(out::append);
+        return out.toString();
+    }
+
+    public static void main(String[] args) {
+        Tree d = new Tree("d", new Tree("e"), new Tree("f"));
+        Tree root = new Tree("a", new Tree("b", new Tree("c")), d, new Tree("g"));
+        System.out.println(names(root.stream()) + " " + names(d.stream()) + " " + names(root.ends()));
+        System.out.println(names(collect(root, true, t -> !t.name.equals("e")).stream()));
+        System.out.println(names(collect(root, false, t -> t.parts.size() == 1).stream()));
+        Stream<Tree> some = d.stream();
+        if (root.parts.size() > 2) {
+            some = some.filter(t -> t.above == d);
+        }
+        System.out.println(some.count() + " " + root.looks + " " + d.looks);
     }
 }

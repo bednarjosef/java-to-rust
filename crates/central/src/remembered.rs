@@ -119,7 +119,7 @@ fn changed(p: &Closed) -> HashSet<Place> {
     let mut out = HashSet::new();
     let mut within = |e: &Expr| {
         let of = match &e.kind {
-            ExprKind::Op(op, args) if crate::touches::changes(op) => args.first(),
+            ExprKind::Op(op, args) if crate::touches::changes(op) => crate::touches::changed(op, args),
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
                 ExprKind::Index { array, .. } => Some(&**array),
                 _ => None,

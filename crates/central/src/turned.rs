@@ -113,7 +113,10 @@ fn is_reversed(by: &Expr) -> bool {
             };
             let is = |e: &Expr, p: &Param| {
                 let mut e = e;
-                while let ExprKind::Cast(inner) = &e.kind {
+                // One that takes a part of a number away has the same for some that are not the same.
+                while let ExprKind::Cast(inner) = &e.kind
+                    && (!inner.ty.is_prim() || inner.ty == e.ty)
+                {
                     e = inner;
                 }
                 matches!(&e.kind, ExprKind::Local(n) if *n == p.name)

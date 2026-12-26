@@ -171,6 +171,23 @@ impl Gen<'_> {
         }
     }
 
+    /// Two parts of the same work, which run at once where there is a thread for the second one.
+    pub fn at_once(&mut self, e: &Expr, functions: &[Expr]) -> String {
+        let all = BTreeSet::from(["java.lang.Throwable".to_string()]);
+        let kind = if e.ty == Type::Void { Inline::Effect } else { Inline::Own };
+        let mut parts = Vec::new();
+        for f in functions {
+            let (values, panics) = self.leaving(function_body(f), &all);
+            let machine = |c: &String| self.p.failures.values().any(|m| m == c);
+            if !values.iter().chain(&panics).all(machine) {
+                return self.error("work of several threads that can fail");
+            }
+            let (_, body) = self.inline(f, &[], false, kind);
+            parts.push(format!("|| {}", body.code));
+        }
+        format!("rayon::join({})", parts.join(", "))
+    }
+
     /// What happens to a number that threads share, or to one that could be.
     pub fn atomic(&mut self, name: &str, args: &[Expr], effect: bool) -> String {
         const ORDER: &str = super::items::ATOMIC_ORDER;

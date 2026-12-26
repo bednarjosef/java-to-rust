@@ -52,6 +52,13 @@ pub fn find(p: &Closed) -> Among {
 /// of an interface: `Version[] versions` where a `Version` is also one of the things with a label.
 /// Such a class is a struct of its own, and the enum for the interface holds one.
 pub fn alone(p: &Closed) -> Vec<Among> {
+    let used = by_themselves(p);
+    let held = p.created.iter().filter(|c| used.contains(*c) && can_be_alone(p, c));
+    held.map(|c| Among { enums: [c.clone()].into(), interfaces: above(p, c) }).collect()
+}
+
+/// The classes that a field, a parameter, a result or a container has by themselves.
+fn by_themselves(p: &Closed) -> BTreeSet<String> {
     let named = |t: &Type, f: &mut dyn FnMut(&str)| {
         fn go(t: &Type, f: &mut dyn FnMut(&str)) {
             if let Type::Class(c, _) = t {
@@ -82,8 +89,186 @@ pub fn alone(p: &Closed) -> Vec<Among> {
             _ => {}
         });
     }
-    let held = p.created.iter().filter(|c| used.contains(*c) && can_be_alone(p, c));
-    held.map(|c| Among { enums: [c.clone()].into(), interfaces: above(p, c) }).collect()
+    used
+}
+
+/// The program where the kinds of a thing have by themselves what they have from abstract classes
+/// above them, if that is all that keeps most of them from being structs of their own: `Wait` has the
+/// `name` that each `Order` has. Whoever has an order of any kind asks it for the name. Only for what
+/// stays as it is made: what changes is kept in one place.
+pub fn by_itself(p: &Closed) -> Option<Closed> {
+    let mut changed: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for m in p.methods.values().filter(|m| m.kind != MethodKind::Ctor) {
+        let mut see = |e: &Expr| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Field { class, name, .. } = &target.kind
+                && let Some((class, c)) = p.classes.get_key_value(class)
+                && let Some(f) = c.fields.iter().find(|f| f.name == *name)
+            {
+                changed.insert((class.as_str(), f.name.as_str()));
+            }
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    }
+    let stays = |c: &str| {
+        let mut fields = p.classes[c].fields.iter().filter(|f| !f.is_static);
+        fields.all(|f| !changed.contains(&(c, &*f.name)))
+    };
+    let used = by_themselves(p);
+    let has_fields = |c: &str| p.classes[c].fields.iter().any(|f| !f.is_static);
+    let of_all = |c: &&String| {
+        let class = &p.classes[*c];
+        class.kind == ClassKind::Class
+            && !class.absent
+            && !p.created.contains(*c)
+            && has_fields(c)
+            && stays(c)
+    };
+    let mut heads: BTreeSet<&str> = p.classes.keys().filter(of_all).map(String::as_str).collect();
+    // Those that have fields from something else, too, stay as they are.
+    let fits = |c: &str, heads: &BTreeSet<&str>| {
+        let above = above(p, c);
+        let state = above.iter().filter(|a| p.classes[*a].absent || has_fields(a));
+        let mut names = BTreeSet::new();
+        let all = above.iter().map(String::as_str).chain([c]);
+        state.clone().all(|a| heads.contains(a.as_str()))
+            && all.flat_map(|a| &p.classes[a].fields).filter(|f| !f.is_static).all(|f| names.insert(&f.name))
+    };
+    let asks = |f: &str| format!("{f}/0");
+    loop {
+        let wrong = heads.iter().copied().find(|h| {
+            let kinds: Vec<&String> = p.made(h).collect();
+            let by_itself = |c: &&&String| used.contains(**c) && stays(c);
+            let below = |c: &&String| kinds.iter().any(|k| k != c && p.extends(c, k));
+            // A method of the field's name gives the field, if there is one.
+            let named = |f: &Field| {
+                p.methods.iter().any(|((c, key), m)| {
+                    *key == asks(&f.name)
+                        && (p.extends(c, h) || p.extends(h, c))
+                        && !(c == h && crate::common::given(m) == Some(f.name.as_str())
+                            || m.body.is_none() && c != h)
+                })
+            };
+            kinds.len() < 2
+                || kinds.iter().any(below)
+                || kinds.iter().filter(by_itself).count() * 2 < kinds.len()
+                || !kinds.iter().all(|k| fits(k, &heads))
+                || p.classes[*h].fields.iter().any(|f| !f.is_static && named(f))
+        });
+        match wrong {
+            Some(h) => heads.remove(h),
+            None => break,
+        };
+    }
+    if heads.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let mut fresh = p.exprs;
+    let class = |c: &str| Type::Class(c.to_string(), Vec::new());
+    for h in &heads {
+        let own = out.classes.get_mut(*h).expect("a class of the program");
+        let (stay, fields): (Vec<Field>, Vec<Field>) =
+            std::mem::take(&mut own.fields).into_iter().partition(|f| f.is_static);
+        own.fields = stay;
+        for f in &fields {
+            let short = f.name.clone();
+            let mut add = |c: &str, body: Option<Vec<Stmt>>| {
+                let of = (c.to_string(), asks(&f.name));
+                out.declared.insert(of.clone());
+                let made = Method {
+                    name: of.1.clone(),
+                    short: short.clone(),
+                    kind: MethodKind::Instance,
+                    params: Vec::new(),
+                    ret: f.ty.clone(),
+                    body,
+                    tparams: Vec::new(),
+                    tests: Vec::new(),
+                    line: 0,
+                };
+                out.methods.insert(of, made);
+            };
+            add(h, None);
+            for k in p.made(h) {
+                let mut next = |ty, kind| {
+                    fresh += 1;
+                    Expr { id: fresh - 1, ty, line: 0, kind }
+                };
+                let this = Box::new(next(class(k), ExprKind::This));
+                let field = ExprKind::Field { obj: this, class: k.clone(), name: f.name.clone() };
+                let gives = StmtKind::Return(Some(next(f.ty.clone(), field)));
+                add(k, Some(vec![Stmt { line: 0, kind: gives }]));
+            }
+        }
+        for k in p.made(h) {
+            let kind = out.classes.get_mut(k).expect("a class of the program");
+            kind.fields.splice(0..0, fields.iter().cloned());
+        }
+    }
+    out.exprs = fresh;
+    for ((owner, _), m) in &mut out.methods {
+        let made = m.kind == MethodKind::Ctor && p.created.contains(owner);
+        let mut change = |e: &mut Expr| {
+            if made && matches!(e.kind, ExprKind::This) {
+                e.ty = class(owner);
+            }
+            let ExprKind::Field { obj, class: of, name } = &mut e.kind else { return };
+            if !heads.contains(of.as_str()) {
+                return;
+            }
+            match &obj.ty {
+                Type::Class(c, _) if p.created.contains(c) => *of = c.clone(),
+                _ => {
+                    let nothing = Expr { id: 0, ty: Type::Null, line: 0, kind: ExprKind::Null };
+                    let recv = Some(Box::new(std::mem::replace(&mut **obj, nothing)));
+                    e.kind = ExprKind::Call {
+                        class: std::mem::take(of),
+                        on: None,
+                        method: asks(name),
+                        recv,
+                        args: Vec::new(),
+                        direct: false,
+                        targs: Vec::new(),
+                    };
+                }
+            }
+        };
+        m.body.iter_mut().for_each(|b| rewrite_stmts(b, &mut change));
+    }
+    Some(out)
+}
+
+/// The methods that the class has from an interface and that something asks an object for that it
+/// knows to be of the class, those that Rust asks by itself included.
+fn asked(p: &Closed, class: &str, above: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = crate::touches::UNSAID.iter().map(ToString::to_string).collect();
+    let calls = |m: &Method, on: &dyn Fn(&Expr) -> bool, out: &mut Vec<String>| {
+        let mut see = |x: &Expr| {
+            if let ExprKind::Call { recv: Some(recv), method, .. } = &x.kind
+                && on(recv)
+            {
+                out.push(method.clone());
+            }
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    };
+    let mut open: Vec<String> = out.iter().cloned().collect();
+    let known = |x: &Expr| matches!(&x.ty, Type::Class(c, _) if c == class);
+    p.methods.values().for_each(|m| calls(m, &known, &mut open));
+    // What these ask of the object themselves.
+    let mut done = BTreeSet::new();
+    while let Some(name) = open.pop() {
+        if !done.insert(name.clone()) {
+            continue;
+        }
+        let from = p.implementation(class, &name).filter(|c| above.contains(c));
+        if let Some(m) = from.and_then(|c| p.methods.get(&(c, name.clone()))) {
+            calls(m, &|x| matches!(x.kind, ExprKind::This), &mut open);
+        }
+        out.insert(name);
+    }
+    out
 }
 
 /// Whether the class can be a struct of its own that the enum for its interface holds.
@@ -125,10 +310,16 @@ pub fn apart(p: &Closed, among: &Among) -> Result<Closed, String> {
     let mut out = p.clone();
     let class = |c: &str| Type::Class(c.to_string(), Vec::new());
     for e in &among.enums {
-        for i in above(p, e) {
-            for ((_, name), m) in p.methods.iter().filter(|((c, _), _)| *c == i) {
+        let above = above(p, e);
+        // An object that is held by one of the interface's does what all of them do by way of that.
+        let asked = (p.classes[e].kind != ClassKind::Enum).then(|| asked(p, e, &above));
+        for i in &above {
+            for ((_, name), m) in p.methods.iter().filter(|((c, _), _)| c == i) {
                 let own = (e.clone(), name.clone());
-                if m.kind != MethodKind::Instance || out.methods.contains_key(&own) {
+                if m.kind != MethodKind::Instance
+                    || out.methods.contains_key(&own)
+                    || asked.as_ref().is_some_and(|a| !a.contains(name))
+                {
                     continue;
                 }
                 let from = p.implementation(e, name).map(|c| (c, name.clone()));
@@ -206,11 +397,17 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str, missing: &dyn Fn(&Met
         // What nothing asks of an object of the interface goes again. That it has the text, and is
         // the same as another one, by what it holds, a record does by itself.
         let itself = ["toString/0", "equals/1", "hashCode/0"];
+        // What all objects of an interface do alike, this one does as one of them.
+        let alike = |key: &str| {
+            p.classes[e].kind != ClassKind::Enum
+                && !p.declares_itself(e, key)
+                && above.iter().any(|i| p.implementation(i, key).is_some())
+        };
         let methods: BTreeMap<String, Method> = p
             .methods
             .iter()
             .filter(|((c, key), m)| {
-                c == e && { c == e && m.kind == MethodKind::Instance && !itself.contains(&key.as_str()) }
+                c == e && m.kind == MethodKind::Instance && !itself.contains(&key.as_str()) && !alike(key)
             })
             .map(|((_, key), m)| (key.clone(), m.clone()))
             .collect();
