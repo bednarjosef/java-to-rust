@@ -106,7 +106,10 @@ fn handed_on(p: &Closed, out: &mut HashSet<ExprId>) {
             _ => {}
         };
         walk(body, &mut parts, &mut |s| {
-            if let StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) = &s.kind {
+            // One that the method asks about can be what tells that there are no more.
+            if let StmtKind::Let { name, init: Some(e), .. } = &s.kind
+                && !tests(body, name)
+            {
                 see(e);
             }
         });

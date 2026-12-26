@@ -484,28 +484,47 @@ pub fn defaults(text: &str) -> Option<String> {
 pub fn kept(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     let structs = Structs::of(&file);
-    let mut like =
-        Like { text, structs: &structs, within: String::new(), known: Vec::new(), found: Vec::new() };
+    let mut like = Like {
+        text,
+        structs: &structs,
+        within: String::new(),
+        known: Vec::new(),
+        body: None,
+        only: Vec::new(),
+        deep: 0,
+        found: Vec::new(),
+    };
     like.visit_file(&file);
     if like.found.is_empty() {
         return None;
     }
     let mut edits = Edits::new(text);
     let mut said: HashSet<&String> = HashSet::new();
-    for (of, made, from, lent) in &like.found {
-        let own: Vec<String> = made
-            .fields
-            .iter()
-            .filter(|f| kept_from(text, f).is_none_or(|(k, _)| k != *from))
-            .map(|f| edits.rendered(&at(f)))
-            .collect();
+    for Alike { of, made, from, held, only } in &like.found {
+        let own = made.fields.iter().filter(|f| kept_from(text, f).is_none_or(|(k, _)| k != *from));
+        let own = own.map(|f| {
+            let own = edits.rendered(&at(f));
+            let (syn::Member::Named(name), Some(_)) = (&f.member, only) else { return own };
+            // What the other one has in the field is of no use to anyone else.
+            let copy = format!("{from}.{name}.clone()");
+            if own.matches(&copy).count() == 1 { own.replace(&copy, &format!("{from}.{name}")) } else { own }
+        });
+        let own: Vec<String> = own.collect();
         let path = edits.text(&at(&made.path));
-        let base = match structs.derives(of, "Copy") {
-            true if *lent => format!("*{from}"),
-            true => from.to_string(),
+        let plain = structs.derives(of, "Copy");
+        if let Some(Some(shared)) = only {
+            let part = at(shared);
+            edits.put(part.start..at(&shared.args[0]).start, "");
+            edits.put(at(&shared.args[0]).end..part.end, "");
+        }
+        let base = match held {
+            _ if only.is_some() => from.to_string(),
+            Held::Shared(lent) => format!("({}{from}).clone()", if *lent { "**" } else { "*" }),
+            Held::Lent if plain => format!("*{from}"),
+            Held::Own if plain => from.to_string(),
             // It takes over all that the other one has.
-            false if own.is_empty() && !made.fields.iter().any(|f| copied(text, f)) => from.to_string(),
-            false => format!("{from}.clone()"),
+            _ if own.is_empty() && !made.fields.iter().any(|f| copied(text, f)) => from.to_string(),
+            _ => format!("{from}.clone()"),
         };
         let all = match own.is_empty() {
             true => base,
@@ -585,9 +604,47 @@ struct Like<'a, 's, 't> {
     text: &'t str,
     structs: &'s Structs<'a>,
     within: String,
-    /// The parameters that are an object, the type, and whether it is lent.
-    known: Vec<(String, String, bool)>,
-    found: Vec<(String, &'a syn::ExprStruct, &'t str, bool)>,
+    /// The parameters and variables that are an object, with the type, and how they have it.
+    known: Vec<(String, String, Held)>,
+    /// The function, where variables are looked at, and the places where it has the name of each of
+    /// them, with the number of loops and closures around the variable, and the `Rc` that it is in.
+    body: Option<&'a syn::Block>,
+    only: Vec<(String, Vec<At>, usize, Option<&'a syn::ExprCall>)>,
+    /// In how many loops and closures this is.
+    deep: usize,
+    found: Vec<Alike<'a, 't>>,
+}
+
+/// An object that has most of what another one of its kind has.
+struct Alike<'a, 't> {
+    of: String,
+    made: &'a syn::ExprStruct,
+    from: &'t str,
+    held: Held,
+    /// Nothing reads the other one after that, and it was put into this `Rc` for nothing.
+    only: Option<Option<&'a syn::ExprCall>>,
+}
+
+/// How a name has its object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Own,
+    Lent,
+    /// In an `Rc`, which can be lent itself.
+    Shared(bool),
+}
+
+/// The type of the object, and whether it is in an `Rc`.
+fn object(ty: &syn::Type) -> Option<(String, bool)> {
+    if let syn::Type::Path(p) = ty
+        && let Some(last) = p.path.segments.last()
+        && last.ident == "Rc"
+        && let syn::PathArguments::AngleBracketed(of) = &last.arguments
+        && let Some(syn::GenericArgument::Type(of)) = of.args.first()
+    {
+        return Some((type_name(of)?, true));
+    }
+    Some((type_name(ty)?, false))
 }
 
 impl<'a> Visit<'a> for Like<'a, '_, '_> {
@@ -602,20 +659,85 @@ impl<'a> Visit<'a> for Like<'a, '_, '_> {
         for p in &s.inputs {
             let (name, of, lent) = match p {
                 syn::FnArg::Receiver(r) if r.colon_token.is_none() => {
-                    ("self".to_string(), Some(self.within.clone()), r.reference.is_some())
+                    ("self".to_string(), Some((self.within.clone(), false)), r.reference.is_some())
                 }
                 syn::FnArg::Typed(p) => match (&*p.pat, &*p.ty) {
                     (Pat::Ident(name), syn::Type::Reference(ty)) => {
-                        (name.ident.to_string(), type_name(&ty.elem), true)
+                        (name.ident.to_string(), object(&ty.elem), true)
                     }
-                    (Pat::Ident(name), ty) => (name.ident.to_string(), type_name(ty), false),
+                    (Pat::Ident(name), ty) => (name.ident.to_string(), object(ty), false),
                     _ => continue,
                 },
                 _ => continue,
             };
-            let Some(of) = of else { continue };
-            self.known.push((name, if of == "Self" { self.within.clone() } else { of }, lent));
+            let Some((of, shared)) = of else { continue };
+            let held = match (shared, lent) {
+                (true, lent) => Held::Shared(lent),
+                (false, true) => Held::Lent,
+                (false, false) => Held::Own,
+            };
+            self.known.push((name, if of == "Self" { self.within.clone() } else { of }, held));
         }
+    }
+
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        visit::visit_local(self, l);
+        let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { return };
+        // Another object has the name from here on.
+        let name = name.ident.to_string();
+        self.known.retain(|(n, _, _)| *n != name);
+        self.only.retain(|(n, ..)| *n != name);
+        let (made, shared) = match &*init.expr {
+            Expr::Call(c) if c.args.len() == 1 && self.text[at(&c.func)] == *"Rc::new" => {
+                (&c.args[0], Some(c))
+            }
+            e => (e, None),
+        };
+        if let Expr::Struct(made) = made
+            && let Some(of) = made.path.get_ident()
+        {
+            let of = if of == "Self" { self.within.clone() } else { of.to_string() };
+            if let Some(body) = self.body
+                && let Pat::Ident(p) = &l.pat
+            {
+                let mut all = Vec::new();
+                named_at(body.to_token_stream(), &p.ident, &mut all);
+                self.only.push((name.clone(), all, self.deep, shared));
+            }
+            let held = if shared.is_some() { Held::Shared(false) } else { Held::Own };
+            self.known.push((name, of, held));
+        }
+    }
+
+    fn visit_block(&mut self, b: &'a syn::Block) {
+        let outer = self.body;
+        self.body = outer.or(Some(b));
+        visit::visit_block(self, b);
+        self.body = outer;
+    }
+
+    fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+        self.deep += 1;
+        visit::visit_expr_closure(self, c);
+        self.deep -= 1;
+    }
+
+    fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
+        self.deep += 1;
+        visit::visit_expr_for_loop(self, l);
+        self.deep -= 1;
+    }
+
+    fn visit_expr_while(&mut self, l: &'a syn::ExprWhile) {
+        self.deep += 1;
+        visit::visit_expr_while(self, l);
+        self.deep -= 1;
+    }
+
+    fn visit_expr_loop(&mut self, l: &'a syn::ExprLoop) {
+        self.deep += 1;
+        visit::visit_expr_loop(self, l);
+        self.deep -= 1;
     }
 
     fn visit_expr_struct(&mut self, s: &'a syn::ExprStruct) {
@@ -631,18 +753,40 @@ impl<'a> Visit<'a> for Like<'a, '_, '_> {
         let whole = same > 1 && self.structs.all.get(&of).is_some_and(|s| s.fields.len() == same);
         let known = self.known.iter().find(|(n, _, _)| n == from);
         // One that has all those fields is one of its kind, or rustc says that it is not.
-        let lent = match known {
-            Some((_, ty, lent)) if *ty == of => *lent,
-            None if whole => false,
+        let held = match known {
+            Some((_, ty, held)) if *ty == of => *held,
+            None if whole => Held::Own,
             _ => return,
         };
         // What is copied for nothing is not much.
         let few = s.fields.len() - same <= same;
+        let only = self.only.iter().find(|(n, ..)| n == from).filter(|(_, all, deep, shared)| {
+            let last = all.iter().all(|place| place.end <= at(s).end);
+            // Without the `Rc`, there are only its fields and methods.
+            let parts = || all.iter().skip(1).all(|place| self.text[place.end..].starts_with('.'));
+            *deep == self.deep && last && (shared.is_none() || parts())
+        });
+        let only = only.map(|(.., shared)| *shared);
         // What a lent one gives away can be copied.
         let can = self.structs.can(&of, "Clone")
-            || whole && (lent || !s.fields.iter().any(|f| copied(self.text, f)));
+            || only.is_some()
+            || whole && (held != Held::Own || !s.fields.iter().any(|f| copied(self.text, f)));
         if s.rest.is_none() && (same >= KEPT || whole) && few && can {
-            self.found.push((of, s, from, lent));
+            self.found.push(Alike { of, made: s, from, held, only });
+        }
+    }
+}
+
+/// The places where the code has the name.
+fn named_at(code: proc_macro2::TokenStream, name: &syn::Ident, out: &mut Vec<At>) {
+    for t in code {
+        match t {
+            proc_macro2::TokenTree::Ident(i) if i == *name => out.push(at(&i)),
+            proc_macro2::TokenTree::Group(g) => named_at(g.stream(), name, out),
+            proc_macro2::TokenTree::Literal(l) if l.to_string().contains(&format!("{{{name}")) => {
+                out.push(at(&l));
+            }
+            _ => {}
         }
     }
 }
@@ -879,6 +1023,27 @@ Self {{ name, a: self.a, b: self.b, c: 1, d: self.d, e: self.e, f: self.f, g: tr
         let new = kept(&text).unwrap();
         assert!(new.contains("#[derive(Clone)]\nstruct Table"), "{new}");
         assert!(new.contains("Self {\nname,\nc: 1,\ng: true,\n..self.clone()\n}"), "{new}");
+    }
+
+    #[test]
+    fn an_object_that_only_another_one_reads_is_given_to_it() {
+        let text = format!(
+            "{TABLE}fn table(name: String) -> Rc<Table> {{
+let first = Rc::new(Table {{ name, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: true, rows: vec![1] }});
+Rc::new(Table {{ name: first.name.clone(), a: first.a, b: first.b, c: first.c, d: first.d, e: first.e, \
+f: first.f, g: first.g, rows: more(first.rows.clone(), 2) }})
+}}\n"
+        );
+        let new = kept(&text).unwrap();
+        assert!(new.contains("let first = Table {"), "{new}");
+        assert!(new.contains("rows: vec![1] };"), "{new}");
+        assert!(new.contains("Rc::new(Table {\nrows: more(first.rows, 2),\n..first\n})"), "{new}");
+        assert!(!new.contains("Clone"), "{new}");
+        let looked = text.replace("\nRc::new", "\nprintln!(\"{}\", first.a);\nRc::new");
+        assert!(kept(&looked).unwrap().contains("..first\n})"));
+        let shown = text.replace("\nRc::new", "\nshow(&first);\nRc::new");
+        let new = kept(&shown).unwrap();
+        assert!(new.contains("..(*first).clone()"), "{new}");
     }
 
     #[test]
