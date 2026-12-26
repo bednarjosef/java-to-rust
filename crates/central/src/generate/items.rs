@@ -94,6 +94,9 @@ fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(St
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
+/// How many statements the short arms of a function have at most together.
+const MUCH: usize = 40;
+
 /// A field of what the program shares: its name, its type and its first value.
 type Shared = (String, String, String);
 
@@ -1103,11 +1106,21 @@ impl Gen<'_> {
         let ret = self.ret.clone();
         let mut arms: Vec<(String, String)> = Vec::new();
         let mut bound: Vec<String> = Vec::new();
-        // What a variant holds is there only where the object is matched.
-        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+        let size = |body: &[Stmt]| {
             let mut size = 0;
             walk(body, &mut |_| {}, &mut |_| size += 1);
-            call && (size > SHORT && !g.reads_kind(body) || g.called_alone(key))
+            size
+        };
+        // Where there are many kinds, the function only says which does what.
+        let short = |(owner, _): &(String, Vec<String>)| {
+            let m = &self.p.methods[&(owner.clone(), method.to_string())];
+            Some(size(m.body.as_deref().unwrap_or_default())).filter(|n| *n <= SHORT)
+        };
+        let much = owners.iter().filter_map(short).sum::<usize>() > MUCH;
+        let most = if much { SHORT_ARM } else { SHORT };
+        // What a variant holds is there only where the object is matched.
+        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+            call && (size(body) > most && !g.reads_kind(body) || g.called_alone(key))
         };
         let here: Vec<(MethodKey, &[Stmt])> = owners
             .iter()

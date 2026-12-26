@@ -1190,6 +1190,12 @@ impl Function<'_> {
             Parent::Shorthand if copies && borrowed => format!("{name}: *{name}"),
             Parent::Receiver(method) if boxed && method == "clone" => format!("(**{name})"),
             Parent::Looked if boxed && borrowed => format!("**{name}"),
+            // These are there for what lends, too, and want another one of that.
+            Parent::Receiver(method)
+                if copies && borrowed && matches!(method.as_str(), "max" | "min" | "clamp") =>
+            {
+                format!("(*{name})")
+            }
             Parent::Receiver(_) | Parent::Field | Parent::Shown | Parent::Shorthand => name.to_string(),
             _ if copies && borrowed => format!("*{name}"),
             _ => name.to_string(),
