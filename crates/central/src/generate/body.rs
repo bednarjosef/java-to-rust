@@ -1887,6 +1887,8 @@ impl Gen<'_> {
         if matches!(&e.kind, ExprKind::Op(name, args) if name == "non_null" && matches!(args[0].kind, ExprKind::Null))
         {
             let class = self.failure_class("Null");
+            // This is where the statement hands it on.
+            self.chosen.borrow_mut().insert((e.id, class.clone()));
             let fate = self.fate(&class, false);
             if fate == Fate::End {
                 return format!("unreachable!(){}", if tail { "" } else { ";" });

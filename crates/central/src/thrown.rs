@@ -61,7 +61,7 @@ fn in_list(
                     continue;
                 }
                 let before = catches.len();
-                catches.retain(|c| c.classes.iter().any(|k| of_library(k) || caught.contains(k)));
+                catches.retain(|c| c.classes.iter().any(|k| caught.contains(k)));
                 while catches.last().is_some_and(throws_on) {
                     catches.pop();
                 }
@@ -78,9 +78,10 @@ fn in_list(
     }
 }
 
-/// The classes that a failure which the program makes can be caught as.
+/// The classes that a failure which the program makes, or something of the library, can be caught as.
 fn can_be_caught(p: &Closed) -> HashSet<String> {
-    let mut out: HashSet<String> = HashSet::new();
+    let library = p.classes.iter().filter(|(name, c)| c.file.is_empty() && of_library(name));
+    let mut out: HashSet<String> = library.map(|(name, _)| name.clone()).collect();
     let mut look = |e: &Expr| {
         if let (ExprKind::New { .. }, Type::Class(c, _)) = (&e.kind, &e.ty)
             && p.classes.get(c).is_some_and(|c| c.kind == ClassKind::Exception)
@@ -96,7 +97,7 @@ fn can_be_caught(p: &Closed) -> HashSet<String> {
 
 /// Whether something of the library can fail with it. A copy of an object is never refused.
 fn of_library(class: &str) -> bool {
-    class.starts_with("java") && class != "java.lang.CloneNotSupportedException"
+    class != "java.lang.CloneNotSupportedException"
 }
 
 /// Which of its parameters the method throws, if it does nothing else, and whether it needs it.

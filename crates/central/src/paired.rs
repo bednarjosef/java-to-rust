@@ -658,6 +658,8 @@ impl<'s, 'a> Within<'s, 'a> {
         let part = self.of.is_part(&e.ty);
         let to = if matches!(e.kind, ExprKind::Call { .. }) { targets(self.of.p, e) } else { Vec::new() };
         match &mut e.kind {
+            // What needs the part would no longer fail where only the owner is.
+            ExprKind::Null if form == Form::New => return Err(Refused("an owner can be without one")),
             ExprKind::Null if part => e.ty = self.of.owner(),
             ExprKind::Local(n) if part => {
                 if self.there.contains(n.as_str()) {

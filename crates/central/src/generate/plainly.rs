@@ -1597,6 +1597,11 @@ impl<'a> Visit<'a> for Look<'_> {
                 {
                     Some(vec![(at(s), String::new())])
                 }
+                // `rows[at];` ends the program where there is no such row.
+                Stmt::Expr(Expr::Index(i), Some(_)) if !matches!(&*i.index, Expr::Lit(_)) => {
+                    let lent = if matches!(&*i.index, Expr::Range(_)) { "&" } else { "" };
+                    Some(vec![(at(s), format!("_ = {lent}{};", self.at(i)))])
+                }
                 // `rows[3];`
                 Stmt::Expr(e @ (Expr::Index(_) | Expr::Field(_) | Expr::Path(_) | Expr::Lit(_)), Some(_))
                     if is_quiet(e) =>
