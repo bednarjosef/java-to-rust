@@ -90,7 +90,7 @@ fn shared(p: &Closed, root: &str, kinds: &[String]) -> Vec<(Field, Vec<String>)>
 }
 
 /// The field that is all that the method gives.
-fn given(m: &Method) -> Option<&str> {
+pub fn given(m: &Method) -> Option<&str> {
     let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = m.body.as_deref()? else { return None };
     match &e.kind {
         ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => Some(name),

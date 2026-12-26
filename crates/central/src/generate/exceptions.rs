@@ -113,7 +113,11 @@ impl Gen<'_> {
             self.chosen.borrow_mut().insert((*e, class.to_string()));
         }
         let (near, all, function, handler) = self.catches();
-        if !crate::failures::observes(self.p, class, &all) {
+        let seen = crate::failures::observes(self.p, class, &all);
+        if !seen && !machine && self.fails_here() && self.failures.hands_on(self.p, &self.failing(), class) {
+            return Fate::Value;
+        }
+        if !seen {
             Fate::End
         } else if machine && !self.failures.tested.contains(&self.failing()) {
             if self.failures.sees(self.p, &self.failing(), class, &all) { Fate::Bare } else { Fate::End }
@@ -636,7 +640,7 @@ impl Gen<'_> {
         let pieces = match args.first() {
             Some(a) => {
                 let t = self.f.of(a);
-                if !self.is_text(t) || self.f.null(t) {
+                if !a.ty.is_prim() && !self.is_text(t) || self.f.null(t) {
                     return None;
                 }
                 self.pieces_of(&[a])
@@ -864,10 +868,13 @@ impl Gen<'_> {
         }
         if causes {
             let mut arms = String::new();
-            for (k, _, made) in kinds.iter().filter(|k| k.2.cause.0) {
-                let pattern = format!("Error::{} {{ cause, .. }}", self.kind_variant(k));
-                let gives = if made.cause.1 { "cause.as_deref()" } else { "Some(cause)" };
-                arms.push_str(&format!("{pattern} => {gives},\n"));
+            for (maybe, gives) in [(false, "Some(cause)"), (true, "cause.as_deref()")] {
+                let with = kinds.iter().filter(|k| k.2.cause == (true, maybe));
+                let with: Vec<String> =
+                    with.map(|k| format!("Error::{} {{ cause, .. }}", self.kind_variant(&k.0))).collect();
+                if !with.is_empty() {
+                    arms.push_str(&format!("{} => {gives},\n", with.join(" | ")));
+                }
             }
             if kinds.iter().any(|k| !k.2.cause.0) {
                 arms.push_str("_ => None,\n");

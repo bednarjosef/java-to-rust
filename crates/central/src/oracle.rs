@@ -15,11 +15,11 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, adders, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained,
-    changed, direct, fields, first, flat, function_names, gathered, goes_last, guarded, guards, hashes,
-    holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name,
-    otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated, root, selected,
-    shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins, unbraced,
-    uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
+    changed, direct, displayed, fields, first, flat, function_names, gathered, goes_last, guarded, guards,
+    hashes, holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named,
+    one_name, otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated, root,
+    selected, shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins,
+    unbraced, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -947,8 +947,14 @@ impl Oracle<'_> {
             adders, pieces, names, placed, adders, fields, maybe, cloned, kept, fields, defaults, mostly,
             owned, plain, released, one_name, asides, lone, selected, spelled, unbraced,
         ];
-        let (main, support) =
-            self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+        let (main, support) = self.stepped(main, support, &[(&steps, false), (&singly, true)])?;
+        // What a step has written in the place of something else can be there several times.
+        let main = self.outright(main, &support)?;
+        let (mut main, support) = self.stepped(main, support, &[(&last, false)])?;
+        for step in [displayed::shown, displayed::displayed, displayed::by_name] {
+            main = self.where_fine(main, &support, &step)?;
+        }
+        passed_step("what failures say");
         let main = self.where_fine(main, &support, &itself::itself)?;
         let main = self.used(main, &support)?;
         let main = self.apart(main, &support)?;

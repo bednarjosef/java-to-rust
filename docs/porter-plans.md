@@ -57,12 +57,10 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 
 | Branch | What it has | State |
 |---|---|---|
-| `real-errors` | methods with several failing calls give a `Result` and use `?`, texts of errors in `Display`, values that may be missing read once, kinds used one at a time as structs of their own | 4 commits; builds, 7 programs right; `there/start.rs` is not built. The riskiest part is a `finally` that prints after a null failure (`minds` in `failures.rs`) |
 | `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
-An order that keeps conflicts small: `real-errors`, `borrowing-structs`, and
-`reads-like-rust` last, since it touches the look of everything.
+`borrowing-structs` goes first, since `reads-like-rust` touches the look of everything.
 
 ## Wrong results that are known
 
@@ -92,8 +90,8 @@ simulator.
    reason, and `... stay two, since ...` for each pair that `paired.rs` leaves alone.
 2. **Fewer functions that are handed the whole world.** 281 of 2,406 functions take it, and 79 have
    eight parameters or more. Those with more than 150 lines should fall into parts.
-3. **`unwrap` and `unreachable!()`.** 613 and 293. 142 of the first are results that nobody catches
-   (`real-errors`), and about 250 of the second are accessors of enums whose kind is known.
+3. **`unwrap` and `unreachable!()`.** 613 and 293. 142 of the first are results that nobody catches,
+   and about 250 of the second are accessors of enums whose kind is known.
 4. **Speed.** The battle takes about 10 minutes of one core and 1 GB of memory, of which the rounds with
    rustc are the larger part. Next are the three passes over all steps in "names and constructors"
    (about 64 s) and "what the program does without".

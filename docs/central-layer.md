@@ -223,7 +223,10 @@ sees the sign ([`low_bits.rs`](../crates/central/src/low_bits.rs)).
 
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
 tell, takes a value that is there, and so does one that looks something up by it that it cannot do
-without. What was read through is there from then on, until it gets something else. What was looked up
+without. What was read through is there from then on, until it gets something else. So is what a method fills
+whenever it runs, for whoever has called it, and what each constructor fills and nothing changes later, once
+the object is made ([`start.rs`](../crates/central/src/there/start.rs)): `buffers.prepare(n)`, then
+`buffers.cells`. What was looked up
 to be kept in a list has to be found, unless the program ever asks whether
 something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
 later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)), and a field that
@@ -235,9 +238,19 @@ Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
+**A failure that something catches is a `Result`**, from the place that raises it to the one that catches
+it, and `?` in between. One that nothing catches ends the program where it happens, with the program's own
+words: `assert!(charge > 0, "{name} is empty")`. A method that calls three or more others that can fail
+where nothing catches it, such as one that reads the fields of a row, gives the failure to its callers
+instead, if there are fewer of them than of those places. What a `finally` prints is
+printed whatever goes wrong, a value that is missing included.
+
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
-([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
+([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. Kinds that the program mostly works
+with one at a time are structs that the enum holds, `enum Order { Mill(Mill), Bake(Bake) }`, and each has
+those fields itself if they stay as they are ([`among.rs`](../crates/central/src/among.rs)); kinds whose
+objects are told apart by which one they are stay in the enum. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
@@ -411,6 +424,9 @@ where it is fine, if its places have nothing to do with each other
 not Rust at all does without that step at once. At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
 the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
+What a function tries before it looks at how that went is a function, too: `match self.try_transfer(sum)`.
+A failure holds what its message is made of, and its `Display` has the words
+([`displayed.rs`](../crates/central/src/generate/displayed.rs)): `Err(Error::Missing { field })`.
 rustfmt and clippy's own suggestions come after that, if they are installed; a statement with a text in it
 that is too long for a line is laid out as if the text were short. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the

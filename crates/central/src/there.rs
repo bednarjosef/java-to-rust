@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 mod gives;
+mod start;
 mod turns;
 
 #[derive(Default)]
@@ -44,22 +45,42 @@ pub fn find(p: &Closed) -> There {
     let effects = Effects::new(p, &caught);
     let mut out = There::default();
     let mut found = Vec::new();
-    // What a method gives can be there because of what another one gives.
-    let mut known = usize::MAX;
+    // What a method gives, or fills, can be there because of what another one gives or fills.
+    let mut known = (usize::MAX, 0);
+    let mut fills = Fills::default();
     for _ in 0..ROUNDS {
         let gives = gives::Gives::find(p, &out.values);
-        if gives.count() == known {
+        let count = (gives.count(), fills.values().map(Vec::len).sum());
+        if count == known {
             break;
         }
-        known = gives.count();
+        known = count;
         let mut more = There::default();
-        for m in p.methods.values() {
-            let mut w = Walker { p, effects: &effects, gives: &gives, known: Vec::new(), out: &mut more };
-            w.stmts(m.body.as_deref().unwrap_or_default());
+        let mut filled = Fills::default();
+        for (k, m) in &p.methods {
+            let mut w = Walker {
+                p,
+                effects: &effects,
+                gives: &gives,
+                fills: &fills,
+                known: Vec::new(),
+                ends: None,
+                out: &mut more,
+            };
+            if !w.stmts(m.body.as_deref().unwrap_or_default()) {
+                w.leave();
+            }
+            let own = |f: &Fact| !f.content && f.locals.is_empty() && !f.fields.is_empty();
+            let left: Vec<Fact> = w.ends.unwrap_or_default().into_iter().filter(own).collect();
+            if !left.is_empty() {
+                filled.insert(k.clone(), left);
+            }
         }
         drop(gives);
         out = more;
+        fills = filled;
     }
+    start::from_the_start(p, &effects, &fills, &mut out.values);
     out.demanded = demanded(p, &effects);
     if !caught.contains("Null") {
         out.empty = only_read_through(p, &effects, &out.demanded);
@@ -636,6 +657,11 @@ fn place(e: &Expr) -> Option<Fact> {
             of.fields.push((class.clone(), name.clone()));
             of
         }
+        // The cause of a failure can be given to it later, but not taken away.
+        ExprKind::Op(name, args) if name == "exc.cause" => {
+            let of = place(args.first()?)?;
+            Fact { name: format!("{}.cause", of.name), ..of }
+        }
         _ => return None,
     })
 }
@@ -708,11 +734,17 @@ fn entry(p: &Closed, map: &Expr, key: &Expr) -> Option<Fact> {
     })
 }
 
+/// What is there whenever a method has run: its object's fields, by way of `this`, and statics.
+type Fills = HashMap<MethodKey, Vec<Fact>>;
+
 struct Walker<'a> {
     p: &'a Closed,
     effects: &'a Effects,
     gives: &'a gives::Gives<'a>,
+    fills: &'a Fills,
     known: Vec<Fact>,
+    /// What is known at each of the places where the method ends that were seen so far.
+    ends: Option<Vec<Fact>>,
     out: &'a mut There,
 }
 
@@ -724,6 +756,63 @@ impl Walker<'_> {
     fn learn(&mut self, f: Option<Fact>) {
         // A local alone is for inference to follow.
         self.known.extend(f.filter(|f| f.content || !f.fields.is_empty()));
+    }
+
+    /// The method can end here.
+    fn leave(&mut self) {
+        match &mut self.ends {
+            Some(ends) => ends.retain(|f| self.known.iter().any(|k| k.name == f.name)),
+            None => self.ends = Some(self.known.clone()),
+        }
+    }
+
+    /// What the parts of an expression had to be there for has been read through.
+    fn learn_needed(&mut self, parts: &[&Expr]) {
+        for x in parts.iter().filter(|x| self.p.needed.contains(&x.id)) {
+            let at = place(x);
+            if !self.knows(&at) {
+                self.learn(at);
+            }
+        }
+    }
+
+    /// What is there once a call has run, whichever method it runs.
+    fn learn_filled(&mut self, e: &Expr) {
+        let ExprKind::Call { recv, args, .. } = &e.kind else { return };
+        let to = self.effects.calls.of(self.p, e);
+        let Some((first, others)) = to.split_first() else { return };
+        let Some(all) = self.fills.get(first) else { return };
+        let in_all = |f: &&Fact| {
+            let has = |k: &MethodKey| self.fills.get(k).is_some_and(|fs| fs.iter().any(|o| o.name == f.name));
+            others.iter().all(has)
+        };
+        // The object can have been another one before what the method is given was worked out.
+        let of = recv.as_deref().and_then(place).filter(|of| {
+            let moves = std::cell::Cell::new(false);
+            let mut look = |x: &Expr| {
+                let assigned = self.effects.assigned(self.p, x);
+                let local = matches!(&x.kind, ExprKind::Assign { target, .. } | ExprKind::Update { target, .. }
+                    if matches!(&target.kind, ExprKind::Local(n) if of.locals.contains(n)));
+                moves.set(moves.get() || local || of.fields.iter().any(|f| assigned.contains(f)));
+            };
+            args.iter().for_each(|a| walk_expr(a, &mut look, &mut |_| {}));
+            !moves.get()
+        });
+        let there = |f: &Fact| match (f.name.strip_prefix("this."), &of) {
+            (None, _) => Some(f.clone()),
+            (Some(rest), Some(of)) => Some(Fact {
+                name: format!("{}.{rest}", of.name),
+                fields: [of.fields.clone(), f.fields.clone()].concat(),
+                ..of.clone()
+            }),
+            _ => None,
+        };
+        let found: Vec<Fact> = all.iter().filter(in_all).filter_map(there).collect();
+        for f in found {
+            if !self.knows(&Some(f.clone())) {
+                self.known.push(f);
+            }
+        }
     }
 
     /// What a test shows where it gives `truth`.
@@ -895,10 +984,11 @@ impl Walker<'_> {
                 self.meet(&before);
             }
             ExprKind::Lambda { body, .. } => {
-                // It runs when all this can be different.
+                // It runs when all this can be different, and its ends are not the method's.
                 let before = std::mem::take(&mut self.known);
+                let ends = self.ends.take();
                 self.stmts(body);
-                self.known = before;
+                (self.known, self.ends) = (before, ends);
             }
             ExprKind::Match { subject, arms } => {
                 self.expr(subject);
@@ -921,8 +1011,11 @@ impl Walker<'_> {
                 self.known = after;
             }
             ExprKind::Assign { target, value } => {
-                children(target, &mut |x| self.expr(x), &mut |_| {});
+                let mut parts = Vec::new();
+                children(target, &mut |x| parts.push(x), &mut |_| {});
+                parts.iter().for_each(|x| self.expr(x));
                 self.expr(value);
+                self.learn_needed(&parts);
                 let there = self.gives.something(value);
                 if there {
                     self.out.sure.insert(value.id);
@@ -935,9 +1028,11 @@ impl Walker<'_> {
             _ => {
                 let mut parts = Vec::new();
                 children(e, &mut |x| parts.push(x), &mut |_| {});
-                parts.into_iter().for_each(|x| self.expr(x));
+                parts.iter().for_each(|x| self.expr(x));
+                self.learn_needed(&parts);
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
+                    ExprKind::Op(op, _) if op == "exc.cause" => self.knows(&place(e)),
                     ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
                         self.knows(&entry(self.p, &args[0], &args[1]))
                     }
@@ -961,6 +1056,7 @@ impl Walker<'_> {
                     self.out.values.insert(e.id);
                 }
                 self.forget_after(e);
+                self.learn_filled(e);
                 if let ExprKind::Op(op, args) = &e.kind {
                     if matches!(op.as_str(), "map.put" | "map.compute_if_absent") {
                         self.learn(entry(self.p, &args[0], &args[1]));
@@ -1071,10 +1167,21 @@ impl Walker<'_> {
                 }
                 self.forget_all(std::slice::from_ref(s));
                 let before = self.known.clone();
+                let outer = self.ends.take();
                 self.stmts(body);
                 for c in catches {
                     self.known = before.clone();
                     self.stmts(&c.body);
+                }
+                // What runs in the end can change what was there where the method returned.
+                if let Some(ends) = self.ends.take() {
+                    self.known = ends;
+                    self.forget_all(std::slice::from_ref(s));
+                    self.ends = Some(std::mem::take(&mut self.known));
+                }
+                if let Some(outer) = outer {
+                    self.known = outer;
+                    self.leave();
                 }
                 self.known = before.clone();
                 self.stmts(last);
@@ -1083,6 +1190,7 @@ impl Walker<'_> {
             }
             StmtKind::Return(e) => {
                 e.iter().for_each(|e| self.expr(e));
+                self.leave();
                 true
             }
             StmtKind::Throw(e) | StmtKind::Yield(e) => {

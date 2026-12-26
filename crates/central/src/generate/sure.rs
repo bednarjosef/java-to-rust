@@ -1,6 +1,7 @@
 //! What a test has shown to be there has a name from there on: `if let Some(target) = target &&
 //! self.near(target) { .. }` for `if target.is_some() && self.near(target.unwrap()) { .. }`, and
 //! `owner.is_some_and(|it| self.is_unit(it) && self.near(it))` where there is only the question.
+//! `target.is_none() || self.near(target.unwrap())` is `target.is_none_or(|target| self.near(target))`.
 
 use super::edits::{At, Edits, at};
 use super::steady::each_function;
@@ -63,10 +64,12 @@ fn one(text: &str) -> Option<String> {
     tests.found.iter().find_map(|t| t.tests.iter().enumerate().find_map(|(i, _)| t.named(i, text, &stays)))
 }
 
-/// Conditions that all have to hold, and what is done then, if they are asked for that.
+/// Conditions that all have to hold, and what is done then, if they are asked for that. Or some of which
+/// one is enough: `target.is_none() || self.near(target.unwrap())`.
 struct Test<'a> {
     tests: Vec<&'a Expr>,
     then: Option<&'a syn::Block>,
+    one: bool,
 }
 
 #[derive(Default)]
@@ -78,22 +81,27 @@ struct Tests<'a> {
     own: HashSet<String>,
 }
 
-fn sides<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+/// The parts of `a && b`, or of `a || b` if `one` is enough.
+fn sides<'a>(e: &'a Expr, one: bool, out: &mut Vec<&'a Expr>) {
     match e {
-        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
-            sides(&b.left, out);
-            sides(&b.right, out);
+        Expr::Binary(b) if joins(&b.op, one) => {
+            sides(&b.left, one, out);
+            sides(&b.right, one, out);
         }
         e => out.push(e),
     }
 }
 
+fn joins(op: &syn::BinOp, one: bool) -> bool {
+    if one { matches!(op, syn::BinOp::Or(_)) } else { matches!(op, syn::BinOp::And(_)) }
+}
+
 impl<'a> Tests<'a> {
-    fn add(&mut self, whole: &'a Expr, then: Option<&'a syn::Block>) {
+    fn add(&mut self, whole: &'a Expr, one: bool, then: Option<&'a syn::Block>) {
         let mut tests = Vec::new();
-        sides(whole, &mut tests);
+        sides(whole, one, &mut tests);
         if tests.len() > 1 || then.is_some() {
-            self.found.push(Test { tests: tests.clone(), then });
+            self.found.push(Test { tests: tests.clone(), then, one });
         }
         tests.into_iter().for_each(|t| self.visit_expr(t));
     }
@@ -124,13 +132,14 @@ impl<'a> Visit<'a> for Tests<'a> {
     fn visit_expr(&mut self, e: &'a Expr) {
         match e {
             Expr::If(i) => {
-                self.add(&i.cond, Some(&i.then_branch));
+                self.add(&i.cond, false, Some(&i.then_branch));
                 self.visit_block(&i.then_branch);
                 if let Some((_, other)) = &i.else_branch {
                     self.visit_expr(other);
                 }
             }
-            Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => self.add(e, None),
+            Expr::Binary(b) if joins(&b.op, false) => self.add(e, false, None),
+            Expr::Binary(b) if joins(&b.op, true) => self.add(e, true, None),
             _ => visit::visit_expr(self, e),
         }
     }
@@ -153,7 +162,9 @@ struct Asked<'a> {
     more: Option<(&'a syn::Ident, &'a Expr)>,
 }
 
-fn asked(e: &Expr) -> Option<Asked<'_>> {
+/// `one`: whether it asks if the value is missing.
+fn asked(e: &Expr, one: bool) -> Option<Asked<'_>> {
+    let (plain, with) = if one { ("is_none", "is_none_or") } else { ("is_some", "is_some_and") };
     let Expr::MethodCall(m) = bare(e) else { return None };
     let (of, lent) = match &*m.receiver {
         Expr::MethodCall(l) if l.method == "as_ref" && l.args.is_empty() => (&*l.receiver, true),
@@ -167,8 +178,8 @@ fn asked(e: &Expr) -> Option<Asked<'_>> {
         matches!(e, Expr::Path(p) if p.path.get_ident().is_some())
     };
     let more = match m.args.first() {
-        None if m.method == "is_some" => None,
-        Some(Expr::Closure(f)) if m.method == "is_some_and" => {
+        None if m.method == plain => None,
+        Some(Expr::Closure(f)) if m.method == with => {
             let [Pat::Ident(p)] = &f.inputs.iter().collect::<Vec<_>>()[..] else { return None };
             let plain = p.by_ref.is_none() && p.mutability.is_none() && p.subpat.is_none();
             Some((&p.ident, &*f.body)).filter(|(_, body)| plain && !matches!(body, Expr::Block(_)))?.into()
@@ -276,7 +287,7 @@ impl<'a> Visit<'a> for Uses<'a> {
 impl<'a> Test<'a> {
     /// The function with a name for what this one of the tests is about.
     fn named(&self, i: usize, text: &str, stays: &dyn Fn(&Expr) -> bool) -> Option<String> {
-        let test = asked(self.tests[i])?;
+        let test = asked(self.tests[i], self.one)?;
         if !stays(test.of) {
             return None;
         }
@@ -338,7 +349,7 @@ impl<'a> Test<'a> {
                 renamed(body.to_token_stream(), &old.to_string(), &new, &mut own);
             }
             let said = own.rendered(&at(body));
-            let either = matches!(body, Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)));
+            let either = !self.one && matches!(body, Expr::Binary(b) if joins(&b.op, true));
             if either { format!("({said})") } else { said }
         });
         let own: At = at(self.tests[i]);
@@ -351,11 +362,12 @@ impl<'a> Test<'a> {
         // Only the tests: those up to the last that is about the value go into the question.
         let part = own.end..at(self.tests[last]).end;
         let rest = edits.rendered(&part);
-        let rest = rest.trim_start().strip_prefix("&&")?.trim_start();
-        let first = more.map(|m| format!("{m} && ")).unwrap_or_default();
+        let (sign, asks) = if self.one { ("||", "is_none_or") } else { ("&&", "is_some_and") };
+        let rest = rest.trim_start().strip_prefix(sign)?.trim_start();
+        let first = more.map(|m| format!("{m} {sign} ")).unwrap_or_default();
         let loan = if lent { ".as_ref()" } else { "" };
         let mut out = Edits::new(text);
-        out.instead(own.start..part.end, format!("{of}{loan}.is_some_and(|{new}| {first}{rest})"));
+        out.instead(own.start..part.end, format!("{of}{loan}.{asks}(|{new}| {first}{rest})"));
         Some(out.rendered(&(0..text.len())))
     }
 }
@@ -391,6 +403,15 @@ mod tests {
                 "target.is_some_and(|target| (target > 3 || self.is(target)) && self.near(target)) && self.x > 1",
             ),
         );
+    }
+
+    #[test]
+    fn one_of_several_answers_is_enough() {
+        check(
+            "target.is_none() || self.near(target.unwrap()) || self.x > 1",
+            Some("target.is_none_or(|target| self.near(target)) || self.x > 1"),
+        );
+        check("run.left.is_none() || self.x > 1", None);
     }
 
     #[test]

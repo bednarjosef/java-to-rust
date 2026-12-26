@@ -198,7 +198,8 @@ fn once(
         let here: Vec<&Call> = calls.iter().filter(|c| c.to == i).collect();
         let idle = f.block.stmts.is_empty() && matches!(f.sig.output, ReturnType::Default);
         if here.is_empty() {
-            if idling.functions.contains(&f.key()) {
+            // What asked a failure for a part of it may take it apart now.
+            if idling.functions.contains(&f.key()) && f.of != "Error" {
                 continue;
             }
             // What called it is gone.
