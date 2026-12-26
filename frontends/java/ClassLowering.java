@@ -1448,7 +1448,7 @@ final class ClassLowering {
                 out.add(all(value(a), a.type, params.get(i), a));
                 continue;
             }
-            if (own && all.elements(a.type, params.get(i)) != null && all.reached.goesOver(called, i)) {
+            if (all.elements(a.type, params.get(i)) != null && (!own || all.reached.goesOver(called, i))) {
                 out.add(value(a));
                 continue;
             }
