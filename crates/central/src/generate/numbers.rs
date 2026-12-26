@@ -164,7 +164,7 @@ impl Gen<'_> {
         }
         // What a smaller number is made to be an `int` for makes it no other index.
         let e = match &e.kind {
-            ExprKind::Cast(small) if matches!(small.ty, Type::I8 | Type::I16) => small,
+            ExprKind::Cast(small) if matches!(small.ty, Type::I8 | Type::U8 | Type::I16) => small,
             _ => e,
         };
         let v = self.prim(e);
@@ -278,7 +278,7 @@ impl Gen<'_> {
                 let a = self.in_size(t);
                 self.leave(test.1);
                 let b = self.in_size(e);
-                (expr::two_ways(&test.0, &a.0, &b.0), BLOCK)
+                expr::either(&test.0, a, b)
             }
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);
@@ -331,6 +331,7 @@ impl Gen<'_> {
     pub fn most(&self, e: &Expr) -> Option<i64> {
         match &e.kind {
             ExprKind::Int(n) => Some(*n),
+            ExprKind::Cast(byte) if byte.ty == Type::U8 => Some(255),
             ExprKind::Binary { op: BinOp::Rem, r, .. } => self.most(r).map(|n| n - 1),
             ExprKind::Binary { op: BinOp::And, l, r } => self.most(r).or_else(|| self.most(l)),
             ExprKind::Binary { op: BinOp::Div, l, r } if matches!(r.kind, ExprKind::Int(1..)) => self.most(l),
@@ -364,7 +365,8 @@ impl Gen<'_> {
     pub fn compare_small(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
         let small = |e: &Expr| match &e.kind {
             ExprKind::Cast(of)
-                if matches!(of.ty, Type::I8 | Type::I16) || (&of.ty, &e.ty) == (&Type::I32, &Type::I64) =>
+                if matches!(of.ty, Type::I8 | Type::U8 | Type::I16)
+                    || (&of.ty, &e.ty) == (&Type::I32, &Type::I64) =>
             {
                 Some((**of).clone())
             }
@@ -373,11 +375,17 @@ impl Gen<'_> {
         let ty = small(l).or_else(|| small(r))?.ty;
         let most = match ty {
             Type::I8 => i64::from(i8::MAX),
+            Type::U8 => i64::from(u8::MAX),
             Type::I16 => i64::from(i16::MAX),
             _ => i64::from(i32::MAX),
         };
+        let least = if ty == Type::U8 { 0 } else { -most };
         let of = |e: &Expr| match &e.kind {
-            ExprKind::Int(n) if (-most..most).contains(n) => Some(Expr { ty: ty.clone(), ..e.clone() }),
+            ExprKind::Int(n) if (least..=most).contains(n) => Some(Expr { ty: ty.clone(), ..e.clone() }),
+            // `b == b'x'`
+            ExprKind::Cast(c) if ty == Type::U8 && matches!(c.kind, ExprKind::Char(0..128)) => {
+                Some(Expr { ty: Type::U8, ..e.clone() })
+            }
             _ => small(e).filter(|of| of.ty == ty),
         };
         let (l, r) = (of(l)?, of(r)?);

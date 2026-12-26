@@ -476,13 +476,14 @@ final class Lowering {
             public void visitSelect(JCFieldAccess s) {
                 JavaFrontend.names |= s.name.contentEquals("getName") && s.sym != null
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.Thread");
-                JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
-                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                JavaFrontend.reads |= s.sym instanceof VarSymbol && (s.name.contentEquals("in")
+                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.System")
+                        || s.sym.owner.getQualifiedName().contentEquals(Library.PREFIX + "java.io.StandardInput"));
                 JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")
                         && !JavaFrontend.PLAIN.contains(s.name.toString());
                 super.visitSelect(s);
             }
-        }.scan(com.sun.tools.javac.util.List.from(classes.values()));
+        }.scan(com.sun.tools.javac.util.List.from(classes.values().stream().filter(c -> !Library.has(c)).toList()));
         JavaOps.lines();
     }
 

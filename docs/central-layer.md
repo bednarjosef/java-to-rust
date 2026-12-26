@@ -46,6 +46,7 @@ interface; its types are the reference. Python's:
 | `overflow` | what `+` does past the end of a number's range | `"Trap"`: `int` is `I64`, and the program stops where 64 bits do not do |
 | `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
 | `entry` | the class and the method to start with | the module's own statements, as `main/0` |
+| `command` | the arguments that the program lets its library read from the command line | what `argparse` is told |
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
 | `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
@@ -71,7 +72,12 @@ A class of the library that is more than a few operations can be written in the 
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
 Single methods that few programs call are there as well: `IntegerMethods.java` has `Integer.decode` and
-its like as static methods, and a call of the library's becomes a call of ours.
+its like as static methods, and a call of the library's becomes a call of ours. Where a program reads
+character by character, its `BufferedReader` is ours, but one that a method makes itself and asks only for
+lines is the lines of the text.
+Python's `random` and `statistics` are such modules, in
+[`frontends/python/library`](../frontends/python/library): `random` gives the numbers that Python gives for
+the same seed.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
@@ -144,6 +150,7 @@ program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.
 An object that another one keeps only to ask it for one field that never changes is not kept, but what
 the field holds is ([`instead.rs`](../crates/central/src/instead.rs)): the run of a task, an object of
 an inner class in Java, has the task's `plan`, not the task.
+Whoever gets one with a call that gives it back, `builder.any_of("*_").build()`, has the same object.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor
@@ -158,7 +165,8 @@ after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(te
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 Where a pattern of the program looks at what stands around a place, or goes back to what a part of it
-matched, all of them are of the crate `fancy-regex`.
+matched, all of them are of the crate `fancy-regex`. Digests of bytes, `Sha256::digest(data)`, come from the
+crates `sha2`, `sha1` and `md-5` ([`digests.rs`](../crates/central/src/digests.rs)).
 
 A sorted map or set with an order of its own holds its keys in a record that has this order
 ([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
@@ -167,7 +175,7 @@ A sorted map or set with an order of its own holds its keys in a record that has
 
 **What is written out is known before the program runs**
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
-`const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
+`const`, also where it names others, and a `match` names it, too: `PLUS => left + right`. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
 and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
 function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
 and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
@@ -186,9 +194,14 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Java's bytes have a sign, which most programs take off right away, `b & 0xff`. Bytes that nothing asks for
+their sign are `u8`, together with all arrays and variables that they come from or go to
+([`octets.rs`](../crates/central/src/octets.rs)).
 Java counts the letters of a text and Rust its bytes. In a text with letters beyond ASCII, what a search finds
 is a place in bytes nonetheless, if the method only cuts the text there or compares such places
-([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`.
+([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`. Its first and
+its last letter are found without counting ([`lasts.rs`](../crates/central/src/lasts.rs)):
+`text.ends_with('.')`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
@@ -286,7 +299,8 @@ for one part after the other is taken apart once, `let Order::Timer { rounds, th
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, those that get the same
 constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing
-or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs)),
+or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs),
+[`passes_on.rs`](../crates/central/src/generate/passes_on.rs)),
 constructors that only put it into fields, which the caller names instead,
 `Buff { name, speed: row.int("Speed")?, .. }`
 ([`constructors.rs`](../crates/central/src/generate/unused/constructors.rs)), the same for a chain of calls
@@ -333,7 +347,8 @@ next statement uses, and once, has no name: `self.units[id].step()`
 ([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
 wherever rustc agrees now that each function takes no more than it needs
 ([`uncopied.rs`](../crates/central/src/generate/uncopied.rs)), and what is copied out of something that
-is not used again is moved. What is looked up after a test of
+is not used again is moved, after what still asks it for something: `self.length = line.len();` comes
+before `self.line = line;` ([`goes_last.rs`](../crates/central/src/generate/goes_last.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
@@ -353,11 +368,14 @@ and functions that have become the same are one ([`twins.rs`](../crates/central/
 choice within a test is one more test, and a turn or a block that ends by itself does not say so
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
-`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, and nothing for what an `if false` holds. Variables that
-each way of a choice fills in get their values from it
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, a table of bytes that are letters is `*b"ACGT"`
+([`spelled.rs`](../crates/central/src/generate/spelled.rs)), and nothing stands for what an `if false`
+holds. Variables that each way of a choice fills in get their values from it
 ([`branches.rs`](../crates/central/src/generate/branches.rs)),
 `let (x, y) = if near { (a.x, a.y) } else { (b.x, b.y) };`, and three or more tests of one value against
-constants are a `match` ([`selected.rs`](../crates/central/src/generate/selected.rs)). Rustc is asked about what comes of all steps
+constants are a `match` ([`selected.rs`](../crates/central/src/generate/selected.rs)). An arm that only
+leaves has no braces, `']' => return true,`
+([`unbraced.rs`](../crates/central/src/generate/unbraced.rs)). Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
@@ -365,7 +383,8 @@ where it is fine, if its places have nothing to do with each other
 not Rust at all does without that step at once. At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
 the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
-rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
+rustfmt and clippy's own suggestions come after that, if they are installed; a statement with a text in it
+that is too long for a line is laid out as if the text were short. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the
 steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy
 sees all at first and at the end, and in between what it does not know yet. If all of the text does not
@@ -420,6 +439,54 @@ language of the program ([`frontends/java/library`](../frontends/java/library)).
 Threads that run on where their method ends, those that wait for an object from outside of its class,
 and those that could wait for one another's locks for ever, stay open.
 
+## What the Python front end takes
+
+Programs as people write them, with annotations or without: functions with defaults, named arguments and
+`*rest`, functions inside of functions, lambdas, generators, `lru_cache`; classes with inheritance, properties,
+class and static methods and operators of their own, `@dataclass` with `field(..)`, `NamedTuple`, `Enum`,
+`ABC`; comprehensions, slices, unpacking, chained comparisons, `:=`, `match`, `with open(..)`, exceptions
+of the program's own; f-strings with formats; and of the library `argparse`, `collections`, `copy`, `functools`, `heapq`,
+`itertools`, `math`, `operator`, `random`, `re`, `statistics`, `string`, `sys` and `time`, as far as programs
+commonly use them. The modules of a program that lie beside its first file are read with it.
+
+**Types** come from how the program uses its values. It is read again and again, and each reading knows what
+the ones before have found, until nothing new is found:
+
+- What two places share, such as an argument and its parameter, has one type. An `int` that meets a `float` is
+  one, and a value that can be `None` is optional.
+- A function that is called with values of several types is read once for each. Readings that come to the same
+  are one function.
+- A list that stands for several things of fixed kinds, `[name, 3]`, is a tuple.
+- What still has no type, or two that nothing covers, is refused with its line: a list of numbers and texts, a
+  function that nobody calls and that has no annotations is left out.
+
+**What the program says in Python's way, Core says plainly.** [`modules.py`](../frontends/python/modules.py) makes
+one tree of all modules, [`plain.py`](../frontends/python/plain.py) writes generators as functions that give a list,
+or, if they never end, as classes with a method for the next value, a memo as a map that is handed on, and
+`nonlocal` as a class that holds the state; [`settled.py`](../frontends/python/settled.py) takes out parameters that
+nobody gives, as in `main(argv=None)`; [`managed.py`](../frontends/python/managed.py) writes `with` over the
+program's own managers as `try` and `finally`; [`heaps.py`](../frontends/python/heaps.py) finds the lists that are only used
+as heaps, which are `BinaryHeap`s; [`command.py`](../frontends/python/command.py) reads what `argparse` is told,
+which becomes a struct for the crate `clap`.
+
+**Where Python means something else than Rust**, the port follows Python: `//` and `%` round down, negative
+positions count from the end, a default of a parameter is made once, a function that is kept sees what its variables
+hold later, `and` and `or` give one of their values, `dict`s keep the order of their keys, and `round` goes to the even
+neighbour. These differ:
+
+- An `int` has 64 bits. The program stops where they do not do; it never goes on with a wrong number.
+- A file that is written gets its text at the end of its `with`.
+- The help and the errors of a command line are those of `clap`.
+- `sum` of floats does not make up for the digits that are lost on the way, and the order of a `set` is another.
+- `str.center` puts a space that is left over on the right, as `f"{text:^9}"` does; Python's own puts it on the
+  left where the width is odd.
+
+**Refused** are `eval`, `getattr` with a name that is not a constant, changing classes at run time, containers of
+values with nothing in common, `async`, multiple inheritance, and modules that are neither the program's nor among
+those above. So is a program whose types do not settle after a number of readings. Programs that show what is still
+missing, such as `datetime`, `csv`, `json`, `fractions`, decorators of the program's own and integers of any size,
+are in `corpus/python/next`.
+
 ## An example
 
 ```python
@@ -465,14 +532,19 @@ target/debug/central program.json --crate out/    # writes a Cargo project
 ## Adding a language
 
 1. Write a program that prints Core for one source file, and takes `--batch DIR FILE...` to write
-   `DIR/NAME.json`, or `DIR/NAME.err` with the reason, for many.
+   `DIR/NAME.json`, or `DIR/NAME.err` with the reason, for many. Take the parser that the language brings
+   along: Java's front end is one file on javac's trees, Python's one on `ast`.
 2. Put test programs into `corpus/LANGUAGE/`, and tell
    [`scripts/central-check.py`](../scripts/central-check.py) of the set, the files' ending, and how
    to run the front end (`SETS`, `ENDINGS`, `language`, `lower_new`). The check runs each
    program in its own language and compares what the Rust does, by meaning: numbers by value,
    and the text of containers whatever its quotes.
-3. Start with functions, numbers, texts, lists and maps, and refuse the rest.
-4. An operation that is missing is first put together from those that are there. One that Rust has a
+3. Start with functions, numbers, texts, lists and maps, and refuse the rest. With types in the source this
+   is most of the work done. Without them the inference is the larger half: keep it apart from the lowering,
+   and let the lowering ask it for the type of a place, so that both can run until nothing changes.
+4. What the language only writes in a shorter way, take apart on its own tree before the lowering, so that
+   the lowering has one form of each thing.
+5. An operation that is missing is first put together from those that are there. One that Rust has a
    better word for is added to the central layer, under a name that says what it does and not whose
    it is.
 

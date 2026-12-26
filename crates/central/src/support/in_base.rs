@@ -2,11 +2,11 @@
 pub fn in_base(n: i64, base: u32) -> impl Display {
     std::fmt::from_fn(move |f| {
         let size = n.unsigned_abs();
-        let text = match base {
-            2 => format!("{size:b}"),
-            8 => format!("{size:o}"),
-            _ => format!("{size:x}"),
+        let (prefix, text) = match base {
+            2 => ("0b", format!("{size:b}")),
+            8 => ("0o", format!("{size:o}")),
+            _ => ("0x", format!("{size:x}")),
         };
-        f.pad_integral(n >= 0, "", &text)
+        f.pad_integral(n >= 0, prefix, &text)
     })
 }

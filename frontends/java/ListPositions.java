@@ -242,6 +242,18 @@ final class ListPositions extends com.sun.tools.javac.tree.TreeTranslator {
             };
         }
 
+        /** {@code it.previous();} is a step, whatever is there. */
+        @Override
+        public void visitExec(JCExpressionStatement s) {
+            boolean step = s.expr instanceof JCMethodInvocation m && m.args.isEmpty() && m.meth instanceof JCFieldAccess f
+                    && f.selected instanceof JCIdent x && x.name.equals(of.name)
+                    && (f.name.contentEquals("next") || f.name.contentEquals("previous"));
+            super.visitExec(s);
+            if (step && s.expr instanceof JCMethodInvocation get) {
+                s.expr = get.args.head;
+            }
+        }
+
         private JCExpression noted(TreeMaker tree, JCExpression place) {
             return last == null ? place : tree.Assign(named(tree, last), place);
         }

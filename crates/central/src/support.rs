@@ -67,6 +67,8 @@ const PARTS: &[Part] = &[
     part("encoded", &["encoded"], &[], file!("encoded")),
     part("decoded", &["decoded"], &[], file!("decoded")),
     part("property", &["property"], &[], file!("property")),
+    part("digest_by", &["digest_by"], &[], file!("digest_by")),
+    part("digest_size", &["digest_size"], &[], file!("digest_size")),
     part("split_by", &["split_by"], &[], file!("split_by")),
     part("split_where", &["split_by"], &[], file!("split_where")),
     part("split_runs", &["split_runs"], &[], file!("split_runs")),
@@ -111,6 +113,8 @@ const SIGNED: &[Part] = &[
     part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
     part("stepping", &["stepping"], &[], file!("stepping")),
     part("in_base", &["in_base"], &[], file!("in_base")),
+    part("scientific", &["scientific"], &[], file!("scientific")),
+    part("significant", &["significant"], &["scientific"], file!("significant")),
 ];
 
 fn parts() -> impl Iterator<Item = &'static Part> {

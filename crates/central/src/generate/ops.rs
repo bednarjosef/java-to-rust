@@ -1554,7 +1554,7 @@ impl Gen<'_> {
                 let a = self.ordering(t);
                 self.leave(c.1);
                 let b = self.ordering(other);
-                (super::expr::two_ways(&c.0, &a.0, &b.0), BLOCK)
+                super::expr::either(&c.0, a, b)
             }
             // `a - b` is how some compare numbers.
             ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() => {
@@ -1673,7 +1673,7 @@ impl Gen<'_> {
                 let first = self.order(t, a.clone(), b.clone());
                 self.leave(test.1);
                 let other = self.order(e, a, b);
-                (super::expr::two_ways(&test.0, &first.0, &other.0), BLOCK)
+                super::expr::either(&test.0, first, other)
             }
             _ => {
                 let v = self.applied(by, &[a, b]);
@@ -1880,6 +1880,7 @@ impl Gen<'_> {
         let ty = self.f.of(e);
         let alone = std::mem::take(&mut self.alone) && !self.f.is_pointer(ty);
         let given = std::mem::take(&mut self.given_away);
+        let first = std::mem::take(&mut self.first_given);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
@@ -1958,7 +1959,8 @@ impl Gen<'_> {
             let kind = self.param_ty(*t, changed);
             let used = super::body::uses(body, &p.name);
             // What a function takes is known where it goes, if that is a call or a plain function.
-            let kind = if given || self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
+            let kind =
+                if !first && (given || self.f.is_pointer(ty)) { String::new() } else { format!(": {kind}") };
             let word = if used { self.mut_word(&p.name) } else { "_" };
             names.push(format!("{word}{rust}{kind}"));
         }
@@ -2523,7 +2525,15 @@ impl Gen<'_> {
                 }
                 "stream.collect" | "stream.to_array" | "stream.to_frozen_list" => {}
                 _ if name.starts_with("stream")
-                    || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all" | "str.units") =>
+                    || matches!(
+                        name.as_str(),
+                        "str.lines"
+                            | "str.lines_whole"
+                            | "str.words"
+                            | "str.split_all"
+                            | "str.units"
+                            | "sys.args"
+                    ) =>
                 {
                     return self.stream(e);
                 }
@@ -3094,6 +3104,11 @@ impl Gen<'_> {
                     }
                 }
             }
+            "out.flush" if self.buffered => "support::flush()".into(),
+            "out.flush" => {
+                self.panics = true;
+                "std::io::stdout().flush().unwrap()".into()
+            }
             "out.printf" | "err.printf" => {
                 let print = if name.starts_with("out") { "print!" } else { "eprint!" };
                 match self.format_call(print, args, "") {
@@ -3257,7 +3272,9 @@ impl Gen<'_> {
                 format!("{base}.truncate({n})")
             }
             "sys.exit" => {
-                let n = self.prim(&args[0]).0;
+                let (code, prec) = self.prim(&args[0]);
+                let whole = args[0].ty == Type::I64 && !matches!(args[0].kind, ExprKind::Int(_));
+                let n = if whole { format!("{} as i32", tight(&code, prec, AS)) } else { code };
                 format!("{}({n})", self.exit())
             }
             "todo" => self.todo(e),
@@ -3327,6 +3344,21 @@ impl Gen<'_> {
         }
     }
 
+    /// `(key, value)` for each two of the items.
+    pub fn pairs(&mut self, items: &[&Expr], kt: Ty, vt: Ty) -> Vec<String> {
+        let functions = *self.f.shape(vt) == Shape::Fn;
+        let pair = |(i, p): (usize, &[&Expr])| {
+            let key = self.own(p[0], kt);
+            // The others have the type of the first one.
+            self.first_given = functions && i == 0 && matches!(p[1].kind, ExprKind::Lambda { .. });
+            let value = self.own(p[1], vt);
+            let first = functions && i == 0;
+            let value = if first { super::given::as_type(&value, &self.ty(vt)) } else { value };
+            format!("({key}, {value})")
+        };
+        items.chunks(2).enumerate().map(pair).collect()
+    }
+
     /// A map or a set with these elements.
     fn filled(&mut self, t: Ty, items: &[String]) -> String {
         let whole = self.container_ty(t);
@@ -3341,6 +3373,14 @@ impl Gen<'_> {
     /// What takes a key out of a map or a set: the others keep their order, if they have one.
     pub fn removal(&mut self, t: Ty) -> &'static str {
         if self.map_kind(t) == MapKind::Linked { "shift_remove" } else { "remove" }
+    }
+
+    /// The type in Rust of the bytes in an array.
+    pub fn byte_type(&self, t: Ty) -> &'static str {
+        match self.f.shape(self.f.arg(t, 0)) {
+            Shape::Prim(of) => super::prim(of),
+            _ => "i8",
+        }
     }
 
     /// The keys of a map, or a set's elements, are looked up: what that takes.
@@ -4290,6 +4330,7 @@ impl Gen<'_> {
                     || matches!(
                         e.ty,
                         Type::I8
+                            | Type::U8
                             | Type::I16
                             | Type::I32
                             | Type::I64
@@ -4977,14 +5018,7 @@ impl Gen<'_> {
                     Some(ExprKind::Items(items)) => items.iter().collect(),
                     _ => args.iter().collect(),
                 };
-                let mut pairs: Vec<String> = items
-                    .chunks(2)
-                    .map(|p| format!("({}, {})", self.own(p[0], kt), self.own(p[1], vt)))
-                    .collect();
-                if *self.f.shape(vt) == Shape::Fn && !items.is_empty() {
-                    let value = super::given::as_type(&self.own(items[1], vt), &self.ty(vt));
-                    pairs[0] = format!("({}, {value})", self.own(items[0], kt));
-                }
+                let pairs = self.pairs(&items, kt, vt);
                 let code = self.filled(ty, &pairs);
                 self.made(code, ty)
             }
@@ -5586,7 +5620,9 @@ impl Gen<'_> {
             let (p, key) = self.inline(&args[0], &[(elem, Mode::Ref)], false, Inline::Own);
             let simple = matches!(
                 self.f.shape(key.ty),
-                Shape::Prim(Type::I32 | Type::I64 | Type::Bool | Type::Char | Type::I16 | Type::I8)
+                Shape::Prim(
+                    Type::I32 | Type::I64 | Type::Bool | Type::Char | Type::I16 | Type::I8 | Type::U8
+                )
             );
             if simple && !key.null {
                 return format!("sort_by_key(|{p}| {})", key.code);
@@ -5808,6 +5844,10 @@ impl Gen<'_> {
                 }
                 self.own_val(format!("{s}.as_bytes()[{i}] as char"), AS, ty)
             }
+            "str.last" => {
+                self.panics = true;
+                out!("{}.chars().next_back().unwrap()", text!(0))
+            }
             "str.sub" | "str.sub_from" => {
                 let fate = self.index_fate("TextIndex", false).0;
                 let class = self.failure_class("TextIndex");
@@ -6017,13 +6057,17 @@ impl Gen<'_> {
                 out!("{text}.repeat({n})")
             }
             "str.replace" => {
+                let most = args.get(3).map(|n| self.index(n));
                 let x = self.needle(&args[1]);
                 let y = match &args[2].kind {
                     ExprKind::Char(c) => super::text::literal(&char::from_u32(*c).unwrap_or('?').to_string()),
                     _ if args[2].ty == Type::Char => format!("&{}.to_string()", number!(2)),
                     _ => self.text_of(&args[2]),
                 };
-                out!("{}.replace({x}, {y})", text!(0))
+                match most {
+                    Some(n) => out!("{}.replacen({x}, {y}, {n})", text!(0)),
+                    None => out!("{}.replace({x}, {y})", text!(0)),
+                }
             }
             "str.replace_all" => {
                 let y = self.text_of(&args[2]);
@@ -6099,14 +6143,18 @@ impl Gen<'_> {
                     "c as u8"
                 };
                 let text = text!(0);
-                self.made(format!("{text}.chars().map(|c| {bytes} as i8).collect::<Vec<i8>>()"), ty)
+                let of = self.byte_type(ty);
+                let bytes = if of == "i8" { format!("{bytes} as i8") } else { bytes.to_string() };
+                self.made(format!("{text}.chars().map(|c| {bytes}).collect::<Vec<{of}>>()"), ty)
             }
             "str.from_bytes" if is_latin(args) => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let of = self.byte_type(v.ty);
                 let bytes = tight(&v.code, v.prec, ATOM);
                 let bytes = bytes.strip_suffix(".to_vec()").unwrap_or(&bytes);
-                out!("{bytes}.iter().map(|&b| char::from(b as u8)).collect::<String>()")
+                let one = if of == "i8" { "char::from(b as u8)" } else { "char::from(b)" };
+                out!("{bytes}.iter().map(|&b| {one}).collect::<String>()")
             }
             "str.bytes" | "str.from_bytes"
                 if args.len() > 1 && !crate::settings::encoded(name, args, |_| None) =>
@@ -6115,34 +6163,59 @@ impl Gen<'_> {
                     ExprKind::Str(of) if of.starts_with("UTF-16") => of.as_str(),
                     _ => "",
                 };
-                let units = |end| format!("encode_utf16().flat_map(u16::to_{end}_bytes).map(|b| b as i8)");
+                let to = self.byte_type(ty);
+                let cast = if to == "i8" { ".map(|b| b as i8)" } else { "" };
+                let units = |end| format!("encode_utf16().flat_map(u16::to_{end}_bytes){cast}");
                 match (name, of) {
                     ("str.bytes", "UTF-16BE" | "UTF-16LE") => {
                         let units = units(if of == "UTF-16BE" { "be" } else { "le" });
                         let text = text!(0);
-                        self.made(format!("{text}.{units}.collect::<Vec<i8>>()"), ty)
+                        self.made(format!("{text}.{units}.collect::<Vec<{to}>>()"), ty)
                     }
                     ("str.bytes", _) => {
                         self.helpers.insert("encoded");
                         let (text, of) = (self.text_of(&args[0]), self.text_of(&args[1]));
-                        self.made(format!("encoded({text}, {of})"), ty)
+                        let signed = if to == "i8" {
+                            ".into_iter().map(|b| b as i8).collect::<Vec<i8>>()"
+                        } else {
+                            ""
+                        };
+                        self.made(format!("encoded({text}, {of}){signed}"), ty)
                     }
                     _ => {
                         self.helpers.insert("decoded");
                         let v = self.val(&args[0], false);
                         let v = self.solid(v, false);
-                        let bytes = self.adapt_ref(&v, false);
+                        let bytes = if self.byte_type(v.ty) == "i8" {
+                            let bytes = tight(&v.code, v.prec, ATOM);
+                            format!("&{bytes}.iter().map(|&b| b as u8).collect::<Vec<_>>()")
+                        } else {
+                            self.adapt_ref(&v, false)
+                        };
                         out!("decoded({bytes}, {})", self.text_of(&args[1]))
                     }
                 }
+            }
+            "str.bytes" if self.byte_type(ty) == "u8" => {
+                let text = text!(0);
+                Val { mode: Mode::Ref, ..out!("{text}.as_bytes()") }
             }
             "str.bytes" => {
                 let text = text!(0);
                 self.made(format!("{text}.bytes().map(|b| b as i8).collect::<Vec<i8>>()"), ty)
             }
-            "str.from_bytes" => {
+            "array.signed" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let bytes = tight(&v.code, v.prec, ATOM);
+                self.made(format!("{bytes}.iter().map(|&b| b as i8).collect::<Vec<_>>()"), ty)
+            }
+            "str.from_bytes" => {
+                let v = self.container(&args[0], false);
+                if self.byte_type(v.ty) == "u8" {
+                    let bytes = self.adapt_ref(&v, false);
+                    return out!("String::from_utf8_lossy({bytes}).into_owned()");
+                }
                 let bytes = tight(&v.code, v.prec, ATOM);
                 let bytes = bytes.strip_suffix(".to_vec()").unwrap_or(&bytes);
                 out!(
@@ -6749,11 +6822,11 @@ impl Gen<'_> {
             "math.copysign" => out!("{}.copysign({})", number!(0), self.prim(&args[1]).0),
             "int.signum" => out!("{}.signum()", number!(0)),
             "int.bit_count" => {
-                let code = format!("{}.count_ones() as i32", number!(0));
+                let code = format!("{}.count_ones() as {}", number!(0), prim(&e.ty));
                 self.own_val(code, AS, ty)
             }
             "int.trailing_zeros" | "int.leading_zeros" => {
-                let code = format!("{}.{}() as i32", number!(0), &name[4..]);
+                let code = format!("{}.{}() as {}", number!(0), &name[4..], prim(&e.ty));
                 self.own_val(code, AS, ty)
             }
             "int.rotate_left" | "int.rotate_right" => {
@@ -7264,7 +7337,7 @@ impl Gen<'_> {
                 let code = format!("{}.line()", tight(&v.code, v.prec, ATOM));
                 Val { null: true, ..self.own_val(code, ATOM, ty) }
             }
-            _ if name.starts_with("input.") => {
+            _ if name.starts_with("input.") && !name.starts_with("input.read_") => {
                 let v = self.container(&args[0], true);
                 let code = format!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[6..]);
                 if name.starts_with("input.next") {
@@ -7285,12 +7358,15 @@ impl Gen<'_> {
             // ---- exceptions
             _ if name.starts_with("exc.") => self.exception_op(name, args, ty),
             _ if name.starts_with("json.") => self.json(e, name, args),
-            _ if name.starts_with("path.") || name.starts_with("fs.") => self.path(e, name, args),
+            _ if name.starts_with("path.") || name.starts_with("fs.") || name.starts_with("input.read_") => {
+                self.path(e, name, args)
+            }
             _ if ["regex.", "found.", "match."].iter().any(|of| name.starts_with(of)) => {
                 self.regex(e, name, args)
             }
             _ if name.starts_with("big.") => self.big(e, name, args),
             _ if name.starts_with("uuid.") => self.uuid(e, name, args),
+            _ if name.starts_with("digest.") => self.digest(e, name, args),
             "resource" => match &args[0].kind {
                 ExprKind::Str(file) if self.p.resources.contains_key(file) => {
                     let code = included(file);
@@ -7695,6 +7771,11 @@ fn count(e: &Expr, name: &str) -> usize {
 
 /// Whether a function adds its two arguments.
 pub fn adds(f: &Expr) -> bool {
+    joins(f, BinOp::Add)
+}
+
+/// Whether a function gives its two arguments with this sign between them.
+pub fn joins(f: &Expr, sign: BinOp) -> bool {
     let ExprKind::Lambda { params, body, .. } = &f.kind else { return false };
     let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = &body[..] else { return false };
     let mut e = e;
@@ -7717,8 +7798,8 @@ pub fn adds(f: &Expr) -> bool {
         }
     };
     let (l, r) = match &e.kind {
-        ExprKind::Binary { op: BinOp::Add, l, r } => (&**l, &**r),
-        ExprKind::Op(name, args) if name == "num.add" => (&args[0], &args[1]),
+        ExprKind::Binary { op, l, r } if *op == sign => (&**l, &**r),
+        ExprKind::Op(name, args) if name == "num.add" && sign == BinOp::Add => (&args[0], &args[1]),
         _ => return false,
     };
     let (Some(l), Some(r)) = (bare(l), bare(r)) else { return false };

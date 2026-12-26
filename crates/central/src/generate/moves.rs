@@ -547,6 +547,7 @@ impl Gen<'_> {
 
 /// Whether two expressions are the same place, as long as nothing they are made of changes.
 pub fn same_spot(a: &Expr, b: &Expr) -> bool {
+    let (a, b) = (crate::ends::there(a), crate::ends::there(b));
     if let (Some((x, first)), Some((y, front))) = (crate::ends::end_of(a), crate::ends::end_of(b)) {
         return first == front && same_spot(x, y);
     }

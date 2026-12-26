@@ -453,6 +453,7 @@ impl Table {
 fn fitted(n: i64, ty: &Type) -> i64 {
     match ty {
         Type::I8 => i64::from(n as i8),
+        Type::U8 => i64::from(n as u8),
         Type::I16 => i64::from(n as i16),
         Type::I32 => i64::from(n as i32),
         Type::Char => i64::from(n as u16),
