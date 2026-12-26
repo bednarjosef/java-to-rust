@@ -651,6 +651,7 @@ whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
+whole-program/LastFew
 whole-program/LentFunctions
 whole-program/LentIfThere
 whole-program/LibraryCounters
@@ -736,6 +737,7 @@ whole-program/Outlines
 whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnLists
+whole-program/OwnTable
 whole-program/ParameterNullMessages
 whole-program/PartsAndOwners
 whole-program/PartsCopied

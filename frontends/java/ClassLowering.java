@@ -355,6 +355,9 @@ final class ClassLowering {
         if (asList(from, to)) {
             return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
         }
+        if (all.asMap(from, to)) {
+            return all.leaves(at) && all.plainMap(from) ? all(e, from, to, at) : unsupported(at, to, "a map of the program's own that is kept as one of the library's");
+        }
         if (all.asCollection(from, to)) {
             return frozen(from) ? all(e, from, to, at) : unsupported(at, to, "a collection of the program's own that is kept as one of the library's");
         }
@@ -397,6 +400,8 @@ final class ClassLowering {
 
     static final String COLLECTION = Library.PREFIX + "java.util.AbstractCollection";
 
+    static final String MAP = Library.PREFIX + "java.util.LinkedHashMap";
+
     /** Whether a collection says of itself that it cannot be changed: a copy is as good, then. */
     private boolean frozen(Type t) {
         return all.classes.entrySet().stream().filter(c -> c.getKey().isSubClass(t.tsym, JavaFrontend.types)
@@ -429,9 +434,9 @@ final class ClassLowering {
         return false;
     }
 
-    /** What is in a collection of the program, as one of the library's. */
+    /** What is in a collection or a map of the program, as one of the library's. */
     private String all(String e, Type from, Type to, JCTree at) {
-        Type base = all.collected(from);
+        Type base = this.all.collected(from) != null ? this.all.collected(from) : this.all.mapped(from);
         MethodSymbol all = member(base.tsym, "all");
         Type list = JavaFrontend.types.memberType(base, all).getReturnType();
         String items = invoke(at, all, all.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null,

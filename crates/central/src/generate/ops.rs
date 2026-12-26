@@ -4802,13 +4802,23 @@ impl Gen<'_> {
             "map.first_entry" | "map.last_entry" | "map.poll_first" | "map.poll_last" => {
                 let m = self.container(&args[0], name.starts_with("map.poll"));
                 let b = tight(&m.code, m.prec, ATOM);
+                let linked = self.container_ty(m.ty).starts_with("IndexMap");
                 if let Some(end) = name.strip_prefix("map.poll_") {
-                    return Val { null: true, ..out!("{b}.pop_{end}()") };
+                    let poll = match (linked, end) {
+                        (true, "first") => "shift_remove_index(0)".to_string(),
+                        (true, _) => "pop()".to_string(),
+                        _ => format!("pop_{end}()"),
+                    };
+                    return Val { null: true, ..out!("{b}.{poll}") };
                 }
                 let (k, v) = (self.cloned("k", self.f.arg(m.ty, 0)), self.cloned("v", self.f.arg(m.ty, 1)));
                 Val {
                     null: true,
-                    ..out!("{b}.{}_key_value().map(|(k, v)| ({k}, {v}))", &name[4..name.len() - 6])
+                    ..out!(
+                        "{b}.{}{}().map(|(k, v)| ({k}, {v}))",
+                        &name[4..name.len() - 6],
+                        if linked { "" } else { "_key_value" }
+                    )
                 }
             }
             "entry.key" | "entry.value" => {
