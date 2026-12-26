@@ -36,6 +36,21 @@ public class LookedUpWhereThere {
             }
             return mark == null ? found : found + mark;
         }
+
+        int longest(String row) {
+            if (!rows.containsKey(row)) {
+                return -1;
+            }
+            int most = 0;
+            for (int n : rows.get(row)) {
+                most = Math.max(most, n);
+            }
+            return most * 10 + rows.get(row).size();
+        }
+
+        boolean isLong(String row, boolean strict) {
+            return !(!strict || longest(row) < 0) && rows.get(row).size() > 2;
+        }
     }
 
     public static void main(String[] args) {
@@ -53,6 +68,9 @@ public class LookedUpWhereThere {
         }
         System.out.println(a.first("odd", true) + " " + a.first("other", true) + " " + b.first("even", false) + " "
                 + a.first("even", false));
+        System.out.println(a.longest("odd") + " " + a.longest("other") + " " + b.longest("odd"));
+        System.out.println(a.isLong("odd", true) + " " + a.isLong("even", true) + " " + b.isLong("none", true) + " "
+                + a.isLong("odd", false));
         if (!b.all.containsKey("Title")) {
             System.out.println("no title");
         }

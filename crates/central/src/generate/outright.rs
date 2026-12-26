@@ -661,7 +661,7 @@ fn conditions<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 /// Whether the code never goes on after the block.
-fn leaves(b: &Block) -> bool {
+pub fn leaves(b: &Block) -> bool {
     match b.stmts.last() {
         Some(Stmt::Expr(Expr::Return(_) | Expr::Break(_) | Expr::Continue(_), _)) => true,
         Some(Stmt::Macro(m)) => ["panic", "unreachable", "todo"].iter().any(|n| m.mac.path.is_ident(n)),

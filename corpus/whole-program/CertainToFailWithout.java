@@ -88,6 +88,17 @@ public class CertainToFailWithout {
         return node.weight;
     }
 
+    // Is shown as missing first.
+    int described(String kind, Node node) {
+        System.out.println(kind + " is " + (node == null ? "missing" : "there"));
+        System.out.println(kind + " as " + word(node));
+        return node.weight;
+    }
+
+    static String word(Node node) {
+        return node + "";
+    }
+
     int total(String first) {
         Node node = find(first);
         System.out.println("from " + first);
@@ -116,6 +127,13 @@ public class CertainToFailWithout {
             } catch (Missing e) {
                 System.out.println(name + ": " + e.getMessage());
             }
+        }
+        Node none = all.find("Witch");
+        System.out.println("found " + none);
+        try {
+            System.out.println(all.described("the witch", none));
+        } catch (NullPointerException e) {
+            System.out.println("no weight");
         }
         System.out.println(all.total("Giant") + " " + all.total("Bat"));
         System.out.println(all.log);

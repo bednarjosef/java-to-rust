@@ -157,7 +157,12 @@ fn shown_first(p: &Closed, body: &[Stmt], name: &str, key: &FieldKey, reads: &Ha
     let mut first: Option<bool> = None;
     let mut look = |e: &Expr| {
         let shown = match &e.kind {
-            ExprKind::Assign { target, .. } if is_text(target) => false,
+            // `s += "more"` looks at it as well.
+            ExprKind::Assign { target, value } if is_text(target) => {
+                let mut looks = false;
+                walk_expr(value, &mut |e| looks |= is_text(e), &mut |_| {});
+                looks
+            }
             ExprKind::Concat(parts) if parts.iter().any(|a| is_local(a, name)) => true,
             ExprKind::Op(op, parts) if is_loud(op) && parts.iter().any(|a| is_local(a, name)) => true,
             ExprKind::Call { recv: Some(on), .. }

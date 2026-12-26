@@ -364,7 +364,7 @@ fn dissolved_once(p: &mut Closed) -> Option<()> {
         crate::passed_step(&format!("    dissolved, round {round}"));
         simplify(p)?;
         crate::passed_step("    simplified");
-        if round == 1 {
+        if round <= 3 {
             step("outset", p, crate::outset::give)?;
         }
     }
