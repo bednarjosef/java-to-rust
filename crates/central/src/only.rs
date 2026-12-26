@@ -274,6 +274,7 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
         dissolved(&mut out);
     }
     crate::made::improve(&mut out);
+    crate::later::begin_alone(&mut out);
     Some(out)
 }
 

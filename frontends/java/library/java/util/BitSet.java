@@ -207,7 +207,9 @@ public class BitSet {
     }
 
     public Object clone() {
-        return valueOf(words);
+        BitSet copy = new BitSet(0);
+        copy.words = Arrays.copyOf(words, words.length);
+        return copy;
     }
 
     public boolean isEmpty() {

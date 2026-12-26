@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 22] = [
+    let steps: [Step; 23] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -30,6 +30,7 @@ pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool
         ("keepers", crate::keepers::keepers),
         ("literals", literals),
         ("whole", crate::whole::objects),
+        ("stateless", crate::stateless::without),
         ("parameters", parameters),
         ("constants", constants),
         ("fields", fields),
@@ -125,11 +126,13 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
                 .iter()
                 .all(|d| idle(d, wanted) && (!wanted.sizes || matches!(d.kind, ExprKind::Int(0..)))),
             ExprKind::Items(items) => items.iter().all(|i| idle(i, wanted)),
+            // A function that nobody has is never run.
+            ExprKind::Lambda { .. } => true,
             // An array of a type variable's values is made as one of any values.
             ExprKind::Cast(made) if matches!(made.kind, ExprKind::NewArray(_) | ExprKind::Items(_)) => {
                 idle(made, wanted)
             }
-            ExprKind::Op(name, args) if made_empty(name) || only_gives(name) => {
+            ExprKind::Op(name, args) if made_empty(name) || copies(name) || only_gives(name) => {
                 args.iter().all(|a| idle(a, wanted))
             }
             ExprKind::Op(name, args)
@@ -208,6 +211,8 @@ fn only_gives(name: &str) -> bool {
             | "math.sin"
             | "math.sqrt"
             | "math.tan"
+            | "map.of"
+            | "set.of"
             | "str.concat"
             | "str.lower"
             | "str.trim"
@@ -369,6 +374,8 @@ struct Short {
     value: Expr,
     /// It is run for what it does, and gives nothing.
     void: bool,
+    /// It asks for fields that can get another value.
+    asks: bool,
 }
 
 /// Gives new numbers to a copy of an expression, which keeps what is known of the original.
@@ -474,7 +481,8 @@ fn inline(p: &mut Closed) -> bool {
         {
             continue;
         }
-        short.insert(k.clone(), Short { params: m.params.clone(), value: value.clone(), void });
+        let asks = asks(p, value);
+        short.insert(k.clone(), Short { params: m.params.clone(), value: value.clone(), void, asks });
     }
     // One that calls another of them waits for that one to be gone.
     let calls_one = |s: &Short| {
@@ -570,7 +578,7 @@ fn filled(
     again: &HashSet<String>,
 ) -> Option<Expr> {
     let mut value = s.value.clone();
-    if !can_replace(&value, &given, again, &numbers.wanted) {
+    if !can_replace(&value, &given, again, &numbers.wanted, s.asks) {
         return None;
     }
     // The copy's own names must not meet those that are around it.
@@ -615,7 +623,7 @@ pub fn all_filled(
     let given = params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
     // All of them together are one value while the arguments are put in.
     let value = Expr { id: 0, ty: Type::Void, line: 0, kind: ExprKind::Items(values) };
-    let s = Short { params: params.to_vec(), value, void: false };
+    let s = Short { params: params.to_vec(), value, void: false, asks: true };
     match filled(&s, given, numbers, again)?.kind {
         ExprKind::Items(values) => Some(values),
         _ => None,
@@ -687,7 +695,11 @@ fn is_access(m: &Method, value: &Expr) -> bool {
         ExprKind::Unary { op: UnOp::Not, e } => bare(e),
         ExprKind::Assign { target, value } => bare(target) && bare(value),
         ExprKind::Call { recv, args, .. } => recv.iter().all(|r| bare(r)) && args.iter().all(bare),
-        ExprKind::New { args, .. } => args.iter().all(bare),
+        // `new Position(line, index)`, of what the object has: where it is, says the name.
+        ExprKind::New { args, .. } => {
+            let parts = args.iter().filter(|a| matches!(a.kind, ExprKind::Field { .. })).count();
+            args.iter().all(bare) && parts < 2
+        }
         ExprKind::Op(op, args) => args.iter().all(bare) && !op.starts_with("math."),
         _ => bare(value),
     };
@@ -759,6 +771,18 @@ enum Step<'a> {
     /// It does that, or can fail.
     Reads,
     Acts,
+}
+
+/// Whether the statement takes the value of the local before it does anything else, and in any case.
+pub fn takes_first(s: &Stmt, name: &str) -> bool {
+    let mut all = Vec::new();
+    let mut inside = false;
+    stmt_parts(s, &mut |part| match part {
+        Part::Expr(e) if !inside => steps(e, true, &mut all),
+        _ => inside = true,
+    });
+    let early = all.iter().find(|s| !matches!(s, Step::Takes(n, _) | Step::Keeps(n) if *n != name));
+    matches!(early, Some(Step::Takes(_, true)))
 }
 
 fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
@@ -852,6 +876,28 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
     }
 }
 
+/// Whether the value asks for a static, a field of another object, or one that is not final.
+fn asks(p: &Closed, value: &Expr) -> bool {
+    let fixed = |class: &str, name: &str| {
+        let of = p.classes.get(class).and_then(|c| c.fields.iter().find(|f| f.name == name));
+        of.is_some_and(|f| f.is_final && !f.is_static)
+    };
+    let mut found = false;
+    walk_expr(
+        value,
+        &mut |e| match &e.kind {
+            ExprKind::Field { obj, class, name } => {
+                let own = matches!(obj.kind, ExprKind::This | ExprKind::Field { .. });
+                found |= !own || !fixed(class, name);
+            }
+            ExprKind::Static { .. } => found = true,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found
+}
+
 /// Whether the value divides whole numbers by something: rustc refuses a zero that it sees there.
 fn divides(value: &Expr) -> bool {
     let mut found = false;
@@ -878,8 +924,15 @@ pub fn is_const(a: &Expr) -> bool {
 }
 
 /// Whether the arguments can go where the parameters are in `value`: each is worked out once, or is
-/// a name, and nothing changes places that could tell. `again` are the names that get other values.
-fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, wanted: &Wanted) -> bool {
+/// a name, and nothing changes places that could tell. `again` are the names that get other values;
+/// `asks` says whether a field that the value asks for can get one.
+fn can_replace(
+    value: &Expr,
+    given: &[(String, Expr)],
+    again: &HashSet<String>,
+    wanted: &Wanted,
+    asks: bool,
+) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
     let quiet = given.iter().all(|(_, a)| only_made(a));
@@ -929,7 +982,7 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, 
         } else {
             let mut own = Vec::new();
             steps(a, true, &mut own);
-            let acts = own.iter().any(|s| matches!(s, Step::Acts));
+            let acts = asks && own.iter().any(|s| matches!(s, Step::Acts));
             sure && !before.iter().any(|s| match s {
                 Step::Acts | Step::Reads => true,
                 Step::Looks => acts,
@@ -954,7 +1007,7 @@ fn applied(p: &mut Closed) -> bool {
         rewrite_stmts(body, &mut |e| {
             let Some((params, body, args)) = calls_function(e) else { return };
             let [Stmt { kind: StmtKind::Return(Some(value)), .. }] = body else { return };
-            let s = Short { params: params.to_vec(), value: value.clone(), void: false };
+            let s = Short { params: params.to_vec(), value: value.clone(), void: false, asks: true };
             let given: Vec<(String, Expr)> =
                 s.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
             let ok =
@@ -1406,7 +1459,7 @@ fn run_here(
     };
     let first = head.is_some_and(|head| {
         given.iter().all(|(n, a)| steady(a) || uses(n) == 1 && is_named(head, n))
-            && can_replace(head, &given, again, &numbers.wanted)
+            && can_replace(head, &given, again, &numbers.wanted, true)
     });
     let mut out: Vec<Stmt> = Vec::new();
     let mut receiver = None;
@@ -2248,7 +2301,54 @@ fn fields(p: &mut Closed) -> bool {
         c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
     };
     let all: HashSet<(String, String)> = all.flat_map(own).collect();
-    without_fields(p, all)
+    without_statics(p) | without_fields(p, all)
+}
+
+/// Takes away the statics that are only ever given values: what a lone object keeps and never looks at
+/// is one of them.
+fn without_statics(p: &mut Closed) -> bool {
+    let mut given: HashSet<*const Expr> = HashSet::new();
+    let mut gone: HashSet<(String, String)> = HashSet::new();
+    let of = |e: &Expr| match &e.kind {
+        ExprKind::Static { class, name } => Some((class.clone(), name.clone())),
+        _ => None,
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) = &s.kind
+                && let Some(place) = of(target)
+            {
+                given.insert(&raw const **target);
+                gone.insert(place);
+            }
+        });
+    }
+    each_expr(p, &mut |e| {
+        if let Some(place) = of(e)
+            && !given.contains(&std::ptr::from_ref(e))
+        {
+            gone.remove(&place);
+        }
+    });
+    for s in p.statics.iter().filter(|s| s.init.as_ref().is_some_and(|e| !pure(e))) {
+        gone.remove(&(s.class.clone(), s.name.clone()));
+    }
+    if gone.is_empty() {
+        return false;
+    }
+    let wanted = wanted(p);
+    for m in p.methods.values_mut() {
+        drop_stmts(m.body.get_or_insert_default(), &|s| match &s.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                if of(target).is_some_and(|place| gone.contains(&place)) =>
+            {
+                Some((!idle(value, &wanted)).then(|| (**value).clone()))
+            }
+            _ => None,
+        });
+    }
+    p.statics.retain(|s| !gone.contains(&(s.class.clone(), s.name.clone())));
+    true
 }
 
 /// The program without the fields that rustc says nothing reads.

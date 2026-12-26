@@ -80,6 +80,7 @@ pub fn improve(p: &mut Closed) -> bool {
 fn bare(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Op(op, args) if op == "needed" => bare(&args[0]),
+        ExprKind::Cast(of) if e.ty == Type::Builder => bare(of),
         _ => e,
     }
 }
@@ -427,8 +428,9 @@ impl Lender<'_> {
         let (text, field) = loop {
             // What is worked out first.
             e = match &mut e.kind {
-                ExprKind::Call { recv: Some(first), .. } => first,
-                ExprKind::Call { args, .. } if !args.is_empty() => &mut args[0],
+                ExprKind::Call { recv, args, .. } => {
+                    recv.as_deref_mut().into_iter().chain(args).find(|e| !stays(e))?
+                }
                 ExprKind::Op(op, args) if op == "needed" => &mut args[0],
                 _ => return None,
             };
@@ -546,6 +548,15 @@ impl Lender<'_> {
 
 fn make(ty: Type, line: u32, kind: ExprKind) -> Expr {
     Expr { id: 0, ty, line, kind }
+}
+
+/// Whether the value is the same after an object has been made.
+fn stays(e: &Expr) -> bool {
+    match &bare(e).kind {
+        ExprKind::This | ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Null => true,
+        ExprKind::Local(_) => bare(e).ty != Type::Builder,
+        _ => false,
+    }
 }
 
 /// Whether a function value names the local, which can run at any time.

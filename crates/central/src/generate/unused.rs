@@ -208,7 +208,9 @@ fn once(
         }
         // What is still done where such a function is called.
         let left = |c: &Call| {
-            c.alone.as_ref().filter(|_| c.sure && c.on.is_none_or(|on| program.is_quiet(on, &c.of)))?;
+            c.alone
+                .as_ref()
+                .filter(|_| c.sure && c.on.is_none_or(|on| is_place(on) || program.is_quiet(on, &c.of)))?;
             let loud = c.args.iter().filter(|a| !program.is_quiet(a, &c.of));
             loud.map(|a| program.alone(a, &c.of, text)).collect::<Option<Vec<String>>>()
         };
@@ -436,6 +438,16 @@ fn whole_number(e: &Expr) -> Option<i128> {
     }
 }
 
+/// `self.units[i]`: whoever is called there has been found before.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        Expr::Index(i) => is_place(&i.expr) && is_place(&i.index),
+        _ => false,
+    }
+}
+
 impl<'a> Program<'a> {
     fn new(file: &'a syn::File, helpers: &'a Helpers) -> Program<'a> {
         let mut functions = Vec::new();
@@ -602,12 +614,18 @@ impl<'a> Program<'a> {
         match e {
             Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
             Expr::Field(f) => quiet(&f.base),
-            Expr::Index(i) => quiet(&i.expr) && quiet(&i.index),
+            // A place that is not there ends the program, and so does a division by 0.
+            Expr::Index(i) => quiet(&i.expr) && matches!(&*i.index, Expr::Lit(_)),
             Expr::Reference(r) => quiet(&r.expr),
             Expr::Unary(u) => quiet(&u.expr),
             Expr::Cast(c) => quiet(&c.expr),
             Expr::Paren(p) => quiet(&p.expr),
-            Expr::Binary(b) => !super::syntax::is_assignment(&b.op) && quiet(&b.left) && quiet(&b.right),
+            Expr::Binary(b) => {
+                let divides = matches!(b.op, syn::BinOp::Div(_) | syn::BinOp::Rem(_));
+                !super::syntax::is_assignment(&b.op)
+                    && quiet(&b.left)
+                    && if divides { matches!(&*b.right, Expr::Lit(_)) } else { quiet(&b.right) }
+            }
             Expr::Tuple(t) => t.elems.iter().all(quiet),
             Expr::Array(a) => a.elems.iter().all(quiet),
             Expr::Range(r) => r.start.iter().chain(&r.end).all(|e| quiet(e)),
@@ -1086,6 +1104,7 @@ mod tests {
                  fn go(&mut self, i: usize) -> i32 {
                      if i > 2 { self.start(); }
                      self.start();
+                     self.all[i];
                      self.all[i]
                  }
              }",

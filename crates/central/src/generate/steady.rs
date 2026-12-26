@@ -1068,10 +1068,13 @@ impl<'a> Look<'a> {
                     deep: false,
                     perhaps: false,
                 };
-                // It is there where the loan is, so it is there now.
+                // It is there where the loan is, so it is there now. A name in it that can stand for
+                // something else later would not say the same any more: `let step = &steps[at];`.
                 Some(match &bound.stands_for {
-                    Some(of) => Path { key: of.key.clone(), on: of.on.clone(), deep: of.deep, ..own },
-                    None => own,
+                    Some(of) if of.locals.is_empty() => {
+                        Path { key: of.key.clone(), on: of.on.clone(), deep: of.deep, ..own }
+                    }
+                    _ => own,
                 })
             }
             Expr::Field(f) => {
@@ -1384,6 +1387,21 @@ println!(\"{{:?}}\", world.units[unit].target);
 }}\n"
             ),
         );
+    }
+
+    #[test]
+    fn a_name_says_what_it_was_given_for() {
+        let text = "fn last(mut at: UnitId, units: &[Unit]) -> BodyId {
+let unit = &units[at];
+if unit.target.is_none() {
+return unit.body;
+}
+while units[at].body == 1 {
+at = units[at].target.unwrap();
+}
+units[at].body
+}\n";
+        check(text, text);
     }
 
     #[test]

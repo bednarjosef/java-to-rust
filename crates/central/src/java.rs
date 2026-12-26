@@ -91,8 +91,13 @@ impl Java {
     /// The command that runs the front end, without what it is to read.
     fn command(&self) -> Command {
         let mut command = Command::new("java");
-        // It is done before the slower compiler of the JVM would pay off.
-        command.arg("-XX:TieredStopAtLevel=1").args(exports()).arg("-cp").arg(self.directory.join("classes"));
+        // It is done before the slower compiler of the JVM would pay off. A long chain of calls is as
+        // many levels deep.
+        command
+            .args(["-XX:TieredStopAtLevel=1", "-Xss64m"])
+            .args(exports())
+            .arg("-cp")
+            .arg(self.directory.join("classes"));
         command.arg("JavaFrontend").arg("--library").arg(self.directory.join("library"));
         command
     }

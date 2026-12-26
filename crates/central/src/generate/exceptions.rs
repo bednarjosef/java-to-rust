@@ -222,6 +222,18 @@ impl Gen<'_> {
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
     }
 
+    /// Whether something sees that the object is missing where it can be.
+    pub fn misses(&mut self, e: &Expr) -> bool {
+        if !self.p.needed.contains(&e.id) || !self.f.null(self.f.of(e)) || self.f.narrowed.contains(&e.id) {
+            return false;
+        }
+        let class = self.failure_class("Null");
+        self.doing.push(e.id);
+        let fate = self.fate(&class, true);
+        self.doing.pop();
+        !matches!(fate, Fate::End | Fate::Bare)
+    }
+
     /// The one kind of index that is left to Rust where a guard sees it: what its panic says is
     /// the same for all of them.
     pub fn bare_index(&self) -> Option<String> {
@@ -454,6 +466,11 @@ impl Gen<'_> {
                 self.lend(a, to, false)
             });
         }
+        let level = self.world_of(&key);
+        if level > 0 {
+            self.world(level);
+            codes.push("world".into());
+        }
         self.tell();
         format!("Error::{}({})", self.error_ctor_name(&key), codes.join(", "))
     }
@@ -546,7 +563,18 @@ impl Gen<'_> {
         self.this = This::Fields;
         for s in m.body.as_deref().unwrap_or_default() {
             match &s.kind {
-                StmtKind::Construct { args, .. } => (message, cause) = self.message_and_cause(args),
+                StmtKind::Construct { args, .. } => {
+                    (message, cause) = self.message_and_cause(args);
+                    // Making the message changes something, which the rest can ask for.
+                    let quiet = |e: &Expr| crate::infer::pure(e) || self.plan.touches.quiet(self.p, e, &[]);
+                    if let Some(m) = message.clone()
+                        && !args.iter().all(quiet)
+                    {
+                        let name = self.free_name("message");
+                        before.push_str(&format!("let {name} = {};\n", m.trim_start_matches('?')));
+                        message = Some(if m.starts_with('?') { format!("?{name}") } else { name });
+                    }
+                }
                 StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)) =>
                 {
                     let ExprKind::Field { class, name, .. } = &target.kind else { unreachable!("checked") };
@@ -585,7 +613,8 @@ impl Gen<'_> {
         }
         let made = self.error_of(&key.0, list, message, cause);
         let name = self.error_ctor_name(key);
-        let params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        let mut params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        self.world_param(&mut params);
         let text = format!("fn {name}({}) -> Error {{\n{before}{made}\n}}\n", params.join(", "));
         self.put(items::Section::Error, key, text);
     }

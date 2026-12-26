@@ -13,6 +13,53 @@ type Found = HashMap<String, (String, Type)>;
 
 /// Puts what such objects hold in their place; says whether there were any.
 pub fn without(p: &mut Closed) -> bool {
+    let sure = sure(p);
+    replaced(p) || sure
+}
+
+/// `text instanceof StringBuilder ? new One(text) : new Other(text)` is about whether there is a text:
+/// where there always is, nothing is made of the other class.
+fn sure(p: &mut Closed) -> bool {
+    let mut tests: Vec<(ExprId, ExprId)> = Vec::new();
+    crate::dissolve::each_expr(p, &mut |e| match &e.kind {
+        ExprKind::Is { e: of, .. } if of.ty == Type::Builder => tests.push((e.id, of.id)),
+        ExprKind::Binary { op: BinOp::Ne, l, r } if l.ty == Type::Builder && r.ty == Type::Null => {
+            tests.push((e.id, l.id));
+        }
+        _ => {}
+    });
+    if tests.is_empty() || ones(p).len() < 2 {
+        return false;
+    }
+    let facts = crate::infer::infer(p);
+    let there = |of: ExprId| facts.exprs.get(of as usize).copied().flatten().is_some_and(|t| !facts.null(t));
+    let holds: HashSet<ExprId> = tests.into_iter().filter(|(_, of)| there(*of)).map(|(e, _)| e).collect();
+    if holds.is_empty() {
+        return false;
+    }
+    for m in p.methods.values_mut() {
+        rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
+            if holds.contains(&e.id) {
+                e.kind = ExprKind::Bool(true);
+            }
+        });
+    }
+    crate::simplify::simplify(p);
+    let mut made: HashSet<String> = HashSet::new();
+    crate::dissolve::each_expr(p, &mut |e| {
+        if let (ExprKind::New { .. }, Type::Class(c, _)) = (&e.kind, &e.ty) {
+            made.insert(c.clone());
+        }
+    });
+    let gone: Vec<String> = ones(p).into_keys().filter(|c| !made.contains(c)).collect();
+    p.created.retain(|c| !gone.contains(c));
+    p.settle();
+    crate::one_kind::named(p);
+    true
+}
+
+/// The classes whose objects only hold something of the library.
+fn ones(p: &Closed) -> Found {
     let mut found = Found::new();
     for (name, c) in p.classes.iter().filter(|(_, c)| c.kind == ClassKind::Class && !c.absent) {
         let mut own = c.fields.iter().filter(|f| !f.is_static);
@@ -25,10 +72,19 @@ pub fn without(p: &mut Closed) -> bool {
             found.insert(name.clone(), (only.name.clone(), only.ty.clone()));
         }
     }
+    found
+}
+
+fn replaced(p: &mut Closed) -> bool {
+    let mut found = ones(p);
     if found.is_empty() {
         return false;
     }
-    let used = crate::plan::used_types(p);
+    let mut used = crate::plan::held_types(p);
+    let code = p.methods.iter().filter(|(_, m)| {
+        m.kind != MethodKind::Static && m.body.as_ref().is_some_and(|b| !crate::one_kind::plain(m, b))
+    });
+    used.extend(code.map(|(k, _)| k.0.clone()));
     found.retain(|name, _| p.supers(name).all(|above| !used.contains(above)));
     // Text that nobody else has is the object's own.
     let mut given: HashSet<String> = HashSet::new();

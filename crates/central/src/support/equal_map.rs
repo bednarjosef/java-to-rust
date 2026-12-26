@@ -69,6 +69,11 @@ impl<K, V> EqualMap<K, V> {
         self.entries.shift_remove_index(place.ok()?).map(|(_, value)| value)
     }
 
+    /// Leaves only the entries that the test holds for.
+    pub fn retain(&mut self, test: impl FnMut(&K, &mut V) -> bool) {
+        self.entries.retain(test);
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }

@@ -726,11 +726,17 @@ impl Steps<'_> {
     /// Whether what the operation does can be told neither by a failure nor by a change.
     fn quiet_op(&self, name: &str) -> bool {
         match name {
-            "len" | "array.len" | "str.len" | "sb.len" => !self.caught.contains("Null"),
-            "list.get" => !self.caught.contains("Index"),
-            "str.char_at" => !self.caught.contains("TextIndex"),
+            "len" | "array.len" | "str.len" | "sb.len" => !self.seen("Null"),
+            "list.get" => !self.seen("Index"),
+            "str.char_at" => !self.seen("TextIndex"),
             _ => false,
         }
+    }
+
+    /// Whether what goes on after such a failure can see how far the method came. Who catches the end of
+    /// an array or a missing object in another method gives up on what is half done.
+    fn seen(&self, failure: &str) -> bool {
+        self.caught.contains(failure) && (self.tries || !matches!(failure, "Index" | "TextIndex" | "Null"))
     }
 
     /// Whether a step can as well come after the statement. Where it is a `local`, only the method
@@ -751,10 +757,8 @@ impl Steps<'_> {
                     | ExprKind::Concat(_) => false,
                     ExprKind::Op(name, _) => self.quiet_op(name),
                     ExprKind::Cast(inner) => inner.ty.is_prim() && e.ty.is_prim(),
-                    ExprKind::Field { obj, .. } => {
-                        matches!(obj.kind, ExprKind::This) || !self.caught.contains("Null")
-                    }
-                    _ => failures::apart_from_null(e).iter().all(|f| !self.caught.contains(f)),
+                    ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::This) || !self.seen("Null"),
+                    _ => failures::apart_from_null(e).iter().all(|f| !self.seen(f)),
                 }
             },
             &mut |_| {},

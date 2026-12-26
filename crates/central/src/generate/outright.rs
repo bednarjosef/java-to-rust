@@ -194,7 +194,7 @@ fn kind(of: &str, name: &str, block: &Block) -> Option<Kind> {
 enum Way {
     /// `x.unwrap()`: a copy, or the thing itself.
     Out,
-    /// `x.as_ref().unwrap()`
+    /// `x.as_ref().unwrap()`, and `x.clone().unwrap()`, which is a copy of that.
     Lent,
     /// `x.as_deref().unwrap()`
     Deref,
@@ -207,6 +207,8 @@ struct Use<'t> {
     of: (String, Way),
     place: Place<'t>,
     changes: bool,
+    /// The code takes a copy of it.
+    copied: bool,
     all: At,
     /// It is worked out whenever the statement is.
     sure: bool,
@@ -313,6 +315,7 @@ fn taken(e: &Expr) -> Option<(&Expr, Way, bool)> {
     }
     let ways = [
         ("as_ref", Way::Lent, false),
+        ("clone", Way::Lent, false),
         ("as_mut", Way::Lent, true),
         ("as_deref", Way::Deref, false),
         ("as_deref_mut", Way::Deref, true),
@@ -405,13 +408,16 @@ impl<'a> Visit<'a> for Look<'_> {
         {
             let of = (p.text.split_whitespace().collect(), way);
             let within = self.within.clone();
-            self.found.uses.push(Use { of, place: p, changes, all: at(e), sure: self.sure, within });
+            let copied = matches!(e, Expr::MethodCall(c) if matches!(&*c.receiver, Expr::MethodCall(c) if c.method == "clone"));
+            let (all, sure) = (at(e), self.sure);
+            self.found.uses.push(Use { of, place: p, changes, copied, all, sure, within });
             return;
         }
         if let Some((place, what, changes)) = self.kind(e) {
             place.depends.iter().for_each(|d| self.access(d.clone(), false, at(e).start));
             let (all, within) = (at(e), self.within.clone());
-            self.found.uses.push(Use { of: (what, Way::Kind), place, changes, all, sure: self.sure, within });
+            let (of, sure) = ((what, Way::Kind), self.sure);
+            self.found.uses.push(Use { of, place, changes, copied: false, all, sure, within });
             return;
         }
         let end = at(e).end;
@@ -598,6 +604,8 @@ impl Step<'_, '_> {
                     && self.text[u.all.end..].starts_with(";\n");
                 if alone && self.text[..u.all.start].trim_end_matches(line).ends_with([';', '{', '}']) {
                     self.edits.put(u.all.start..u.all.end + 2, "");
+                } else if u.copied {
+                    self.edits.put(u.all.clone(), format!("{name}.clone()"));
                 } else {
                     self.edits.put(u.all.clone(), name);
                 }
@@ -1091,6 +1099,9 @@ mod tests {
         let code = "if self.engine.is_none() {\nself.way = 0;\n} else {\nself.way = self.engine.as_ref().unwrap().power;\n}\n";
         let expected =
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
+        assert_eq!(new(code), expected);
+        let code = "if self.engine.is_some() {\nsell(self.engine.clone().unwrap());\n}\n";
+        let expected = "if let Some(engine) = &self.engine {\nsell(engine.clone());\n}\n";
         assert_eq!(new(code), expected);
     }
 
