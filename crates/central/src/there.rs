@@ -449,7 +449,7 @@ pub fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
             vec![(owner, method.clone())]
         }
         ExprKind::Call { class, method, .. } => {
-            p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())).collect()
+            p.owners(class, method).into_iter().map(|o| (o.to_string(), method.clone())).collect()
         }
         ExprKind::New { ctor, .. } => match &e.ty {
             Type::Class(c, _) => vec![(c.clone(), ctor.clone())],
@@ -968,12 +968,15 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
             }
         }
         // One that overrides another is called in its place.
-        for (k, _) in
+        for (k, m) in
             p.methods.iter().filter(|(_, m)| !matches!(m.kind, MethodKind::Ctor | MethodKind::Static))
         {
-            for (class, _) in p.classes.iter().filter(|(c, _)| p.extends(&k.0, c)) {
+            if !(0..m.params.len()).any(|i| found.contains(&(k.clone(), i))) {
+                continue;
+            }
+            for class in p.all_supers(&k.0) {
                 let all: Vec<MethodKey> =
-                    p.targets(class, &k.1).into_iter().map(|(_, o)| (o, k.1.clone())).collect();
+                    p.owners(class, &k.1).into_iter().map(|o| (o.to_string(), k.1.clone())).collect();
                 if !all.contains(k) {
                     continue;
                 }
