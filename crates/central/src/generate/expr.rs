@@ -4478,9 +4478,8 @@ pub fn is_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Items(_)) || matches!(&e.kind, ExprKind::Op(name, _) if name == "list.of")
 }
 
-/// The method that does the operation and wraps around.
 /// The values of a list that is written out.
-fn listed(e: &Expr) -> &[Expr] {
+pub fn listed(e: &Expr) -> &[Expr] {
     match super::tables::items(e) {
         Some([one]) if matches!(one.kind, ExprKind::Items(_)) => {
             super::tables::items(one).unwrap_or_default()

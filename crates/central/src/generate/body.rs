@@ -2852,7 +2852,12 @@ impl Gen<'_> {
             let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
             return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
-        let mut items = self.items(over, write);
+        let named = if element.is_none() && counter.is_none() {
+            self.named_items(over, name, body, write)
+        } else {
+            None
+        };
+        let mut items = named.unwrap_or_else(|| self.items(over, write));
         // The loop has a copy of its own of what its body changes.
         if apart && items.mode != Mode::Own && !items.temp {
             let elem = items.elem;
@@ -3005,6 +3010,43 @@ impl Gen<'_> {
         };
         let (before, walked) = out_of_head(walked.strip_suffix(".into_iter()").unwrap_or(&walked));
         format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
+    }
+
+    /// `[&a, &b]`, for a loop over objects that have places of their own and stay there.
+    fn named_items(&mut self, over: &Expr, name: &str, body: &[Stmt], write: bool) -> Option<Items> {
+        let list = super::expr::is_literal(over).then(|| super::expr::listed(over))?;
+        let elem = self.f.arg(self.f.of(over), 0);
+        let object = matches!(self.f.shape(elem), Shape::Class(c)
+            if !self.is_exception(c) && !self.is_shared(c) && !self.pooled(c));
+        if !object
+            || self.is_copy(elem)
+            || self.f.null(elem)
+            || self.assigned(name)
+            || self.d.has(&Repair::Own(self.method.clone(), name.to_string()))
+        {
+            return None;
+        }
+        let mut places = HashSet::new();
+        for i in list {
+            let mut at = i;
+            while let ExprKind::Field { obj, .. } = &at.kind {
+                at = obj;
+            }
+            let ExprKind::Local(of) = &at.kind else { return None };
+            // What the loop changes is not in the way of itself.
+            let alone = !write || std::ptr::eq(at, i) && places.insert(of) && !uses(body, of);
+            if !alone || self.narrow.contains_key(of) {
+                return None;
+            }
+        }
+        let mut codes = Vec::new();
+        for i in list {
+            let v = self.val(i, write);
+            codes.push(if write { self.adapt_mut(v, false) } else { self.adapt_ref(&v, false) });
+        }
+        let mode = if write { Mode::Mut } else { Mode::Ref };
+        let code = format!("[{}]", codes.join(", "));
+        Some(Items { mode, temp: true, ..Items::own(code, elem) })
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.

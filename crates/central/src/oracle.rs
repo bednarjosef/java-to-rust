@@ -11,8 +11,8 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
-    holders, lookups, maker, maybe, methods, named, outright, parted, root, shorter, stacks, steady, syntax,
-    tails, twins, unfolded, usual, whole,
+    holders, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter, stacks, steady,
+    syntax, tails, twins, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -274,6 +274,7 @@ pub fn settle(
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
     let changed: Step = &|main, support| Some((changed::changed(main)?, support));
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+    let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
@@ -294,6 +295,7 @@ pub fn settle(
         shorter,
         tails,
         lookups,
+        looked,
         maybe,
         names,
         fields,

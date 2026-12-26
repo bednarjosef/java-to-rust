@@ -31,6 +31,7 @@ mod lasting;
 mod lent;
 mod library;
 mod literal;
+pub mod looked;
 pub mod lookups;
 mod made;
 pub mod maker;
@@ -48,6 +49,7 @@ pub mod outright;
 pub mod parted;
 pub mod parts;
 mod present;
+
 mod queues;
 mod regexes;
 mod renewed;

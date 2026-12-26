@@ -359,7 +359,7 @@ fn fits_closure(e: &Expr) -> bool {
 }
 
 /// Whether the expression is a place that is the same each time.
-fn is_steady(e: &Expr) -> bool {
+pub fn is_steady(e: &Expr) -> bool {
     match e {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(f) => is_steady(&f.base),
