@@ -20,15 +20,30 @@ pub fn one_name(text: &str) -> Option<String> {
     for (_, all) in all_fields(&file) {
         fields.extend(all.iter().filter_map(|f| f.ident.as_ref()).map(ToString::to_string));
     }
-    let now = each_function(text, &[false, false, true, true, true], &mut |f, moves| {
-        let mut names = Names { edits: Edits::new(f.text), moves, found: false };
-        names.visit_block(f.block);
-        names.found.then_some(names.edits)
-    });
-    let now = same(now.as_deref().unwrap_or(text)).or(now);
-    let last =
-        each_function(now.as_deref().unwrap_or(text), &[(); 2], &mut |f, ()| without_numbers(f, &fields));
-    last.or(now)
+    let names = |moves| Round::Names { moves };
+    let mut rounds = vec![names(false), names(false), names(true), names(true), names(true)];
+    rounds.extend([Round::Same; 8]);
+    rounds.extend([Round::Numbers; 2]);
+    each_function(text, &rounds, &mut |f, round| match round {
+        Round::Names { moves } => {
+            let mut names = Names { edits: Edits::new(f.text), moves, found: false };
+            names.visit_block(f.block);
+            names.found.then_some(names.edits)
+        }
+        Round::Same => same(f),
+        Round::Numbers => without_numbers(f, &fields),
+    })
+}
+
+/// What is looked for in a function.
+#[derive(Clone, Copy, PartialEq)]
+enum Round {
+    /// Second names; `moves`: also for values that get another name after they are made.
+    Names { moves: bool },
+    /// The names of a value all over the function, one value after the other.
+    Same,
+    /// Names like `target2`.
+    Numbers,
 }
 
 /// The function with better names than `target2`.
