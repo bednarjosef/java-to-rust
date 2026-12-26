@@ -224,6 +224,16 @@ fn shows_itself(ty: &Type) -> bool {
 /// The methods that each call can run, looked up while the methods' bodies are being changed.
 pub struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
 
+/// What a call asks for, to look for it without copies of the names.
+#[derive(Hash)]
+struct Asked<'a>(&'a str, &'a str, bool);
+
+impl hashbrown::Equivalent<(String, String, bool)> for Asked<'_> {
+    fn equivalent(&self, key: &(String, String, bool)) -> bool {
+        (self.0, self.1, self.2) == (key.0.as_str(), key.1.as_str(), key.2)
+    }
+}
+
 impl Targets {
     pub fn new(p: &Closed) -> Targets {
         // The classes that do each thing in their own way.
@@ -240,26 +250,30 @@ impl Targets {
         let mut out = HashMap::new();
         each_expr(p, &mut |e| {
             if let ExprKind::Call { class, method, direct, .. } = &e.kind {
-                let key = (class.clone(), method.clone(), *direct);
-                out.entry(key).or_insert_with(|| {
-                    let Some(own) = owners.get(method.as_str()) else { return Vec::new() };
-                    let found: BTreeSet<&str> = if *direct {
-                        version(p, own, class).into_iter().collect()
-                    } else {
-                        p.made(class).filter_map(|c| version(p, own, c)).collect()
-                    };
-                    found.into_iter().map(|o| (o.to_string(), method.clone())).collect::<Vec<_>>()
-                });
+                if out.contains_key(&Asked(class, method, *direct)) {
+                    return;
+                }
+                let found: BTreeSet<&str> = match owners.get(method.as_str()) {
+                    None => BTreeSet::new(),
+                    Some(own) if *direct => version(p, own, class).into_iter().collect(),
+                    Some(own) => p.made(class).filter_map(|c| version(p, own, c)).collect(),
+                };
+                let found = found.into_iter().map(|o| (o.to_string(), method.clone())).collect();
+                out.insert((class.clone(), method.clone(), *direct), found);
             }
         });
         Targets(out)
     }
 
+    /// The methods that the call can run, for one that makes no object.
+    pub fn called(&self, e: &Expr) -> &[MethodKey] {
+        let ExprKind::Call { class, method, direct, .. } = &e.kind else { return &[] };
+        self.0.get(&Asked(class, method, *direct)).map_or(&[], Vec::as_slice)
+    }
+
     pub fn of(&self, e: &Expr) -> Vec<MethodKey> {
         match &e.kind {
-            ExprKind::Call { class, method, direct, .. } => {
-                self.0.get(&(class.clone(), method.clone(), *direct)).cloned().unwrap_or_default()
-            }
+            ExprKind::Call { .. } => self.called(e).to_vec(),
             ExprKind::New { ctor, .. } => match &e.ty {
                 Type::Class(c, _) => vec![(c.clone(), ctor.clone())],
                 _ => Vec::new(),
