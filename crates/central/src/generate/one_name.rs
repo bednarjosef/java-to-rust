@@ -3,26 +3,31 @@
 //! gives `next` the value after it. And a name begins where it has its value.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, arguments, is_name, times_alone};
+use super::syntax::{all_functions, arguments, is_name, renamed, times_alone};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
-    let begun = once(text);
-    once(begun.as_deref().unwrap_or(text)).or(begun)
+    let mut now = once(text, false);
+    for moves in [false, true, true, true] {
+        now = once(now.as_deref().unwrap_or(text), moves).or(now);
+    }
+    now
 }
 
-fn once(text: &str) -> Option<String> {
+/// `moves`: whether to look for values that get another name after they are made.
+fn once(text: &str, moves: bool) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
-    let mut names = Names { edits: Edits::new(text), found: false };
+    let mut names = Names { edits: Edits::new(text), moves, found: false };
     all_functions(&file).for_each(|(_, _, _, block)| names.visit_block(block));
     names.found.then(|| names.edits.rendered(&(0..text.len())))
 }
 
 struct Names<'t> {
     edits: Edits<'t>,
+    moves: bool,
     found: bool,
 }
 
@@ -53,9 +58,54 @@ impl Names<'_> {
         }
     }
 
+    /// Gives a value from the start the name that it has in the end: `let mut list = Vec::new();
+    /// list.push(1); let words = list;`.
+    fn moved(&mut self, b: &syn::Block) -> bool {
+        for (j, s) in b.stmts.iter().enumerate() {
+            let Stmt::Local(l) = s else { continue };
+            let (Pat::Ident(to), Some(init)) = (&l.pat, &l.init) else { continue };
+            let Expr::Path(from) = &*init.expr else { continue };
+            let Some(from) = from.path.get_ident() else { continue };
+            let uses = |list: &[Stmt], name| {
+                list.iter().map(|s| times_alone(s.to_token_stream(), name)).sum::<usize>()
+            };
+            let plain = |p: &PatIdent| p.by_ref.is_none() && p.subpat.is_none();
+            let begins = b.stmts[..j].iter().enumerate().rev().find_map(|(i, s)| match s {
+                Stmt::Local(syn::Local { pat: Pat::Ident(p), init: Some(_), .. }) if p.ident == *from => {
+                    plain(p).then_some((i, p.mutability.is_some()))
+                }
+                _ => None,
+            });
+            let Some((i, mutable)) = begins else { continue };
+            if init.diverge.is_some()
+                || !plain(to)
+                || to.ident.to_string().ends_with(|c: char| c.is_ascii_digit())
+                || !l.attrs.is_empty()
+                || uses(&b.stmts[j + 1..], from) > 0
+                || uses(&b.stmts[i..j], &to.ident) > 0
+                || b.stmts[i..j].iter().any(|s| Field::finds(s, from))
+            {
+                continue;
+            }
+            let Stmt::Local(first) = &b.stmts[i] else { continue };
+            let mark = if mutable || to.mutability.is_some() { "mut " } else { "" };
+            for s in &b.stmts[i + 1..j] {
+                renamed(s.to_token_stream(), &from.to_string(), &to.ident.to_string(), &mut self.edits);
+            }
+            self.edits.put(at(&first.pat), format!("{mark}{}", to.ident));
+            self.edits.without(at(l));
+            self.found = true;
+            return true;
+        }
+        false
+    }
+
     /// Gives what `pat` binds the name that the first statement gives it, if nothing else uses the
     /// first name.
     fn renamed(&mut self, pat: &Pat, then: &[Stmt]) {
+        if self.moves {
+            return;
+        }
         let Some(Stmt::Local(l)) = then.first() else { return };
         let to = if let Pat::Type(t) = &l.pat { &*t.pat } else { &l.pat };
         let (Pat::Ident(to), Some(init)) = (to, &l.init) else { return };
@@ -131,8 +181,40 @@ impl<'a> Visit<'a> for Short<'_> {
     }
 }
 
+/// Whether the code makes or takes apart something with a field of the name.
+struct Field<'a>(&'a syn::Ident, bool);
+
+impl Field<'_> {
+    fn finds(s: &Stmt, name: &syn::Ident) -> bool {
+        let mut look = Field(name, false);
+        look.visit_stmt(s);
+        look.1
+    }
+}
+
+impl<'a> Visit<'a> for Field<'_> {
+    fn visit_member(&mut self, m: &'a syn::Member) {
+        self.1 |= matches!(m, syn::Member::Named(n) if n == self.0);
+    }
+
+    fn visit_expr_field(&mut self, f: &'a syn::ExprField) {
+        self.visit_expr(&f.base);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
+}
+
 impl<'a> Visit<'a> for Names<'_> {
     fn visit_block(&mut self, b: &'a syn::Block) {
+        if self.moves {
+            // One by one: the next round sees what it is called then.
+            if !self.moved(b) {
+                visit::visit_block(self, b);
+            }
+            return;
+        }
         for (i, s) in b.stmts.iter().enumerate() {
             let Stmt::Local(l) = s else { continue };
             match &l.init {
@@ -179,5 +261,27 @@ impl<'a> Visit<'a> for Names<'_> {
 
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_name;
+
+    #[test]
+    fn a_value_has_the_name_that_it_gets_in_the_end() {
+        let before = "fn f() -> V {\n    let mut list = V::new();\n    list.push(1);\n    let words = list;\n    words.shown();\n    words\n}\n";
+        let after = "fn f() -> V {\n    let mut words = V::new();\n    words.push(1);\n        words.shown();\n    words\n}\n";
+        assert_eq!(one_name(before).as_deref(), Some(after));
+        assert_eq!(
+            one_name("fn f() {\n    let list = V::new();\n    let words = list;\n    list.b(words);\n}\n"),
+            None
+        );
+        assert_eq!(
+            one_name(
+                "fn f() {\n    let list = 1;\n    let p = P { list: 2 };\n    let words = list;\n    g(words, p);\n}\n"
+            ),
+            None
+        );
     }
 }
