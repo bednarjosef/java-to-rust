@@ -1351,6 +1351,21 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             let ExprKind::Cast(c) = &mut of.kind else { unreachable!("checked") };
             Some(take(c).kind)
         }
+        // The number of a character that was only made of a number, and may be none by itself.
+        ExprKind::Cast(of)
+            if e.ty == Type::I32
+                && of.ty == Type::Char
+                && matches!(&of.kind, ExprKind::Cast(n) if n.ty == Type::I32) =>
+        {
+            let ExprKind::Cast(n) = &mut of.kind else { unreachable!("checked") };
+            let (id, line) = (of.id, of.line);
+            let n = Box::new(take(n));
+            let low = Expr { id, ty: Type::I32, line, kind: ExprKind::Int(0xffff) };
+            Some(match n.kind {
+                ExprKind::Int(n) => ExprKind::Int(n & 0xffff),
+                _ => ExprKind::Binary { op: BinOp::And, l: n, r: Box::new(low) },
+            })
+        }
         ExprKind::Cast(of) => match (&mut of.kind, bits(&e.ty)) {
             (ExprKind::Int(n), Some(bits)) if of.ty.is_int() => {
                 Some(ExprKind::Int(*n << (64 - bits) >> (64 - bits)))

@@ -27,6 +27,15 @@ public final class CharacterMethods {
     public static char reverseBytes(char c) {
         return (char) (c << 8 | c >> 8);
     }
+
+    public static char highSurrogate(int code) {
+        return (char) ((code - 0x10000 >>> 10) + 0xd800);
+    }
+
+    public static char lowSurrogate(int code) {
+        return (char) ((code & 0x3ff) + 0xdc00);
+    }
+
     /** The number of a letter that takes two characters. */
     public static int toCodePoint(char high, char low) {
         return 0x10000 + (high - 0xd800 << 10) + low - 0xdc00;

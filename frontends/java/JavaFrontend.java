@@ -591,10 +591,29 @@ final class Lowering {
                 && List.of("List", "Set", "Deque").contains(String.valueOf(JavaOps.type(to.tsym.getQualifiedName().toString())));
     }
 
+    /** Whether a list of the program's own collections is wanted as one of the library's: `List<Chain<T>>` as `List<Iterable<T>>`. */
+    boolean asCollections(Type from, Type to) {
+        if (from.tsym == null || to.tsym == null || ours(to.tsym) || from.isPrimitive()
+                || !"List".equals(JavaOps.type(to.tsym.getQualifiedName().toString()))
+                || collected(from) == null && (ours(from.tsym) || !"List".equals(JavaOps.type(from.tsym.getQualifiedName().toString())))) {
+            return false;
+        }
+        Type own = part(from);
+        Type wanted = part(to);
+        return own != null && wanted != null && asCollection(own, wanted) && "List".equals(JavaOps.type(wanted.tsym.getQualifiedName().toString()));
+    }
+
+    /** What is in a collection of the type, or null. */
+    Type part(Type t) {
+        Type over = JavaFrontend.types.asSuper(t, JavaFrontend.symbols.iterableType.tsym);
+        return over == null || over.getTypeArguments().isEmpty() ? null : JavaFrontend.types.wildUpperBound(over.getTypeArguments().head);
+    }
+
     /** The map that a map of the program is, as a type, or null if it is none. */
     Type mapped(Type t) {
-        ClassSymbol base = JavaFrontend.elements.getTypeElement(ClassLowering.MAP) instanceof ClassSymbol c ? c : null;
-        return base == null || t.tsym == null || !ours(t.tsym) ? null : JavaFrontend.types.asSuper(t, base);
+        return t.tsym == null || !ours(t.tsym) ? null : ClassLowering.MAPS.stream().map(JavaFrontend.elements::getTypeElement)
+                .filter(ClassSymbol.class::isInstance).map(c -> JavaFrontend.types.asSuper(t, (ClassSymbol) c)).filter(Objects::nonNull)
+                .findFirst().orElse(null);
     }
 
     /** Whether a map of the program is wanted as one of the library's. */
@@ -605,7 +624,7 @@ final class Lowering {
 
     /** Whether a map of the program, whose type is given, does with its entries what the library's does. */
     boolean plainMap(Type t) {
-        for (ClassSymbol c = (ClassSymbol) t.tsym; !c.getQualifiedName().contentEquals(ClassLowering.MAP); c = (ClassSymbol) c.getSuperclass().tsym) {
+        for (ClassSymbol c = (ClassSymbol) t.tsym; !ClassLowering.MAPS.contains(c.getQualifiedName().toString()); c = (ClassSymbol) c.getSuperclass().tsym) {
             for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor())) {
                 if (root((MethodSymbol) s) != s) {
                     return false;
@@ -703,6 +722,7 @@ final class Lowering {
         }
         MethodSymbol root = root(m);
         return root != m && ours((ClassSymbol) root.owner) && (asCollection(m.getReturnType(), root.getReturnType())
+                || asCollections(m.getReturnType(), root.getReturnType())
                 || elements(m.getReturnType(), root.getReturnType()) != null) ? root : null;
     }
 

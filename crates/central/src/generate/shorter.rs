@@ -430,7 +430,7 @@ fn given(s: &Stmt) -> Option<&syn::ExprAssign> {
 }
 
 /// Whether a closure can work out the expression: nothing in it leaves the function.
-fn fits_closure(e: &Expr) -> bool {
+pub fn fits_closure(e: &Expr) -> bool {
     struct Leaves(bool);
     impl<'a> Visit<'a> for Leaves {
         fn visit_expr(&mut self, e: &'a Expr) {

@@ -57,8 +57,8 @@ final class Library {
     /** The summaries of numbers. */
     private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
     /** What most programs name, but few extend. */
-    private static final String LIST = "ArrayList";
-    private static final Pattern LISTS = Pattern.compile("\\bextends\\s+(java\\.util\\.)?ArrayList\\b");
+    private static final Set<String> EXTENDED = Set.of("ArrayList", "HashMap", "HashSet", "LinkedHashSet");
+    private static final Pattern EXTENDS = Pattern.compile("\\bextends\\s+(?:java\\.util\\.)?(" + String.join("|", EXTENDED) + ")\\b");
     /** What a program calls that a method of a class here does: that class. */
     private static final Map<String, Pattern> CALLED = Map.of(
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
@@ -137,12 +137,8 @@ final class Library {
         Set<String> found = new HashSet<>();
         for (File f : program) {
             String text = Files.readString(f.toPath());
-            Matcher m = names.matcher(text);
-            while (m.find()) {
-                if (!m.group(1).equals(LIST) || LISTS.matcher(text).find()) {
-                    found.add(m.group(1));
-                }
-            }
+            Stream.of(names, EXTENDS).forEach(p -> p.matcher(text).results().map(m -> m.group(1))
+                    .filter(name -> p == EXTENDS || !EXTENDED.contains(name)).forEach(found::add));
             if (SUMMARY.matcher(text).find()) {
                 found.addAll(SUMMARIES);
             }

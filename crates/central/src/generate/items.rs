@@ -105,7 +105,7 @@ type Shared = (String, String, String);
 
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
-        let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
+        let class = self.p.moved.get(key).or_else(|| self.p.classes.get(&key.0)).map_or(0, |c| c.order());
         let line = self.p.methods.get(key).map_or(u32::MAX, |m| m.line);
         let text = if self.p.methods.contains_key(key) {
             let name = text.split_once("fn ").map_or("", |(_, t)| t.split(['(', '<']).next().unwrap_or(""));

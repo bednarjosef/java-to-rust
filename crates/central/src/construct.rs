@@ -123,6 +123,21 @@ fn stays(e: &Expr, later: &[Part]) -> bool {
     }
 }
 
+/// Whether the constructor is given another object of the class and nothing else, and begins with
+/// what that one has.
+pub fn copies(m: &Method) -> bool {
+    let [Param { name: of, ty }] = &m.params[..] else { return false };
+    let given = |s: &Stmt| {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else {
+            return false;
+        };
+        matches!((&target.kind, &value.kind),
+            (ExprKind::Field { name, .. }, ExprKind::Field { obj, name: same, .. })
+                if name == same && matches!(&obj.kind, ExprKind::Local(n) if n == of))
+    };
+    *ty == m.ret && m.body.iter().flatten().any(given)
+}
+
 /// `size = 0; ..; size++;` is `size = 1`, where nothing in between asks for it.
 pub fn counted(body: &mut Vec<Stmt>) {
     let mut known: HashMap<String, Option<(i64, Option<usize>)>> = HashMap::new();
