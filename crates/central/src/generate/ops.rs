@@ -1209,8 +1209,8 @@ impl Gen<'_> {
                     return (self.error(format!("the natural order of {c}, which has none")), ATOM);
                 };
                 let key = (owner, "compareTo/1".to_string());
-                if self.queues_order
-                    && self.pooled(&c)
+                if self.pooled(&c)
+                    && (self.queues_order || self.compares_once(&key))
                     && let Some(order) = self.compared_within(&key, &a, &b)
                 {
                     return order;
@@ -1230,7 +1230,8 @@ impl Gen<'_> {
                 self.world(level);
                 let name = self.method_name(&key);
                 let b = self.adapt_ref(&b, false);
-                (format!("{}.{name}({b}, world).cmp(&0)", tight(&a.code, a.prec, ATOM)), ATOM)
+                let sign = if self.f.orders.contains(&key) { "" } else { ".cmp(&0)" };
+                (format!("{}.{name}({b}, world){sign}", tight(&a.code, a.prec, ATOM)), ATOM)
             }
             Shape::Entry | Shape::List if self.partly_ordered(a.ty).is_some() => {
                 let lent = match b.code.strip_prefix('*') {
@@ -1250,6 +1251,15 @@ impl Gen<'_> {
             }
             s => (self.error(format!("the order of two {s:?}")), ATOM),
         }
+    }
+
+    /// Whether the method compares one field of the two objects, and does nothing else.
+    fn compares_once(&self, method: &MethodKey) -> bool {
+        let field = |e: &Expr| matches!(&e.kind, ExprKind::Field { obj, .. } if !matches!(obj.kind, ExprKind::Field { .. }));
+        let order = self.p.methods[method].body.as_ref().and_then(|b| super::orders::compared(b));
+        order.is_some_and(
+            |e| matches!(&e.kind, ExprKind::Op(name, args) if name == "compare" && args.iter().all(field)),
+        )
     }
 
     /// What the method compares two objects by, written out for these two.
@@ -5915,7 +5925,13 @@ impl Gen<'_> {
                         };
                         return self.own_val(code, BLOCK, ty);
                     }
-                    return out!("{b}.replace_range({i}..{i} + 1, &{c}.to_string())");
+                    let c = match &args[2].kind {
+                        ExprKind::Char(c) if let Some(c) = char::from_u32(*c) => {
+                            format!("{:?}", c.to_string())
+                        }
+                        _ => format!("&{c}.to_string()"),
+                    };
+                    return out!("{b}.replace_range({i}..{i} + 1, {c})");
                 }
                 let to = self.start_of(&args[0], &args[2]);
                 let to = if self.index_is_length(&args[2], &args[0]) {
@@ -5963,8 +5979,19 @@ impl Gen<'_> {
                     None => out!("{}.is_ascii_{kind}()", tight(&v.0, v.1, ATOM)),
                 }
             }
-            "char.is_letter" => out!("{}.is_alphabetic()", number!(0)),
-            "char.is_letter_or_digit" => out!("{}.is_alphanumeric()", number!(0)),
+            "char.is_letter" | "char.is_letter_or_digit" | "char.is_upper" | "char.is_lower" => {
+                let kind = match name {
+                    "char.is_letter" => "alphabetic",
+                    "char.is_letter_or_digit" => "alphanumeric",
+                    "char.is_upper" => "uppercase",
+                    _ => "lowercase",
+                };
+                let v = self.prim(&args[0]);
+                match super::expr::byte_of(&v.0) {
+                    Some(byte) => out!("{byte}.is_ascii_{kind}()"),
+                    None => out!("{}.is_{kind}()", tight(&v.0, v.1, ATOM)),
+                }
+            }
             "char.is_space" if self.f.wide(self.f.of(&args[0])) => {
                 self.helpers.insert("is_space");
                 out!("is_space({})", self.prim(&args[0]).0)
@@ -5979,8 +6006,6 @@ impl Gen<'_> {
                 let code = format!("{{ let c = {c}; c.is_whitespace() && !c.is_control() }}");
                 self.own_val(code, BLOCK, ty)
             }
-            "char.is_upper" => out!("{}.is_uppercase()", number!(0)),
-            "char.is_lower" => out!("{}.is_lowercase()", number!(0)),
             "char.upper" | "char.lower" => {
                 let way = if name == "char.upper" { "upper" } else { "lower" };
                 if self.f.wide(self.f.of(&args[0])) {
@@ -6591,6 +6616,7 @@ impl Gen<'_> {
                 self.own_val(code, prec, ty)
             }
             "task.spawn" => out!("{}", self.spawned(e, &args[0])),
+            crate::forks::TWO => out!("{}", self.at_once(e, args)),
             crate::waits::WAITED => {
                 let (guard, condvar) = (self.val(&args[0], false).code, self.val(&args[1], false).code);
                 let guard = guard.trim_start_matches('*');
@@ -6616,7 +6642,6 @@ impl Gen<'_> {
             }
             "task.join_all" => {
                 let t = self.f.of(&args[0]);
-            crate::forks::TWO => out!("{}", self.at_once(e, args)),
                 let all = self.own(&args[0], t);
                 out!("{all}.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()")
             }
