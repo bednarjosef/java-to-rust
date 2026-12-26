@@ -342,6 +342,16 @@ fn is_done(e: &Expr) -> bool {
         && matches!(c.args.first(), Some(Expr::Tuple(t)) if t.elems.is_empty()))
 }
 
+/// The test of the letter that a number stands for: `|it| char::from_u32(it as u32).is_some_and(test)`.
+fn letter_test(e: &Expr) -> Option<&Expr> {
+    let Expr::Closure(c) = e else { return None };
+    let Expr::MethodCall(m) = &*c.body else { return None };
+    let made = m.receiver.to_token_stream().to_string();
+    let name = c.inputs.first()?.to_token_stream();
+    let fits = m.method == "is_some_and" && made == format!("char :: from_u32 ({name} as u32)");
+    m.args.first().filter(|_| fits && c.inputs.len() == 1)
+}
+
 /// `|it| it`
 fn is_itself(e: &Expr) -> bool {
     matches!(e, Expr::Closure(c) if matches!(c.inputs.first(), Some(syn::Pat::Ident(p))
@@ -378,6 +388,31 @@ impl<'a> Visit<'a> for Look<'_, '_> {
                 self.found = true;
             }
         }
+        // `|r| r.cells().collect::<String>()` for `|r| { let row: String = r.cells().collect(); row }`
+        if let (Expr::Block(b), ReturnType::Default) = (&*c.body, &c.output)
+            && b.label.is_none()
+            && let [Stmt::Local(l), Stmt::Expr(last, None)] = &b.block.stmts[..]
+            && let Some(init) = l.init.as_ref().filter(|i| i.diverge.is_none())
+            && let (name, ty) = (match &l.pat {
+                Pat::Type(t) => (&*t.pat, Some(&*t.ty)),
+                name => (name, None),
+            })
+            && matches!(name, Pat::Ident(name) if name.by_ref.is_none() && is_name(last, &name.ident.to_string()))
+        {
+            let value = &self.text[at(&*init.expr)];
+            let value = match (ty, &*init.expr) {
+                (None, _) => Some(value.to_string()),
+                (Some(ty), Expr::MethodCall(m)) if m.method == "collect" && m.turbofish.is_none() => {
+                    value.strip_suffix("()").map(|v| format!("{v}::<{}>()", &self.text[at(ty)]))
+                }
+                _ => None,
+            };
+            if let Some(value) = value {
+                self.edits.put(at(&*c.body), value);
+                self.found = true;
+                return;
+            }
+        }
         let gives = self.gives.take();
         visit::visit_expr_closure(self, c);
         self.gives = gives;
@@ -394,6 +429,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
             let how = if r.mutability.is_some() { "iter_mut" } else { "iter" };
             self.edits.put(at(&*m.receiver).start..at(&*r.expr).start, "");
             self.edits.put(at(&*r.expr).end..at(&m.method).end, format!(".{how}"));
+            self.found = true;
+        }
+        // Letters that are numbers on the way to a test of letters.
+        if (m.method == "all" || m.method == "any")
+            && let Expr::MethodCall(first) = &*m.receiver
+            && first.method == "map"
+            && first.args.first().is_some_and(|f| f.to_token_stream().to_string() == "| c | c as i32")
+            && let Some(test) = m.args.first().and_then(letter_test)
+        {
+            let step = format!("{}({})", m.method, &self.text[at(test)]);
+            self.edits.put(at(&first.method).start..at(m).end, step);
             self.found = true;
         }
         if m.method == "map_or"
@@ -654,6 +700,22 @@ mod tests {
         let other = |text: &str| text.replace("i32) -> Result<()", "i32) -> Result<i32");
         let new = format!("{check}fn all() {{\nfails(|| check(1).map(|_| ()));\n}}\n");
         assert_eq!(direct(&other(&text)), Some(other(&new)));
+    }
+
+    #[test]
+    fn a_closure_gives_its_value_without_a_name() {
+        let text = "fn f(rows: &[Row]) -> Vec<String> {\nrows.iter().map(|r| {\nlet row: String = r.cells().collect();\nrow\n}).collect()\n}\n";
+        let new = "fn f(rows: &[Row]) -> Vec<String> {\nrows.iter().map(|r| r.cells().collect::<String>()).collect()\n}\n";
+        assert_eq!(direct(text).as_deref(), Some(new));
+        assert_eq!(direct(&text.replace("collect();", "sum();")), None);
+    }
+
+    #[test]
+    fn letters_are_tested_as_letters() {
+        let text = "fn f(part: &str) -> bool {\npart.chars().map(|c| c as i32)\
+                    .all(|it| char::from_u32(it as u32).is_some_and(|c| c.is_ascii_digit()))\n}\n";
+        let new = "fn f(part: &str) -> bool {\npart.chars().all(|c| c.is_ascii_digit())\n}\n";
+        assert_eq!(direct(text).as_deref(), Some(new));
     }
 
     #[test]

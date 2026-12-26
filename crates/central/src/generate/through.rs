@@ -315,8 +315,12 @@ impl Look<'_> {
                 && self.types.field(&way.of, name).is_none()
                 && syn::parse_str::<syn::Ident>(name).is_ok()
         };
-        let longer = || Some(format!("{}_{last}", super::snake(&self.kept_in(way)?)));
-        Some(last.to_string()).filter(|n| alone && free(n)).or_else(|| longer().filter(free))
+        // What a method on the way gives says more than what is in the list.
+        let method =
+            way.path.rsplit('.').skip(1).filter_map(|p| p.strip_suffix("()")).find(|p| *p != "unwrap");
+        let after = |on: String| Some(format!("{on}_{last}")).filter(free);
+        let short = Some(last.to_string()).filter(|n| alone && free(n));
+        short.or_else(|| after(method?.to_string())).or_else(|| after(super::snake(&self.kept_in(way)?)))
     }
 
     /// What is at the end of the way, if that is copied.

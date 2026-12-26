@@ -358,11 +358,65 @@ impl Gen<'_> {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("std::path::absolute({path})"), ty)
             }
+            "path.normal" => {
+                self.helpers.insert("normalized");
+                let path = self.path_of(&args[0]);
+                own(self, format!("normalized({path})"))
+            }
+            "path.way" => {
+                self.helpers.insert("way_between");
+                self.panics = true;
+                let (from, to) = (self.path_of(&args[0]), self.path_of(&args[1]));
+                own(self, format!("way_between({from}, {to})"))
+            }
+            // What the names are of a path, of which each is a path as well.
+            "path.count" | "path.at" | "path.part" | "path.names" => {
+                self.helpers.insert("names_in");
+                let path = self.path_of(&args[0]);
+                let names = format!("names_in({path})");
+                match name {
+                    "path.count" => self.own_val(format!("{names}.count() as i32"), super::AS, ty),
+                    "path.at" => {
+                        self.panics = true;
+                        let at = self.index(&args[1]);
+                        Val { mode: Mode::Ref, ..own(self, format!("{names}.nth({at}).unwrap()")) }
+                    }
+                    "path.part" => {
+                        let (from, to) = (self.index(&args[1]), self.index(&args[2]));
+                        own(self, format!("{names}.take({to}).skip({from}).collect::<PathBuf>()"))
+                    }
+                    _ => own(self, format!("{names}.map(Path::to_path_buf).collect::<Vec<_>>()")),
+                }
+            }
+            "path.root" => {
+                let v = self.on(&args[0]);
+                Val { null: true, ..own(self, format!("{v}.has_root().then(|| PathBuf::from(\"/\"))")) }
+            }
             "path.relative_to" => {
                 self.panics = true;
                 let v = self.on(&args[0]);
                 let from = self.path_of(&args[1]);
                 Val { mode: Mode::Ref, ..own(self, format!("{v}.strip_prefix({from}).unwrap()")) }
+            }
+            // What is there itself, and not what it links to.
+            "fs.itself" | "fs.itself_dir" | "fs.itself_file" => {
+                let v = self.on(&args[0]);
+                let test = match name {
+                    "fs.itself" => ".is_ok()",
+                    "fs.itself_dir" => ".is_ok_and(|of| of.is_dir())",
+                    _ => ".is_ok_and(|of| of.is_file())",
+                };
+                own(self, format!("{v}.symlink_metadata(){test}"))
+            }
+            // When it was changed, in milliseconds, or zero if there is no such file.
+            "fs.changed" => {
+                self.panics = true;
+                let path = self.path_of(&args[0]);
+                let since = "at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64";
+                own(
+                    self,
+                    format!("fs::metadata({path}).and_then(|of| of.modified()).map_or(0, |at| {since})"),
+                )
             }
             "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.is_symlink" => {
                 let v = self.on(&args[0]);
@@ -611,6 +665,36 @@ impl Gen<'_> {
             text = text.replace(&format!("-({code})"), &format!("-({code}_i32)"));
         }
         text
+    }
+
+    /// Names of 128 bits.
+    pub fn uuid(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        match name {
+            "uuid.parse" => {
+                let text = self.text_of(&args[0]);
+                self.parsed(name, format!("Uuid::parse_str({text})"), &args[0], ty)
+            }
+            "uuid.random" => own(self, "Uuid::new_v4()".into()),
+            "uuid.of" => {
+                let (high, low) = (self.prim(&args[0]), self.prim(&args[1]));
+                own(self, format!("Uuid::from_u64_pair({}, {})", bits(&high, "u64"), bits(&low, "u64")))
+            }
+            "uuid.version" => {
+                let of = self.on(&args[0]);
+                self.own_val(format!("{of}.get_version_num() as {}", super::prim(&e.ty)), super::AS, ty)
+            }
+            "uuid.high" | "uuid.low" => {
+                let of = self.on(&args[0]);
+                let which = usize::from(name == "uuid.low");
+                self.own_val(format!("{of}.as_u64_pair().{which} as i64"), super::AS, ty)
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
     }
 
     pub fn big(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {

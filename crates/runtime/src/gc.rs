@@ -3050,8 +3050,8 @@ fn mark_and_sweep(
             continue;
         }
         let lists = unsafe { &*t.lists.get() };
-        for class in 0..CLASSES {
-            let mut p = lists.heads[class].get() as usize;
+        for head in &lists.heads {
+            let mut p = head.get() as usize;
             while p != 0 {
                 marker.keep(p);
                 p = unsafe { (p as *const usize).read() };

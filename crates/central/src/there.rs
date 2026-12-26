@@ -875,6 +875,14 @@ impl Walker<'_> {
                 self.expr(r);
                 self.meet(&before);
             }
+            // The test goes first: a resource that is missing is not closed.
+            ExprKind::Op(op, args) if op == "close" && args.len() == 2 => {
+                self.expr(&args[1]);
+                let before = self.known.clone();
+                self.learn_from(&args[1], true);
+                self.expr(&args[0]);
+                self.meet(&before);
+            }
             ExprKind::Cond { c, t, e: other } => {
                 self.expr(c);
                 let before = self.known.clone();

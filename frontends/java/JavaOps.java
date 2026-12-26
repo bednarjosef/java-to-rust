@@ -85,6 +85,9 @@ final class JavaOps {
         }
     }
 
+    /** What a collector says of itself, which is for streams that several threads go through. */
+    static final String CHARACTERISTICS = "java.util.stream.Collector.Characteristics";
+
     static {
         types("List", "java.util.List", "java.util.ArrayList", "java.util.Collection", "java.util.AbstractList",
                 "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector",
@@ -122,7 +125,7 @@ final class JavaOps {
                 "com.fasterxml.jackson.databind.node.LongNode", "com.fasterxml.jackson.databind.node.DoubleNode",
                 "com.fasterxml.jackson.databind.node.BooleanNode", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
                 "com.fasterxml.jackson.databind.node.ObjectNode", "com.fasterxml.jackson.databind.node.ArrayNode");
-        types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
+        types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType", CHARACTERISTICS);
         // Options that the operations do without, and what only leads to an operation.
         types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
                 "java.nio.file.CopyOption");
@@ -144,6 +147,7 @@ final class JavaOps {
                 "java.io.FileInputStream", "java.io.StringReader");
         ops("java.io.InputStream", "readAllBytes/0=str.bytes");
         types("Lib:Big", "java.math.BigInteger");
+        types("Lib:Uuid", "java.util.UUID");
         types("Lib:Pattern", "java.util.regex.Pattern");
         types("Lib:Matcher", "java.util.regex.Matcher");
         types("Lib:Captures", "java.util.regex.MatchResult");
@@ -351,7 +355,12 @@ final class JavaOps {
             newVirtualThreadPerTaskExecutor/0=pool.new""");
         ops("java.util.concurrent.ForkJoinPool", "commonPool/0=pool.new");
         ops("java.util.concurrent.Future", "get/0=task.join");
-        ops("java.util.concurrent.CompletableFuture", "supplyAsync/1=task.run runAsync/1=task.run get/0=task.join join/0=task.join");
+        ops("java.util.concurrent.CompletableFuture", """
+            supplyAsync/1=task.run runAsync/1=task.run supplyAsync/2=task.run_by runAsync/2=task.run_by get/0=task.join
+            join/0=task.join completedFuture/1=task.done allOf/1=task.all_of thenApply/1=task.then thenAccept/1=task.then
+            thenRun/1=task.then thenApplyAsync/1=task.then thenAcceptAsync/1=task.then thenRunAsync/1=task.then
+            thenApplyAsync/2=task.then thenAcceptAsync/2=task.then thenRunAsync/2=task.then thenCompose/1=task.then_task
+            thenCombine/2=task.with thenAcceptBoth/2=task.with thenCombineAsync/2=task.with""");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close
@@ -398,6 +407,9 @@ final class JavaOps {
             hashCode/0=hash toString/0=text min/1=big.min max/1=big.max shiftLeft/1=big.shl shiftRight/1=big.shr
             gcd/1=big.gcd longValueExact/0=big.exact_i64 intValueExact/0=big.exact_i32 modPow/2=big.mod_pow sqrt/0=big.sqrt
             and/1=big.and or/1=big.or xor/1=big.xor not/0=big.not testBit/1=big.bit toString/1=big.to_radix""");
+        ops("java.util.UUID", """
+            fromString/1=uuid.parse randomUUID/0=uuid.random getMostSignificantBits/0=uuid.high getLeastSignificantBits/0=uuid.low
+            version/0=uuid.version toString/0=text equals/1=equals hashCode/0=hash compareTo/1=compare""");
         ops("java.util.regex.Pattern", """
             compile/1=regex.new compile/2=regex.new matcher/1=matcher.new matches/2=regex.matches split/1=regex.split
             split/2=regex.split_limit pattern/0=regex.text toString/0=regex.text quote/1=regex.quote""");
@@ -411,12 +423,13 @@ final class JavaOps {
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
             endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare
-            toRealPath/v=fs.canonicalize""");
+            toRealPath/v=fs.canonicalize normalize/0=path.normal relativize/1=path.way getNameCount/0=path.count
+            getName/1=path.at subpath/2=path.part getRoot/0=path.root""");
         ops("java.nio.file.Paths", "get/v=path.of");
         ops("java.io.File", """
             toPath/0=same_value getName/0=path.text<path.name getPath/0=path.text toString/0=path.text exists/0=fs.exists
             isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent isAbsolute/0=path.is_absolute
-            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length
+            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length lastModified/0=fs.changed
             delete/0=fs.removed mkdir/0=fs.dir_made mkdirs/0=fs.dirs_made""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text

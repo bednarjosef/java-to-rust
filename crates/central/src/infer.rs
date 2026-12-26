@@ -89,6 +89,8 @@ pub struct Node {
     pub ordered: bool,
     /// Something changes it after it is made.
     pub written: bool,
+    /// Something asks which one it is, and not what is in it: `list == other`.
+    pub told_apart: bool,
     /// Something refuses to change: the program can tell that it is a read-only one.
     pub frozen: bool,
     /// It refuses only to get longer or shorter: each of its elements can be another one.
@@ -150,6 +152,8 @@ pub struct Facts {
     pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
+    /// Whether a pattern of the program looks around or goes back to what a part of it matched.
+    pub fancy: bool,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
     /// The objects that are filled in before anyone else has them.
@@ -245,6 +249,8 @@ struct Infer<'a> {
     letters: HashSet<ExprId>,
     /// The keys, values and entries of maps, each with its map.
     views: Vec<(Ty, Ty)>,
+    /// The elements of new arrays, of which it is only seen later what they are.
+    made: Vec<Ty>,
     /// Whether what goes into a queue can be missing, and whether its elements can, with the queue.
     puts: Vec<(u32, u32, Ty)>,
     /// What goes into containers without edges yet, for [`Infer::kept`] to decide about.
@@ -295,6 +301,7 @@ pub fn infer(p: &Closed) -> Facts {
         young: Default::default(),
         orders: BTreeSet::new(),
         growing: Vec::new(),
+        fancy: false,
         paired: false,
     };
     let method = (String::new(), String::new());
@@ -313,6 +320,7 @@ pub fn infer(p: &Closed) -> Facts {
         yields: Vec::new(),
         letters: HashSet::new(),
         views: Vec::new(),
+        made: Vec::new(),
         puts: Vec::new(),
         kept: Vec::new(),
         sought: Vec::new(),
@@ -405,6 +413,12 @@ pub fn infer(p: &Closed) -> Facts {
             i.kept.push((from, to));
         }
     }
+    // The rest of the program says what the array holds: numbers are never missing.
+    for element in std::mem::take(&mut i.made) {
+        if !matches!(i.f.shape(element), Shape::Prim(_)) {
+            i.mark(element.null);
+        }
+    }
     i.kept();
     i.solve();
     if let Some(why) = &i.why {
@@ -418,6 +432,11 @@ pub fn infer(p: &Closed) -> Facts {
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
     i.f.there = std::mem::take(&mut i.there.values);
     i.f.filled = std::mem::take(&mut i.there.filled);
+    for id in crate::byte_places::find(p, &i.f) {
+        if let Some(ty) = &mut i.f.exprs[id as usize] {
+            ty.wide = 0;
+        }
+    }
     i.f
 }
 
@@ -542,6 +561,7 @@ impl Facts {
             made: BTreeSet::new(),
             ordered: false,
             written: false,
+            told_apart: false,
             frozen: false,
             settable: false,
             by: false,
@@ -671,6 +691,15 @@ impl Facts {
     pub fn of(&self, e: &Expr) -> Ty {
         let known = self.exprs.get(e.id as usize).copied().flatten();
         known.unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+    }
+
+    /// The same for a place that the program does not name itself, if it is known.
+    pub fn of_place(&self, e: &Expr) -> Option<Ty> {
+        self.exprs.get(e.id as usize).copied().flatten().or_else(|| match &e.kind {
+            ExprKind::Field { class, name, .. } => self.fields.get(&(class.clone(), name.clone())).copied(),
+            ExprKind::Index { array, .. } => self.of_place(array).map(|t| self.arg(t, 0)),
+            _ => None,
+        })
     }
 }
 
@@ -916,6 +945,7 @@ impl Infer<'_> {
         into.made.extend(from.made.iter().copied());
         into.ordered |= from.ordered;
         into.written |= from.written;
+        into.told_apart |= from.told_apart;
         into.frozen |= from.frozen;
         into.settable |= from.settable;
         into.by |= from.by;
@@ -951,7 +981,8 @@ impl Infer<'_> {
 
     /// Brings together places that hold unlike values.
     fn refuse(&mut self, text: String, what: String, line: u32) {
-        self.f.errors.push(Place { text, what, methods: vec![self.method.clone()], line });
+        let methods = vec![self.method.clone()];
+        self.f.errors.push(Place { text, what, methods, line, records: Vec::new() });
     }
 
     fn mix(&mut self, a: u32, b: u32) {
@@ -1613,6 +1644,7 @@ impl Infer<'_> {
                             if let Shape::Class(c) = self.f.shape(t).clone() {
                                 self.f.identity.insert(c);
                             }
+                            self.node(t).told_apart = true;
                         }
                     }
                 }
@@ -1625,6 +1657,16 @@ impl Infer<'_> {
                 self.expr(r);
                 self.known = before;
                 self.forget(&[r]);
+                self.fresh(&e.ty)
+            }
+            // The test goes first: a resource that is missing is not closed.
+            ExprKind::Op(op, args) if op == "close" && args.len() == 2 => {
+                self.expr(&args[1]);
+                let before = self.known.clone();
+                self.learn(narrows(&args[1], true));
+                self.expr(&args[0]);
+                self.known = before;
+                self.forget(&[&args[0]]);
                 self.fresh(&e.ty)
             }
             ExprKind::Cond { c, t, e: other } => {
@@ -1770,8 +1812,10 @@ impl Infer<'_> {
                     of = inner;
                 }
                 let none = matches!(dims[0].kind, ExprKind::Int(0));
-                if !none && (!matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)))
-                {
+                let shape = self.f.shape(element);
+                if !none && *shape == Shape::Unknown {
+                    self.made.push(element);
+                } else if !none && (!matches!(shape, Shape::Prim(_)) || matches!(of, Type::Boxed(_))) {
                     self.mark(element.null);
                 }
                 out
@@ -1784,6 +1828,13 @@ impl Infer<'_> {
                     self.keep(t, element);
                 }
                 out
+            }
+            // What a `try` closes is tested first, and none of it has happened yet where the body runs.
+            ExprKind::Op(name, args) if name == "close" => {
+                let known = self.known.clone();
+                args.iter().rev().for_each(|a| _ = self.expr(a));
+                self.known = known;
+                self.fresh(&e.ty)
             }
             ExprKind::Op(name, args) => {
                 let sources = self.leave_order(e, name, args);
@@ -2094,6 +2145,17 @@ impl Infer<'_> {
             "task.join" => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
+            }
+            crate::forks::TWO => {
+                let r = out(self);
+                for (i, f) in t.iter().enumerate() {
+                    let made = self.call(*f, &[]);
+                    if e.ty != Type::Void {
+                        let to = self.arg(r, i);
+                        self.flow(made, to);
+                    }
+                }
+                r
             }
             "task.join_all" => {
                 let r = out(self);
@@ -2840,7 +2902,7 @@ impl Infer<'_> {
                 self.mark(r.dynamic);
                 r
             }
-            "enum.name" | "class.name" | "class.full_name" => out(self),
+            "enum.name" | "class.name" | "class.full_name" | "class.asked" => out(self),
             "enum.values" => out(self),
             "sys.env" | "input.line" | "lines.next" => {
                 let r = out(self);
@@ -2860,6 +2922,13 @@ impl Infer<'_> {
                     }
                 }
                 r
+            }
+            "regex.new" => {
+                self.f.fancy |= match &args[0].kind {
+                    ExprKind::Str(s) => crate::patterns::Pattern::read(s).is_some_and(|p| p.fancy),
+                    _ => crate::generate::regexes::keeps(&args[0]),
+                };
+                out(self)
             }
             // What a text can have in it, the pattern has to know, and what is found of the text.
             _ if name.starts_with("regex.") && t.len() > 1 => {
@@ -2909,7 +2978,7 @@ impl Infer<'_> {
                 self.mark(r.dynamic);
                 if name == "match.maybe" { self.missing(r) } else { r }
             }
-            "json.get" | "json.get_at" | "path.parent" => {
+            "json.get" | "json.get_at" | "path.parent" | "path.root" => {
                 let r = out(self);
                 self.missing(r)
             }
@@ -2935,6 +3004,8 @@ impl Infer<'_> {
                 let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
                 if a == Shape::Unknown || b == Shape::Unknown || a == b {
                     self.alike(t[0], t[1]);
+                } else if matches!((a, b), (Shape::List, Shape::Deque) | (Shape::Deque, Shape::List)) {
+                    self.alike(self.f.arg(t[0], 0), self.f.arg(t[1], 0));
                 }
                 out(self)
             }
@@ -3184,8 +3255,11 @@ pub fn pure(e: &Expr) -> bool {
             !fails && pure(l) && pure(r)
         }
         ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
-        // A cast to a class that is still there can fail.
-        ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
+        // A cast to a class that is still there can fail, but `(Class<T>) x.getClass()` is one.
+        ExprKind::Cast(inner) => {
+            let class = matches!(&inner.kind, ExprKind::Op(name, _) if name.starts_with("class"));
+            (inner.ty.is_prim() || e.ty == Type::Any || class) && pure(inner)
+        }
         ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => pure(e),
         ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
         // The program's own `equals` can do anything.
@@ -3209,6 +3283,8 @@ pub fn pure(e: &Expr) -> bool {
                     | "math.abs"
                     | "math.min"
                     | "math.max"
+                    | "class_of"
+                    | "class.asked"
             ) && args.iter().all(pure)
         }
         _ => false,

@@ -1,6 +1,7 @@
 //! An object that knows its owner, and that only one method of the owner ever sees, as long as the
 //! method runs: the printer of one row, say, which goes back to the whole printer for everything.
-//! Its fields are as good as locals of the method.
+//! Its fields are as good as locals of the method. So are those of an object that only hands functions
+//! to the method: as locals, they are closures, and in an object each would need a place on the heap.
 
 use crate::dissolve::{Numbers, all_filled, given_again, is_const, takes_fields, worked_out};
 use crate::ir::*;
@@ -66,9 +67,12 @@ fn found(p: &Closed, body: &[Stmt], numbers: &mut Numbers) -> Option<(String, Lo
             let (fields, values) = worked_out(c, m, MOST)?;
             (fields, all_filled(values, &m.params, args, numbers, &again)?)
         };
-        let owned =
-            fields.iter().zip(&values).any(|(f, v)| f.name == "outer" || matches!(v.kind, ExprKind::This));
-        if !owned || fields.len() != values.len() || fields.len() > MOST {
+        let loose = |(f, v): (&Param, &Expr)| {
+            f.name == "outer"
+                || matches!(v.kind, ExprKind::This | ExprKind::Lambda { .. })
+                || matches!(f.ty, Type::Fn(..))
+        };
+        if !fields.iter().zip(&values).any(loose) || fields.len() != values.len() || fields.len() > MOST {
             return None;
         }
         let steady = |e: &Expr| {
@@ -76,8 +80,13 @@ fn found(p: &Closed, body: &[Stmt], numbers: &mut Numbers) -> Option<(String, Lo
                 || matches!(e.kind, ExprKind::This)
                 || matches!(&e.kind, ExprKind::Local(n) if !again.contains(n))
         };
+        // A function that is asked for once is written there: nothing runs until it is called.
+        let there = |f: &Param, value: &Expr| {
+            matches!(&value.kind, ExprKind::Lambda { body, .. } if !changes(body, &again))
+                && times(body, name, &f.name) == 1
+        };
         let local = |(f, value): (Param, Expr)| {
-            let is = !set.contains(&f.name) && steady(&value) && value.ty == f.ty;
+            let is = !set.contains(&f.name) && value.ty == f.ty && (steady(&value) || there(&f, &value));
             let new = match is {
                 true => Local::Is(value),
                 false => Local::Has(numbers.name(&f.name), f.ty, value),
@@ -86,6 +95,25 @@ fn found(p: &Closed, body: &[Stmt], numbers: &mut Numbers) -> Option<(String, Lo
         };
         Some((name.clone(), fields.into_iter().zip(values).map(local).collect()))
     })
+}
+
+/// Whether the statements name something that gets several values.
+fn changes(body: &[Stmt], again: &HashSet<String>) -> bool {
+    let mut found = false;
+    walk(body, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if again.contains(n)), &mut |_| {});
+    found
+}
+
+/// How often the statements read the field of the object.
+fn times(body: &[Stmt], object: &str, field: &str) -> usize {
+    let mut count = 0;
+    let mut see = |e: &Expr| {
+        if let ExprKind::Field { obj, name, .. } = &e.kind {
+            count += usize::from(name == field && matches!(&obj.kind, ExprKind::Local(n) if n == object));
+        }
+    };
+    walk(body, &mut see, &mut |_| {});
+    count
 }
 
 /// The fields of the object that the method changes, if it asks the object for nothing but fields,

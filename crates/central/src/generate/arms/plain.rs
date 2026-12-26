@@ -322,8 +322,13 @@ impl Function<'_> {
                 continue;
             }
             for (n, e) in all[text + 1..].iter().enumerate() {
+                // A static that is worked out late is not what it lends: it shows how it is made.
+                let is_static = |e: &Expr| {
+                    let name = if let Expr::Path(p) = e { p.path.get_ident() } else { None };
+                    name.is_some_and(|n| !n.to_string().contains(|c: char| c.is_lowercase()))
+                };
                 let shown = match e {
-                    Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => &*u.expr,
+                    Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) && !is_static(&u.expr) => &*u.expr,
                     e => e,
                 };
                 if let Expr::Path(p) = shown

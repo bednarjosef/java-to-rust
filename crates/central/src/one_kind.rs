@@ -1,4 +1,4 @@
-//! Interfaces that only one class of objects is of. Whatever a place says that it holds such a thing
+//! Interfaces, and abstract classes without code, that only one class of objects is of. Whatever a place says that it holds such a thing
 //! has an object of that class, or nothing: it says the class instead, and what is known of the class is
 //! known of the place.
 
@@ -6,17 +6,32 @@ use crate::ir::*;
 use crate::specialize::Closed;
 use hashbrown::HashMap;
 
-/// Names the class where the program names such an interface; says whether there was any.
+/// Whether the method is a constructor that does nothing of its own.
+pub fn plain(m: &Method, body: &[Stmt]) -> bool {
+    let nothing = |s: &Stmt| match &s.kind {
+        StmtKind::Fields => true,
+        StmtKind::Construct { args, .. } => args.is_empty(),
+        _ => false,
+    };
+    m.kind == MethodKind::Ctor && body.iter().all(nothing)
+}
+
+/// Names the class where the program names such a kind; says whether there was any.
 pub fn named(p: &mut Closed) -> bool {
     let code: Vec<&str> = p
         .methods
         .iter()
-        .filter(|(_, m)| m.kind != MethodKind::Static && m.body.is_some())
+        .filter(|(_, m)| m.kind != MethodKind::Static && m.body.as_ref().is_some_and(|b| !plain(m, b)))
         .map(|(k, _)| k.0.as_str())
         .collect();
     let mut found: HashMap<String, String> = HashMap::new();
     for (name, c) in &p.classes {
-        if c.kind != ClassKind::Interface || c.absent || code.contains(&name.as_str()) {
+        let above = match c.kind {
+            ClassKind::Interface => true,
+            ClassKind::Class => !p.created.contains(name) && c.fields.iter().all(|f| f.is_static),
+            _ => false,
+        };
+        if !above || c.absent || code.contains(&name.as_str()) {
             continue;
         }
         let mut made = p.created.iter().filter(|o| *o != name && p.extends(o, name));
@@ -44,7 +59,7 @@ pub fn named(p: &mut Closed) -> bool {
     }
     p.methods.values_mut().for_each(|m| crate::phantom::method_types(m, &mut named));
     let mut plain = |e: &mut Expr| match &mut e.kind {
-        ExprKind::Call { class, .. } => {
+        ExprKind::Call { class, recv: Some(_), .. } => {
             if let Some(one) = found.get(class.as_str()) {
                 class.clone_from(one);
             }

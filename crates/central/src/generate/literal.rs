@@ -56,6 +56,7 @@ impl Gen<'_> {
             return vec![self.class_piece(v, c)];
         }
         let v = if self.pooled_node(v.ty) {
+            let v = self.which_builder(v);
             let inner = self.container_ty(v.ty);
             let pool = self.pool(&inner);
             self.world(1);
