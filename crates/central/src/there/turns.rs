@@ -36,7 +36,7 @@ pub fn read_at_once<'a>(demand: &Demand<'a>, m: &'a Method) -> (Vec<&'a Expr>, V
         let mut turns = Turns {
             demand: Demand { name, ..*demand },
             around: Vec::new(),
-            given: Some(&mut given),
+            given: Some(&mut given).filter(|_| !tests(body, name)),
             read: false,
             yields: Vec::new(),
         };
@@ -85,7 +85,21 @@ impl Demand<'_> {
 
 impl<'a> Turns<'a, '_> {
     fn list(&mut self, body: &'a [Stmt], after: bool) -> bool {
-        body.iter().rev().fold(after, |after, s| self.stmt(s, after))
+        let mut after = after;
+        for (i, s) in body.iter().enumerate().rev() {
+            // `Row row = rows.get(name); .. row.cost`: without a name, there is no row.
+            let found = match &s.kind {
+                StmtKind::Let { name, init: Some(e), .. } if name != self.demand.name => {
+                    self.demand.lacks(e)
+                        && !crate::specialize::assigns(&body[i + 1..], name)
+                        && (Demand { name, ..self.demand }).fails_without(&body[i + 1..])
+                }
+                _ => false,
+            };
+            self.read |= found;
+            after = found || self.stmt(s, after);
+        }
+        after
     }
 
     /// Whether the local is read through in `e`, or after it.
@@ -200,7 +214,8 @@ impl<'a> Turns<'a, '_> {
             StmtKind::Return(e) => e.as_ref().is_some_and(|e| self.value(e, false)),
             StmtKind::Throw(e) => {
                 let fails = self.demand.late && !throws(self.demand.p, s, &self.demand.sees.classes);
-                self.value(e, fails)
+                // What it says then goes where all failures go.
+                fails || self.value(e, false)
             }
             StmtKind::Yield(e) => {
                 let after = self.yields.last().copied().unwrap_or(false);

@@ -100,7 +100,7 @@ used with.
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
-that nothing reads, classes that hold one thing, and what is only done for objects that the program
+that nothing reads, lists that things are only put into, classes that hold one thing, and what is only done for objects that the program
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
@@ -115,6 +115,8 @@ list it is given takes it instead, and only a caller that goes on with its list 
 whole, such as to hand it on, only once the object has all of its fields, if nothing can tell
 ([`made.rs`](../crates/central/src/made.rs)): in Java they are missing until then. Where one of its parts
 keeps the object, it is given the place that the object is about to get: `let this = self.cranes.len();`.
+What an object is given right after it was made, by one call after the other, it has from the outset
+([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
 A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
@@ -144,6 +146,11 @@ program shares.
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
+A method that would fail without what it is given, sooner or later and with nothing done that anyone can
+tell, takes a value that is there, and so does one that looks something up by it that it cannot do
+without. What was looked up to be kept in a list has to be found, unless the program ever asks whether
+something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
+later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
@@ -186,7 +193,9 @@ out not to be needed are taken back. In a large program, the first draft also sa
 reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
-what each core found out can be joined. The ones that rustc still refuses after a few rounds without
+what each core found out can be joined. rustc sees such a program in pieces that begin where the text
+says so, and looks again only at those that changed ([`pieces.rs`](../crates/central/src/pieces.rs)). The
+complaints that are left after a few rounds without
 progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
 is still known, so that the rest of the program is written as if it were there.
 
@@ -207,9 +216,20 @@ and what an object is given right after that goes into it at once: `Self { side:
 functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
 until something else needs the list
-([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). A choice within a test is one
-more test, and a turn or a block that ends by itself does not say so
-([`tails.rs`](../crates/central/src/generate/tails.rs)). Rustc is asked about what comes of all steps
+([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
+whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
+([`looked.rs`](../crates/central/src/generate/looked.rs)), and what is made of a value that may be missing
+is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/generate/maybe.rs)). The
+objects that live in such a list are made like any others, and one function puts them there:
+`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
+many values has each with its name where it is made, and those that are empty at first in
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)). Constructors that fill
+in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
+and functions that have become the same are one ([`twins.rs`](../crates/central/src/generate/twins.rs)). A
+choice within a test is one more test, and a turn or a block that ends by itself does not say so
+([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
+plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
 at once. Only the functions that it does not take like that go through the steps one by one, without
 those that it refuses there. rustfmt and clippy's own suggestions come last, if they are installed. A
 suggestion that the program does not build with is found by the function that the error is in, all such

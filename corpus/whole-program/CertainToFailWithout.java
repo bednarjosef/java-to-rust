@@ -94,6 +94,29 @@ public class CertainToFailWithout {
         return node.weight * damage;
     }
 
+    // Without a name there is no node.
+    int cost(String name, int times) {
+        Node node = find(name);
+        log.add("cost of " + times);
+        return node.weight * times;
+    }
+
+    int costChecked(String name) {
+        Node node = nodes.get(name);
+        if (node == null) {
+            throw new IllegalStateException("there is no " + name);
+        }
+        return node.weight;
+    }
+
+    static String pick(boolean second) {
+        return second ? "Bat" : null;
+    }
+
+    static String named(String name) {
+        return name == null ? "nobody" : name;
+    }
+
     // The failure is caught: it can be called without one.
     int weightOf(Node node) {
         if (node == null) {
@@ -144,6 +167,7 @@ public class CertainToFailWithout {
         }
         System.out.println(all.hit(all.find("Bat"), 4, "axe") + " " + all.hit(all.find("Knight"), 4, "bow") + " "
             + all.hit(all.find("Bat"), 2, "axe"));
+        System.out.println(all.cost(pick(true), 3) + " " + all.costChecked(pick(true)) + " " + named(pick(false)));
         Node none = all.find("Witch");
         System.out.println("found " + none);
         try {

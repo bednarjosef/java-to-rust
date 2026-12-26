@@ -140,6 +140,7 @@ mod whole;
 mod widened;
 mod wrappers;
 
+use crate::plan::Repair;
 use hashbrown::HashSet;
 use left::Place;
 use oracle::{Answer, Ask};
@@ -376,11 +377,23 @@ const MANY: usize = 400;
 /// When the translation started, where each step is to say when it was done.
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
-/// Says, to someone who wants the explanations, how long everything up to here has taken.
+/// Says, to someone who wants the explanations, how long everything up to here has taken, and how
+/// much of all processors' time.
 pub(crate) fn passed_step(step: &str) {
     if let Some(start) = CLOCK.get() {
-        eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
+        let work = worked().map_or(String::new(), |s| format!(" [{s:.1}]"));
+        eprintln!("{:7.2} s: {step}{work}", start.elapsed().as_secs_f64());
     }
+}
+
+/// The seconds that processors have worked for this process and those that it started, where the
+/// system says so.
+fn worked() -> Option<f64> {
+    let said = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the name, which can have spaces in it: the times are from the 14th on.
+    let times = said.rsplit_once(')')?.1.split_whitespace().skip(11).take(4);
+    let ticks: Vec<f64> = times.filter_map(|t| t.parse().ok()).collect();
+    Some(ticks.iter().sum::<f64>() / 100.0)
 }
 
 /// Says something else to them.
@@ -574,6 +587,8 @@ fn accepted(
     let mut first = First { program: first, less: Vec::new() };
     let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
+    // What is known of kinds of values, which have other numbers each time.
+    let mut of_kinds: Vec<(fn(u32) -> Repair, Vec<infer::Spot>)> = Vec::new();
     loop {
         let mut facts = infer::infer(&closed);
         // What has a new name may be what a method finds by itself then.
@@ -597,6 +612,9 @@ fn accepted(
         facts.within = failures::within(&closed);
         facts.orders = generate::orderly(&closed);
         passed_step("facts");
+        for (repair, spots) in of_kinds.drain(..) {
+            known.extend(spots.iter().find_map(|s| facts.kind_at(s)).map(repair));
+        }
         facts.stacks = ends::stacks(&closed, &facts);
         let asked = ends::asked(&closed, &facts);
         let written = asked.as_ref().unwrap_or(&closed);
@@ -641,6 +659,16 @@ fn accepted(
         let done = left::guarded(|| {
             oracle::settle(program, written, &facts, options, &mut known, &mut wanted, &mut write)
         });
+        known.retain(|r| {
+            let (repair, kind): (fn(u32) -> Repair, u32) = match r {
+                Repair::PoolNode(kind) => (Repair::PoolNode, *kind),
+                Repair::Several(kind) => (Repair::Several, *kind),
+                Repair::Changing(kind) => (Repair::Changing, *kind),
+                _ => return true,
+            };
+            of_kinds.push((repair, facts.spots(kind)));
+            false
+        });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
@@ -654,6 +682,7 @@ fn accepted(
         }
         if !large {
             known.clear();
+            of_kinds.clear();
         }
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),

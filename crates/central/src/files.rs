@@ -16,6 +16,7 @@ use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, Type, Visibility};
 
 /// From how many lines on a program has several files.
@@ -772,6 +773,7 @@ impl<'a> Program<'a> {
             .enumerate()
             .flat_map(|(n, u)| u.parts.iter().map(move |(part, _)| (part.end, n)))
             .collect();
+        let filled = self.filled(&by_part, home);
         for i in &self.file.items {
             if let Item::Impl(i) = i {
                 let whole = by_part.get(&at(i).end).copied();
@@ -791,8 +793,10 @@ impl<'a> Program<'a> {
             match i {
                 Item::Struct(s) => {
                     show(&s.vis, at(&s.struct_token).start, "", here);
+                    let all = filled.iter().any(|(of, place)| *of == s.ident.to_string() && *place != here);
                     for f in &s.fields {
                         match &f.ident {
+                            Some(field) if all => show(&f.vis, at(field).start, "", here),
                             Some(field) => show(&f.vis, at(field).start, &field.to_string(), here),
                             None => show(&f.vis, at(&f.ty).start, "", here),
                         }
@@ -807,6 +811,47 @@ impl<'a> Program<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The types of which a literal takes the rest from another object, which needs all of the fields,
+    /// and the files that have one: `Ship { size: 3, ..Default::default() }`.
+    fn filled(&self, by_part: &HashMap<usize, usize>, home: &[usize]) -> HashSet<(String, usize)> {
+        struct Literals {
+            own: Option<String>,
+            found: Vec<String>,
+        }
+        impl<'a> Visit<'a> for Literals {
+            fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
+                if e.rest.is_some()
+                    && let Some(last) = e.path.segments.last()
+                {
+                    let own = self.own.clone().filter(|_| last.ident == "Self");
+                    self.found.push(own.unwrap_or_else(|| last.ident.to_string()));
+                }
+                visit::visit_expr_struct(self, e);
+            }
+        }
+        let mut out = HashSet::new();
+        for i in &self.file.items {
+            let mut look = Literals { own: None, found: Vec::new() };
+            let whole = by_part.get(&at(i).end).copied();
+            let Item::Impl(of) = i else {
+                look.visit_item(i);
+                out.extend(
+                    whole
+                        .into_iter()
+                        .flat_map(|n| look.found.drain(..).map(move |t| (t, home[n])).collect::<Vec<_>>()),
+                );
+                continue;
+            };
+            look.own = type_name(&of.self_ty);
+            for m in &of.items {
+                look.visit_impl_item(m);
+                let here = whole.or_else(|| by_part.get(&at(m).end).copied()).map(|n| home[n]);
+                out.extend(look.found.drain(..).filter_map(|t| Some((t, here?))));
+            }
+        }
+        out
     }
 
     /// Has the paths lead from one file to another: `crate::rows::integer(..)` for `self::integer(..)`.
@@ -974,7 +1019,9 @@ mod tests {
         let subjects = ["ship", "price", "crew"];
         let mut text = String::from("const DEEPEST: i32 = 9;\n\nstruct World {\n    depth: i32,\n}\n\n");
         for of in ["Ship", "Price", "Crew"] {
-            text.push_str(&format!("struct {of} {{\n    size: i32,\n}}\n\n"));
+            text.push_str(&format!(
+                "#[derive(Default)]\nstruct {of} {{\n    size: i32,\n    mass: i32,\n}}\n\n"
+            ));
         }
         text.push_str("impl World {\n");
         for (what, of) in subjects.into_iter().zip(["Ship", "Price", "Crew"]) {
@@ -992,9 +1039,9 @@ mod tests {
         }
         text.push_str("}\n\nfn main() {\n    let world = World { depth: 4 };\n");
         text.push_str(
-            "    let all = world.ship_23(&Ship { size: 1 }) + world.price_23(&Price { size: 2 });\n",
+            "    let price = Price { size: 2, mass: 0 };\n    let all = world.ship_23(&Ship { size: 1, ..Default::default() }) + world.price_23(&price);\n",
         );
-        text.push_str("    println!(\"{}\", all + world.crew_23(&Crew { size: 3 }));\n}\n");
+        text.push_str("    println!(\"{}\", all + world.crew_23(&Crew { size: 3, mass: 1 }));\n}\n");
         text
     }
 
@@ -1015,7 +1062,11 @@ mod tests {
                 })
                 .1
         };
-        assert!(file("ship").contains("pub struct Ship {\n    pub size: i32,\n}"), "{}", file("ship"));
+        assert!(
+            file("ship").contains("pub struct Ship {\n    pub size: i32,\n    pub mass: i32,\n}"),
+            "{}",
+            file("ship")
+        );
         assert!(file("ship").contains("impl World {\n    fn ship_0(&self, ship: &Ship)"), "{}", file("ship"));
         assert!(!file("ship").contains("Price"), "{}", file("ship"));
         assert!(!file("price").contains("Ship"), "{}", file("price"));
