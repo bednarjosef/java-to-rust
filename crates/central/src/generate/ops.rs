@@ -156,6 +156,10 @@ impl Gen<'_> {
 
     /// The text `e` as `&str`.
     pub fn text_of(&mut self, e: &Expr) -> String {
+        if matches!(e.kind, ExprKind::Null) {
+            self.panics = true;
+            return "None::<&str>.unwrap()".to_string();
+        }
         let v = self.val(e, false);
         let v = self.solid(v, false);
         self.text_ref(&v)
@@ -333,6 +337,11 @@ impl Gen<'_> {
 
     /// Whether the two are equal, or with `not` whether they are not, as the program's `equals` has it.
     pub fn equality(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
+        let (code, prec) = self.equal(a, b, not);
+        (begun(code), prec)
+    }
+
+    fn equal(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
         // Nothing is lost when neither is worked out.
         fn calm(e: &Expr) -> bool {
             match &e.kind {
@@ -768,7 +777,7 @@ impl Gen<'_> {
         }
         let a = self.adapt_ref(&x, null);
         let b = self.adapt_ref(&y, null);
-        (format!("{a} {equals} {b}"), 50)
+        (begun(format!("{a} {equals} {b}")), 50)
     }
 
     /// Whether two references are to the same object, by where it is.
@@ -2302,10 +2311,10 @@ impl Gen<'_> {
                 if name.starts_with("int.")
                     && let v = self.val(from, false)
                     && v.null
-                    && v.code != "None"
                     && let Some(at) = parse.find(&shown)
                 {
-                    let place = self.adapt_ref(&v, true);
+                    let none = v.code == "None";
+                    let place = if none { "None::<&str>".to_string() } else { self.adapt_ref(&v, true) };
                     let level = if place.starts_with(['*', '&']) { UNARY } else { ATOM };
                     let place = tight(place.trim_end_matches(".copied()"), level, ATOM);
                     let none = self.library_error(&class, Some("\"Cannot parse null string\"".into()));
@@ -5011,9 +5020,13 @@ impl Gen<'_> {
         }
         macro_rules! text {
             ($i:expr) => {{
-                let v = self.val(&args[$i], false);
-                let v = self.solid(v, false);
-                tight(&v.code, v.prec, ATOM)
+                if matches!(args[$i].kind, ExprKind::Null) {
+                    self.text_of(&args[$i])
+                } else {
+                    let v = self.val(&args[$i], false);
+                    let v = self.solid(v, false);
+                    tight(&v.code, v.prec, ATOM)
+                }
             }};
         }
         let float =
@@ -5763,7 +5776,20 @@ impl Gen<'_> {
                 let v = self.parsed(name, parse, &args[0], ty);
                 self.own_val(format!("{} as {kind}", tight(&v.code, v.prec, AS)), AS, ty)
             }
-            "bool.parse" => out!("{}.eq_ignore_ascii_case(\"true\")", text!(0)),
+            "bool.parse" => {
+                let v = self.val(&args[0], false);
+                if v.code == "None" {
+                    return out!("false");
+                }
+                if v.null {
+                    // No text does not say `true` either.
+                    let place = self.adapt_ref(&v, true);
+                    let level = if place.starts_with(['*', '&']) { UNARY } else { ATOM };
+                    let place = tight(place.trim_end_matches(".copied()"), level, ATOM);
+                    return out!("{place}.is_some_and(|text| text.eq_ignore_ascii_case(\"true\"))");
+                }
+                out!("{}.eq_ignore_ascii_case(\"true\")", text!(0))
+            }
             "bool.xor" | "bool.and" | "bool.or" => {
                 let (op, prec) = match name {
                     "bool.xor" => ("^", 60),
@@ -6022,8 +6048,8 @@ impl Gen<'_> {
             "enum.name" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
-                self.enum_named(v.ty);
-                out!("{}.name()", tight(&v.code, v.prec, ATOM))
+                let named = self.enum_named(v.ty);
+                out!("{}.{named}()", tight(&v.code, v.prec, ATOM))
             }
             "enum.values" => {
                 let elem = self.f.arg(ty, 0);
@@ -6033,7 +6059,7 @@ impl Gen<'_> {
             "enum.value_of" => {
                 let Shape::Class(c) = self.f.shape(ty).clone() else { return out!("unreachable!()") };
                 let all = self.enum_all(ty);
-                self.enum_named(ty);
+                let named = self.enum_named(ty);
                 let s = self.text_of(&args[0]);
                 let mut s = s.strip_prefix('&').map_or(s.clone(), str::to_string);
                 let mut first = String::new();
@@ -6044,7 +6070,7 @@ impl Gen<'_> {
                     s = name;
                 }
                 let full = self.p.classes[&c].name.clone();
-                let find = format!("{all}.into_iter().find(|it| it.name() == {s})");
+                let find = format!("{all}.into_iter().find(|it| it.{named}() == {s})");
                 let message = if is_name(&s) {
                     format!("format!(\"No enum constant {full}.{{{s}}}\")")
                 } else {
@@ -6371,11 +6397,19 @@ impl Gen<'_> {
         matches!(&i.kind, ExprKind::Op(name, args) if name == "str.len" && same_place(&args[0], of))
     }
 
-    pub fn enum_named(&mut self, t: Ty) {
-        if let Shape::Class(c) = self.f.shape(t).clone() {
-            let i = self.family_index(&c);
-            self.derives.entry(i).or_default().insert("name");
-        }
+    /// The function that says what a constant is called.
+    pub fn enum_named(&mut self, t: Ty) -> &'static str {
+        let Shape::Class(c) = self.f.shape(t).clone() else { return "name" };
+        let i = self.family_index(&c);
+        self.derives.entry(i).or_default().insert("name");
+        self.constant_named(i)
+    }
+
+    /// `name`, unless the constants hold something that has that name.
+    pub fn constant_named(&self, i: usize) -> &'static str {
+        let fields =
+            |c: &String| self.p.classes[c].fields.iter().any(|f| !f.is_static && snake(&f.name) == "name");
+        if self.plan.families[i].classes.iter().any(fields) { "constant_name" } else { "name" }
     }
 
     /// The texts of `of` with `sep` between them.
@@ -6874,5 +6908,13 @@ fn gives_nothing(code: &str) -> bool {
         ),
         Ok(syn::Expr::MethodCall(m)) => DO.iter().any(|name| m.method == name),
         _ => false,
+    }
+}
+
+/// A statement that begins with a block ends with it, so what goes on after one has brackets.
+fn begun(code: String) -> String {
+    match super::bindings::closed(&code, 0) {
+        end if code.starts_with('{') && end < code.len() => format!("({}){}", &code[..end], &code[end..]),
+        _ => code,
     }
 }

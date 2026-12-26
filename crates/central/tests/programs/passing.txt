@@ -112,6 +112,7 @@ features/ConstantBodyFieldInLambda
 features/ConstantConditionAssignments
 features/ConstantFormatInTry
 features/Constants
+features/ConstantsWithNames
 features/ConstructorAssignmentOrder
 features/ConstructorNamesThatClash
 features/ConstructorReadsEarlierFields
@@ -223,6 +224,7 @@ features/Identity
 features/IdentityShortcut
 features/IdiomaticBooleans
 features/IdiomaticConstantBounds
+features/IdiomaticMixedOperators
 features/IdiomaticSelfUpdates
 features/IgnoredSyntax
 features/ImmutableSuperCalls
@@ -298,6 +300,7 @@ features/MixedFloatArithmetic
 features/MixedImplementors
 features/MultiplyHigh
 features/NamedPlaces
+features/NamesThatMeet
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
 features/NarrowingCasts
@@ -318,6 +321,7 @@ features/NullClosureCalls
 features/NullDereferenceCaught
 features/NullDereferenceUnwrittenBody
 features/NullElements
+features/NullEnumPlaces
 features/NullEnumVariable
 features/NullFieldWritesCaught
 features/NullMessagesAfterTests
@@ -331,6 +335,7 @@ features/NullableCallArgument
 features/NullableClosureArguments
 features/NullableEagerStatic
 features/NullableEnumAppend
+features/NullableEnumComparedInConditional
 features/NullableEnumConditional
 features/NullableEnumConstantComparison
 features/NullableFieldReadAndMoveInCall
@@ -354,6 +359,8 @@ features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnEqualsByHand
 features/OwnedTypeArguments
+features/ParseNullStrings
+features/Parsing
 features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments

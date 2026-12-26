@@ -462,7 +462,7 @@ impl Gen<'_> {
                 });
             }
             if let [Piece::Code(name, _)] = &pieces[..]
-                && name == "it.name()"
+                && matches!(name.as_str(), "it.name()" | "it.constant_name()")
             {
                 return plain(format!("{base}.map_or(\"null\", |it| {name})"));
             }
@@ -552,8 +552,8 @@ impl Gen<'_> {
                 plain(v.code)
             }
             None if self.family(c).form == Form::Constants => {
-                self.enum_named(v.ty);
-                plain(format!("{base}.name()"))
+                let named = self.enum_named(v.ty);
+                plain(format!("{base}.{named}()"))
             }
             None => plain(self.no_text(c)),
         }
@@ -1101,7 +1101,7 @@ impl Gen<'_> {
                         spec.push_str(&format!(".{n}"));
                     }
                     let code = match &inner[..] {
-                        [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                        [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with("name()")) => {
                             code.clone()
                         }
                         [Piece::Code(code, s)] if s == "?" && kind != 'S' => {

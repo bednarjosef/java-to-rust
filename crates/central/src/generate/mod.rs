@@ -497,6 +497,10 @@ pub fn camel(name: &str) -> String {
     for word in name.split(|c: char| !c.is_alphanumeric()) {
         let mut chars = word.chars();
         if let Some(c) = chars.next() {
+            // `JDK1_2` is no `JDK12`.
+            if c.is_ascii_digit() && out.ends_with(|c: char| c.is_ascii_digit()) {
+                out.push('_');
+            }
             out.extend(c.to_uppercase());
             if shouted {
                 out.extend(chars.flat_map(char::to_lowercase));
@@ -505,7 +509,12 @@ pub fn camel(name: &str) -> String {
             }
         }
     }
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("N{out}") } else { out }
+    match out.as_str() {
+        // A word of Rust's own.
+        "Self" => "Itself".to_string(),
+        text if text.is_empty() || text.starts_with(|c: char| c.is_ascii_digit()) => format!("N{out}"),
+        _ => out,
+    }
 }
 
 pub fn shout(name: &str) -> String {

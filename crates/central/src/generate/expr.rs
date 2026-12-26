@@ -63,6 +63,10 @@ pub fn bits_of(e: &Expr, code: &(String, u8), unsigned: &str) -> String {
 /// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
 /// arguments of a type.
 pub fn ends_as_type(code: &str, prec: u8) -> bool {
+    let mut code = code;
+    while let Some(at) = code.strip_suffix("~*/").and_then(|c| c.rfind("/*~")) {
+        code = &code[..at];
+    }
     prec == AS
         || prec < AS
             && code.rsplit_once(" as ").is_some_and(|(_, last)| {
@@ -2242,7 +2246,9 @@ impl Gen<'_> {
         let left = if level == 50 { 51 } else { level };
         let generic = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) && ends_as_type(&a.0, a.1);
         let left = if generic { ATOM } else { left };
-        let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
+        // A statement that begins with a block ends with it.
+        let first = if a.0.starts_with('{') { format!("({})", a.0) } else { tight(&a.0, a.1, left) };
+        let code = format!("{first} {} {}", sign(op), tight(&b.0, b.1, level + 1));
         let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
         self.own_val(code, level, ty)
     }
@@ -3703,7 +3709,8 @@ impl Gen<'_> {
             }
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
-                let base = if several { format!("{class_short}_{}", snake(&short)) } else { snake(&short) };
+                let short = spoken(&short, params);
+                let base = if several { format!("{class_short}_{short}") } else { short };
                 let name = self.function_name(&scope, &key, &base, &more);
                 self.by_id_of(name, &k.0, &scope)
             }
@@ -3713,7 +3720,9 @@ impl Gen<'_> {
     pub fn dispatch_name(&mut self, class: &str, method: &str) -> String {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
-        let name = self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of");
+        let params = method.split(['/', ':']).nth(1).map_or(0, |n| usize::from(n != "0"));
+        let short = spoken(short, params);
+        let name = self.function_name(&scope, &format!("dispatch {method}"), &short, "of");
         self.by_id_of(name, class, &scope)
     }
 
@@ -4562,6 +4571,11 @@ fn told(code: &str) -> Option<String> {
 /// Whether the code gives a value that has no name yet: that of a call.
 fn fresh(code: &str) -> bool {
     code.ends_with(')') || code.starts_with("if ")
+}
+
+/// What a method is called: in Rust, `to_string` takes nothing but the object.
+fn spoken(short: &str, params: usize) -> String {
+    if params > 0 && short == "toString" { "to_text".to_string() } else { snake(short) }
 }
 
 /// What a function that takes these is called: `with_name_speed`, as long as that says something.

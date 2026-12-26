@@ -750,7 +750,8 @@ impl Gen<'_> {
             [Piece::Code(c, spec)]
                 if spec.is_empty()
                     && (copy || s.mode != Mode::Own)
-                    && (c == "it.name()" || c.contains("(\"null\"")) =>
+                    && (matches!(c.as_str(), "it.name()" | "it.constant_name()")
+                        || c.contains("(\"null\"")) =>
             {
                 c.clone()
             }

@@ -1241,7 +1241,7 @@ impl Gen<'_> {
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
-            return "f.write_str(self.name())".into();
+            return format!("f.write_str(self.{}())", self.constant_named(i));
         };
         let key = (first.clone(), method.to_string());
         self.start(&key);
@@ -1660,7 +1660,10 @@ impl Gen<'_> {
                     .iter()
                     .map(|c| format!("{name}::{} => {},\n", camel(c), super::text::literal(c)))
                     .collect();
-                own.push_str(&format!("fn name(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"));
+                let named = self.constant_named(i);
+                own.push_str(&format!(
+                    "fn {named}(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"
+                ));
             }
             own.push_str(&self.section(Section::Type(i)));
             if !own.is_empty() {
