@@ -70,6 +70,8 @@ enum End<'a> {
     Text(&'a Expr),
     /// The same, of lists that a loop of their own fills: the `let` of one, and that loop.
     Rows(&'a [Stmt]),
+    /// Whether there is one in a loop of its own, for each of these.
+    Within(&'a Stmt, bool),
 }
 
 pub fn is_local(e: &Expr, name: &str) -> bool {
@@ -183,11 +185,24 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
                 split(c, true, &mut steps);
                 t
             }
-            [Stmt { kind: StmtKind::Block(inner), .. }] => inner,
+            [s @ Stmt { kind: StmtKind::Block(inner), .. }] if looped(s).is_none() => inner,
             _ => break,
         }
     }
-    let mut end = ending(goal, rest, &mut steps)?;
+    let within = || {
+        let ([inner], Some(ExprKind::Bool(not)), None) =
+            (rest, goal.otherwise.as_ref().map(|e| &e.kind), &goal.local)
+        else {
+            return None;
+        };
+        let (_, end) = parse(goal, looped(inner)?.0)?;
+        let any = matches!(end, End::Any(found) | End::Within(_, found) if found != *not);
+        any.then_some(End::Within(inner, !not))
+    };
+    let mut end = match within() {
+        Some(end) => end,
+        None => ending(goal, rest, &mut steps)?,
+    };
     if let Some(rows) = rows {
         let End::Collect(_) = end else { return None };
         end = End::Rows(rows);
@@ -218,7 +233,7 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
             let list = goal.local.as_ref().map_or("", |(l, _)| l);
             calm &= !super::body::uses(two, list);
         }
-        End::Count(_) | End::Any(_) => {}
+        End::Count(_) | End::Any(_) | End::Within(..) => {}
     }
     calm.then_some((steps, end))
 }
@@ -606,6 +621,11 @@ impl Gen<'_> {
                 StmtKind::Let { init: Some(new), .. } => new.id,
                 _ => return None,
             },
+            (_, End::Within(inner, _)) => match &inner.kind {
+                StmtKind::Each { over, .. } => over.id,
+                StmtKind::Block(inner) => counted(inner)?.bound.id,
+                _ => return None,
+            },
             (_, End::Count(_) | End::Any(_)) => return None,
         };
         let plain = Repair::Loop(id);
@@ -749,6 +769,21 @@ impl Gen<'_> {
                 if chain.tests.is_empty() {
                     return None;
                 }
+                own(chain.any(found), ATOM)
+            }
+            End::Within(inner, found) => {
+                if !found {
+                    chain.filter()?;
+                }
+                let not = StmtKind::Return(Some(goal.otherwise.clone()?));
+                let next = [Stmt { line: inner.line, kind: not }];
+                let (code, _) = self.chain(inner, &next, &Tail::None)?;
+                let code = code.strip_prefix("return ")?.strip_suffix(';')?;
+                let code = match code.strip_prefix("Ok(") {
+                    Some(code) => code.strip_suffix(')')?,
+                    None => code,
+                };
+                chain.test(code.to_string());
                 own(chain.any(found), ATOM)
             }
             End::Count(op) => {
