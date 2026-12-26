@@ -17,6 +17,9 @@ pub fn tidy(p: &mut Closed) {
         walk(&body, &mut |_| {}, &mut |s| tries |= matches!(s.kind, StmtKind::Try { .. }));
         read_as_text(&mut body);
         rewrite_stmts(&mut body, &mut expr);
+        if !caught.contains("TextIndex") {
+            crate::lasts::lasts(&p.methods[&k].params, &mut body);
+        }
         turned(&mut body, false);
         crate::endings::endings(&mut body, &p.methods[&k].ret);
         Steps { caught: &caught, names, tries }.stmts(&mut body);
@@ -772,6 +775,9 @@ impl Steps<'_> {
         while let Some((at, swap)) = (0..body.len()).find_map(|i| Some((i, swapped(&body[i..])?))) {
             body.splice(at..at + 3, [swap]);
         }
+        while let Some((at, turned)) = (0..body.len()).find_map(|i| Some((i, reversed(&body[i..])?))) {
+            body.splice(at..at + 3, [turned]);
+        }
         let mut at = 0;
         while at + 1 < body.len() {
             let (before, after) = body.split_at_mut(at + 1);
@@ -962,6 +968,74 @@ fn swapped(body: &[Stmt]) -> Option<Stmt> {
     fits.then(|| {
         let args = vec![(**array).clone(), (**i).clone(), (**j).clone()];
         let kind = ExprKind::Op("list.swap".into(), args);
+        Stmt { line: *line, kind: StmtKind::Expr(Expr { id: 0, ty: Type::Void, line: *line, kind }) }
+    })
+}
+
+/// `for (int i = 0, j = a.length - 1; i < j; i++, j--)` with nothing in it but `swap(a, i, j)` turns the
+/// order of all elements around.
+fn reversed(body: &[Stmt]) -> Option<Stmt> {
+    use crate::fill::same;
+    let [
+        one,
+        two,
+        Stmt { kind: StmtKind::Loop { cond: Some(cond), update, body, after: false, .. }, line },
+        rest @ ..,
+    ] = body
+    else {
+        return None;
+    };
+    let named = |s: &'_ Stmt| match &s.kind {
+        StmtKind::Let { name, init: Some(init), .. } => Some((name.clone(), init.clone())),
+        _ => None,
+    };
+    let is = |e: &Expr, name: &str| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let (mut low, mut high) = (named(one)?, named(two)?);
+    if !matches!(low.1.kind, ExprKind::Int(0)) {
+        std::mem::swap(&mut low, &mut high);
+    }
+    let (i, j) = (&low.0, &high.0);
+    let ExprKind::Binary { op, l, r } = &cond.kind else { return None };
+    let goes = match op {
+        BinOp::Lt => is(l, i) && is(r, j),
+        BinOp::Gt => is(l, j) && is(r, i),
+        _ => false,
+    };
+    let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }), .. }, steps @ ..] =
+        &body[..]
+    else {
+        return None;
+    };
+    let ([list, a, b], "list.swap") = (&args[..], name.as_str()) else { return None };
+    let both = is(a, i) && is(b, j) || is(a, j) && is(b, i);
+    let mut left = vec![(i, BinOp::Add), (j, BinOp::Sub)];
+    for s in steps.iter().chain(update) {
+        let StmtKind::Expr(Expr { kind: ExprKind::Update { target, op, value, .. }, .. }) = &s.kind else {
+            return None;
+        };
+        let one = matches!(value.kind, ExprKind::Int(1));
+        let at = left.iter().position(|(name, step)| one && is(target, name) && op == step)?;
+        left.remove(at);
+    }
+    let last = match &high.1.kind {
+        ExprKind::Binary { op: BinOp::Sub, l, r } if matches!(r.kind, ExprKind::Int(1)) => l,
+        _ => return None,
+    };
+    let whole = match &last.kind {
+        ExprKind::Op(op, args) => matches!(op.as_str(), "array.len" | "len") && same(&args[0], list),
+        _ => false,
+    };
+    let mut used = false;
+    walk(rest, &mut |e| used |= is(e, i) || is(e, j), &mut |_| {});
+    let fits = matches!(low.1.kind, ExprKind::Int(0))
+        && goes
+        && both
+        && left.is_empty()
+        && whole
+        && !used
+        && crate::infer::pure(list);
+    fits.then(|| {
+        let kind = ExprKind::Op("list.reverse".into(), vec![list.clone()]);
         Stmt { line: *line, kind: StmtKind::Expr(Expr { id: 0, ty: Type::Void, line: *line, kind }) }
     })
 }

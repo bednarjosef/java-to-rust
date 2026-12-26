@@ -15,10 +15,11 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guards, hashes, holders, iterated, itself, locks, lone, looked,
-    lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, owned, parted, peeks,
-    pieces, placed, plainly, repeated, root, shorter, spared, stacks, steady, stripped, sure, syntax, tails,
-    through, twins, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
+    first, flat, function_names, gathered, goes_last, guards, hashes, holders, iterated, itself, locks, lone,
+    looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, owned, parted,
+    passes_on, peeks, pieces, placed, plainly, repeated, root, shorter, spared, spelled, stacks, steady,
+    stripped, sure, syntax, tails, through, twins, unbraced, uncopied, unfolded, unlocked, unused, usual,
+    walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -768,6 +769,8 @@ impl Oracle<'_> {
         let again = [certain, assured, sure, repeated, plain, maybe, one_name];
         let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
         let main = self.used(main, &support)?;
+        let uncalled: Step = &|main, support| Some((unused::uncalled(main)?, support));
+        let (main, support) = self.but_refused((main, support), uncalled)?;
         let new = Texts { main: format(&main), support: support.map(|s| format(&s)) };
         let holds = new.main == texts.main || !self.spares(&new.main) || self.holds(&new)?;
         Ok(if holds { new } else { texts })
@@ -880,6 +883,10 @@ impl Oracle<'_> {
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let added: Step = &|main, support| Some((added::added(main)?, support));
         let spared: Step = &|main, support| Some((spared::spared(main)?, support));
+        let passed_on: Step = &|main, support| Some((passes_on::passed_on(main)?, support));
+        let unbraced: Step = &|main, support| Some((unbraced::unbraced(main)?, support));
+        let goes_last: Step = &|main, support| Some((goes_last::goes_last(main)?, support));
+        let spelled: Step = &|main, support| Some((spelled::spelled(main)?, support));
         let placed: Step = &|main, support| Some((placed::placed(main)?, support));
         let fields: Step = &|main, support| Some((fields::named(main)?, support));
         let kept: Step = &|main, support| Some((fields::kept(main)?, support));
@@ -888,6 +895,8 @@ impl Oracle<'_> {
         let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
         let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
         let steps = [
+            passed_on,
+            goes_last,
             spared,
             added,
             certain,
@@ -930,7 +939,7 @@ impl Oracle<'_> {
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
             pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, owned, plain, released,
-            one_name, asides, lone,
+            one_name, asides, lone, spelled, unbraced,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
@@ -2140,7 +2149,6 @@ pub fn without_marks(text: &str) -> String {
     out
 }
 
-/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 /// What constants are called where another one has the name, and that name.
 fn longer(p: &Closed) -> Vec<(String, String)> {
     let names = p.statics.iter().filter_map(|s| {
@@ -2151,6 +2159,7 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
     names.collect()
 }
 
+/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 pub fn format(text: &str) -> String {
     let mut text = formatted(text);
     // What stood in a line that is too long can have others in it that are.
@@ -2158,7 +2167,52 @@ pub fn format(text: &str) -> String {
         let Some(open) = opened(&text).or_else(|| lifted(&text)) else { break };
         text = formatted(&open);
     }
+    if let Some((short, long)) = shortened(&text) {
+        text = with_long(&formatted(&short), &long).unwrap_or(text);
+    }
     crate::tightened(&text)
+}
+
+/// The text with a shorter one in place of each text in quotes that is too long for any line, and
+/// these: rustfmt leaves the statements that have one as they are.
+fn shortened(text: &str) -> Option<(String, Vec<&str>)> {
+    let (mut out, mut long) = (String::new(), Vec::new());
+    for line in text.split_inclusive('\n') {
+        let mut left = line;
+        if line.trim_end().chars().count() > WIDTH && !line.trim_start().starts_with("//") {
+            while let Some((from, to)) = quoted(left) {
+                let said = &left[from..to];
+                out.push_str(&left[..from]);
+                if said.chars().count() > LONG {
+                    out.push_str(&stand_in(long.len()));
+                    long.push(said);
+                } else {
+                    out.push_str(said);
+                }
+                left = &left[to..];
+            }
+        }
+        out.push_str(left);
+    }
+    (!long.is_empty()).then_some((out, long))
+}
+
+/// What stands for a long text while rustfmt lays the code out. It wants a line of its own, too.
+fn stand_in(i: usize) -> String {
+    format!("\"{:_<LONG$}\"", format!("text_{i}_"))
+}
+
+fn with_long(text: &str, long: &[&str]) -> Option<String> {
+    let mut out = String::new();
+    let mut left = text;
+    for (i, said) in long.iter().enumerate() {
+        let (before, after) = left.split_once(&stand_in(i))?;
+        out.push_str(before);
+        out.push_str(said);
+        left = after;
+    }
+    out.push_str(left);
+    Some(out)
 }
 
 /// The text with each test for a pattern and more, `matches!(x, P if y)`, on several lines where it is
@@ -2250,6 +2304,8 @@ fn field_before(code: &str) -> Option<String> {
 /// How long a line can be, and how long a pattern and its test can be in one.
 const WIDTH: usize = 100;
 const SHORT: usize = 70;
+/// How long a text in quotes can be to fit in a line with something around it.
+const LONG: usize = 80;
 
 fn formatted(text: &str) -> String {
     use std::io::Write;
@@ -2339,5 +2395,18 @@ mod tests {
             "fn words(x: &str) -> Words {{\n    Words {{ number: Regex::new(&format!({number}, x)).unwrap(), depth: 0 }}\n}}\n"
         );
         assert!(!super::format(&text).contains("let number"));
+    }
+
+    #[test]
+    fn what_is_around_a_long_text_has_its_lines() {
+        let long = format!("r\"{}\\d\"", "word|".repeat(30));
+        let text = format!(
+            "fn words() -> Words {{\nWords {{ depth: 0,\nall: vec![[Some(Regex::new({long}).unwrap()), None], [None, None]], names: Vec::new() }}\n}}\n"
+        );
+        let good = format!(
+            "fn words() -> Words {{\n    Words {{\n        depth: 0,\n        all: vec![\n            [\n                Some(\n                    Regex::new(\n                        {long},\n                    )\n                    .unwrap(),\n                ),\n                None,\n            ],\n            [None, None],\n        ],\n        names: Vec::new(),\n    }}\n}}\n"
+        );
+        assert_eq!(super::format(&text), good);
+        assert_eq!(super::format(&good), good);
     }
 }

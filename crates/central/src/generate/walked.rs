@@ -56,7 +56,7 @@ fn once(text: &str) -> Option<String> {
 }
 
 /// Without what makes a copy as long as it is already: `row.resize(n, 0);`, where `row` is the copy of
-/// a row that has `n` elements.
+/// a row that has `n` elements. And `row.push(x)` for `row.resize(n + 1, 0); row[n] = x;`.
 pub fn sized(text: &str) -> Option<String> {
     struct Resized<'a, 't> {
         lengths: Lengths<'a>,
@@ -65,7 +65,7 @@ pub fn sized(text: &str) -> Option<String> {
     }
     impl<'a> Visit<'a> for Resized<'_, '_> {
         fn visit_block(&mut self, block: &'a syn::Block) {
-            for two in block.stmts.windows(2) {
+            for (i, two) in block.stmts.windows(2).enumerate() {
                 if let Stmt::Local(l) = &two[0]
                     && let Pat::Ident(name) = &l.pat
                     && let Some(init) = &l.init
@@ -74,11 +74,33 @@ pub fn sized(text: &str) -> Option<String> {
                     && let Stmt::Expr(Expr::MethodCall(resize), Some(_)) = &two[1]
                     && resize.method == "resize"
                     && is_name(&resize.receiver, &name.ident.to_string())
-                    && let Some(end) = self.lengths.end(&resize.args[0])
-                    && self.lengths.of(&copy.receiver, at(l).start).contains(&end)
                 {
-                    self.edits.without(at(&two[1]));
-                    self.found = true;
+                    let known = self.lengths.of(&copy.receiver, at(l).start);
+                    let is = |e: &Expr| self.lengths.end(e).is_some_and(|end| known.contains(&end));
+                    let pushed = || {
+                        let Expr::Binary(more) = &resize.args[0] else { return None };
+                        let one = matches!(more.op, syn::BinOp::Add(_))
+                            && matches!(&*more.right, Expr::Lit(l) if matches!(&l.lit, syn::Lit::Int(n) if n.base10_digits() == "1"));
+                        let Stmt::Expr(Expr::Assign(put), Some(_)) = block.stmts.get(i + 2)? else {
+                            return None;
+                        };
+                        let Expr::Index(place) = &*put.left else { return None };
+                        let whole = one
+                            && is(&more.left)
+                            && is(&place.index)
+                            && is_name(&place.expr, &name.ident.to_string())
+                            && times_alone(put.right.to_token_stream(), &name.ident) == 0;
+                        whole.then_some(put)
+                    };
+                    if is(&resize.args[0]) {
+                        self.edits.without(at(&two[1]));
+                        self.found = true;
+                    } else if let Some(put) = pushed() {
+                        let value = &self.edits.all()[at(&*put.right)];
+                        self.edits.instead(at(put), format!("{}.push({value})", name.ident));
+                        self.edits.without(at(&two[1]));
+                        self.found = true;
+                    }
                 }
             }
             visit::visit_block(self, block);
@@ -735,6 +757,9 @@ mod tests {
         };
         assert_eq!(super::sized(&wrap("copy.resize(n, 0);\n")), Some(wrap("")));
         assert_eq!(super::sized(&wrap("copy.resize(n + 1, 0);\n")), None);
+        let one = wrap("copy.resize(n + 1, 0);\ncopy[n] = 7;\n");
+        assert_eq!(super::sized(&one), Some(wrap("copy.push(7);\n")));
+        assert_eq!(super::sized(&one.replace("copy[n]", "copy[0]")), None);
     }
 
     #[test]

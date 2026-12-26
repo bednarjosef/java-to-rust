@@ -1207,6 +1207,10 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(text.chars().count() as i64))
         }
+        ExprKind::Op(name, args) if name == "digest.size" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(crate::digests::named(text).map_or(0, |d| d.size)))
+        }
         ExprKind::Op(name, args) if name == "str.is_empty" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Bool(text.is_empty()))
@@ -1394,7 +1398,7 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             };
             bits(&e.ty).filter(|b| n == n << (64 - b) >> (64 - b)).map(|_| ExprKind::Int(n))
         }
-        ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, op) {
+        ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, &*op) {
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Lt) => Some(ExprKind::Bool(a < b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Le) => Some(ExprKind::Bool(a <= b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Gt) => Some(ExprKind::Bool(a > b)),
@@ -1420,6 +1424,13 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
             {
                 Some(ExprKind::Bool(false))
+            }
+            // `all & x`, where `all` is a constant.
+            (ExprKind::Bool(on), other, BinOp::And | BinOp::Or)
+            | (other, ExprKind::Bool(on), BinOp::And | BinOp::Or)
+                if *on == (*op == BinOp::And) =>
+            {
+                Some(other.clone())
             }
             (ExprKind::Int(0), other, BinOp::And) | (other, ExprKind::Int(0), BinOp::And)
                 if e.ty.is_int() && !matches!(other, ExprKind::Call { .. }) && pure(l) && pure(r) =>
