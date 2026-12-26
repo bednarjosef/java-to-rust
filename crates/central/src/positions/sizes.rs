@@ -457,7 +457,7 @@ impl Wishes<'_, '_> {
                 return self.either(m, r);
             }
             ExprKind::Binary {
-                op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+                op: op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
                 l,
                 r,
             } if is_plain(&l.ty) && is_plain(&r.ty) => {
@@ -465,6 +465,15 @@ impl Wishes<'_, '_> {
                 if s.sum(l).is_some() && s.sum(r).is_some() || s.fits(l) && s.fits(r) {
                     let (a, b) = (self.number(m, l, true), self.number(m, r, true));
                     return self.join(a, b);
+                }
+                let (small, least) = if matches!(op, BinOp::Lt | BinOp::Le) { (l, r) } else { (r, l) };
+                if !matches!(op, BinOp::Eq | BinOp::Ne) && s.least_sums(small, least).is_some() {
+                    let small = self.number(m, small, true);
+                    for part in least_of(least).into_iter().flatten() {
+                        let part = self.number(m, part, true);
+                        self.join(small, part);
+                    }
+                    return;
                 }
             }
             ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. } => {

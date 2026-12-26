@@ -5,7 +5,7 @@ use super::expr::{sign, tight};
 use super::*;
 use crate::facts::is_length;
 use crate::ir::*;
-use crate::positions::{Counted, Numbers, Sum, counts, floored, is_plain, of_its_own};
+use crate::positions::{Counted, Numbers, Sum, counts, floored, is_plain, least_of, of_its_own};
 
 impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
@@ -374,6 +374,9 @@ impl Gen<'_> {
             let (a, b) = (self.in_size(l), self.in_size(r));
             return Some((compared(op, &a, &b), 50));
         }
+        if let Some(code) = self.compare_least(op, l, r) {
+            return Some(code);
+        }
         // `i < n - 1` as `i + 1 < n`: nothing gets below zero.
         let (a, b) = (self.sum(l)?, self.sum(r)?);
         let by = a.by - b.by;
@@ -387,6 +390,29 @@ impl Gen<'_> {
             other => other,
         };
         let (a, b) = (self.added(&left, by.max(0)), self.added(&right, (-by).max(0)));
+        Some((compared(op, &a, &b), 50))
+    }
+
+    /// `i <= Math.min(a.length - 1, n)` as `i < a.len().min(n + 1)`.
+    fn compare_least(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
+        let up = matches!(op, BinOp::Lt | BinOp::Le);
+        if !up && !matches!(op, BinOp::Gt | BinOp::Ge) {
+            return None;
+        }
+        let (small, least) = if up { (l, r) } else { (r, l) };
+        let sums = self.least_sums(small, least)?;
+        let small = self.sum(small)?;
+        let more = sums.iter().map(|s| -s.by).max().unwrap_or(0).max(-small.by).max(0);
+        // One more on the one side alone is a `<` for a `<=`.
+        let (op, own) = match op {
+            BinOp::Le if small.by + more > 0 => (BinOp::Lt, more - 1),
+            BinOp::Ge if small.by + more > 0 => (BinOp::Gt, more - 1),
+            op => (op, more),
+        };
+        let small = self.added(&small.plus, small.by + own);
+        let parts = sums.iter().map(|s| self.added(&s.plus, s.by + more)).collect();
+        let least = least_code(parts);
+        let (a, b) = if up { (small, least) } else { (least, small) };
         Some((compared(op, &a, &b), 50))
     }
 
@@ -480,6 +506,12 @@ impl Gen<'_> {
             let (plus, minus) = (self.added(&s.plus, c.max(0)), self.added(&s.minus, (-c).max(0)));
             return (format!("{}.saturating_sub({})", tight(&plus.0, plus.1, ATOM), minus.0), ATOM);
         }
+        if self.leaves(e).0 > 0
+            && !self.fits(e)
+            && let Some(parts) = least_of(e)
+        {
+            return least_code(parts.into_iter().map(|e| self.end(e, by)).collect());
+        }
         if self.natural(e) {
             let v = self.index_code(e);
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
@@ -563,6 +595,15 @@ impl Gen<'_> {
         };
         self.steady(most, c.body).then(|| Limit { local: c.name.to_string(), most: most.clone(), by })
     }
+}
+
+/// The least of some numbers.
+fn least_code(mut parts: Vec<(String, u8)>) -> (String, u8) {
+    // A literal does not say what kind of number a method is called on.
+    let said = parts.iter().position(|p| !p.0.starts_with(|c: char| c.is_ascii_digit()));
+    let first = parts.remove(said.unwrap_or(0));
+    let start = tight(&first.0, first.1, ATOM);
+    (parts.iter().fold(start, |code, p| format!("{code}.min({})", p.0)), ATOM)
 }
 
 pub fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {

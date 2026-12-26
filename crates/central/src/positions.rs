@@ -188,6 +188,14 @@ pub trait Numbers {
         }
     }
 
+    /// The parts of the bound `e` of `small`, each of which can be worked out in `usize` with one or
+    /// two more on both sides: `i <= Math.min(a.length - 1, n)` is `i < a.len().min(n + 1)`.
+    fn least_sums<'e>(&self, small: &Expr, e: &'e Expr) -> Option<Vec<Sum<'e>>> {
+        let sums = least_of(e)?.into_iter().map(|e| self.sum(e)).collect::<Option<Vec<_>>>()?;
+        let above = |s: &Sum| s.minus.is_empty();
+        (self.sum(small).is_some_and(|s| above(&s)) && sums.iter().all(above)).then_some(sums)
+    }
+
     /// `e` as `plus - minus + by`, if all of its terms are short.
     fn sum<'e>(&self, e: &'e Expr) -> Option<Sum<'e>> {
         match &e.kind {
@@ -210,6 +218,12 @@ pub trait Numbers {
             _ => None,
         }
     }
+}
+
+/// The parts of `Math.min(a, Math.min(b, c))`.
+pub fn least_of(e: &Expr) -> Option<Vec<&Expr>> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    (name == "math.min").then(|| args.iter().flat_map(|a| least_of(a).unwrap_or(vec![a])).collect())
 }
 
 /// Whether the operation counts something, which gives a `usize` in Rust.
@@ -632,7 +646,9 @@ fn settled<'a>(p: &'a Closed, facts: &'a Facts, touches: &'a Touches) -> Find<'a
     f.caught = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
     for (k, m) in p.methods.iter().filter(|_| !f.caught) {
         let body = m.body.as_deref().unwrap_or_default();
-        let first = m.params.iter().filter(|x| is_plain(&x.ty) && indexes_first(body, &x.name));
+        let first = m.params.iter().filter(|x| {
+            is_plain(&x.ty) && indexes_first(body, &|e| matches!(&e.kind, ExprKind::Local(n) if *n == x.name))
+        });
         f.indexing.extend(first.map(|x| Place::Local(k.clone(), x.name.clone())));
     }
     for s in &p.statics {
@@ -791,12 +807,23 @@ impl<'a> Find<'a> {
     fn block(&mut self, body: &'a [Stmt]) -> bool {
         let mut goes = true;
         for (i, s) in body.iter().enumerate() {
-            if let StmtKind::Let { name, ty: Type::I32 | Type::I64, init: Some(e) } = &s.kind
-                && !self.caught
-                && indexes_first(&body[i + 1..], name)
-            {
-                self.checked.insert(e.id);
-            }
+            let rest = &body[i + 1..];
+            let checked = match &s.kind {
+                _ if self.caught => None,
+                StmtKind::Let { name, ty: Type::I32 | Type::I64, init: Some(e) } => {
+                    indexes_first(rest, &|x| matches!(&x.kind, ExprKind::Local(n) if n == name))
+                        .then_some(e.id)
+                }
+                // `top--; return cells[top];`
+                StmtKind::Expr(e) => match &e.kind {
+                    ExprKind::Update { target, .. } if own_place(target) => {
+                        indexes_first(rest, &|x| same_own(x, target)).then_some(e.id)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.checked.extend(checked);
             goes = self.stmt(s) && goes;
         }
         goes
@@ -1642,7 +1669,10 @@ impl<'a> Find<'a> {
             ExprKind::Cond { t, e, .. } => of(t) && of(e),
             ExprKind::Assign { value, .. } => return of(value),
             ExprKind::Update { target, op, value, post, .. } => {
-                return if *post { of(target) } else { self.natural_op(m, e, (*op, target, value), env) };
+                return match post {
+                    true => of(target),
+                    _ => self.checked.contains(&e.id) || self.natural_op(m, e, (*op, target, value), env),
+                };
             }
             ExprKind::Binary { op, l, r } => self.natural_op(m, e, (*op, l, r), env),
             ExprKind::Op(name, args) => match name.as_str() {
@@ -1988,6 +2018,8 @@ impl<'a> Find<'a> {
             Flow::Unknown => false,
             Flow::Checked | Flow::Below(..) => true,
             Flow::Value(m, e) => self.natural(m, e, true),
+            // The program goes on only if it is a position then.
+            Flow::Update(_, e) if self.checked.contains(&e.id) => true,
             Flow::Update(m, e) => match &e.kind {
                 ExprKind::Update { target, op, value, .. } => {
                     step(*op, value).is_some() || self.natural_op(m, e, (*op, target, value), true)
@@ -2343,17 +2375,36 @@ fn leaves(body: &[Stmt], label: Option<&str>, again: bool) -> bool {
     body.iter().any(|s| stmt(s, label, again, false))
 }
 
-/// Whether the parameter indexes something before anything is done that others can tell, or that
+/// Whether it is a local, or a field of the object that the method is of.
+fn own_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) => is_plain(&e.ty),
+        ExprKind::Field { obj, .. } => is_plain(&e.ty) && matches!(obj.kind, ExprKind::This),
+        _ => false,
+    }
+}
+
+/// Whether both are the same of those.
+fn same_own(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Local(m), ExprKind::Local(n)) => m == n,
+        (ExprKind::Field { class: c, name: m, .. }, ExprKind::Field { class: d, name: n, .. }) => {
+            c == d && m == n && own_place(a)
+        }
+        _ => false,
+    }
+}
+
+/// Whether what `is_it` finds indexes something before anything is done that others can tell, or that
 /// depends on it: whatever it is, the program goes on only if it is a position.
-fn indexes_first(body: &[Stmt], name: &str) -> bool {
+fn indexes_first(body: &[Stmt], is_it: &dyn Fn(&Expr) -> bool) -> bool {
     /// Whether it does so in `e`; none if it is still to come.
-    fn expr(e: &Expr, name: &str) -> Option<bool> {
-        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    fn expr(e: &Expr, is_it: &dyn Fn(&Expr) -> bool) -> Option<bool> {
         let index = index_in(e);
         if let Some((container, index)) = index
             && is_it(index)
         {
-            return expr(container, name).or(Some(true));
+            return expr(container, is_it).or(Some(true));
         }
         if matches!(e.kind, ExprKind::Logic { .. } | ExprKind::Cond { .. } | ExprKind::Match { .. }) {
             return Some(false);
@@ -2365,7 +2416,7 @@ fn indexes_first(body: &[Stmt], name: &str) -> bool {
         {
             parts.remove(0);
         }
-        if let Some(found) = parts.into_iter().find_map(|x| expr(x, name)) {
+        if let Some(found) = parts.into_iter().find_map(|x| expr(x, is_it)) {
             return Some(found);
         }
         // What the program keeps is lost with it.
@@ -2376,10 +2427,10 @@ fn indexes_first(body: &[Stmt], name: &str) -> bool {
     }
     for s in body {
         let found = match &s.kind {
-            StmtKind::Let { init, .. } => init.as_ref().and_then(|e| expr(e, name)),
-            StmtKind::Expr(e) => expr(e, name),
-            StmtKind::Return(Some(e)) => expr(e, name).or(Some(false)),
-            StmtKind::If { c, .. } => expr(c, name).or(Some(false)),
+            StmtKind::Let { init, .. } => init.as_ref().and_then(|e| expr(e, is_it)),
+            StmtKind::Expr(e) => expr(e, is_it),
+            StmtKind::Return(Some(e)) => expr(e, is_it).or(Some(false)),
+            StmtKind::If { c, .. } => expr(c, is_it).or(Some(false)),
             _ => Some(false),
         };
         if let Some(found) = found {
