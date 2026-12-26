@@ -783,6 +783,7 @@ whole-program/LastFew
 whole-program/LentClosures
 whole-program/LentFunctions
 whole-program/LentIfThere
+whole-program/LentTexts
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords

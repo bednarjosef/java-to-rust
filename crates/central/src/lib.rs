@@ -80,6 +80,7 @@ mod latest;
 mod layout;
 pub mod left;
 mod lent;
+mod lent_texts;
 mod letters;
 mod listed;
 mod locks;

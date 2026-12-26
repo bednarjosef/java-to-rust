@@ -6157,6 +6157,18 @@ impl Gen<'_> {
                     )
                 }
             }
+            crate::lent_texts::BACK => {
+                let (to, from) = (self.val(&args[0], true), self.val(&args[1], true));
+                let copy = Repair::Clone(args[1].id);
+                let from = if self.movable(Some(&args[1]), &from) && !self.d.has(&copy) {
+                    format!("{}{}", self.mark(copy), from.code)
+                } else {
+                    let of = if from.mode == Mode::Mut { "" } else { "&mut " };
+                    format!("std::mem::take({of}{})", tight(&from.code, from.prec, UNARY))
+                };
+                let star = if to.mode == Mode::Mut { "*" } else { "" };
+                self.own_val(format!("{star}{} = {from}", to.code), 30, ty)
+            }
             "sb.set_len" => {
                 let v = self.container(&args[0], true);
                 let n = self.start_of(&args[0], &args[1]).0;
