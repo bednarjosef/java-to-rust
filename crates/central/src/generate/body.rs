@@ -3234,6 +3234,20 @@ impl Gen<'_> {
         let has_null = arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Null)));
         let mut pre = String::new();
         let v = self.val(subject, false);
+        let there: Vec<Arm>;
+        let (arms, has_null) = if has_null && !v.null {
+            // What is there needs no arm for nothing.
+            let mut left = arms.to_vec();
+            left.retain_mut(|a| {
+                let before = a.pats.len();
+                a.pats.retain(|p| !matches!(p, Pat::Null));
+                before == 0 || !a.pats.is_empty()
+            });
+            there = left;
+            (&there[..], false)
+        } else {
+            (arms, has_null)
+        };
         let v = if has_null { v } else { self.solid(v, false) };
         let class = match self.f.shape(on) {
             Shape::Class(c) => Some(c.clone()),
@@ -3316,6 +3330,8 @@ impl Gen<'_> {
         };
         let mut code = String::new();
         let mut open = true;
+        // The code of the arms, if there is one for all values.
+        let mut only = None;
         // Nothing is matched by an arm that came before.
         let mut missing = false;
         // The default takes what no other arm does, wherever it is written.
@@ -3323,7 +3339,9 @@ impl Gen<'_> {
         let (last, first): (Vec<&Arm>, Vec<&Arm>) = arms.iter().partition(|a| is_default(a));
         for a in first.into_iter().chain(last) {
             let default = is_default(a);
-            if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
+            if !open
+                || default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none()
+            {
                 continue;
             }
             let locals = self.locals.clone();
@@ -3386,6 +3404,10 @@ impl Gen<'_> {
                 body.trim_end().to_string()
             };
             let one = !body.contains('\n') && !body.contains(';') && !body.is_empty() || early;
+            if !open && code.is_empty() {
+                let whole = one || !value || syn::parse_str::<syn::Expr>(&body).is_ok();
+                only = Some(if whole { body.clone() } else { format!("{{\n{body}\n}}") });
+            }
             if one {
                 code.push_str(&format!("{}{guard} => {body},\n", super::matches::one_of(&pats)));
             } else {
@@ -3408,7 +3430,9 @@ impl Gen<'_> {
                 code.push_str(&format!("_ => {{{}}}\n", end.trim_end()));
             }
         }
-        if pre.is_empty() {
+        if let Some(code) = only.filter(|_| pre.is_empty() && crate::simplify::pure(subject)) {
+            code
+        } else if pre.is_empty() {
             format!("match {text} {{\n{code}}}")
         } else if value {
             format!("{{\n{pre}match {text} {{\n{code}}}\n}}")

@@ -9,6 +9,7 @@ features/ArrayAliasing
 features/ArrayBoundsGuards
 features/ArrayClone
 features/ArrayCloneNull
+features/ArrayCopy
 features/ArrayCopyAfterNullCheck
 features/ArrayCopyNullableRows
 features/ArrayCreationFailuresCaught
@@ -77,6 +78,9 @@ features/ChainOnCall
 features/ChainReferenceMessages
 features/CharArraysAsText
 features/CharactersInBoxes
+features/CharsetClassLiteral
+features/CharsetValues
+features/CharsetValuesArrays
 features/CheckedBoxesInConditions
 features/ChosenThenTested
 features/ClassCastCaught
@@ -120,6 +124,7 @@ features/CountedDown
 features/CountedInConstructors
 features/CountingLoops
 features/CovariantArrayStoreValues
+features/CovariantConstantBodies
 features/CovariantReturns
 features/CubeObjects
 features/DateLikeHierarchies
@@ -145,6 +150,7 @@ features/EnumConstantBodyHelpers
 features/EnumConstantFields
 features/EnumConstructorChainsAndNulls
 features/EnumConstructorCode
+features/EnumConstructorThrows
 features/EnumFieldsStartingNull
 features/EnumMembers
 features/EnumSwitchOnCastNull
@@ -172,6 +178,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsNamedOuter
 features/FieldsOfOneName
 features/FieldsThatSayNothing
 features/FinalConstantFolding
@@ -181,9 +188,11 @@ features/FixedFields
 features/FlagsSwapped
 features/FlexibleConstructors
 features/FloatIncrementValue
+features/FloatLiteralArithmetic
 features/FloatingPrinting
 features/FloatingPrintingSweep
 features/FloatingRemainders
+features/FloorModExceptions
 features/ForEachEnumIterable
 features/ForEachIterable
 features/ForEachNullStringAsObject
@@ -235,9 +244,11 @@ features/InnerClassTrees
 features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
 features/InnerIterators
+features/InnerSubclassesElsewhere
 features/InnerSubclassesOfGenericClasses
 features/InnerSuperclassesWithExplicitOuters
 features/InstanceOf
+features/InstanceOfClassValues
 features/InstanceOfComparable
 features/IntArithmetic
 features/IntegerBits
@@ -285,6 +296,7 @@ features/Methods
 features/MinCursorLeft
 features/MixedFloatArithmetic
 features/MixedImplementors
+features/MultiplyHigh
 features/NamedPlaces
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
@@ -297,6 +309,7 @@ features/NegatedPatternsInDisjunctions
 features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
+features/NestedSwitchKinds
 features/NodesInArrays
 features/NothingThere
 features/NothingToTell
@@ -327,6 +340,7 @@ features/NullableSwitchValues
 features/NullableTextAsArgument
 features/NullableToStringVisited
 features/NumberPatterns
+features/NumberValues
 features/ObjectAliasing
 features/ObjectArrays
 features/ObjectHeldPrimitives
@@ -343,6 +357,7 @@ features/OwnedTypeArguments
 features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments
+features/PatternCasesLeavingInBranches
 features/PatternConditionUnboxing
 features/PatternInNegatedAndOperand
 features/PatternSwitch
@@ -468,6 +483,7 @@ features/UncreatedClassConstructors
 features/UncreatedClassEquals
 features/UncreatedClassMethods
 features/UncreatedClassUpcast
+features/UncreatedGenericDowncast
 features/UnnamedPatterns
 features/UnrelatedComparisons
 features/ValuesOfManyKinds
@@ -490,6 +506,7 @@ whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
 whole-program/AskedByInterface
+whole-program/AskedLater
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
@@ -502,12 +519,15 @@ whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
+whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
 whole-program/ChainsInTables
+whole-program/CharSequenceOrNull
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
 whole-program/ChecksWithMessages
@@ -522,6 +542,7 @@ whole-program/ConstantArguments
 whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
+whole-program/CopiedObjects
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
@@ -558,6 +579,7 @@ whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
+whole-program/FoundAtStart
 whole-program/FoundOrNoUse
 whole-program/FunctionsInPlace
 whole-program/FunctionsOfFields
@@ -586,6 +608,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeysWithOwnEquals
+whole-program/KindsOfFailures
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
@@ -593,6 +616,7 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
 whole-program/LentFunctions
+whole-program/LentIfThere
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
@@ -626,6 +650,7 @@ whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
 whole-program/MissingAndEqual
 whole-program/MissingElements
+whole-program/MissingNumbers
 whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MovedEntries
@@ -664,6 +689,7 @@ whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnLists
 whole-program/ParameterNullMessages
+whole-program/PartsAndOwners
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
@@ -713,6 +739,7 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
+whole-program/SharedNotes
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SkipListValues
@@ -735,10 +762,12 @@ whole-program/StreamsOfWalks
 whole-program/StringArraySortsAsObjectArrays
 whole-program/StringArraySortsBesideObjectArraySorts
 whole-program/StringArrayWritesThatCannotRun
+whole-program/StringJoiners
 whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
+whole-program/TablesAtStart
 whole-program/TablesFilledAtStart
 whole-program/TakenAtOnce
 whole-program/TestsForThere
@@ -753,6 +782,7 @@ whole-program/ThingsToWalk
 whole-program/TokensThatReset
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns
+whole-program/TryAssignedWithResources
 whole-program/TwoCastsAtOnce
 whole-program/TwoKindsOfTree
 whole-program/UnboxedMethodReferenceResult

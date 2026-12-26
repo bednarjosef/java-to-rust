@@ -2296,7 +2296,28 @@ impl Gen<'_> {
                 let shown = text.strip_prefix('&').unwrap_or(&text).to_string();
                 // What a call gives is asked for once, for the number and for the message.
                 let mut calls = shown.contains('?');
-                walk_expr(from, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. }), &mut |_| {});
+                let twice = |e: &Expr| matches!(e.kind, ExprKind::Call { .. } | ExprKind::Concat(_));
+                walk_expr(from, &mut |e| calls |= twice(e), &mut |_| {});
+                // No text at all is no number either.
+                if name.starts_with("int.")
+                    && let v = self.val(from, false)
+                    && v.null
+                    && v.code != "None"
+                    && let Some(at) = parse.find(&shown)
+                {
+                    let place = self.adapt_ref(&v, true);
+                    let level = if place.starts_with(['*', '&']) { UNARY } else { ATOM };
+                    let place = tight(place.trim_end_matches(".copied()"), level, ATOM);
+                    let none = self.library_error(&class, Some("\"Cannot parse null string\"".into()));
+                    let text = self.free_name("text");
+                    let error = format!("format!(\"For input string: \\\"{{{text}}}\\\"\")");
+                    let error = self.library_error(&class, Some(error));
+                    let parse = format!("{}{text}{}", &parse[..at], &parse[at + shown.len()..]);
+                    let code = self.unfold(format!(
+                        "{place}.ok_or_else(|| {none}).and_then(|{text}| {parse}.map_err(|_| {error}))"
+                    ));
+                    return self.own_val(code.0, code.1, ty);
+                }
                 if calls && let Some(at) = parse.find(&shown) {
                     let name = self.free_name("text");
                     let error = format!("format!(\"For input string: \\\"{{{name}}}\\\"\")");

@@ -279,7 +279,9 @@ impl Gen<'_> {
             self.names_used.insert(name.clone());
             self.messages.insert(c.name.clone(), (name.clone(), *null));
         }
+        self.caught.insert(c.name.clone(), mine.to_vec());
         let handler = self.block(&c.body, tail);
+        self.caught.remove(&c.name);
         self.messages.remove(&c.name);
         self.locals = locals;
         if let Some((name, _, pattern)) = alone {
@@ -1153,6 +1155,15 @@ fn without_error(result: String) -> (String, bool) {
         if let Some(inner) = result[..start].strip_suffix(name) {
             return (inner.to_string(), option);
         }
+    }
+    // What is made of something that has to be there: `x.and_then(|x| x.parse().ok())`.
+    if let Some(there) = result[..start].strip_suffix(".and_then")
+        && let (there, true) = without_error(there.to_string())
+        && let Some((param, made)) = result[start + 1..result.len() - 1].split_once("| ")
+        && let (made, false) = without_error(made.to_string())
+        && made.len() < result.len() - start - param.len() - 4
+    {
+        return (format!("{there}.and_then({param}| {made}.ok())"), true);
     }
     (result, false)
 }

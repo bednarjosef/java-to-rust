@@ -287,6 +287,11 @@ impl Gen<'_> {
                     (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
                 };
                 let (a, b) = (part(self, l), part(self, r));
+                // A literal does not say what kind of number a method is called on.
+                let kind = if matches!(l.kind, ExprKind::Int(_)) { "_usize" } else { "" };
+                if let Some(code) = self.divided(*op, &(format!("{}{kind}", a.0), a.1), &b, r) {
+                    return (code, ATOM);
+                }
                 let code =
                     format!("{} {} {}", tight(&a.0, a.1, level), sign(*op), tight(&b.0, b.1, level + 1));
                 (code, level)

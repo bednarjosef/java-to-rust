@@ -2139,22 +2139,10 @@ impl Gen<'_> {
             ExprKind::Int(_) if at.is_int() && !a.0.contains("::") => format!("_{}", super::prim(at)),
             _ => String::new(),
         };
-        if matches!(op, BinOp::Div | BinOp::Rem)
-            && at.is_int()
-            && !matches!(r.kind, ExprKind::Int(n) if n != 0)
+        if at.is_int()
+            && let Some(code) = self.divided(op, &(format!("{}{}", a.0, kind(l)), a.1), &b, r)
         {
-            let class = self.failure_class("Arithmetic");
-            match self.fate(&class, true) {
-                Fate::Bare => {}
-                Fate::End => self.panics = true,
-                fate => {
-                    let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
-                    let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
-                    let quotient = format!("{a}.{whole}({})", b.0);
-                    let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
-                    return self.own_val(code, ATOM, ty);
-                }
-            }
+            return self.own_val(code, ATOM, ty);
         }
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
@@ -2784,8 +2772,9 @@ impl Gen<'_> {
             };
         };
         let v = self.val(e, false);
-        let all = self.family(class).members.clone();
-        let members = self.members_of(class);
+        let all =
+            if self.is_exception(class) { self.failures_in(e) } else { self.family(class).members.clone() };
+        let members: Vec<String> = all.iter().filter(|m| self.p.extends(m, class)).cloned().collect();
         if members.is_empty() {
             return ("false".into(), ATOM);
         }
@@ -3046,6 +3035,30 @@ impl Gen<'_> {
         self.names_used.contains(n)
             || [&self.locals, &self.narrow, &self.built].into_iter().any(|m| m.values().any(|l| is(l, n)))
             || self.aliases.iter().any(|(_, l)| is(l, n))
+    }
+
+    /// A division of whole numbers by `r`, written `b`, where something sees that it is by zero.
+    pub fn divided(&mut self, op: BinOp, a: &(String, u8), b: &(String, u8), r: &Expr) -> Option<String> {
+        let whole = match op {
+            BinOp::Div => "checked_div",
+            BinOp::Rem => "checked_rem",
+            _ => return None,
+        };
+        if matches!(r.kind, ExprKind::Int(n) if n != 0) {
+            return None;
+        }
+        let class = self.failure_class("Arithmetic");
+        match self.fate(&class, true) {
+            Fate::Bare => None,
+            Fate::End => {
+                self.panics = true;
+                None
+            }
+            fate => {
+                let quotient = format!("{}.{whole}({})", tight(&a.0, a.1, ATOM), b.0);
+                Some(self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into())))
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4561,6 +4574,8 @@ fn type_word(ty: &Type) -> Option<String> {
         Type::F64 => "f64",
         Type::Str => "str",
         Type::Builder => "string",
+        // It is always called without one.
+        Type::Null => "none",
         Type::List(_) => "list",
         Type::Set(_) => "set",
         Type::Map(..) => "map",

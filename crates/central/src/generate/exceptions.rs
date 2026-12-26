@@ -247,6 +247,19 @@ impl Gen<'_> {
 
     // ---- the errors
 
+    /// The kinds of failures that the value can be: those that get to its `catch`, or all.
+    pub fn failures_in(&self, e: &Expr) -> Vec<String> {
+        if let ExprKind::Local(n) = &e.kind
+            && let Some(mine) = self.caught.get(n)
+        {
+            return mine.clone();
+        }
+        let mut all: BTreeSet<String> =
+            self.p.created.iter().filter(|c| self.is_exception(c)).cloned().collect();
+        all.extend(self.d.errors.keys().chain(&self.kinds).cloned());
+        all.into_iter().collect()
+    }
+
     pub fn kind_variant(&mut self, class: &str) -> String {
         self.kinds.insert(class.to_string());
         self.helpers.insert("Error");
@@ -658,6 +671,22 @@ impl Gen<'_> {
         let v = self.val(e, false);
         let v = self.solid(v, false);
         let Shape::Class(c) = self.f.shape(v.ty).clone() else {
+            let library = match self.f.shape(v.ty) {
+                Shape::Str => Some("String"),
+                Shape::Prim(Type::Bool) => Some("Boolean"),
+                Shape::Prim(Type::Char) => Some("Character"),
+                Shape::Prim(Type::I8) => Some("Byte"),
+                Shape::Prim(Type::I16) => Some("Short"),
+                Shape::Prim(Type::I32) => Some("Integer"),
+                Shape::Prim(Type::I64) => Some("Long"),
+                Shape::Prim(Type::F32) => Some("Float"),
+                Shape::Prim(Type::F64) => Some("Double"),
+                _ => None,
+            };
+            if let Some(name) = library.filter(|_| crate::simplify::pure(e)) {
+                let name = if full { format!("java.lang.{name}") } else { name.to_string() };
+                return self.own_val(super::text::literal(&name), ATOM, ty);
+            }
             let code = self.error("the class of a value that is no object of the program's");
             return self.own_val(code, ATOM, ty);
         };

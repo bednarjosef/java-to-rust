@@ -727,13 +727,17 @@ fn path(p: &Closed, e: &Expr) -> Option<String> {
 /// Whether every object of type `t` is a `class`: `None` where that depends on the object.
 fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
     let known = |n: &str| p.classes.contains_key(n);
+    if *t == Type::Null {
+        // A parameter that every caller gives `null`.
+        return Some(false);
+    }
     if class.tests_numbers() {
-        let one = bare(t).is_number() || matches!(t, Type::Any | Type::Null | Type::Var(_) | Type::Lib(_));
+        let one = bare(t).is_number() || matches!(t, Type::Any | Type::Var(_) | Type::Lib(_));
         return if one { None } else { Some(false) };
     }
     match (t, class) {
         (Type::Class(a, _), Type::Class(b, _)) if known(a) && known(b) => {
-            let some = p.created.iter().any(|c| p.extends(c, a) && p.extends(c, b));
+            let some = objects(p, a).any(|c| p.extends(c, a) && p.extends(c, b));
             if some { None } else { Some(false) }
         }
         (Type::Class(a, _), _) if known(a) && (solid(class) || matches!(class, Type::Array(_))) => {
@@ -749,12 +753,19 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
     }
 }
 
+/// The classes that objects of `class` can be of: also those of the failures that nothing in the
+/// program makes itself.
+fn objects<'a>(p: &'a Closed, class: &str) -> impl Iterator<Item = &'a String> {
+    let raised = p.classes.get(class).is_some_and(|c| c.kind == ClassKind::Exception);
+    p.created.iter().chain(p.failures.values().filter(move |_| raised))
+}
+
 /// Whether all objects that `t` can have are of the class.
 fn every(p: &Closed, t: &Type, class: &Type) -> bool {
     match (t, class) {
         (a, b) if b.tests_numbers() => bare(a).is_number(),
         (Type::Class(a, _), Type::Class(b, _)) => {
-            p.classes.contains_key(a) && p.created.iter().filter(|c| p.extends(c, a)).all(|c| p.extends(c, b))
+            p.classes.contains_key(a) && objects(p, a).filter(|c| p.extends(c, a)).all(|c| p.extends(c, b))
         }
         (Type::Array(a), Type::Array(b)) => a.is_prim() && a == b,
         (a, b) => solid(a) && solid(b),
@@ -1305,6 +1316,11 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 let never = |x: &Pat| matches!(x, Pat::Type { class, .. } | Pat::Record { class, .. } if is(p, on, class) == Some(false));
                 a.pats.is_empty() || !a.pats.iter().all(never)
             });
+            let nothing =
+                arms.iter().position(|a| a.guard.is_none() && a.pats.iter().any(|x| matches!(x, Pat::Null)));
+            if let Some(i) = nothing.filter(|_| *on == Type::Null) {
+                *arms = vec![Arm { pats: vec![Pat::Default], ..arms.swap_remove(i) }];
+            }
             arms.iter_mut().for_each(|a| stmts(&mut a.body));
             None
         }

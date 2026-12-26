@@ -749,6 +749,30 @@ final class ClassLowering {
         return out;
     }
 
+    private static final Map<MethodSymbol, Optional<Type>> WIDER = new HashMap<>();
+
+    /** What a method gives by the one above it that gives a value of any kind, where it names the kind itself; or null. */
+    Type wider(MethodSymbol m) {
+        if (m.isStatic() || m.isConstructor() || m.type.getReturnType().isPrimitiveOrVoid()) {
+            return null;
+        }
+        var known = WIDER.get(m);
+        if (known == null) {
+            Type found = null;
+            for (Type above : JavaFrontend.types.closure(m.owner.type)) {
+                for (Symbol s : above.tsym.members().getSymbolsByName(m.name)) {
+                    if (s != m && found == null && all.classes.containsKey(above.tsym) && s instanceof MethodSymbol o
+                            && m.overrides(o, (ClassSymbol) m.owner, JavaFrontend.types, false)) {
+                        Type given = JavaFrontend.types.memberType(m.owner.type, o).getReturnType();
+                        found = type(given).equals("\"Any\"") && !type(m.type.getReturnType()).equals("\"Any\"") ? given : null;
+                    }
+                }
+            }
+            WIDER.put(m, known = Optional.ofNullable(found));
+        }
+        return known.orElse(null);
+    }
+
     /** The field with the object around one of {@code c}: {@code outer}, or its kind where the class above has such a field. */
     String outer(ClassSymbol c) {
         ClassSymbol keeper = keeper(c, null);
@@ -762,7 +786,14 @@ final class ClassLowering {
                 return around;
             }
         }
-        return "outer";
+        return named(c, "outer") && !around.isEmpty() && !named(c, around) ? around : "outer";
+    }
+
+    /** Whether the class, or one above or below it, has a field of the name, or the class a captured local. */
+    private boolean named(ClassSymbol c, String name) {
+        return all.captures(c).stream().anyMatch(v -> v.name.contentEquals(name)) || all.classes.keySet().stream()
+                .filter(k -> k.isSubClass(c, JavaFrontend.types) || c.isSubClass(k, JavaFrontend.types))
+                .anyMatch(k -> k.members().findFirst(k.name.table.fromString(name), s -> s instanceof VarSymbol v && !v.isStatic()) != null);
     }
 
     static String lower(String name) {
@@ -794,6 +825,9 @@ final class ClassLowering {
             case DOUBLE -> expr(t, at, Json.tuple("Float", Json.string(Double.toString(((Number) value).doubleValue()))));
             case BYTE, SHORT, INT, LONG -> expr(t, at, Json.tuple("Int", Long.toString(((Number) value).longValue())));
             default -> {
+                if (value.toString().codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)) {
+                    yield unsupported(at, "a text with half of a character");
+                }
                 JavaFrontend.resource(value.toString());
                 yield expr(t, at, Json.tuple("Str", Json.string(value.toString())));
             }
@@ -1032,6 +1066,10 @@ final class ClassLowering {
     }
 
     String instance(JCInstanceOf i) {
+        if (i.expr.type.hasTag(TypeTag.ARRAY) && !JavaFrontend.types.isSubtype(i.expr.type, ((JCTree) i.pattern).type)) {
+            // Its elements do not say what it was made for.
+            return unsupported(i, "whether an array was made for elements of a narrower kind");
+        }
         String e = value(i.expr);
         String tested = tested(((JCTree) i.pattern).type);
         if (i.pattern instanceof JCBindingPattern p) {
@@ -1484,10 +1522,12 @@ final class ClassLowering {
             if (on == null && !sym.isStatic()) {
                 on = owner.type;
             }
-            return expr(type(result), at, Json.node("Call", "class", Json.string(all.name(owner)), "on",
+            Type wide = wider(sym);
+            String call = expr(type(wide != null ? wide : result), at, Json.node("Call", "class", Json.string(all.name(owner)), "on",
                     on == null ? "null" : type(on), "method", Json.string(all.methodName(sym)), "recv",
                     receiver == null ? "null" : receiver, "args", Json.list(args), "direct", direct ? "true" : "false",
                     "targs", Json.list(typeArguments(sym, instance))));
+            return wide != null ? cast(call, type(result), at) : call;
         }
         if (receiver != null && siteType != null && JavaOps.functional(siteType) != null
                 && (sym.flags() & (Flags.ABSTRACT | Flags.DEFAULT)) == Flags.ABSTRACT) {
@@ -2605,6 +2645,10 @@ final class ClassLowering {
             case JCThrow t -> true;
             case JCYield y -> true;
             case JCBlock b -> endsInJump(b.stats);
+            case JCSynchronized y -> endsInJump(y.body.stats);
+            case JCIf i -> i.elsepart != null && endsInJump(List.of(i.thenpart)) && endsInJump(List.of(i.elsepart));
+            case JCTry t -> t.finalizer != null && endsInJump(t.finalizer.stats)
+                    || endsInJump(t.body.stats) && t.catchers.stream().allMatch(c -> endsInJump(c.body.stats));
             case JCWhileLoop w -> w.cond.type.isTrue();
             default -> false;
         };
@@ -2983,7 +3027,8 @@ final class ClassLowering {
                 VarSymbol p = m.params.get(i).sym;
                 params.add(param(self.name.isEmpty() ? declare(p, handedOn(m, i)) : declare(p), type(p.type)));
             }
-            result = m.sym.getReturnType();
+            Type given = wider(m.sym);
+            result = given != null ? given : m.sym.getReturnType();
             if (error != null) {
                 body.add(stmt(m, Json.tuple("Expr", unsupported(m, error))));
             } else if (m.sym.isConstructor()) {
