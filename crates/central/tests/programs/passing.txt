@@ -578,6 +578,7 @@ whole-program/ByOwner
 whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
+whole-program/CastFarFromCatch
 whole-program/CastOfABoxToItsOwnType
 whole-program/CastsInside
 whole-program/CastsOfValuesKnownToPass

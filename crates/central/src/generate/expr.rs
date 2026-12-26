@@ -2468,9 +2468,7 @@ impl Gen<'_> {
             }
             // Reading the value of a member of a union fails if it is another.
             if !all && !self.holds_one(b) {
-                if self.p.failures.get("Cast").is_some_and(|c| {
-                    self.failures.observed.values().any(|o| crate::failures::meant(self.p, c, o))
-                }) {
+                if self.p.failures.contains_key("Cast") && self.caught_here("Cast") {
                     self.error("a cast inside an expression whose failure is caught");
                 }
                 // It fails here if it does: the loan or the copy that follows is of the right class.
