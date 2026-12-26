@@ -951,8 +951,8 @@ impl<'a> Gen<'a> {
 
     /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input | Shape::Lines))
-            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        let alone = matches!(self.f.shape(t), Shape::Builder | Shape::Random | Shape::Input | Shape::Lines);
+        (alone || self.is_container(t)) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -995,7 +995,8 @@ impl<'a> Gen<'a> {
         places.extend(self.f.fields.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.statics.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.locals.iter().map(|((_, n), t)| (2, n.clone(), *t)));
-        places.retain(|p| self.is_container(p.2) && self.pooled_node(p.2));
+        let named = |t: Ty| self.is_container(t) || *self.f.shape(t) == Shape::Builder;
+        places.retain(|p| named(p.2) && self.pooled_node(p.2));
         places.sort_by(|a, b| (&a.1, a.2.node).cmp(&(&b.1, b.2.node)));
         fn depth(f: &Facts, t: Ty, left: u8) -> u8 {
             let inner = f.node(t).args.iter().map(|a| if left == 0 { 0 } else { depth(f, *a, left - 1) });
@@ -1128,6 +1129,7 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
+            Shape::Builder => "String".to_string(),
             Shape::Array | Shape::List => match self.f.length(t) {
                 Some(n) => format!("[{}; {n}]", args[0]),
                 None => format!("Vec<{}>", args[0]),
@@ -1180,7 +1182,6 @@ impl<'a> Gen<'a> {
             Shape::Prim(p) => prim(p).to_string(),
             Shape::Void | Shape::Unknown => "()".to_string(),
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
-            Shape::Builder => "String".to_string(),
             Shape::Lib(name) => match crate::kinds::kind(name) {
                 Some(kind) if self.d.has(&Repair::Several(self.f.root(t.node))) => {
                     format!("Arc<{}>", kind.owned)
@@ -1206,6 +1207,7 @@ impl<'a> Gen<'a> {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
+            | Shape::Builder
             | Shape::Random
             | Shape::Input
             | Shape::Lines => {

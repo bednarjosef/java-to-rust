@@ -812,7 +812,7 @@ impl Gen<'_> {
     /// Whether values of the type are places in a pool, but equal if what is there is equal.
     fn contents_apart(&self, t: Ty) -> bool {
         match self.f.shape(t) {
-            Shape::Array => false,
+            Shape::Array | Shape::Builder => false,
             Shape::Class(c) => {
                 let family = self.family(c);
                 family.storage == Storage::Pooled
@@ -932,6 +932,12 @@ impl Gen<'_> {
         }
         let (x, y) = (self.val(a, false), self.val(b, false));
         let equals = if not { "!=" } else { "==" };
+        if [&x, &y].iter().all(|v| *self.f.shape(v.ty) == Shape::Builder && self.pooled_node(v.ty)) {
+            let [x, y] = [x, y].map(|v| self.which_builder(v));
+            let null = x.null || y.null;
+            let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
+            return (format!("{} {equals} {}", whole(x), whole(y)), 50);
+        }
         if let Shape::Class(c) = self.f.shape(x.ty).clone() {
             let family = self.family(&c);
             if family.form == Form::Constants {
@@ -4177,6 +4183,8 @@ impl Gen<'_> {
                 self.made(format!("{code}.collect::<Vec<_>>()"), ty)
             }
             // ---- lists
+            // Where it goes, others of its kind are queues.
+            "list.new" if *self.f.shape(ty) == Shape::Deque => self.made("VecDeque::new()".into(), ty),
             "list.new" => self.made("Vec::new()".into(), ty),
             "array.empty" => {
                 let n = self.array_size(&args[0]);
@@ -5669,7 +5677,8 @@ impl Gen<'_> {
                     }
                     let v = self.solid(v, false);
                     // One of the program's literals stays one, whatever else the result can be.
-                    return Val { ty: if self.is_copy(v.ty) { v.ty } else { ty }, ..v };
+                    let literal = *self.f.shape(v.ty) == Shape::Str && self.is_copy(v.ty);
+                    return Val { ty: if literal { v.ty } else { ty }, ..v };
                 }
                 if *self.f.shape(v.ty) == Shape::Array && name == "text" {
                     let v = self.container(&args[0], false);
@@ -6141,7 +6150,12 @@ impl Gen<'_> {
                 out!("{whole}[{range}]{texts}")
             }
             // ---- builders
-            "sb.new" => out!("String::new()"),
+            "sb.new" => self.made("String::new()".into(), ty),
+            "sb.from" if self.pooled_node(ty) => {
+                let v = self.val(&args[0], false);
+                let text = self.text_ref(&v);
+                self.made(format!("{}.to_string()", tight(text.trim_start_matches('&'), ATOM, ATOM)), ty)
+            }
             "sb.from" => {
                 let v = self.val(&args[0], false);
                 // A builder that is not used after this can become the new one.
@@ -6174,9 +6188,20 @@ impl Gen<'_> {
                         self.error("a chain of changes to a text inside of an expression");
                     }
                     // A builder made here: the text itself.
-                    let first = self.val(root, false).code;
+                    let first = if self.pooled_node(ty) { String::new() } else { self.val(root, false).code };
                     let text = self.free_name("text");
                     let code = self.append(&text, &parts);
+                    if self.pooled_node(ty) {
+                        let first = match &root.kind {
+                            ExprKind::Op(name, args) if name == "sb.from" => {
+                                let v = self.val(&args[0], false);
+                                let from = self.text_ref(&v);
+                                format!("{}.to_string()", tight(from.trim_start_matches('&'), ATOM, ATOM))
+                            }
+                            _ => "String::new()".to_string(),
+                        };
+                        return self.made(format!("{{ let mut {text} = {first}; {code}; {text} }}"), ty);
+                    }
                     return self.own_val(
                         format!("{{ let mut {text} = {first}; {code}; {text} }}"),
                         BLOCK,
@@ -6193,6 +6218,10 @@ impl Gen<'_> {
                     return Val { mode: v.mode, ..self.own_val(code, BLOCK, ty) };
                 }
                 let code = self.append(&v.code.clone(), &parts);
+                if self.pooled_node(ty) {
+                    let id = self.which_builder(v);
+                    return self.own_val(format!("{{ {code}; {} }}", id.code), BLOCK, ty);
+                }
                 let back = if v.mode == Mode::Mut { v.code.clone() } else { format!("&mut {}", v.code) };
                 Val { mode: Mode::Mut, ..self.own_val(format!("{{ {code}; {back} }}"), BLOCK, ty) }
             }

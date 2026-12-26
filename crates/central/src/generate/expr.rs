@@ -283,7 +283,57 @@ impl Gen<'_> {
         let v = self.val_as_is(e, write);
         let v = self.needed(v, e, write);
         self.doing.pop();
-        v
+        if v.null { v } else { self.shared_text(v, Some(e), write) }
+    }
+
+    /// The text of a builder that several places share, in its pool: whoever asks for a builder wants
+    /// that.
+    fn shared_text(&mut self, v: Val, e: Option<&Expr>, write: bool) -> Val {
+        if *self.f.shape(v.ty) != Shape::Builder || !self.pooled_node(v.ty) {
+            return v;
+        }
+        self.world(if write { 2 } else { 1 });
+        let pool = self.pool("String");
+        let code = match e {
+            Some(e) => self.in_pool(&pool, (v.code, v.prec), e, write),
+            None => self.made_slot(&pool, &v.code, v.prec),
+        };
+        Val { code, prec: ATOM, mode: Mode::Place, ..v }
+    }
+
+    /// The builder itself, where `v` may only say which one of those that are shared it is.
+    pub fn builder_there(&mut self, v: Val) -> Val {
+        if v.null || *self.f.shape(v.ty) != Shape::Builder || !self.pooled_node(v.ty) {
+            return v;
+        }
+        let known = self.which_builder(v.clone()).code == v.code;
+        if known { self.shared_text(v, None, false) } else { v }
+    }
+
+    /// Which builder of the pool it is, for what keeps it or hands it on.
+    pub fn which_builder(&mut self, v: Val) -> Val {
+        if *self.f.shape(v.ty) != Shape::Builder || !self.pooled_node(v.ty) {
+            return v;
+        }
+        let pool = format!("world.{}[", self.pool("String"));
+        if let Some(id) = v.code.strip_prefix(&pool).and_then(|c| c.strip_suffix(".0]")) {
+            return Val { code: id.to_string(), mode: Mode::Own, ..v };
+        }
+        // `{ first let found = id; &world.texts[found.0] }`
+        let block = v.code.strip_prefix('(').and_then(|c| c.strip_suffix(')')).unwrap_or(&v.code);
+        let id = block.rsplit_once(&pool).and_then(|(before, name)| {
+            let name = name.strip_suffix(".0] }")?;
+            let before = before.trim_end_matches("&mut ").trim_end_matches('&');
+            let (first, id) = before.strip_prefix("{ ")?.rsplit_once(&format!("let {name} = "))?;
+            let id = id.strip_suffix("; ")?;
+            Some(if first.is_empty() { id.to_string() } else { format!("{{ {first}{id} }}") })
+        });
+        match id {
+            Some(code) => {
+                Val { prec: if code.starts_with('{') { BLOCK } else { ATOM }, code, mode: Mode::Own, ..v }
+            }
+            None => v,
+        }
     }
 
     pub fn val_as_is(&mut self, e: &Expr, write: bool) -> Val {
@@ -709,7 +759,7 @@ impl Gen<'_> {
     pub fn container(&mut self, e: &Expr, write: bool) -> Val {
         let through = {
             let t = self.f.of(e);
-            self.pooled_node(t)
+            self.pooled_node(t) && *self.f.shape(t) != Shape::Builder
         };
         let v = self.val(e, write && !through);
         let v = self.solid(v, write && !through);
@@ -1347,7 +1397,7 @@ impl Gen<'_> {
             }
             _ => (super::queues::unwrapped(&option), mode),
         };
-        Val { code, prec: ATOM, mode, null: false, boxed, ty: v.ty }
+        self.shared_text(Val { code, prec: ATOM, mode, null: false, boxed, ty: v.ty }, None, write)
     }
 
     /// `None` where nothing else says of what.
@@ -1660,6 +1710,7 @@ impl Gen<'_> {
         boxed: bool,
         dynamic: bool,
     ) -> (String, u8) {
+        let v = self.which_builder(v);
         let text = *self.f.shape(v.ty) == Shape::Str;
         if v.null && v.code == "None" {
             return self.wrap_null(v.code.clone(), v.prec, (true, false), (null, false), v.ty);
@@ -2006,7 +2057,9 @@ impl Gen<'_> {
                         .find_map(|a| if self.is_value(*a) { None } else { self.sharing(*a) })
                 }
             }
-            Shape::Random | Shape::Input | Shape::Lines => Some(Repair::PoolNode(self.f.root(t.node))),
+            Shape::Builder | Shape::Random | Shape::Input | Shape::Lines => {
+                Some(Repair::PoolNode(self.f.root(t.node)))
+            }
             Shape::Opt | Shape::Entry => self.f.node(t).args.iter().find_map(|a| self.sharing(*a)),
             Shape::Guarded => Some(Repair::Several(self.f.root(t.node))),
             Shape::Lib(name) if crate::kinds::is_atomic(name) => Some(Repair::Several(self.f.root(t.node))),

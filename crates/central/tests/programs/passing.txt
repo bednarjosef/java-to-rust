@@ -623,6 +623,7 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
+whole-program/BuildersInSeveralPlaces
 whole-program/BuildersUsedAgain
 whole-program/BuiltByName
 whole-program/BuiltFromAnother
