@@ -263,6 +263,7 @@ impl Gen<'_> {
             Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
+                self.shown_unchanged(i);
                 let mut text = super::shown::straight(&text).unwrap_or(text);
                 let mut to = "f";
                 let fields = self.plan.families[i].classes.iter().flat_map(|c| &self.p.classes[c].fields);
@@ -1162,6 +1163,22 @@ impl Gen<'_> {
         };
         walk(body, &mut see, &mut |_| {});
         found
+    }
+
+    /// Has the objects in a pool if their text changes them, which Rust's `Display` cannot.
+    fn shown_unchanged(&mut self, i: usize) {
+        let family = self.plan.families[i].clone();
+        let changes = |m: &String| {
+            let owner = self.p.implementation(m, "toString/0");
+            owner
+                .is_some_and(|o| self.d.mutable_self.contains(&self.group_of(&(o, "toString/0".to_string()))))
+        };
+        if family.storage != Storage::Pooled
+            && family.form != Form::Constants
+            && family.members.iter().any(changes)
+        {
+            self.repair(Repair::Pool(family.name));
+        }
     }
 
     /// Gives the fields that a pattern takes from the object names: those of an enum's variant, or

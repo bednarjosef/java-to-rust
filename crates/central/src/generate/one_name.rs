@@ -554,7 +554,7 @@ mod tests {
         };
         let first = other("let i = g(i); h(i, at);").unwrap();
         assert!(first.contains("for at in 0..9 {") && first.contains("let i = g(at); h(i, at);"));
-        assert_eq!(other("h(i, P { at });"), None);
+        assert!(other("h(i, P { at });").unwrap().contains("h(i, P { at: i });"));
     }
 
     #[test]

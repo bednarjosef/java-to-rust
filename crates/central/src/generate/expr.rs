@@ -946,6 +946,24 @@ impl Gen<'_> {
 
     /// Whether working out `e` runs something that takes the world to change it.
     pub fn changes_world(&self, e: &Expr) -> bool {
+        let pooled = |e: &Expr| self.f.exprs[e.id as usize].is_some_and(|t| self.pooled_node(t));
+        let mut found = self.gives_world(e);
+        walk_expr(
+            e,
+            &mut |e| {
+                found |= match &e.kind {
+                    ExprKind::Op(name, _) => name == "call" || pooled(e),
+                    ExprKind::NewArray(_) | ExprKind::Items(_) => pooled(e),
+                    _ => false,
+                }
+            },
+            &mut |_| {},
+        );
+        found
+    }
+
+    /// Whether working out `e` calls a method that gets the world to change it.
+    pub fn gives_world(&self, e: &Expr) -> bool {
         let mut found = false;
         walk_expr(
             e,
@@ -962,12 +980,6 @@ impl Gen<'_> {
                     ExprKind::New { ctor, .. } => matches!(&e.ty, Type::Class(c, _)
                         if !self.is_exception(c)
                             && (self.pooled(c) || self.world_of(&(c.clone(), ctor.clone())) == 2)),
-                    ExprKind::Op(name, _) => {
-                        name == "call" || self.f.exprs[e.id as usize].is_some_and(|t| self.pooled_node(t))
-                    }
-                    ExprKind::NewArray(_) | ExprKind::Items(_) => {
-                        self.f.exprs[e.id as usize].is_some_and(|t| self.pooled_node(t))
-                    }
                     _ => false,
                 }
             },
@@ -4131,6 +4143,8 @@ impl Gen<'_> {
                         format!("{}_{class_short}", short.trim_end_matches('_'))
                     }
                     true => format!("{class_short}_{short}"),
+                    // `to_string` gives a text of its own.
+                    false if k.1 == "toString/0" && self.has_text(k) => "as_str".to_string(),
                     false => short,
                 };
                 let name = self.function_name(&scope, &key, &base, &more);
@@ -4146,6 +4160,14 @@ impl Gen<'_> {
         let short = spoken(short, params);
         let name = self.function_name(&scope, &format!("dispatch {method}"), &short, "of");
         self.by_id_of(name, class, &scope)
+    }
+
+    /// Whether the method lends a text that is there, for which the object is all that it needs.
+    fn has_text(&self, k: &MethodKey) -> bool {
+        self.lends(k)
+            && !self.f.null(self.f.returns[k])
+            && !self.pooled(&k.0)
+            && self.d.world.get(&self.group_of(k)).is_none_or(|level| *level == 0)
     }
 
     /// The name of a method, with a mark where others know the objects by their ids.

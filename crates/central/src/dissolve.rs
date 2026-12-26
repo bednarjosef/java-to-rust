@@ -773,6 +773,18 @@ enum Step<'a> {
     Acts,
 }
 
+/// Whether the statement takes the value of the local before it does anything else, and in any case.
+pub fn takes_first(s: &Stmt, name: &str) -> bool {
+    let mut all = Vec::new();
+    let mut inside = false;
+    stmt_parts(s, &mut |part| match part {
+        Part::Expr(e) if !inside => steps(e, true, &mut all),
+        _ => inside = true,
+    });
+    let early = all.iter().find(|s| !matches!(s, Step::Takes(n, _) | Step::Keeps(n) if *n != name));
+    matches!(early, Some(Step::Takes(_, true)))
+}
+
 fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
     let all =
         |parts: Vec<&'a Expr>, out: &mut Vec<Step<'a>>| parts.into_iter().for_each(|x| steps(x, sure, out));

@@ -553,6 +553,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+porter/FormatsBehindTests
 porter/FormatsHandedOn
 porter/TablesThatShareRows
 projects/library
@@ -1080,6 +1081,7 @@ whole-program/TakenAndWalkedOnce
 whole-program/TakenAtOnce
 whole-program/TakesOverTheRest
 whole-program/TestsForThere
+whole-program/TestsShown
 whole-program/TestsThatFail
 whole-program/TextEncodings
 whole-program/TextLayout
