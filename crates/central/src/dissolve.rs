@@ -1973,6 +1973,8 @@ fn fields(p: &mut Closed) -> bool {
 pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     let mut out = p.clone();
     let unread: HashSet<(String, String)> = unread.iter().cloned().collect();
+    let methods = out.methods.iter_mut().filter(|(_, m)| m.kind == MethodKind::Ctor);
+    methods.for_each(|(_, m)| from_arguments(m, &unread));
     // Those that read such a field are not called, or rustc would know.
     without_unsaid(&mut out, &unread, &HashSet::new());
     without_fields(&mut out, unread).then(|| {
@@ -1980,6 +1982,45 @@ pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
         crate::specialize::dissolved(&mut out);
         out
     })
+}
+
+/// Reads the arguments of a constructor where it reads those of the fields that it gives them to.
+fn from_arguments(m: &mut Method, fields: &HashSet<(String, String)>) {
+    let own = |e: &Expr| match &e.kind {
+        ExprKind::Field { obj, class, name } if matches!(obj.kind, ExprKind::This) => {
+            Some((class.clone(), name.clone())).filter(|f| fields.contains(f))
+        }
+        _ => None,
+    };
+    let body = m.body.get_or_insert_default();
+    let mut given: HashMap<(String, String), Option<Expr>> = HashMap::new();
+    for s in &*body {
+        if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+            && let Some(field) = own(target)
+        {
+            let argument = matches!(&value.kind, ExprKind::Local(n)
+                if m.params.iter().any(|q| q.name == *n) && !crate::specialize::assigns(body, n));
+            let first = !given.contains_key(&field) && argument;
+            given.insert(field, first.then(|| (**value).clone()));
+        }
+    }
+    if given.values().flatten().next().is_none() {
+        return;
+    }
+    let read = |s: Stmt| {
+        let gives = matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. })
+            if own(target).is_some());
+        let mut one = vec![s];
+        if !gives {
+            rewrite_stmts(&mut one, &mut |e| {
+                if let Some(Some(argument)) = own(e).and_then(|field| given.get(&field)) {
+                    e.kind = argument.kind.clone();
+                }
+            });
+        }
+        one
+    };
+    *body = std::mem::take(body).into_iter().flat_map(read).collect();
 }
 
 /// The program without the fields that nothing reads, given the classes whose objects are looked at as
