@@ -228,6 +228,7 @@ features/GivenForNothing
 features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
+features/HalvesOfItsOwn
 features/HeapArrayBoundsGuards
 features/HeldInBranches
 features/Hello
