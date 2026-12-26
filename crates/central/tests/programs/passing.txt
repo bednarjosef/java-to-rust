@@ -695,6 +695,7 @@ whole-program/GenericRecordPatterns
 whole-program/GivenBackAndKept
 whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
+whole-program/GridAskedWhole
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
 whole-program/HandedOnByAMethod
@@ -865,6 +866,7 @@ whole-program/PlacesOfFiles
 whole-program/PlacesToLook
 whole-program/PlansInUse
 whole-program/PlansKeptUntilTheyChange
+whole-program/PlansWithTheUsual
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing

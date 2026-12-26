@@ -178,7 +178,12 @@ known by an index into it; where they are of several kinds, what each kind has i
 none of that is beside the kind.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
-given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
+given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). One that all of its
+callers give four or more parts of one object takes the object
+([`entire.rs`](../crates/central/src/entire.rs)): `cost(grid, x, y)`. If half of the calls or more hand
+over the same constants, there is a shorter method for them
+([`usually.rs`](../crates/central/src/usually.rs)), `self.plan(task, by)`, beside
+`self.plan_with_delay(task, delay, false, by, None)`. What an object
 would know twice, such as the action that an inner class is made in and that its superclass keeps
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
