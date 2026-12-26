@@ -62,7 +62,10 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "enum.value_of" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
-        | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
+        | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
+        | "fs.append_bytes" | "fs.create_dirs" | "fs.create_dir" | "fs.create_dir_all" | "fs.remove"
+        | "fs.remove_any" | "fs.remove_there" | "fs.list" | "fs.entries" | "fs.size" | "fs.read_link"
+        | "fs.is_same" | "fs.canonicalize" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",

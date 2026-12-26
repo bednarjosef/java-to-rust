@@ -629,6 +629,7 @@ whole-program/PickedElements
 whole-program/PickedOnce
 whole-program/PiecesOfSides
 whole-program/PlacesInDeques
+whole-program/PlacesOfFiles
 whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers

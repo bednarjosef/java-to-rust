@@ -981,6 +981,9 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
             }
+            if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.toString().startsWith("separator")) {
+                return op(type(v.type), at, v.name.contentEquals("separator") ? "path.separator" : "path.separator_char", List.of());
+            }
             if (owner.getQualifiedName().contentEquals("java.util.Locale") && locale(v.name.toString()) instanceof String known) {
                 return literal(known, JavaFrontend.symbols.stringType, at);
             }
@@ -1351,6 +1354,9 @@ final class ClassLowering {
             }
             return op("\"Str\"", m, "resource", List.of(asked));
         }
+        if (sym.owner.getQualifiedName().contentEquals("java.nio.file.Files") && file(m, sym) instanceof String done) {
+            return done;
+        }
         if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream") && m.args.size() == 2) {
             return streamed(m, TreeInfo.skipParens(m.args.head), m.type);
         }
@@ -1367,6 +1373,47 @@ final class ClassLowering {
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? around.type : site.type;
         return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, sym, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
+    }
+
+    /** What writes a file, by how it is to be opened, and what makes a new directory; or null for anything else. */
+    private String file(JCMethodInvocation m, MethodSymbol sym) {
+        String name = sym.name.toString();
+        if (name.equals("notExists") && m.args.size() == 1) {
+            return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", op("\"Bool\"", m, "fs.exists", List.of(value(m.args.head)))));
+        }
+        if (name.equals("createTempDirectory") && m.args.size() == 1 && isString(m.args.head.type)) {
+            String directory = fresh("directory");
+            String made = expr(type(m.type), m, Json.tuple("Local", Json.string(directory)));
+            before.add(stmt(m, Json.node("Let", "name", Json.string(directory), "ty", type(m.type), "init",
+                    op(m.type, m, "path.temp", List.of(value(m.args.head))))));
+            before.add(stmt(m, Json.tuple("Expr", op(m.type, m, "fs.create_dir", List.of(made)))));
+            return made;
+        }
+        if (!name.equals("write") && !name.equals("writeString")) {
+            return null;
+        }
+        List<JCExpression> rest = m.args.subList(2, m.args.size());
+        Set<String> how = new HashSet<>();
+        for (JCExpression e : rest) {
+            Symbol option = TreeInfo.symbol(TreeInfo.skipParens(e));
+            if (option instanceof VarSymbol v && v.owner.getQualifiedName().contentEquals("java.nio.file.StandardOpenOption")) {
+                how.add(v.name.toString());
+            } else if (!understood(e)) {
+                return unsupported(m, "a file that is opened in a way which is not named");
+            }
+        }
+        boolean appended = how.remove("APPEND");
+        boolean made = how.remove("CREATE") || !appended && how.isEmpty();
+        how.remove("WRITE");
+        if (!made && !appended || how.remove("TRUNCATE_EXISTING") && appended || !how.isEmpty()) {
+            return unsupported(m, "a file that is opened to " + how);
+        }
+        String what = !m.args.get(1).type.hasTag(TypeTag.ARRAY) ? name.equals("write") ? "lines" : "text" : "bytes";
+        List<String> args = new ArrayList<>(List.of(value(m.args.head), value(m.args.get(1))));
+        if (appended) {
+            args.add(expr("\"Bool\"", m, Json.tuple("Bool", made ? "true" : "false")));
+        }
+        return op(m.type, m, (appended ? "fs.append_" : "fs.write_") + what, args);
     }
 
     private static boolean utf8(JCExpression charset) {
@@ -1515,9 +1562,9 @@ final class ClassLowering {
             Type part = ((ArrayType) given.getFirst().type).elemtype;
             return op(result, at, "stream", List.of(op(Json.tuple("List", type(part)), at, "list.sub", args)));
         }
-        if (owner.getQualifiedName().contentEquals("java.util.Objects") && name.equals("requireNonNullElse")) {
+        if (owner.getQualifiedName().contentEquals("java.util.Objects") && name.startsWith("requireNonNullElse")) {
             Type kept = given.getFirst().type.hasTag(TypeTag.BOT) ? result : given.getFirst().type;
-            return op(result, at, "opt.or_else", List.of(op(Json.tuple("Opt", type(kept)), at, "opt.of_nullable", args.subList(0, 1)), args.get(1)));
+            return op(result, at, name.endsWith("Get") ? "opt.or_else_get" : "opt.or_else", List.of(op(Json.tuple("Opt", type(kept)), at, "opt.of_nullable", args.subList(0, 1)), args.get(1)));
         }
         if (owner.getQualifiedName().contentEquals("java.util.Objects") && name.equals("toString") && args.size() == 2
                 && TreeInfo.skipParens(given.getFirst()) instanceof JCIdent) {
@@ -1996,7 +2043,7 @@ final class ClassLowering {
             return expr("\"Any\"", n, "\"Null\"");
         }
         String operation = switch (name) {
-            case "java.io.File" -> args.size() == 1 ? "path.of" : null;
+            case "java.io.File" -> args.size() == 1 || isString(first) ? "path.of" : "path.join";
             case "java.math.BigInteger" -> args.size() == 1 && isString(first) ? "big.parse" : null;
             case "java.io.InputStreamReader", "java.io.StringReader" -> "same_value";
             case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
@@ -2607,6 +2654,38 @@ final class ClassLowering {
         throw new NoSuchElementException(type + "." + name);
     }
 
+    /** What says more about the failure of a file than that there is one. */
+    private static final Set<String> OF_FILES = Set.of("java.io.FileNotFoundException", "java.nio.file.NoSuchFileException",
+            "java.nio.file.FileAlreadyExistsException", "java.nio.file.AccessDeniedException", "java.nio.file.DirectoryNotEmptyException",
+            "java.nio.file.NotDirectoryException", "java.nio.file.FileSystemException");
+
+    /** Whether what is tried can fail for what a file is or is not. */
+    private boolean touchesFiles(JCTry t) {
+        boolean[] found = {false};
+        TreeScanner scanner = new TreeScanner() {
+            private void see(Symbol called) {
+                found[0] |= called instanceof MethodSymbol m && (called.owner.getQualifiedName().toString().startsWith("java.nio.file.")
+                        || all.ours(called.owner)) && m.getThrownTypes().stream().anyMatch(x -> x.tsym.getQualifiedName().contentEquals("java.io.IOException"));
+                found[0] |= called != null && called.owner.getQualifiedName().toString().startsWith("java.io.File");
+            }
+
+            @Override
+            public void visitApply(JCMethodInvocation m) {
+                see(TreeInfo.symbol(m.meth));
+                super.visitApply(m);
+            }
+
+            @Override
+            public void visitNewClass(JCNewClass n) {
+                see(n.constructor);
+                super.visitNewClass(n);
+            }
+        };
+        scanner.scan(t.resources);
+        scanner.scan(t.body);
+        return found[0];
+    }
+
     String attempt(JCTry t) {
         List<String> resources = new ArrayList<>();
         List<String> walked = new ArrayList<>();
@@ -2621,7 +2700,7 @@ final class ClassLowering {
                     && i.sym instanceof VarSymbol x && x.owner instanceof MethodSymbol;
             String name = v == null ? fresh("resource") : declare(v.sym);
             if (JavaOps.type(type.tsym.getQualifiedName().toString()) instanceof String core
-                    && (core.endsWith("Stream") || core.equals("Str") || core.equals("Lib:Lines"))) {
+                    && (core.endsWith("Stream") || core.equals("Str") || core.equals("Lib:Lines") || core.equals("List"))) {
                 // What only goes over what is there already has nothing to close.
                 walked.add(stmt(r, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", init)));
                 continue;
@@ -2656,6 +2735,9 @@ final class ClassLowering {
         }
         List<String> catches = new ArrayList<>();
         for (JCCatch c : t.catchers) {
+            if (Stream.of(c.param.type).anyMatch(k -> OF_FILES.contains(k.tsym.getQualifiedName().toString())) && touchesFiles(t)) {
+                leftOut(c, "a handler for one kind of failure of files");
+            }
             List<JCExpression> alternatives = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);
             List<String> caught = new ArrayList<>();
             for (JCExpression a : alternatives) {

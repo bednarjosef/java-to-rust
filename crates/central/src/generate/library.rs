@@ -359,7 +359,7 @@ impl Gen<'_> {
                 let from = self.path_of(&args[1]);
                 Val { mode: Mode::Ref, ..own(self, format!("{v}.strip_prefix({from}).unwrap()")) }
             }
-            "fs.exists" | "fs.is_dir" | "fs.is_file" => {
+            "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.is_symlink" => {
                 let v = self.on(&args[0]);
                 own(self, format!("{v}.{}()", &name[3..]))
             }
@@ -377,20 +377,102 @@ impl Gen<'_> {
                 let text = self.or_io(format!("fs::read_to_string({path})"), ty);
                 own(self, format!("{}.lines().map(str::to_string).collect::<Vec<_>>()", base(&text)))
             }
-            "fs.write_text" | "fs.write_lines" => {
+            "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
+            | "fs.append_bytes" => {
                 let path = self.path_of(&args[0]);
-                let text = if name == "fs.write_text" {
-                    self.text_of(&args[1])
+                let (what, bytes) = if name.ends_with("text") {
+                    let text = self.text_of(&args[1]);
+                    let plain = text.starts_with('"') && text.is_ascii();
+                    (if plain { format!("b{text}") } else { format!("{text}.as_bytes()") }, text)
+                } else if name.ends_with("bytes")
+                    && let ExprKind::Items(items) | ExprKind::NewArray(items) = &args[1].kind
+                    && let Some(all) = items.iter().map(byte).collect::<Option<Vec<String>>>()
+                {
+                    (format!("&[{}]", all.join(", ")), format!("[{}]", all.join(", ")))
                 } else {
-                    let lines = self.source(&args[1]);
-                    format!("{}.map(|line| format!(\"{{line}}\\n\")).collect::<String>()", lines.code)
+                    let items = self.source(&args[1]).code;
+                    let items = if name.ends_with("lines") {
+                        format!("{items}.map(|line| format!(\"{{line}}\\n\")).collect::<String>()")
+                    } else {
+                        format!("{items}.map(|b| b as u8).collect::<Vec<_>>()")
+                    };
+                    let ends = if name.ends_with("lines") { ".as_bytes()" } else { "" };
+                    (format!("&{items}{ends}"), items)
                 };
-                self.or_io(format!("fs::write({path}, {text})"), ty)
+                if name.starts_with("fs.write") {
+                    return self.or_io(format!("fs::write({path}, {bytes})"), ty);
+                }
+                let made = if matches!(args[2].kind, ExprKind::Bool(true)) { ".create(true)" } else { "" };
+                self.or_io(
+                    format!(
+                        "fs::OpenOptions::new().append(true){made}.open({path}).and_then(|mut file| file.write_all({what}))"
+                    ),
+                    ty,
+                )
             }
             "fs.create_dirs" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::create_dir_all({path})"), ty)
             }
+            // What there is one function for, which is given the path.
+            "fs.create_dir_all" | "fs.create_dir" | "fs.read_link" | "fs.canonicalize" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("fs::{}({path})", &name[3..]), ty)
+            }
+            // A directory that has nothing in it is taken away, too.
+            "fs.remove_any" | "fs.remove_there" | "fs.removed" => {
+                let path = self.path_of(&args[0]);
+                let removed = format!("fs::remove_file({path}).or_else(|_| fs::remove_dir({path}))");
+                match name {
+                    "fs.removed" => own(self, format!("{removed}.is_ok()")),
+                    "fs.remove_any" => self.or_io(removed, ty),
+                    _ => {
+                        let done = self.or_io(format!("{removed}.map(|()| true)"), ty);
+                        let v = self.on(&args[0]);
+                        self.own_val(format!("{v}.exists() && {}", done.code), 40, ty)
+                    }
+                }
+            }
+            "fs.dir_made" | "fs.dirs_made" => {
+                let path = self.path_of(&args[0]);
+                let v = self.on(&args[0]);
+                let made = if name == "fs.dir_made" { "create_dir" } else { "create_dir_all" };
+                let made = format!("fs::{made}({path}).is_ok()");
+                if name == "fs.dir_made" {
+                    return own(self, made);
+                }
+                self.own_val(format!("!{v}.exists() && {made}"), 40, ty)
+            }
+            "fs.size" => {
+                let path = self.path_of(&args[0]);
+                let of = self.or_io(format!("fs::metadata({path})"), ty);
+                self.own_val(format!("{}.len() as i64", base(&of)), super::AS, ty)
+            }
+            "fs.length" => {
+                let path = self.path_of(&args[0]);
+                own(self, format!("fs::metadata({path}).map_or(0, |of| of.len() as i64)"))
+            }
+            "fs.is_same" => {
+                let (a, b) = (self.path_of(&args[0]), self.path_of(&args[1]));
+                let a = self.or_io(format!("fs::canonicalize({a})"), ty);
+                let b = self.or_io(format!("fs::canonicalize({b})"), ty);
+                self.own_val(format!("{} == {}", a.code, b.code), 50, ty)
+            }
+            "fs.entries" => {
+                let path = self.path_of(&args[0]);
+                let listed = self.or_io(format!("fs::read_dir({path})"), ty);
+                own(self, format!("{}.map(|entry| entry.unwrap().path()).collect::<Vec<_>>()", listed.code))
+            }
+            // A name for a new directory that no other program has.
+            "path.temp" => {
+                let name = match &args[0].kind {
+                    ExprKind::Str(s) if !s.contains(['{', '}', '"', '\\']) => format!("\"{s}-{{}}\", "),
+                    _ => format!("\"{{}}-{{}}\", {}, ", self.text_of(&args[0])),
+                };
+                own(self, format!("std::env::temp_dir().join(format!({name}std::process::id()))"))
+            }
+            "path.separator" => Val { mode: Mode::Ref, ..own(self, "MAIN_SEPARATOR_STR".into()) },
+            "path.separator_char" => own(self, "std::path::MAIN_SEPARATOR".into()),
             "fs.remove" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::remove_file({path})"), ty)
@@ -693,5 +775,14 @@ impl Gen<'_> {
     pub fn library_has(&self, shape: &Shape, what: &str) -> bool {
         let Shape::Lib(name) = shape else { return true };
         crate::kinds::kind(name).is_some_and(|k| what == "Eq" || k.traits.contains(&what))
+    }
+}
+
+/// A number that is no less than nothing, as a byte is written.
+fn byte(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Int(n) => u8::try_from(*n).ok().map(|n| n.to_string()),
+        ExprKind::Cast(of) => byte(of),
+        _ => None,
     }
 }

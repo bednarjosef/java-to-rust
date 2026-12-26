@@ -110,6 +110,7 @@ final class JavaOps {
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random", "java.util.random.RandomGenerator");
         types("Lib:Path", "java.nio.file.Path", "java.io.File");
+        types("List", "java.nio.file.DirectoryStream");
         types("Lib:Json", "com.fasterxml.jackson.databind.node.TextNode", "com.fasterxml.jackson.databind.node.IntNode",
                 "com.fasterxml.jackson.databind.node.LongNode", "com.fasterxml.jackson.databind.node.DoubleNode",
                 "com.fasterxml.jackson.databind.node.BooleanNode", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
@@ -373,15 +374,20 @@ final class JavaOps {
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
-            endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare""");
+            endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare
+            toRealPath/v=fs.canonicalize""");
         ops("java.nio.file.Paths", "get/v=path.of");
         ops("java.io.File", """
             toPath/0=same_value getName/0=path.text<path.name getPath/0=path.text toString/0=path.text exists/0=fs.exists
-            isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent""");
+            isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent isAbsolute/0=path.is_absolute
+            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length
+            delete/0=fs.removed mkdir/0=fs.dir_made mkdirs/0=fs.dirs_made""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
             readAllLines/v=fs.read_lines readAllBytes/1=fs.read_bytes list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
-            createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
+            createDirectories/v=fs.create_dir_all createDirectory/v=fs.create_dir delete/1=fs.remove_any deleteIfExists/1=fs.remove_there
+            newBufferedReader/v=lines.of<fs.read_text size/1=fs.size isSymbolicLink/1=fs.is_symlink readSymbolicLink/1=fs.read_link
+            isSameFile/2=fs.is_same newDirectoryStream/1=fs.entries""");
     }
 
     /**
