@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,350 of 1,875 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,356 of 1,881 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -32,7 +32,7 @@ program that uses each, and compares it with Java. Known results:
 
 | Project | Result |
 |---|---|
-| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 387 s |
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 343 s |
 | commons-lang (`lang`), commons-cli, commons-csv, t-digest, exp4j, JAMA, java-diff-utils, qrcodegen, javaluator, Lox | same as Java, no `todo!` |
 | commons-codec, commonmark, chesslib | were the same as Java, and now stop at one or two `todo!`s: a parameter that became a number although its length is asked, and two functions of chesslib whose types do not match |
 | commons-lang (`lang-text`) | was the same as Java, and now is refused: "looking for objects of First, which several places share, by their equals" |
@@ -61,10 +61,9 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 |---|---|---|
 | `real-errors` | methods with several failing calls give a `Result` and use `?`, texts of errors in `Display`, values that may be missing read once, kinds used one at a time as structs of their own | 4 commits; builds, 7 programs right; `there/start.rs` is not built. The riskiest part is a `finally` that prints after a null failure (`minds` in `failures.rs`) |
 | `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
-| `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
-An order that keeps conflicts small: `real-errors`, `borrowing-structs`, `faster-ports`, and
+An order that keeps conflicts small: `real-errors`, `borrowing-structs`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known
