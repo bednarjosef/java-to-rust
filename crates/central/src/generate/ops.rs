@@ -745,8 +745,53 @@ impl Gen<'_> {
         if there { code } else { format!("*{code}") }
     }
 
+    /// `a.getClass() == b.getClass()`, for two objects of a family: whether they are of one kind.
+    fn same_class(&mut self, a: &Expr, b: &Expr, not: bool) -> Option<(String, u8)> {
+        let (ExprKind::Op(of, a), ExprKind::Op(or, b)) = (&a.kind, &b.kind) else { return None };
+        let ([a], [b]) = (&a[..], &b[..]) else { return None };
+        if of != "class_of" || or != "class_of" {
+            return None;
+        }
+        let class = |e: &Expr| match self.f.shape(self.f.of(e)) {
+            Shape::Class(c) if !self.is_exception(c) => Some(c.clone()),
+            _ => None,
+        };
+        let (class, other) = (class(a)?, class(b)?);
+        let family = self.family(&class).clone();
+        if self.family_index(&class) != self.family_index(&other)
+            || !matches!(family.form, Form::Flat | Form::Enum)
+            || self.pooled(&class)
+        {
+            return None;
+        }
+        let flat = family.form == Form::Flat;
+        let mut kinds = Vec::new();
+        for e in [a, b] {
+            let v = self.val(e, false);
+            if v.null {
+                return None;
+            }
+            kinds.push(match () {
+                () if flat => format!("{}.kind", tight(&v.code, v.prec, ATOM)),
+                () if self.is_shared(&class) => format!("&{}", self.behind_count(e, &v)),
+                () => self.adapt_ref(&v, false),
+            });
+        }
+        let equals = if not { "!=" } else { "==" };
+        if flat && family.members.iter().all(|m| self.plan.held(self.p, m).is_empty()) {
+            self.kind_equal(&class);
+            return Some((format!("{} {equals} {}", kinds[0], kinds[1]), 50));
+        }
+        let mark = if flat { "&" } else { "" };
+        let [a, b] = [0, 1].map(|i| format!("std::mem::discriminant({mark}{})", kinds[i]));
+        Some((format!("{a} {equals} {b}"), 50))
+    }
+
     /// `==` on objects: whether they are the same one. The code, and how strongly it binds.
     pub fn same_object(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
+        if let Some(code) = self.same_class(a, b, not) {
+            return code;
+        }
         let (x, y) = (self.val(a, false), self.val(b, false));
         let equals = if not { "!=" } else { "==" };
         if let Shape::Class(c) = self.f.shape(x.ty).clone() {
@@ -958,10 +1003,11 @@ impl Gen<'_> {
                 return;
             }
             if self.derives.entry(index).or_default().insert(what) {
-                for m in &family.members {
-                    for x in self.p.classes[m].fields.clone() {
-                        let t = self.f.fields[&(m.clone(), x.name.clone())];
-                        self.need(t, what, depth + 1);
+                let classes: std::collections::BTreeSet<String> =
+                    family.members.iter().flat_map(|m| super::lineage(self.p, m)).collect();
+                for m in classes {
+                    for x in self.p.classes[&m].fields.clone() {
+                        self.need(self.f.fields[&(m.clone(), x.name)], what, depth + 1);
                     }
                 }
             }

@@ -1828,7 +1828,7 @@ impl Gen<'_> {
                     }
                     if flat {
                         let equal = if derived.contains("kind PartialEq") || derived.contains("PartialEq") {
-                            ", PartialEq, Eq"
+                            if derived.contains("Hash") { ", PartialEq, Eq, Hash" } else { ", PartialEq, Eq" }
                         } else {
                             ""
                         };

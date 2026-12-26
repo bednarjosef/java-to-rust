@@ -774,6 +774,7 @@ whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnHashes
 whole-program/OwnLists
+whole-program/OwnSetsOfKinds
 whole-program/OwnTable
 whole-program/ParameterNullMessages
 whole-program/PartsAndOwners

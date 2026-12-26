@@ -9,43 +9,54 @@ use crate::plan::{Family, Form, Storage};
 use std::collections::BTreeSet;
 
 impl Gen<'_> {
-    /// The fields that have to be equal for two objects of the family to be, if `equals` asks for
-    /// nothing else.
-    pub fn compared_fields(&self, family: &Family) -> Option<Vec<String>> {
-        let [class] = &family.members[..] else { return None };
-        if family.form != Form::Struct || super::lineage(self.p, class).len() != 1 {
+    /// The fields that have to be equal for two objects of the family to be, and the class that has
+    /// them, if `equals` asks for nothing else. And whether that is all that the objects have.
+    fn compared_fields(&self, family: &Family) -> Option<(String, Vec<String>, bool)> {
+        let of = |m: &String| self.p.implementation(m, "equals/1");
+        let owner = family.members.first().and_then(of)?;
+        let one = matches!(&family.members[..], [class] if *class == owner);
+        let fits = match family.form {
+            Form::Struct => one && super::lineage(self.p, &owner).len() == 1,
+            Form::Flat => family.members.iter().all(|m| of(m).as_ref() == Some(&owner)),
+            _ => false,
+        };
+        if !fits {
             return None;
         }
-        let owner = self.p.implementation(class, "equals/1").filter(|o| o == class)?;
-        let m = self.p.methods.get(&(owner, "equals/1".to_string()))?;
-        let mut look =
-            Look { g: self, class, other: vec![m.params.first()?.name.clone()], found: BTreeSet::new() };
+        let m = self.p.methods.get(&(owner.clone(), "equals/1".to_string()))?;
+        let other = vec![m.params.first()?.name.clone()];
+        let mut look = Look { g: self, class: &owner, other, found: BTreeSet::new(), kinds: one };
         if !look.finds(m.body.as_deref()?) {
             return None;
         }
-        let fields = self.p.classes[class].fields.iter().map(|f| f.name.clone());
-        Some(fields.filter(|f| look.found.contains(f)).collect())
+        let (found, kinds) = (look.found, look.kinds);
+        let classes: BTreeSet<String> =
+            family.members.iter().flat_map(|m| super::lineage(self.p, m)).collect();
+        let mut has = classes.iter().flat_map(|c| self.p.classes[c].fields.iter().map(move |f| (c, &f.name)));
+        let all = kinds && has.all(|(c, f)| *c == owner && found.contains(f));
+        let fields = self.p.classes[&owner].fields.iter().map(|f| f.name.clone());
+        let fields: Vec<String> = fields.filter(|f| found.contains(f)).collect();
+        (!fields.is_empty()).then_some((owner, fields, all))
     }
 
     /// Whether `equals` of the family compares each of its fields, and Rust can derive that and a hash
     /// that goes with it.
     pub fn compares_all(&self, family: &Family) -> bool {
-        let Some(compared) = self.compared_fields(family).filter(|f| !f.is_empty()) else { return false };
-        let class = &family.members[0];
-        let fields = &self.p.classes[class].fields;
+        let Some((class, compared, all)) = self.compared_fields(family) else { return false };
+        let one = family.form == Form::Struct;
         let number = |t: Ty| matches!(self.f.shape(t), Shape::Prim(_)) && !self.f.null(t);
-        let fits = |f: &Field| {
-            let t = self.f.fields[&(class.clone(), f.name.clone())];
-            number(t) || self.hashable(t, 0)
+        let fits = |f: String| {
+            let t = self.f.fields[&(class.clone(), f)];
+            one && number(t) || self.hashable(t, 0)
         };
-        compared.len() == fields.len() && fields.iter().all(fits)
+        all && compared.into_iter().all(fits)
     }
 
     /// A hash of the fields that `equals` compares, as the statements of a function.
     pub fn hash_of_compared(&mut self, i: usize) -> Option<String> {
         let family = self.plan.families[i].clone();
-        let compared = self.compared_fields(&family).filter(|f| !f.is_empty())?;
-        let of = |g: &Self, f: &String| g.f.fields[&(family.members[0].clone(), f.clone())];
+        let (class, compared, _) = self.compared_fields(&family)?;
+        let of = |g: &Self, f: &String| g.f.fields[&(class.clone(), f.clone())];
         if !compared.iter().all(|f| self.hashable(of(self, f), 0)) {
             return None;
         }
@@ -86,6 +97,8 @@ struct Look<'a> {
     /// The names of the object that this one is compared with.
     other: Vec<String>,
     found: BTreeSet<String>,
+    /// Whether the two are of the same class, as they can only be, or as is asked.
+    kinds: bool,
 }
 
 impl Look<'_> {
@@ -164,7 +177,9 @@ impl Look<'_> {
         match (&l.kind, &r.kind) {
             (ExprKind::Op(a, x), ExprKind::Op(b, y)) if a == "class_of" && b == "class_of" => {
                 let this = |e: &Expr| matches!(e.kind, ExprKind::This);
-                this(&x[0]) && self.is_other(&y[0]) || this(&y[0]) && self.is_other(&x[0])
+                let both = this(&x[0]) && self.is_other(&y[0]) || this(&y[0]) && self.is_other(&x[0]);
+                self.kinds |= both;
+                both
             }
             (ExprKind::Op(name, args), ExprKind::Int(0)) if name == "compare" => {
                 args.len() == 2 && self.field(&args[0], &args[1])

@@ -2926,7 +2926,7 @@ impl Gen<'_> {
         (format!("matches!({code}, {pattern})"), ATOM)
     }
 
-    fn kind_equal(&mut self, class: &str) {
+    pub fn kind_equal(&mut self, class: &str) {
         let i = self.family_index(class);
         self.derives.entry(i).or_default().insert("kind PartialEq");
     }
