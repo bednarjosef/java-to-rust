@@ -52,6 +52,7 @@ mod generate;
 mod given;
 mod grown;
 mod handed;
+mod held;
 mod infer;
 pub mod ir;
 mod iterators;
@@ -378,6 +379,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    held::improve(&mut program);
     collectors::improve(&mut program);
     phantom::improve(&mut program);
     erased::improve(&mut program);

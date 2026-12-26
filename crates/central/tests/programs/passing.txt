@@ -327,6 +327,7 @@ features/RecordNullComponentEquals
 features/Records
 features/RepeatedElementReads
 features/RequireNonNullCharset
+features/RulesInStatics
 features/RuntimeExceptionsCaught
 features/RuntimeShiftCounts
 features/RustKeywordNames

@@ -1068,9 +1068,41 @@ final class ClassLowering {
     String target(JCExpression e) {
         if (TreeInfo.symbol(e) instanceof VarSymbol v && v.isStatic() && v.owner instanceof ClassSymbol c && c != self
                 && all.statics.late(c)) {
-            return unsupported(e, "a change of " + c.name + "." + v.name + ", whose class has static code that can be seen");
+            if (here == null || !first(here, e) || !quiet(given(e))) {
+                return unsupported(e, "a change of " + c.name + "." + v.name + ", whose class has static code that can be seen");
+            }
+            before.add(stmt(e, Json.tuple("Expr", added(c, "<start>", "\"Void\"", List.of(), e))));
+            return expr(type(v.type), e, Json.node("Static", "class", Json.string(all.name(c)), "name", Json.string(v.name.toString())));
         }
         return value(e);
+    }
+
+    /** What is assigned to the place, or null where it is changed in another way. */
+    private JCExpression given(JCExpression place) {
+        JCExpression[] found = new JCExpression[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitAssign(JCAssign a) {
+                super.visitAssign(a);
+                found[0] = a.lhs == place ? a.rhs : found[0];
+            }
+        }.scan(here);
+        return found[0];
+    }
+
+    /** Whether nobody can see when the value is worked out. */
+    private static boolean quiet(JCExpression value) {
+        boolean[] seen = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void scan(JCTree t) {
+                seen[0] |= t instanceof JCMethodInvocation || t instanceof JCNewClass || t instanceof JCAssign || t instanceof JCAssignOp
+                        || t instanceof JCUnary u && u.getTag().isIncOrDecUnaryOp() || t instanceof JCArrayAccess || t instanceof JCTypeCast
+                        || t instanceof JCExpression && TreeInfo.symbol(t) instanceof VarSymbol v && v.isStatic() && v.getConstValue() == null;
+                super.scan(t);
+            }
+        }.scan(value);
+        return !seen[0];
     }
 
     String unary(JCUnary u) {
@@ -1299,6 +1331,15 @@ final class ClassLowering {
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
                 && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
+        }
+        if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("newInstance") && m.args.size() == 2
+                && m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
+                && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
+                && TreeInfo.name(asked.meth).contentEquals("getClass") && asked.meth instanceof JCFieldAccess on
+                && on.selected.type.hasTag(TypeTag.ARRAY)) {
+            // `Array.newInstance(items.getClass().getComponentType(), n)`: one like that.
+            String size = value(m.args.get(1), JavaFrontend.symbols.intType);
+            return expr(type(on.selected.type), m, Json.tuple("NewArray", Json.list(List.of(size))));
         }
         if (sym.name.contentEquals("getChars") && site != null && isString(site.type)
                 && TreeInfo.skipParens(m.args.head) instanceof JCExpression from && (from instanceof JCIdent || from instanceof JCLiteral)) {
@@ -1628,14 +1669,6 @@ final class ClassLowering {
         if (owner.getQualifiedName().contentEquals("java.util.Locale") && name.equals("getDefault")) {
             // All that is written is written like this.
             return literal("en_US", JavaFrontend.symbols.stringType, at);
-        }
-        if (owner.getQualifiedName().contentEquals("java.lang.reflect.Array") && name.equals("newInstance") && given.size() == 2
-                && given.getFirst() instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
-                && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
-                && TreeInfo.name(asked.meth).contentEquals("getClass") && asked.meth instanceof JCFieldAccess on
-                && on.selected.type.hasTag(TypeTag.ARRAY)) {
-            // `Array.newInstance(items.getClass().getComponentType(), n)`: one like that.
-            return expr(type(on.selected.type), at, Json.tuple("NewArray", Json.list(List.of(args.getLast()))));
         }
         if (owner.getQualifiedName().contentEquals("java.lang.Class") && name.equals("cast") && site != null
                 && TreeInfo.skipParens(site) instanceof JCIdent) {
@@ -2979,7 +3012,7 @@ final class ClassLowering {
                 if (seen && code == null) {
                     code = new ArrayList<>();
                 }
-                if (code != null && v.init.type.constValue() == null) {
+                if (code != null && v.init.type.constValue() == null && !StaticCode.function(v.init)) {
                     String value = value(v.init, v.type);
                     code.addAll(before);
                     code.add(assignStatic(v, value));

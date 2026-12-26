@@ -83,6 +83,10 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
     }
 
+    JCVariableDecl declaration(VarSymbol v) {
+        return variables.get(v);
+    }
+
     JCMethodDecl declaration(MethodSymbol m) {
         return declarations.get(m);
     }

@@ -193,6 +193,12 @@ final class StaticCode {
                     }
                 }
             }
+            // Whoever has a function that a static holds may call it.
+            for (VarSymbol v : info.reads) {
+                if (all.reached.declaration(v) instanceof JCVariableDecl d && function(d.init) && done.add(v)) {
+                    work.add(TreeInfo.skipParens(d.init));
+                }
+            }
             for (MethodSymbol m : info.calls) {
                 if (!done.add(m)) {
                     continue;
@@ -213,6 +219,12 @@ final class StaticCode {
             }
         }
         return null;
+    }
+
+    /** Whether the value is a function, nothing of which runs before somebody calls it. */
+    static boolean function(JCExpression value) {
+        JCExpression bare = value == null ? null : TreeInfo.skipParens(value);
+        return bare instanceof JCLambda || bare instanceof JCMemberReference r && TreeInfo.symbol(r.expr) instanceof ClassSymbol;
     }
 
     /** The static field that a place is in: {@code TABLE} for {@code TABLE[i].size}. */
@@ -271,6 +283,13 @@ final class StaticCode {
 
             @Override
             public void visitClassDef(JCClassDecl c) {
+            }
+
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                if (!v.sym.isStatic() || !function(v.init)) {
+                    super.visitVarDef(v);
+                }
             }
 
             @Override
