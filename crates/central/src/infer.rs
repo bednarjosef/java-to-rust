@@ -120,6 +120,10 @@ pub struct Facts {
     pub positions: Positions,
     /// The containers that are only written before anything else has them, by their nodes.
     pub settled: HashSet<u32>,
+    /// The fields that get their values while nobody else has the object, as they are written there.
+    pub given_first: HashSet<ExprId>,
+    /// The classes whose objects get containers filled after they are made.
+    pub begun: HashSet<String>,
     /// What the changes of containers change: the expressions that give them.
     pub writes: HashSet<ExprId>,
     /// The nodes of an `i32` and an `i64` that are no place's, and of the `usize` in place of each.
@@ -191,6 +195,8 @@ pub fn infer(p: &Closed) -> Facts {
         positions: Positions::default(),
         writes: HashSet::new(),
         settled: HashSet::new(),
+        given_first: HashSet::new(),
+        begun: HashSet::new(),
         numbers: [(0, 0); 2],
         lent: Vec::new(),
         alike: Default::default(),
@@ -305,7 +311,8 @@ pub fn infer(p: &Closed) -> Facts {
     }
     i.solve();
     i.f.sort_keys();
-    i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    let settled = crate::settled::find(p, &i.f, &i.writes);
+    (i.f.settled, i.f.given_first, i.f.begun) = (settled.nodes, settled.fields, settled.begun);
     i.f.lends();
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
     i.f.there = std::mem::take(&mut i.there.values);

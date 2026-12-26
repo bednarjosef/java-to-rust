@@ -3855,6 +3855,7 @@ impl Gen<'_> {
             "list.copies" => {
                 let elem = self.f.arg(ty, 0);
                 let n = self.index(&args[0]);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 self.made(format!("vec![{x}; {n}]"), ty)
             }
@@ -4177,6 +4178,7 @@ impl Gen<'_> {
             "list.fill" => {
                 let (b, _) = base!(&args[0], true);
                 let elem = self.f.arg(self.f.of(&args[0]), 0);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 out!("{b}.fill({x})")
             }
@@ -4257,6 +4259,7 @@ impl Gen<'_> {
             "array.fill" => {
                 let (mut b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
+                self.held_twice(&args[1], elem);
                 let mut list = vec![("value".to_string(), self.own(&args[1], elem))];
                 let lets = self.all_ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let code = format!("{b}.fill({})", list[0].1);
@@ -4270,6 +4273,7 @@ impl Gen<'_> {
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
                 let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                self.held_twice(&args[3], elem);
                 let x = self.own(&args[3], elem);
                 out!("{b}[{}..{}].fill({x})", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36))
             }

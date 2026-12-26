@@ -57,6 +57,8 @@ pub struct Family {
     pub copy: bool,
     /// Its objects never change, and several places hold the same one: each of them has an `Rc`.
     pub shared: bool,
+    /// Its objects change after they are made, if only before others have them.
+    pub begun: bool,
     /// What each kind of the objects has is a struct of its own.
     pub parts: bool,
 }
@@ -366,6 +368,8 @@ pub struct Plan {
     pub family_of: HashMap<String, usize>,
     /// Fields that something changes after the object is made.
     pub written_fields: HashSet<(String, String)>,
+    /// Those of them that something changes once others can have the object.
+    late_fields: HashSet<(String, String)>,
     /// Fields whose value holds, by value, an object of the class itself.
     pub boxed: HashSet<(String, String)>,
     /// The families whose objects some object of their own holds by value.
@@ -484,6 +488,7 @@ impl Plan {
             families: Vec::new(),
             family_of: HashMap::new(),
             written_fields: HashSet::new(),
+            late_fields: HashSet::new(),
             boxed: HashSet::new(),
             recursive: HashSet::new(),
             optional: HashSet::new(),
@@ -544,6 +549,7 @@ impl Plan {
             for c in &classes {
                 plan.family_of.insert(c.clone(), index);
             }
+            let begun = written || classes.iter().any(|c| f.begun.contains(c));
             plan.families.push(Family {
                 name: named.clone(),
                 classes,
@@ -552,6 +558,7 @@ impl Plan {
                 storage: Storage::Value,
                 copy: form == Form::Constants,
                 shared: false,
+                begun,
                 parts,
             });
         }
@@ -590,10 +597,10 @@ impl Plan {
                 continue;
             }
             let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
-            let written = family.classes.iter().any(|c| self.written_fields.iter().any(|(w, _)| w == c));
+            let written = family.classes.iter().any(|c| self.late_fields.iter().any(|(w, _)| w == c));
             let identity = family.classes.iter().any(|c| f.identity.contains(c));
             let asked = family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone())));
-            let shared = asked && !exception && !written && !d.placed.contains(&family.name);
+            let shared = asked && !exception && !written && !family.begun && !d.placed.contains(&family.name);
             let storage = if shared {
                 Storage::Value
             } else if asked {
@@ -640,6 +647,7 @@ impl Plan {
                 let family = &self.families[i];
                 if family.copy
                     || family.shared
+                    || family.begun
                     || family.storage != Storage::Value
                     || family.members.is_empty()
                 {
@@ -874,6 +882,9 @@ impl Plan {
                             }
                             if !matches!(obj.kind, ExprKind::This) || !skip.contains(&e.id) {
                                 self.written_fields.insert((class.clone(), name.clone()));
+                                if !f.given_first.contains(&target.id) {
+                                    self.late_fields.insert((class.clone(), name.clone()));
+                                }
                             }
                         }
                         if let ExprKind::Static { class, name } = &target.kind {

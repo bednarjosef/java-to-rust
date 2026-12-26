@@ -652,6 +652,7 @@ whole-program/HandedIterators
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
+whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HitsThatWait
 whole-program/HuffmanCoder
@@ -709,6 +710,7 @@ whole-program/MadeWhereMissing
 whole-program/MadeWhole
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyVariables
+whole-program/MatrixPowers
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -784,6 +786,7 @@ whole-program/Preferences
 whole-program/PrintsRows
 whole-program/PrintsThenExits
 whole-program/PrintsThenFails
+whole-program/PutTogetherByMethods
 whole-program/QueriesOfWorld
 whole-program/QueuesOfSharedObjects
 whole-program/RangesAndCollectors
@@ -822,6 +825,7 @@ whole-program/SinkOfChars
 whole-program/SkipListValues
 whole-program/SmallCollectionMethods
 whole-program/SmallLibraryMethods
+whole-program/SmallObjectsFilledFirst
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
@@ -847,6 +851,7 @@ whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TablesAtStart
 whole-program/TablesFilledAtStart
+whole-program/TablesThatShareRows
 whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail
