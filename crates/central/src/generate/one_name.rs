@@ -31,7 +31,7 @@ pub fn one_name(text: &str) -> Option<String> {
     });
     let now = same(now.as_deref().unwrap_or(text)).or(now);
     let last =
-        each_function(now.as_deref().unwrap_or(text), &[(); 2], &mut |f, ()| without_numbers(f, &fields));
+        each_function(now.as_deref().unwrap_or(text), &[(); 4], &mut |f, ()| without_numbers(f, &fields));
     last.or(now).or_else(|| named.clone())
 }
 

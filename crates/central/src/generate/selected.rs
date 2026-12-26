@@ -179,6 +179,15 @@ impl Look<'_, '_, '_> {
         self.text(all.start + 1..all.end - 1).trim()
     }
 
+    /// The block's code as an arm: without braces, if it is a value alone.
+    fn arm(&self, b: &Block) -> String {
+        match &b.stmts[..] {
+            [Stmt::Expr(e, None)] => format!("{},", self.text(at(e))),
+            [Stmt::Macro(m)] if m.semi_token.is_none() => format!("{},", self.text(at(m))),
+            _ => format!("{{\n{}\n}}", self.inside(b)),
+        }
+    }
+
     /// The block's code as an arm that gives what the block returns.
     fn given(&self, b: &Block) -> String {
         let Some(Stmt::Expr(Expr::Return(r), _)) = b.stmts.last() else {
@@ -271,9 +280,9 @@ impl Look<'_, '_, '_> {
                         all.push(c);
                         now = next;
                     }
-                    None => break Some(self.text(at(next)).to_string()),
+                    None => break Some(format!("{{\n{}\n}}", self.text(at(next)))),
                 },
-                Some(Expr::Block(b)) => break Some(self.inside(&b.block).to_string()),
+                Some(Expr::Block(b)) => break Some(self.arm(&b.block)),
                 Some(_) => return None,
                 None => break None,
             }
@@ -284,9 +293,9 @@ impl Look<'_, '_, '_> {
         let is: Vec<&Expr> = all.iter().flat_map(|c| c.is.iter().copied()).collect();
         let mut out = format!("match {} {{\n", self.subject(all[0].of, &is)?);
         for c in &all {
-            out += &format!("{} => {{\n{}\n}}\n", self.head(c), self.inside(c.then));
+            out += &format!("{} => {}\n", self.head(c), self.arm(c.then));
         }
-        out += &format!("_ => {{\n{}\n}}\n}}", last.unwrap_or_default());
+        out += &format!("_ => {}\n}}", last.unwrap_or("{}".to_string()));
         Some((at(i), out))
     }
 }
@@ -358,11 +367,11 @@ mod tests {
     fn one_or_the_other() {
         becomes(
             "if name == \"a\" {\n1\n} else if name == \"b\" {\n2\n} else if name == \"c\" {\n3\n} else {\n4\n}",
-            "match name {\n\"a\" => {\n1\n}\n\"b\" => {\n2\n}\n\"c\" => {\n3\n}\n_ => {\n4\n}\n}",
+            "match name {\n\"a\" => 1,\n\"b\" => 2,\n\"c\" => 3,\n_ => 4,\n}",
         );
         becomes(
             "if own == \"a\" {\n1\n} else if own == \"b\" {\n2\n} else if own == \"c\" {\n3\n} else if x > 1.0 {\n4\n} else {\n5\n}",
-            "match own.as_str() {\n\"a\" => {\n1\n}\n\"b\" => {\n2\n}\n\"c\" => {\n3\n}\n_ => {\nif x > 1.0 {\n4\n} else {\n5\n}\n}\n}",
+            "match own.as_str() {\n\"a\" => 1,\n\"b\" => 2,\n\"c\" => 3,\n_ => {\nif x > 1.0 {\n4\n} else {\n5\n}\n}\n}",
         );
     }
 
