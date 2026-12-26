@@ -22,14 +22,19 @@ impl Gen<'_> {
     pub fn message_of(&mut self, op: &str, value: Option<&Expr>) -> Option<String> {
         let key = if self.p.messages.contains_key(op) { op.to_string() } else { self.failure_of(op) };
         let text = self.p.messages.get(&key)?.clone();
-        let Some((before, after)) = text.split_once("{}") else { return Some(super::text::literal(&text)) };
+        // `{}` is the value as it stands in a container, `{text}` its text.
+        let (before, after, quoted) = match (text.split_once("{}"), text.split_once("{text}")) {
+            (Some((before, after)), _) => (before, after, true),
+            (_, Some((before, after))) => (before, after, false),
+            _ => return Some(super::text::literal(&text)),
+        };
         let value = value?;
         if let (ExprKind::Str(says), "or_empty") = (&value.kind, op) {
             return Some(super::text::literal(says));
         }
         let mut pieces = vec![Piece::Text(before.to_string())];
         let v = self.val(value, false);
-        pieces.extend(self.written(v, true));
+        pieces.extend(self.written(v, quoted));
         pieces.push(Piece::Text(after.to_string()));
         Some(self.code_of("format!", "", &pieces))
     }

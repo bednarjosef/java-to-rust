@@ -4,7 +4,7 @@
 
 use crate::dissolve::{Numbers, takes_fields};
 use crate::ir::*;
-use crate::specialize::{Closed, MethodKey};
+use crate::specialize::{Closed, MethodKey, Static};
 use crate::there::targets;
 use hashbrown::{HashMap, HashSet};
 
@@ -75,6 +75,54 @@ pub fn begin_empty(p: &mut Closed) {
         }
     }
     numbers.give_back(p);
+}
+
+/// The same for the texts of an object that the program makes only once, which are statics: those that
+/// its constructor gives a value whatever it is given.
+pub fn begin_alone(p: &mut Closed) {
+    let is_given = |class: &str, name: &str| {
+        let makers = p.methods.iter().filter(|(k, _)| k.0 == class && k.1.starts_with("<init>"));
+        let mut makers = makers.map(|(_, m)| gives(m.body.as_deref().unwrap_or_default(), class, name));
+        makers.next() == Some(true) && makers.all(|given| given)
+    };
+    let open = |s: &Static| s.init.is_none() && s.ty == Type::Str && p.lone.contains(&s.class);
+    let found: Vec<usize> = p
+        .statics
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| open(s) && is_given(&s.class, &s.name))
+        .map(|(i, _)| i)
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let mut numbers = Numbers::take(p);
+    for i in &found {
+        let kind = ExprKind::Str(String::new());
+        p.statics[*i].init = Some(Expr { id: numbers.id(), ty: Type::Str, line: 0, kind });
+    }
+    numbers.give_back(p);
+    let flows = Flows::of(p);
+    let (asked, missing) = (flows.asked(), flows.missing());
+    for i in found {
+        let s = &mut p.statics[i];
+        let place = Place::Static(s.class.clone(), s.name.clone());
+        if asked.contains(&place) || missing.contains(&place) {
+            s.init = None;
+        }
+    }
+}
+
+/// Whether the statements give the static a value on every way through them.
+fn gives(body: &[Stmt], class: &str, name: &str) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) => {
+            matches!(&target.kind, ExprKind::Static { class: c, name: n } if c == class && n == name)
+        }
+        StmtKind::If { t, e, .. } => gives(t, class, name) && gives(e, class, name),
+        StmtKind::Block(body) => gives(body, class, name),
+        _ => false,
+    })
 }
 
 /// The constructors that take the values of all fields.

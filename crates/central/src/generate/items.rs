@@ -116,6 +116,7 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let call = format!("{name}(");
         after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
     };
+    let local = |field: &str| field.replace('.', "_");
     let mut first: Vec<Shared> = Vec::new();
     let mut left = String::new();
     // What gets its value later, and whether code has run that could change any.
@@ -133,9 +134,17 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let mut own = parts.next().unwrap_or_default().to_string();
         let mut read: Vec<&str> = Vec::new();
         for part in parts {
-            let end = part.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(part.len());
+            let word =
+                |text: &str| text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+            let mut end = word(part);
+            // A field of a part: `clock.minute`.
+            let whole = |end: usize| fields.iter().any(|(f, ..)| *f == part[..end]);
+            if !whole(end) && part[end..].starts_with('.') {
+                end += 1 + word(&part[end + 1..]);
+            }
             read.push(&part[..end]);
-            own.push_str(part);
+            own.push_str(&local(&part[..end]));
+            own.push_str(&part[end..]);
         }
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
         let whole = open
@@ -153,10 +162,11 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         for (field, ty, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str()))
         {
             let new = if field == name { &own } else { &*value };
-            if new != field {
-                first.push((field.clone(), ty.clone(), new.clone()));
+            let named = local(field);
+            if *new != named {
+                first.push((named.clone(), ty.clone(), new.clone()));
             }
-            value.clone_from(field);
+            *value = named;
         }
     }
     // A number that a method is called on has to say of what type it is.
@@ -258,8 +268,21 @@ impl Gen<'_> {
             }
             Wanted::Equal(i) => {
                 let name = self.names[&i].clone();
-                let ret = self.returned(i, "equals/1");
-                let text = self.of_objects(i, "equals/1", ret, "other", "*");
+                let class = self.plan.families[i].name.clone();
+                let (owners, _) = self.implementations(i, "equals/1");
+                let or_nothing = owners.iter().find(|(owner, _)| {
+                    let key = (owner.clone(), "equals/1".to_string());
+                    let param = self.p.methods[&key].params[0].name.clone();
+                    self.f.null(self.f.locals[&(key, param)])
+                });
+                let text = if let Some((owner, _)) = or_nothing.filter(|_| !self.pooled(&class)) {
+                    // The method can be asked about nothing, too.
+                    self.start(&(owner.clone(), "equals/1".to_string()));
+                    self.asks_equals(&class, "self", "other", false)
+                } else {
+                    let ret = self.returned(i, "equals/1");
+                    self.of_objects(i, "equals/1", ret, "other", "*")
+                };
                 self.put_impl(i, "equal", format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\n{text}\n}}\n}}\n\nimpl Eq for {name} {{}}\n"));
             }
             Wanted::Hash(i) => {
@@ -575,7 +598,7 @@ impl Gen<'_> {
     }
 
     /// The world, after the other parameters.
-    fn world_param(&self, list: &mut Vec<String>) {
+    pub fn world_param(&self, list: &mut Vec<String>) {
         match self.d.world.get(&self.group) {
             Some(2) => list.push("world: &mut World".into()),
             Some(1) => list.push("world: &World".into()),
@@ -1646,6 +1669,19 @@ impl Gen<'_> {
         within(self, t, &mut HashSet::new())
     }
 
+    /// Whether the type that such values are written with has `Clone`: an object that changes, and that
+    /// only one place has, is never copied.
+    fn can_be_copied(&self, t: Ty) -> bool {
+        let n = self.f.node(t);
+        match &n.shape {
+            Shape::Class(c) if !self.is_exception(c) && !self.is_shared(c) => {
+                let family = self.family(c);
+                family.storage != Storage::Owned || family.copy
+            }
+            _ => n.args.iter().all(|a| self.can_be_copied(*a)),
+        }
+    }
+
     /// Whether a failure of the program holds an object of the family.
     fn in_errors(&self, i: usize) -> bool {
         let mut seen = HashSet::new();
@@ -1902,8 +1938,17 @@ impl Gen<'_> {
                                 list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
                             }
                         }
-                        let copy = if copy { ", Copy" } else { "" };
-                        let derives = format!("#[derive(Clone{copy}{equal})]\n");
+                        let copied = family.members.iter().all(|m| {
+                            self.plan.held(self.p, m).iter().all(|x| self.can_be_copied(self.f.fields[x]))
+                        });
+                        let mut derives: Vec<&str> = Vec::new();
+                        derives.extend(copied.then_some("Clone"));
+                        derives.extend(copy.then_some("Copy"));
+                        derives.extend(equal.split(", ").filter(|x| !x.is_empty()));
+                        let derives = match &derives[..] {
+                            [] => String::new(),
+                            _ => format!("#[derive({})]\n", derives.join(", ")),
+                        };
                         out.push_str(&format!("{derives}enum {name}Kind {{\n{list}}}\n\n"));
                         for (part, held) in own_parts {
                             out.push_str(&struct_text(&derives, &part, &held));
@@ -2440,13 +2485,20 @@ impl Gen<'_> {
         if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
+        if ["nfc", "nfd", "nfkc", "nfkd"].iter().any(|form| code.contains(&format!(".{form}()."))) {
+            out = format!("use unicode_normalization::UnicodeNormalization;\n{out}");
+        }
+        if mentions(code, "Uuid") && self.f.uses_library("Uuid") {
+            out = format!("use uuid::Uuid;\n{out}");
+        }
         if words.has("BigInt") {
             out = format!("use num_bigint::BigInt;\n{out}");
         }
         let patterns: Vec<&str> =
             ["Captures", "Match", "Regex"].into_iter().filter(|w| words.has(w)).collect();
         if self.f.uses_library("Pattern") && !patterns.is_empty() {
-            out = format!("use regex::{};\n{out}", list(&patterns));
+            let of = if self.f.fancy { "fancy_regex" } else { "regex" };
+            out = format!("use {of}::{};\n{out}", list(&patterns));
         }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");

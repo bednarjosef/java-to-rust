@@ -875,7 +875,14 @@ fn solid(t: &Type) -> bool {
 
 pub fn pure(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Local(_) | ExprKind::This | ExprKind::Null | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+        ExprKind::Local(_)
+        | ExprKind::This
+        | ExprKind::Null
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::Char(_)
+        | ExprKind::Enum { .. } => true,
         ExprKind::Unary { op: UnOp::Not, e } => pure(e),
         ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => pure(l) && pure(r),
         ExprKind::Field { obj, .. } => pure(obj),
@@ -1167,6 +1174,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         {
             Some(take(&mut args[0]).kind)
         }
+        // `text.indexOf(part, 0)`
+        ExprKind::Op(name, args)
+            if name == "str.index_of_from" && matches!(args[2].kind, ExprKind::Int(..=0)) =>
+        {
+            args.truncate(2);
+            Some(ExprKind::Op("str.index_of".into(), std::mem::take(args)))
+        }
+        ExprKind::Op(name, _) if name == "sys.newline" => Some(ExprKind::Str("\n".into())),
         ExprKind::Op(name, args) if name == "sys.property" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(asked) = &args[0].kind else { unreachable!("checked") };
             match asked.as_str() {
@@ -1244,6 +1259,19 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 _ => ExprKind::Str("[]".into()),
             })
         }
+        // What a new container has.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "len" | "is_empty") && args.len() == 1 && has_nothing(&args[0]) =>
+        {
+            Some(if name == "len" { ExprKind::Int(0) } else { ExprKind::Bool(true) })
+        }
+        // The smaller one of the same two.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "math.min" | "math.max")
+                && matches!(&args[..], [a, b] if a.ty == b.ty && pure(a) && crate::fill::same(a, b)) =>
+        {
+            Some(take(&mut args[0]).kind)
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"
@@ -1306,6 +1334,9 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 (ExprKind::Null, ExprKind::Null) => Some(true),
                 (ExprKind::Null, k) | (k, ExprKind::Null) if there(k) => Some(false),
                 (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
+                (ExprKind::Enum { class: a, name: x }, ExprKind::Enum { class: b, name: y }) => {
+                    Some(a == b && x == y)
+                }
                 (ExprKind::Null, _) if never(r) => Some(true),
                 (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
@@ -1535,13 +1566,59 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 *arms = vec![Arm { pats: vec![Pat::Default], ..arms.swap_remove(i) }];
             }
             arms.iter_mut().for_each(|a| stmts(&mut a.body));
-            None
+            if let Some(i) = the_arm(subject, arms) {
+                let only = arms.swap_remove(i);
+                *arms = vec![Arm { pats: vec![Pat::Default], ..only }];
+            }
+            match &mut arms[..] {
+                [Arm { pats, guard: None, body }] if matches!(pats[..], [Pat::Default]) && pure(subject) => {
+                    match &mut body[..] {
+                        [Stmt { kind: StmtKind::Yield(value), .. }] if value.ty == e.ty => {
+                            Some(take(value).kind)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
         }
         _ => None,
     };
     if let Some(kind) = kind {
         e.kind = kind;
     }
+}
+
+/// The arm for the value, where that is written out.
+fn the_arm(subject: &Expr, arms: &[Arm]) -> Option<usize> {
+    let is = |x: &Expr| match (&subject.kind, &x.kind) {
+        (ExprKind::Enum { name: a, .. }, ExprKind::Enum { name: b, .. })
+        | (ExprKind::Str(a), ExprKind::Str(b)) => Some(a == b),
+        (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
+        (ExprKind::Char(a), ExprKind::Char(b)) => Some(a == b),
+        _ => None,
+    };
+    let mut rest = None;
+    for (i, arm) in arms.iter().enumerate() {
+        if arm.guard.is_some() {
+            return None;
+        }
+        for pat in &arm.pats {
+            match pat {
+                Pat::Default => rest = Some(i),
+                Pat::Null => {}
+                Pat::Const(x) if is(x)? => return Some(i),
+                Pat::Const(_) => {}
+                _ => return None,
+            }
+        }
+    }
+    rest.filter(|_| {
+        matches!(
+            subject.kind,
+            ExprKind::Enum { .. } | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Char(_)
+        )
+    })
 }
 
 /// The collection that `e` is the first of, if it is one that something has.
@@ -1674,6 +1751,18 @@ fn empty(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::NewArray(sizes) if matches!(sizes[0].kind, ExprKind::Int(0)) && sizes.iter().all(crate::infer::pure))
 }
 
+/// Whether the expression makes a container with nothing in it, and does nothing else.
+fn has_nothing(e: &Expr) -> bool {
+    let ExprKind::Op(op, args) = &e.kind else { return false };
+    let size = |a: &Expr| a.ty.is_int() && pure(a);
+    if args.is_empty() && matches!(op.as_str(), "set.of" | "map.of") {
+        return true;
+    }
+    crate::dissolve::made_empty(op)
+        && op != "sb.new"
+        && (args.is_empty() || op != "list.of" && args.iter().all(size))
+}
+
 /// What is known to be null where the test has said so is written as that: `if (x == null) return x;`.
 fn missing(test: &Expr, is: bool, body: &mut Vec<Stmt>) {
     match &test.kind {
@@ -1744,6 +1833,15 @@ pub fn stmts(body: &mut Vec<Stmt>) {
                     out.extend(e);
                     continue;
                 }
+                // `if (!all.isEmpty()) for (X x : all) ..`: over nothing, a loop does nothing.
+                if e.is_empty()
+                    && let [Stmt { kind: StmtKind::Each { over, .. }, .. }] = &t[..]
+                    && let Some(of) = has_some(c)
+                    && crate::fill::same(of, walked(over))
+                {
+                    out.append(t);
+                    continue;
+                }
             }
             StmtKind::Loop { cond, update, body, after, .. } => {
                 if let (Some(Expr { kind: ExprKind::Bool(false), .. }), false) = (&cond, *after) {
@@ -1752,15 +1850,40 @@ pub fn stmts(body: &mut Vec<Stmt>) {
                 stmts(update);
                 stmts(body);
             }
-            StmtKind::Each { body, .. } | StmtKind::Block(body) | StmtKind::Labeled { body, .. } => {
-                stmts(body)
+            StmtKind::Each { over, body, .. } => {
+                stmts(body);
+                // What the loop did is gone.
+                let container =
+                    matches!(over.ty, Type::Array(_) | Type::List(_) | Type::Set(_) | Type::Deque(_));
+                if container && body.is_empty() && pure(over) {
+                    continue;
+                }
             }
+            StmtKind::Block(body) | StmtKind::Labeled { body, .. } => stmts(body),
             StmtKind::Try { body, catches, last, .. } => {
                 stmts(body);
                 catches.iter_mut().for_each(|c| stmts(&mut c.body));
                 stmts(last);
             }
             StmtKind::Expr(Expr { kind: ExprKind::Bool(_), .. }) => continue,
+            // `all.addAll(new ArrayList<>());`: nothing comes to it.
+            StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. })
+                if matches!(name.as_str(), "add_all" | "list.push_all" | "map.put_all")
+                    && matches!(&args[..], [to, all] if pure(to) && has_nothing(all)) =>
+            {
+                continue;
+            }
+            // A choice that is made: what one arm does is what happens.
+            StmtKind::Expr(Expr { kind: ExprKind::Match { subject, arms }, .. })
+                if matches!(&arms[..], [Arm { pats, guard: None, .. }] if matches!(pats[..], [Pat::Default]))
+                    && pure(subject) =>
+            {
+                out.append(&mut arms[0].body);
+                if out.last().is_some_and(ends) {
+                    break;
+                }
+                continue;
+            }
             _ => {}
         }
         let end = ends(&s);
@@ -1784,6 +1907,36 @@ pub fn stmts(body: &mut Vec<Stmt>) {
         .collect();
     out.retain(|s| !matches!(&s.kind, StmtKind::Let { name, init: None, .. } if unused.contains(name)));
     *body = out;
+}
+
+/// What the condition says that there is something in.
+fn has_some(c: &Expr) -> Option<&Expr> {
+    fn count(e: &Expr) -> Option<&Expr> {
+        match &e.kind {
+            ExprKind::Op(op, args) if matches!(op.as_str(), "len" | "array.len") => args.first(),
+            _ => None,
+        }
+    }
+    match &c.kind {
+        ExprKind::Unary { op: UnOp::Not, e } => match &e.kind {
+            ExprKind::Op(op, args) if op == "is_empty" => args.first(),
+            _ => None,
+        },
+        ExprKind::Binary { op: BinOp::Gt | BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Int(0)) => {
+            count(l)
+        }
+        _ => None,
+    }
+}
+
+/// The container that a loop over the expression goes through.
+fn walked(over: &Expr) -> &Expr {
+    match &over.kind {
+        ExprKind::Op(op, args) if matches!(op.as_str(), "map.entries" | "map.keys" | "map.values") => {
+            &args[0]
+        }
+        _ => over,
+    }
 }
 
 /// Whether nothing after the statements runs.

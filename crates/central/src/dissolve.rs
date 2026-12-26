@@ -125,11 +125,13 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
                 .iter()
                 .all(|d| idle(d, wanted) && (!wanted.sizes || matches!(d.kind, ExprKind::Int(0..)))),
             ExprKind::Items(items) => items.iter().all(|i| idle(i, wanted)),
+            // A function that nobody has is never run.
+            ExprKind::Lambda { .. } => true,
             // An array of a type variable's values is made as one of any values.
             ExprKind::Cast(made) if matches!(made.kind, ExprKind::NewArray(_) | ExprKind::Items(_)) => {
                 idle(made, wanted)
             }
-            ExprKind::Op(name, args) if made_empty(name) || only_gives(name) => {
+            ExprKind::Op(name, args) if made_empty(name) || copies(name) || only_gives(name) => {
                 args.iter().all(|a| idle(a, wanted))
             }
             ExprKind::Op(name, args)
@@ -208,6 +210,8 @@ fn only_gives(name: &str) -> bool {
             | "math.sin"
             | "math.sqrt"
             | "math.tan"
+            | "map.of"
+            | "set.of"
             | "str.concat"
             | "str.lower"
             | "str.trim"
@@ -687,7 +691,11 @@ fn is_access(m: &Method, value: &Expr) -> bool {
         ExprKind::Unary { op: UnOp::Not, e } => bare(e),
         ExprKind::Assign { target, value } => bare(target) && bare(value),
         ExprKind::Call { recv, args, .. } => recv.iter().all(|r| bare(r)) && args.iter().all(bare),
-        ExprKind::New { args, .. } => args.iter().all(bare),
+        // `new Position(line, index)`, of what the object has: where it is, says the name.
+        ExprKind::New { args, .. } => {
+            let parts = args.iter().filter(|a| matches!(a.kind, ExprKind::Field { .. })).count();
+            args.iter().all(bare) && parts < 2
+        }
         ExprKind::Op(op, args) => args.iter().all(bare) && !op.starts_with("math."),
         _ => bare(value),
     };
@@ -2248,7 +2256,54 @@ fn fields(p: &mut Closed) -> bool {
         c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
     };
     let all: HashSet<(String, String)> = all.flat_map(own).collect();
-    without_fields(p, all)
+    without_statics(p) | without_fields(p, all)
+}
+
+/// Takes away the statics that are only ever given values: what a lone object keeps and never looks at
+/// is one of them.
+fn without_statics(p: &mut Closed) -> bool {
+    let mut given: HashSet<*const Expr> = HashSet::new();
+    let mut gone: HashSet<(String, String)> = HashSet::new();
+    let of = |e: &Expr| match &e.kind {
+        ExprKind::Static { class, name } => Some((class.clone(), name.clone())),
+        _ => None,
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) = &s.kind
+                && let Some(place) = of(target)
+            {
+                given.insert(&raw const **target);
+                gone.insert(place);
+            }
+        });
+    }
+    each_expr(p, &mut |e| {
+        if let Some(place) = of(e)
+            && !given.contains(&std::ptr::from_ref(e))
+        {
+            gone.remove(&place);
+        }
+    });
+    for s in p.statics.iter().filter(|s| s.init.as_ref().is_some_and(|e| !pure(e))) {
+        gone.remove(&(s.class.clone(), s.name.clone()));
+    }
+    if gone.is_empty() {
+        return false;
+    }
+    let wanted = wanted(p);
+    for m in p.methods.values_mut() {
+        drop_stmts(m.body.get_or_insert_default(), &|s| match &s.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                if of(target).is_some_and(|place| gone.contains(&place)) =>
+            {
+                Some((!idle(value, &wanted)).then(|| (**value).clone()))
+            }
+            _ => None,
+        });
+    }
+    p.statics.retain(|s| !gone.contains(&(s.class.clone(), s.name.clone())));
+    true
 }
 
 /// The program without the fields that rustc says nothing reads.

@@ -408,6 +408,38 @@ impl Look<'_> {
         Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
     }
 
+    /// `name.starts_with('x')`, for `name.chars().nth(0).unwrap() == 'x'` and `name.as_bytes()[0] == b'x'`.
+    fn begins(&self, b: &syn::ExprBinary) -> Option<String> {
+        let not = match b.op {
+            BinOp::Eq(_) => "",
+            BinOp::Ne(_) => "!",
+            _ => return None,
+        };
+        let calls = |e: &'_ Expr, name: &str| matches!(e, Expr::MethodCall(m) if m.method == name);
+        let is_first = |e: &Expr| number(e, &HashMap::new()) == Some(0);
+        let of = match &*b.left {
+            Expr::Index(i) if is_first(&i.index) && calls(&i.expr, "as_bytes") => &*i.expr,
+            Expr::MethodCall(there) if there.method == "unwrap" => match &*there.receiver {
+                Expr::MethodCall(nth)
+                    if nth.method == "nth"
+                        && nth.args.first().is_some_and(is_first)
+                        && calls(&nth.receiver, "chars") =>
+                {
+                    &*nth.receiver
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (Expr::MethodCall(of), Expr::Lit(letter)) = (of, &*b.right) else { return None };
+        let letter = match &letter.lit {
+            syn::Lit::Char(c) => c.value(),
+            syn::Lit::Byte(c) if c.value().is_ascii() => char::from(c.value()),
+            _ => return None,
+        };
+        Some(format!("{not}{}.starts_with({letter:?})", self.at(&*of.receiver)))
+    }
+
     /// `if at == Some(0)`, for `if let Some(n) = at && n == 0`, where nothing else asks for `n`.
     fn known(&self, cond: &Expr, body: &Block) -> Option<String> {
         let mut all = Vec::new();
@@ -455,7 +487,12 @@ impl Look<'_> {
         if i.else_branch.is_some() || !mac.path.is_ident("panic") || mac.tokens.is_empty() {
             return None;
         }
-        Some(format!("assert!({}, {});", self.holds(&i.cond)?, self.at(&mac.tokens)))
+        let holds = self.holds(&i.cond)?;
+        let holds = match syn::parse_str::<Expr>(&holds) {
+            Ok(Expr::Paren(_)) => &holds[1..holds.len() - 1],
+            _ => &holds,
+        };
+        Some(format!("assert!({holds}, {});", self.at(&mac.tokens)))
     }
 
     /// A condition without what the rest of it says already.
@@ -638,10 +675,18 @@ impl Look<'_> {
         (copy && m.args.is_empty() && !held).then_some(&*m.receiver)
     }
 
-    /// `(n + 1).to_string()` for `format!("{}", n + 1)`
+    /// `(n + 1).to_string()` for `format!("{}", n + 1)`, and `n.to_string()` for `format!("{n}")`.
     fn alone(&self, m: &syn::Macro) -> Option<String> {
         let args = arguments(m).filter(|_| m.path.is_ident("format"))?;
-        let [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. }), value] = args[..] else { return None };
+        let (form, value) = match args[..] {
+            [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. })] => {
+                let form = form.value();
+                let name = form.strip_prefix('{')?.strip_suffix('}')?;
+                return syn::parse_str::<syn::Ident>(name).is_ok().then(|| format!("{name}.to_string()"));
+            }
+            [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. }), value] => (form, bare(value)),
+            _ => return None,
+        };
         let code = self.at(value);
         let one = match value {
             Expr::Binary(_) | Expr::Cast(_) | Expr::Unary(_) | Expr::Reference(_) => format!("({code})"),
@@ -1199,7 +1244,8 @@ impl<'a> Visit<'a> for Asked {
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
-            Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
+            Expr::Binary(b) => (self.condition(e).or_else(|| self.worked_out(e)))
+                .or_else(|| self.turned(b).or_else(|| self.begins(b))),
             Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
                 Some(new) => {
                     self.found.push((at(&*i.cond), new));
@@ -1325,6 +1371,14 @@ mod tests {
     }
 
     #[test]
+    fn what_a_text_begins_with_is_asked() {
+        becomes("g(k.chars().nth(0).unwrap() == '\\'');", "g(k.starts_with('\\''));");
+        becomes("g(k.as_bytes()[0] != b'x' && s);", "g(!k.starts_with('x') && s);");
+        stays("g(k.as_bytes()[1] == b'x');");
+        stays("g(all[0] == b'x');");
+    }
+
+    #[test]
     fn copies_that_are_only_asked() {
         becomes("g(rows.clone()[2] + rows[0].clone().len());", "g(rows[2] + rows[0].len());");
         stays("let more = rows.clone();\ng(rows.borrow().clone().len());");
@@ -1369,7 +1423,7 @@ mod tests {
             "if s && next() == Some('a') && y > 1 {\ng(x);\n}",
         );
         stays("if let Some(n) = at && n == 0 {\ng(n);\n}");
-        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}\"));\n}");
+        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}!\"));\n}");
     }
 
     #[test]
@@ -1441,6 +1495,15 @@ mod tests {
         );
         becomes("g(if let Some(a) = h2(x) { a } else { h(y) });", "g(h2(x).unwrap_or_else(|| h(y)));");
         stays("g(if let Some(a) = h2(x) { a } else { h(y)? });");
+    }
+
+    #[test]
+    fn what_is_only_shown_is_a_text() {
+        becomes("let a = format!(\"{}\", b[i] as char);", "let a = (b[i] as char).to_string();");
+        becomes("let a = format!(\"{x}\");", "let a = x.to_string();");
+        stays("let a = format!(\"{x:?}\");");
+        stays("let a = format!(\"{}{}\", x, y);");
+        becomes("if !(a(x) || b(x)) { panic!(\"not {x}\"); }", "assert!(a(x) || b(x), \"not {x}\");");
     }
 
     #[test]

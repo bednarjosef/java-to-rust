@@ -3,8 +3,8 @@
 //! known of the place.
 
 use crate::ir::*;
-use crate::specialize::Closed;
-use hashbrown::HashMap;
+use crate::specialize::{Closed, MethodKey};
+use hashbrown::{HashMap, HashSet};
 
 /// Names the class where the program names such an interface; says whether there was any.
 pub fn named(p: &mut Closed) -> bool {
@@ -43,8 +43,15 @@ pub fn named(p: &mut Closed) -> bool {
         s.init.iter_mut().for_each(|e| rewrite(e, &mut |e| crate::phantom::expr_types(e, &mut named)));
     }
     p.methods.values_mut().for_each(|m| crate::phantom::method_types(m, &mut named));
+    let own: HashSet<MethodKey> = p
+        .methods
+        .iter()
+        .filter(|(k, m)| m.kind == MethodKind::Static && found.contains_key(&k.0))
+        .map(|(k, _)| k.clone())
+        .collect();
     let mut plain = |e: &mut Expr| match &mut e.kind {
-        ExprKind::Call { class, .. } => {
+        // What the interface has for itself stays its own.
+        ExprKind::Call { class, method, .. } if !own.contains(&(class.clone(), method.clone())) => {
             if let Some(one) = found.get(class.as_str()) {
                 class.clone_from(one);
             }

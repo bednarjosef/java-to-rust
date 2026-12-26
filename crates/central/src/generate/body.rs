@@ -1875,6 +1875,17 @@ impl Gen<'_> {
 
     /// What every way out of a fallible function without a value ends with.
     pub fn throw(&mut self, e: &Expr, tail: bool) -> String {
+        // Something is missing here, whatever the program is given.
+        if matches!(&e.kind, ExprKind::Op(name, args) if name == "non_null" && matches!(args[0].kind, ExprKind::Null))
+        {
+            let class = self.failure_class("Null");
+            let fate = self.fate(&class, false);
+            if fate == Fate::End {
+                return format!("unreachable!(){}", if tail { "" } else { ";" });
+            }
+            let error = self.library_error(&class, Some("\"a missing value\".to_string()".into()));
+            return self.raise(error, None, fate, tail);
+        }
         let fate = match &e.ty {
             Type::Class(..) if crate::failures::of_cast(e) => self.cast_fate(),
             Type::Class(c, _) => self.fate(c, false),

@@ -437,6 +437,9 @@ impl Gen<'_> {
         }
         let plain = |code: String| Piece::Code(code, String::new());
         let shape = self.f.shape(v.ty).clone();
+        if shape == Shape::Unknown {
+            return Piece::Text("null".into());
+        }
         if v.null {
             let there = Val {
                 code: "it".into(),

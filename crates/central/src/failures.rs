@@ -70,7 +70,7 @@ fn is_fine(op: &str, args: &[Expr]) -> bool {
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
-        "enum.value_of" => "Argument",
+        "enum.value_of" | "uuid.parse" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
         | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
@@ -530,6 +530,39 @@ pub fn without_tests(p: &Closed, f: &Facts) -> Option<Closed> {
         changed = true;
     }
     changed.then_some(out)
+}
+
+/// Takes away the handlers for what nothing in the program raises: an `ArrayStoreException` where every
+/// array holds what its type says.
+pub fn without_idle(p: &mut Closed) {
+    let raised: Vec<String> = p.created.iter().chain(p.failures.values()).cloned().collect();
+    let mut idle: HashSet<String> = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, .. } = &s.kind {
+                idle.extend(catches.iter().flat_map(|c| &c.classes).cloned());
+            }
+        });
+    }
+    // The machine raises errors by itself: when there is no room left for calls, or in memory.
+    idle.retain(|c| !c.ends_with("Error") && c != ANY && !raised.iter().any(|r| r == c || p.extends(r, c)));
+    if idle.is_empty() {
+        return;
+    }
+    let mut drop = |body: &mut Vec<Stmt>| {
+        for s in body {
+            let StmtKind::Try { resources, body, catches, last } = &mut s.kind else { continue };
+            catches.iter_mut().for_each(|c| c.classes.retain(|c| !idle.contains(c)));
+            catches.retain(|c| !c.classes.is_empty());
+            if resources.is_empty() && catches.is_empty() && last.is_empty() {
+                s.kind = StmtKind::Block(std::mem::take(body));
+            }
+        }
+    };
+    for body in p.methods.values_mut().filter_map(|m| m.body.as_mut()) {
+        bodies(body, &mut drop);
+        drop(body);
+    }
 }
 
 /// Every list of statements in these.

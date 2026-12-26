@@ -21,9 +21,10 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 11] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
     Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
+    Kind { name: "Uuid", owned: "Uuid", lent: "Uuid", to_owned: "clone", traits: &["Ord", "Hash"] },
     Kind { name: "Pattern", owned: "Regex", lent: "Regex", to_owned: "clone", traits: &[] },
     Kind { name: "Found", owned: "Match<'_>", lent: "Match<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Captures", owned: "Captures<'_>", lent: "Captures<'_>", to_owned: "clone", traits: &[] },
@@ -51,7 +52,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     if text.contains("use indexmap::") || kept.iter().any(|w| text.contains(w)) {
         out.push(("indexmap", "\"2\""));
     }
-    if text.contains("regex::") {
+    if text.contains("fancy_regex::") {
+        out.push(("fancy-regex", "\"0.18\""));
+    } else if text.contains("regex::") {
         out.push(("regex", "\"1\""));
     }
     if text.contains("use rustc_hash::") {
@@ -61,6 +64,14 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
         // Objects keep the order of their names, as they do where most programs come from.
         out.push(("serde_json", "{ version = \"1\", features = [\"preserve_order\"] }"));
     }
+    if text.contains("use uuid::") {
+        let random = if text.contains("Uuid::new_v4()") {
+            "{ version = \"1\", features = [\"v4\"] }"
+        } else {
+            "\"1\""
+        };
+        out.push(("uuid", random));
+    }
     if text.contains("num_bigint::") {
         out.push(("num-bigint", "\"0.4\""));
     }
@@ -69,6 +80,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     }
     if text.contains("num_traits::") {
         out.push(("num-traits", "\"0.2\""));
+    }
+    if text.contains("use unicode_normalization::") {
+        out.push(("unicode-normalization", "\"0.1\""));
     }
     out
 }

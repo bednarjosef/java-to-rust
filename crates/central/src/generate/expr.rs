@@ -1176,7 +1176,8 @@ impl Gen<'_> {
                 ExprKind::New { ctor, args } => keeps(e, ctor) && args.iter().all(literal),
                 ExprKind::Cast(inner) => {
                     let (to, from) = (crate::layout::unboxed(&e.ty), crate::layout::unboxed(&inner.ty));
-                    (to == from || to.is_number() && from.is_number()) && literal(inner)
+                    let whole = *from == Type::Char && to.is_int();
+                    (to == from || to.is_number() && from.is_number() || whole) && literal(inner)
                 }
                 ExprKind::Binary { op, l, r } => {
                     e.ty.is_number()
@@ -2214,7 +2215,8 @@ impl Gen<'_> {
                     _ => {}
                 }
             }
-            if let Some(v) = self.compare_chars(op, l, r).or_else(|| self.compare_sizes(op, l, r)) {
+            let made = self.compare_chars(op, l, r).or_else(|| self.compare_sizes(op, l, r));
+            if let Some(v) = made.or_else(|| self.compare_small(op, l, r)) {
                 return self.own_val(v.0, v.1, ty);
             }
         }
@@ -3157,13 +3159,15 @@ impl Gen<'_> {
             }
             let name = self.free_name(name);
             self.names_used.insert(name.clone());
-            // A copy lives on in the name, and is lent where it is used.
-            let (made, lent) = [".as_deref()", ".as_ref()"]
+            // What is made here lives on in the name, and is lent where it is used.
+            let made = |code: &str| code.ends_with([')', '?']) && !code.starts_with(['(', '*']);
+            let ends = [".as_deref()", ".as_ref()"]
                 .iter()
-                .find_map(|l| Some((code.strip_suffix(l).filter(|m| m.ends_with(".clone()"))?, *l)))
-                .unwrap_or((code, ""));
-            lets.push_str(&format!("let {name} = {made};\n"));
-            *code = name + lent;
+                .find_map(|l| Some((code.strip_suffix(l).filter(|c| made(c))?, "", *l)));
+            let whole = code.strip_prefix('&').filter(|c| made(c) && !c.starts_with("mut "));
+            let (own, before, after) = ends.or(whole.map(|c| (c, "&", ""))).unwrap_or((code, "", ""));
+            lets.push_str(&format!("let {name} = {own};\n"));
+            *code = format!("{before}{name}{after}");
         }
         if top {
             self.pre.push_str(&lets);
@@ -3481,7 +3485,20 @@ impl Gen<'_> {
                     && args[i + 1..]
                         .iter()
                         .any(|b| self.changes_things(b) && self.plan.touches.ordered(self.p, a, b));
-                if stale { self.lend_copy(a, to) } else { self.lend_beside(a, to, exclusive, changing) }
+                // `self.build(&self.whole)`, which changes the object that it is lent a part of.
+                let within = !exclusive
+                    && recv.is_some_and(|r| within(a, r))
+                    && self.d.mutable_self.contains(&group)
+                    && !self.pooled(class)
+                    && self.is_value(self.f.of(a));
+                if stale || within && self.d.has(&Repair::Clone(a.id)) {
+                    self.lend_copy(a, to)
+                } else if within {
+                    let mark = self.mark(Repair::Clone(a.id));
+                    format!("{mark}{}", self.lend_beside(a, to, exclusive, changing))
+                } else {
+                    self.lend_beside(a, to, exclusive, changing)
+                }
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
@@ -5089,5 +5106,14 @@ fn not((code, prec): (String, u8), of_class: bool) -> (String, u8) {
             (code.replace(" == ", " != "), prec)
         }
         _ => (format!("!{}", tight(&code, prec, UNARY)), UNARY),
+    }
+}
+
+/// Whether the place is a part of the object, by the fields that lead there.
+fn within(part: &Expr, whole: &Expr) -> bool {
+    match &part.kind {
+        ExprKind::Field { obj, .. } => same_place(obj, whole) || within(obj, whole),
+        ExprKind::Index { array, .. } => within(array, whole),
+        _ => false,
     }
 }

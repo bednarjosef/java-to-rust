@@ -887,7 +887,7 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 76] = [
+    const READERS: [&str; 77] = [
         "array.copy",
         "array.empty",
         "array.len",
@@ -901,6 +901,7 @@ pub fn reads(op: &str) -> bool {
         crate::guards::OPEN,
         crate::guards::READ,
         "big.",
+        "uuid.",
         "char.",
         "class.",
         "cmp.",

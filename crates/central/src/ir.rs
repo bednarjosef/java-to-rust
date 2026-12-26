@@ -15,7 +15,7 @@ pub struct Program {
     /// operation can have one of its own, under the operation's name.
     #[serde(default)]
     pub failures: std::collections::BTreeMap<String, String>,
-    /// What those failures say, under the same names; `{}` stands for the value they are about.
+    /// What those failures say, under the same names; `{}` stands for the value they are about, `{text}` for its text.
     #[serde(default)]
     pub messages: std::collections::BTreeMap<String, String>,
     /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
@@ -25,7 +25,8 @@ pub struct Program {
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, String>,
     /// Interfaces of the program's language that containers have too, and what the calls of their methods
-    /// are for a container: `iterator/0` of an `Iterable` is `iter`.
+    /// are for a container: `iterator/0` of an `Iterable` is `iter`. A function that takes one, by its
+    /// class and name, is another function for a container.
     #[serde(default)]
     pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,

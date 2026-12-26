@@ -575,10 +575,12 @@ threads/WaitsForAll
 threads/WorkersOnOneDepot
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
+whole-program/Accents
 whole-program/ActionsOfKinds
 whole-program/AddedLists
 whole-program/AddedUnlessThere
 whole-program/AddressesResolved
+whole-program/Allowed
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
@@ -606,6 +608,7 @@ whole-program/BigNumbersGrow
 whole-program/BitCompressExpand
 whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
+whole-program/BlockSum
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
@@ -658,9 +661,11 @@ whole-program/CopiedObjects
 whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
+whole-program/Counters
 whole-program/CountersInTheirLoops
 whole-program/CountsInTries
 whole-program/CovariantStringJoiner
+whole-program/CutTexts
 whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
@@ -743,6 +748,7 @@ whole-program/HandedOver
 whole-program/HarbourInParts
 whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
+whole-program/HexLines
 whole-program/HitsThatWait
 whole-program/HooksAndTheirHosts
 whole-program/HuffmanCoder
@@ -753,6 +759,7 @@ whole-program/IntStreams
 whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/JoinedParts
 whole-program/KeepsWhatItTakes
 whole-program/KeptButNotRead
 whole-program/KeptByChains
@@ -810,6 +817,7 @@ whole-program/LockedFormats
 whole-program/LocksAndReferences
 whole-program/LookedUpInTables
 whole-program/LookedUpWhereThere
+whole-program/LooksAround
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOfTwoCounters
@@ -850,6 +858,7 @@ whole-program/NamedAfterwards
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
 whole-program/NamedKeys
+whole-program/NamedParts
 whole-program/NamesGivenLater
 whole-program/NamesInSets
 whole-program/NamesInText
@@ -863,6 +872,7 @@ whole-program/NestedNamesThatJoin
 whole-program/NeverMade
 whole-program/NextAtTheEnd
 whole-program/NobodyListens
+whole-program/NodeSpans
 whole-program/NotesCopied
 whole-program/NullMessagesOfBoundReferences
 whole-program/NullMessagesOfChainedCalls
@@ -886,6 +896,7 @@ whole-program/OneOrTheOther
 whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OneStepCanFail
+whole-program/OneWriter
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept
@@ -899,6 +910,7 @@ whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnChains
+whole-program/OwnGatherers
 whole-program/OwnHashes
 whole-program/OwnLists
 whole-program/OwnSetsOfKinds
@@ -912,8 +924,10 @@ whole-program/PartsNamed
 whole-program/PartsOfArrays
 whole-program/PartsOfOthers
 whole-program/PassedAlong
+whole-program/PassedIterators
 whole-program/PathsLent
 whole-program/PatternMatcher
+whole-program/PatternPieces
 whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
 whole-program/PatternsOfText
@@ -924,6 +938,7 @@ whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
 whole-program/PlacesToLook
+whole-program/PlainArrays
 whole-program/PlansInUse
 whole-program/PlansKeptUntilTheyChange
 whole-program/PlansWithTheUsual
@@ -969,16 +984,19 @@ whole-program/SameFromTheStart
 whole-program/SameKindAsOther
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
+whole-program/SameTrees
 whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
+whole-program/SealedPages
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
 whole-program/SetsOfTexts
 whole-program/SettingsCopied
 whole-program/SettingsInLines
 whole-program/SeveralAtOnce
+whole-program/SharedMarks
 whole-program/SharedNotes
 whole-program/ShelfOfMakers
 whole-program/SignsOfComparisons
@@ -999,12 +1017,14 @@ whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
+whole-program/Stages
 whole-program/StandIns
 whole-program/StartsAndRests
 whole-program/StartsAnyCase
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StaticsMadeOfStatics
+whole-program/Steps
 whole-program/StepsAndTables
 whole-program/StepsSometimes
 whole-program/StreamsGiven

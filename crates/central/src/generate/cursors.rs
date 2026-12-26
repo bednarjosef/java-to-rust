@@ -102,8 +102,7 @@ impl Gen<'_> {
             && crate::infer::pure(over);
         let asked = Asked::of(rest, core);
         let still = matches!(over.kind, ExprKind::Local(_)) && !self.changes(&Then::Body(rest), over);
-        let elem = self.f.arg(t, 0);
-        if asked.only() && !self.f.null(elem) && (!listed || still && !self.is_position(core)) {
+        if asked.only() && (!listed || still && !self.is_position(core)) {
             let again = Repair::ByIndex(over.id);
             let mut items = self.source(over);
             if op == "deque.iter_back" {
@@ -175,7 +174,13 @@ impl Gen<'_> {
             Some((it, Cursor::Over { items, .. })) => {
                 self.panics = true;
                 let v = self.own_val(format!("{it}.next().unwrap()"), ATOM, items.elem);
-                return Val { mode: items.mode, ..v };
+                let null = self.f.null(items.elem);
+                if null && items.mode == Mode::Ref {
+                    // A loan of what may be missing is one of what is there, if anything.
+                    let code = self.adapt_ref(&Val { null, mode: Mode::Place, ..v.clone() }, true);
+                    return Val { null, mode: Mode::Ref, code, ..v };
+                }
+                return Val { mode: items.mode, null, ..v };
             }
             Some((at, Cursor::At(over))) => (at, over),
         };
@@ -187,10 +192,19 @@ impl Gen<'_> {
             "iter.index" => self.own_val(format!("{at} as i32"), AS, ty),
             "iter.next" => {
                 self.panics = true;
-                let copy = self.is_copy(elem);
-                let code = format!("{{ {at} += 1; {}{base}[{at} - 1] }}", if copy { "" } else { "&" });
+                let (copy, null) = (self.is_copy(elem), self.f.null(elem));
+                let mut element = format!("{}{base}[{at} - 1]", if copy { "" } else { "&" });
+                if null && !copy {
+                    let place = Val {
+                        null,
+                        mode: Mode::Place,
+                        ..self.own_val(format!("{base}[{at} - 1]"), ATOM, elem)
+                    };
+                    element = self.adapt_ref(&place, true);
+                }
+                let code = format!("{{ {at} += 1; {element} }}");
                 Val {
-                    null: self.f.null(elem),
+                    null,
                     mode: if copy { Mode::Own } else { Mode::Ref },
                     ..self.own_val(code, BLOCK, elem)
                 }
