@@ -454,12 +454,18 @@ pub fn snake(name: &str) -> String {
         "" => "unnamed".into(),
         "type" => "kind".into(),
         "move" => "mv".into(),
+        "in" => "input".into(),
+        "ref" => "reference".into(),
+        "match" => "matched".into(),
+        "mod" => "module".into(),
+        "fn" => "function".into(),
+        "use" => "usage".into(),
         "self" => "this_".into(),
-        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
-        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
-        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
-        | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "for"
+        | "if" | "impl" | "let" | "loop" | "mut" | "pub" | "return" | "static" | "struct" | "super"
+        | "trait" | "true" | "unsafe" | "where" | "while" | "async" | "await" | "dyn" | "box" | "final"
+        | "macro" | "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen"
+        | "world" => format!("{out}_"),
         _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
         _ => out,
     }
