@@ -172,6 +172,8 @@ pub struct Local {
     pub part: bool,
     /// It is a closure that is only called here and lent to others: nobody keeps it.
     pub closure: bool,
+    /// Its name is a loan of the whole `Option`.
+    pub lent: bool,
 }
 
 impl Local {
@@ -198,6 +200,7 @@ impl Local {
             object: false,
             part: false,
             closure: false,
+            lent: false,
         }
     }
 }

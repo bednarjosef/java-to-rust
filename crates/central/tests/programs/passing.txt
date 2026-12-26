@@ -681,6 +681,7 @@ whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
 whole-program/MadeWhole
+whole-program/MakersAndMade
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyVariables
 whole-program/Merges

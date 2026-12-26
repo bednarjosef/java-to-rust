@@ -1719,7 +1719,13 @@ impl Gen<'_> {
                         .iter()
                         .any(|f| self.fractions_in(self.f.fields[&(m.clone(), f.name.clone())]))
                 });
-                if floats && !derived.contains("Hash") {
+                let functions = family.members.iter().any(|m| {
+                    let mut fields = self.p.classes[m].fields.iter();
+                    fields.any(|f| *self.f.shape(self.f.fields[&(m.clone(), f.name.clone())]) == Shape::Fn)
+                });
+                if functions && derived.contains("PartialEq") {
+                    by_hand.push_str(&self.enum_equality(&name, &family.members, false));
+                } else if floats && !derived.contains("Hash") {
                     derives.push("PartialEq");
                 } else if floats && family.form == Form::Struct {
                     // Every number is equal to itself, and 0.0 is not -0.0.
@@ -1895,17 +1901,23 @@ impl Gen<'_> {
         for m in members {
             let head = format!("{name}::{}", self.variant(m));
             let (mut a, mut b, mut tests, mut hashed) = (Vec::new(), Vec::new(), Vec::new(), String::new());
+            let mut fields = Vec::new();
             for c in lineage(self.p, m) {
-                for f in self.p.classes[&c].fields.clone() {
-                    let t = self.f.fields[&(c.clone(), f.name.clone())];
-                    let rust = snake(&f.name);
-                    let float = matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64));
-                    let bits = if float && !self.f.null(t) { ".to_bits()" } else { "" };
-                    a.push(format!("{rust}: a{}", a.len()));
-                    b.push(format!("{rust}: b{}", b.len()));
-                    tests.push(format!("a{0}{bits} == b{0}{bits}", tests.len()));
-                    hashed.push_str(&format!("a{}{bits}.hash(state);\n", a.len() - 1));
-                }
+                fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.name.clone())));
+            }
+            for (i, (c, f)) in fields.iter().enumerate() {
+                let t = self.f.fields[&(c.clone(), f.clone())];
+                let rust = snake(f);
+                let n = if fields.len() > 1 { i.to_string() } else { String::new() };
+                let float = matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64));
+                let bits = if float && !self.f.null(t) { ".to_bits()" } else { "" };
+                a.push(format!("{rust}: a{n}"));
+                b.push(format!("{rust}: b{n}"));
+                tests.push(match self.f.shape(t) {
+                    Shape::Fn => format!("Rc::ptr_eq(a{n}, b{n})"),
+                    _ => format!("a{n}{bits} == b{n}{bits}"),
+                });
+                hashed.push_str(&format!("a{n}{bits}.hash(state);\n"));
             }
             let (left, right) = (self.braced(m, &head, &a), self.braced(m, &head, &b));
             let tests = if tests.is_empty() { "true".to_string() } else { tests.join(" && ") };

@@ -760,6 +760,9 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
         (a, b) if solid(a) && solid(b) && bare(a) != bare(b) => Some(false),
         (Type::Array(_), b) if solid(b) => Some(false),
         (a, Type::Array(_)) if solid(a) => Some(false),
+        // A text, a number or an array is no function.
+        (Type::Fn(..), b) if solid(b) || matches!(b, Type::Array(_)) => Some(false),
+        (a, Type::Fn(..)) if solid(a) || matches!(a, Type::Array(_)) => Some(false),
         // Arrays of plain values are of one kind.
         (Type::Array(a), Type::Array(b)) if (a.is_prim() || b.is_prim()) && a != b => Some(false),
         _ => None,

@@ -577,9 +577,21 @@ impl Gen<'_> {
         let x = self.insisted(a);
         let y = self.val(b, false);
         let missing = crate::failures::absent(self.p, self.f, a);
+        let (x, y) = match x.null && y.null {
+            true => (self.whole_option(x), self.whole_option(y)),
+            false => (x, y),
+        };
         let (x, y) = self.equal_vals(x, y);
         // Java looks for the first one after it has the second one.
         if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
+    }
+
+    /// The `Option` that the name in a loop lends, as a place.
+    fn whole_option(&self, v: Val) -> Val {
+        match self.locals.values().any(|l| l.lent && l.rust == v.code) {
+            true => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
+            false => v,
+        }
     }
 
     /// The value of an expression, or a failure if the program needs it and it is missing. For an
@@ -750,6 +762,14 @@ impl Gen<'_> {
             return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;
+        if [&x, &y].iter().all(|v| *self.f.shape(v.ty) == Shape::Fn) {
+            if null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty)) {
+                self.error("whether two functions are the same");
+            }
+            let [a, b] = [&x, &y].map(|v| self.adapt_ref(v, false));
+            let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+            return (format!("{not}Rc::ptr_eq({a}, {b})"), prec);
+        }
         if matches!(self.f.shape(x.ty), Shape::Class(c) if self.is_exception(c)) {
             // What an exception was caused by is one of those there are.
             let caused = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == "exc.cause");
@@ -915,6 +935,13 @@ impl Gen<'_> {
                         self.need(t, what, depth + 1);
                     }
                 }
+            }
+            return;
+        }
+        if n.shape == Shape::Fn && what == "PartialEq" {
+            // By where they are, which says nothing of a plain `fn`.
+            if self.f.is_pointer(t) {
+                self.error("whether two functions are the same");
             }
             return;
         }

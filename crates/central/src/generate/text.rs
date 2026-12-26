@@ -517,6 +517,8 @@ impl Gen<'_> {
                 let parts = self.parts_of(&v);
                 plain(self.code_of("format!", "", &parts))
             }
+            // Java shows where it is, which says nothing.
+            Shape::Fn => Piece::Text("function".into()),
             s => plain(self.error(format!("the text of a {s:?}"))),
         }
     }
