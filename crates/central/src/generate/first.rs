@@ -21,6 +21,8 @@ pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
     // The names of each function where one is added.
     let mut words: HashMap<usize, HashSet<String>> = HashMap::new();
     let mut done: Vec<At> = Vec::new();
+    let mut texts = Texts::default();
+    texts.visit_file(&file);
     for places in complaints {
         let place = places.first()?;
         let mut find = Find { place: place.0..place.1, stands: None, calls: Vec::new(), after: &[] };
@@ -33,6 +35,20 @@ pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
                 copy.stars.into_iter().for_each(|star| edits.put(star, ""));
                 done.push(start..at(find.after.last()?).end);
             }
+            continue;
+        }
+        // What is written before the change shows what was there: a copy of that.
+        let mut given =
+            Given { place: place.0..place.1, places, texts: &texts, shown: Vec::new(), lent: false };
+        given.visit_file(&file);
+        if given.lent {
+            return None;
+        }
+        if !given.shown.is_empty() {
+            for shown in given.shown.iter().filter(|s| !done.contains(s)) {
+                edits.put(shown.end..shown.end, ".clone()");
+            }
+            done.extend(given.shown);
             continue;
         }
         let part = part_of(&stands, &find.calls, places)?;
@@ -78,6 +94,75 @@ pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
         done.push(part);
     }
     (!done.is_empty()).then(|| edits.rendered(&(0..text.len())))
+}
+
+/// The names of fields that hold a text.
+#[derive(Default)]
+struct Texts(HashSet<String>);
+
+impl Visit<'_> for Texts {
+    fn visit_item_struct(&mut self, s: &syn::ItemStruct) {
+        for f in &s.fields {
+            let mut words = HashSet::new();
+            names_in(f.ty.to_token_stream(), &mut words);
+            if words.contains("String") || words.contains("str") {
+                self.0.extend(f.ident.as_ref().map(ToString::to_string));
+            }
+        }
+    }
+}
+
+/// Finds what the call or the text around the place gets before what is at the place, among what the
+/// complaint names: working that out first would change it.
+struct Given<'p> {
+    place: At,
+    places: &'p Places,
+    texts: &'p Texts,
+    /// The places in a text that is put together.
+    shown: Vec<At>,
+    /// Whether a function gets a text of a field.
+    lent: bool,
+}
+
+impl Given<'_> {
+    fn before<'e>(&self, args: impl Iterator<Item = &'e Expr>) -> Vec<&'e Expr> {
+        let args: Vec<&Expr> = args.collect();
+        let has = |e: &&Expr| at(*e).start <= self.place.start && self.place.end <= at(*e).end;
+        let Some(n) = args.iter().position(has) else { return Vec::new() };
+        let named = |e: &&Expr| self.places.iter().any(|p| at(*e).start <= p.0 && p.1 <= at(*e).end);
+        args[..n].iter().copied().filter(named).collect()
+    }
+
+    /// Whether it is the text of a field that the function gets: `&self.name`, `self.name.as_str()`.
+    fn lends_text(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => r.mutability.is_none() && self.lends_text(&r.expr),
+            Expr::MethodCall(m) => m.args.is_empty() && self.lends_text(&m.receiver),
+            Expr::Field(f) => {
+                matches!(&f.member, syn::Member::Named(n) if self.texts.0.contains(&n.to_string()))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Visit<'_> for Given<'_> {
+    fn visit_expr_call(&mut self, c: &syn::ExprCall) {
+        // `&self.list` is the list itself, whatever happens to it.
+        self.lent |= self.before(c.args.iter()).iter().any(|e| self.lends_text(e));
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, c: &syn::ExprMethodCall) {
+        self.lent |= self.before(c.args.iter()).iter().any(|e| self.lends_text(e));
+        visit::visit_expr_method_call(self, c);
+    }
+
+    fn visit_macro(&mut self, m: &syn::Macro) {
+        let args: Vec<&Expr> = arguments(m).into_iter().flatten().collect();
+        self.shown.extend(self.before(args.iter().copied()).into_iter().filter(|e| still(e)).map(at));
+        args.into_iter().for_each(|a| self.visit_expr(a));
+    }
 }
 
 /// Finds `part?` and `part.unwrap()`.
@@ -399,6 +484,23 @@ mod tests {
                     fn pay(&mut self) -> Result<(), Error> {\nself.accounts[self.find(\"a\")?.0].take(1)\n}\n}\n";
         let new = settled(text, &[at_all(text, &["self.find(\"a\")"])]).expect("there is a way");
         assert!(new.contains("let account = self.find(\"a\")?;\nself.accounts[account.0].take(1)"), "{new}");
+    }
+
+    #[test]
+    fn what_is_shown_before_a_change() {
+        let text = "struct Log { name: String, n: i32 }\nimpl Log {\nfn next(&mut self) -> i32 { todo!() }\n\
+                    fn a(&mut self) {\nprintln!(\"{} {}\", self.name, self.next());\n}\n\
+                    fn b(&mut self) {\nnote(&self.name, self.next());\n}\n}\n";
+        let place = |within: &str, what: &str| {
+            let from = text.find(within).expect("it is there");
+            let at = from + text[from..].find(what).expect("it is there");
+            (at, at + what.len())
+        };
+        let shown = vec![place("fn a", "self.next()"), place("fn a", "self.name")];
+        let new = settled(text, &[shown]).expect("there is a way");
+        assert!(new.contains("println!(\"{} {}\", self.name.clone(), self.next());"), "{new}");
+        let given = vec![place("fn b", "self.next()"), place("fn b", "&self.name")];
+        assert!(settled(text, &[given]).is_none());
     }
 
     #[test]

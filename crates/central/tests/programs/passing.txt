@@ -427,6 +427,7 @@ features/SeparateToStringGroups
 features/SharedArrayIncrements
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
+features/ShownBeforeAChange
 features/SlotsOfAnyKind
 features/SmallIntegers
 features/SmallTypesInContainers
