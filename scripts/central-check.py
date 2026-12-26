@@ -170,10 +170,12 @@ def crates(work):
     # Cargo may keep each crate in a directory of its own.
     out, places = [], set()
     for message in map(json.loads, r.stdout.splitlines()):
-        files = message.get("filenames", [])
+        if message["reason"] != "compiler-artifact":
+            continue
+        files = message["filenames"]
         places |= {pathlib.Path(f).parent for f in files}
         # The package `md-5` makes the crate `md5`.
-        if message.get("package_id", "").rpartition("#")[2].partition("@")[0] in names:
+        if message["package_id"].rpartition("#")[2].partition("@")[0] in names:
             crate = message["target"]["name"]
             out += [x for f in files if f.endswith(".rlib") for x in ("--extern", f"{crate}={f}")]
     out += [x for p in sorted(places) for x in ("-L", f"dependency={p}")]

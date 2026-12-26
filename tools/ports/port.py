@@ -9,7 +9,7 @@ the project; the sources of the project itself are fetched into the work directo
 from Maven's repository or from git at the revision below. The port is DIR/NAME/crate, and what the
 porter said is in DIR/NAME/log. A line for each says how long the port took, how many lines and
 `todo!`s it has, and whether it prints the same as Java."""
-import argparse, os, pathlib, subprocess, sys, time, urllib.request, zipfile
+import argparse, os, pathlib, subprocess, sys, time, urllib.error, urllib.request, zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -54,7 +54,7 @@ PROJECTS = {
     "mustache": ["com.samskivert:jmustache:1.16"],
     "poly": ["org.orbisgis:poly2tri-core:0.1.2"],
     "qr": ["io.nayuki:qrcodegen:1.8.0"],
-    "re2j": [RE2J],
+    "re2j": [RE2J, JSPECIFY],
     "sql": ["com.github.vertical-blank:sql-formatter:2.0.5"],
     "tdigest": [TDIGEST],
     "xz": ["org.tukaani:xz:1.10"],
@@ -76,7 +76,15 @@ def download(what, kind, to):
         to.parent.mkdir(parents=True, exist_ok=True)
         url = f"{MAVEN}/{group.replace('.', '/')}/{name}/{version}/{name}-{version}{kind}.jar"
         part = to.with_suffix(".part")
-        urllib.request.urlretrieve(url, part)
+        for wait in (5, 20, 60, None):
+            try:
+                urllib.request.urlretrieve(url, part)
+                break
+            except urllib.error.HTTPError as error:
+                # Too many requests at once: Maven Central wants them slower.
+                if error.code != 429 or wait is None:
+                    raise
+                time.sleep(wait)
         part.rename(to)
     return to
 
