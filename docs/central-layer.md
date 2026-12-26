@@ -113,7 +113,9 @@ for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..)
 "none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
 ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
 cannot be followed everywhere, asking becomes a `todo!`. One that nobody asks about is a new list in
-each place. A variable that gets another value for good is another variable
+each place. Numbers that are only ever 0 or 1, and that the program takes for no and yes, are `bool`s
+together with all that gets its value from them ([`truths.rs`](../crates/central/src/truths.rs)): what
+was C once says `(blocked(x, y) & 1) != 0`. A variable that gets another value for good is another variable
 ([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. What a call does on the way
 to one of the positions of a copy between arrays comes before the copy
 ([`placed.rs`](../crates/central/src/ahead/placed.rs)). A name that a test gives in the
@@ -251,7 +253,9 @@ statements in a row that are about one element of a list have it as `let unit = 
 until something else needs the list
 ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
 next statement uses, and once, has no name: `self.units[id].step()`
-([`lone.rs`](../crates/central/src/generate/lone.rs)). What is looked up after a test of
+([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
+wherever rustc agrees now that each function takes no more than it needs
+([`uncopied.rs`](../crates/central/src/generate/uncopied.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
