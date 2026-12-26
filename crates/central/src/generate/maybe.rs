@@ -55,6 +55,9 @@ pub fn maybe(text: &str) -> Option<String> {
 /// `!seen && first.is_some()` for `!(seen || first.is_none())`: what is said without the brackets, if
 /// that takes fewer negations. `beside` tells that it is one side of something.
 fn straight(u: &syn::ExprUnary, edits: &Edits, beside: bool) -> Option<String> {
+    if let (syn::UnOp::Not(_), Expr::MethodCall(c)) = (&u.op, &*u.expr) {
+        return there_and_not(c, edits);
+    }
     let (syn::UnOp::Not(_), Expr::Paren(inner)) = (&u.op, &*u.expr) else { return None };
     let e = bare(&inner.expr);
     let (new, either) = match e {
@@ -169,9 +172,18 @@ pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
             let other = if c.method == "is_some" { "is_none" } else { "is_some" };
             Some((format!("{}.{other}()", of(&c.receiver)), false))
         }
+        Expr::MethodCall(c) if c.method == "is_none_or" => Some((there_and_not(c, edits)?, false)),
         e if alone(e) => Some((format!("!{}", of(e)), false)),
         _ => None,
     }
+}
+
+/// `left.is_some_and(|n| n <= 0)` for `!left.is_none_or(|n| n > 0)`.
+fn there_and_not(c: &syn::ExprMethodCall, edits: &Edits) -> Option<String> {
+    let Some(Expr::Closure(f)) = c.args.first().filter(|_| c.method == "is_none_or") else { return None };
+    let (test, _) = opposite(&f.body, edits)?;
+    let given: Vec<&str> = f.inputs.iter().map(|p| edits.text(&at(p))).collect();
+    Some(format!("{}.is_some_and(|{}| {test})", edits.rendered(&at(&c.receiver)), given.join(", ")))
 }
 
 /// Whether there are numbers in the program that a comparison can be of which are none.
@@ -597,6 +609,7 @@ mod tests {
             ("!(!a && b.is_none())", "a || b.is_some()"),
             ("c && !(!a || n < 0)", "c && a && n >= 0"),
             ("!(n == 3)", "n != 3"),
+            ("!left.is_none_or(|n| n > 0)", "left.is_some_and(|n| n <= 0)"),
             ("!(matches!(a, 1 | 2))", "!matches!(a, 1 | 2)"),
             ("if a && b { Some(c / 2) } else { None }", "(a && b).then(|| c / 2)"),
             ("if a { Some(b) } else { None }", "a.then_some(b)"),

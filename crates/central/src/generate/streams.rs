@@ -923,6 +923,10 @@ impl Gen<'_> {
             }
             "into.set" | "into.collection" => {
                 let elem = self.f.arg(to, 0);
+                if let Some(class) = self.by_equals(to) {
+                    let items = self.owned_items(s, elem);
+                    return self.all_by_equals(&class, to, &items).code;
+                }
                 if matches!(self.f.shape(to), Shape::Set) {
                     self.need_key(to);
                 }

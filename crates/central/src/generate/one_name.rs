@@ -8,6 +8,7 @@ use super::edits::{At, Edits, at};
 use super::rounds::{Function, each_function};
 use super::same::same;
 use super::syntax::{all_fields, arguments, is_name, parsed, renamed, times_alone};
+use super::this::this;
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -15,6 +16,8 @@ use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
+    let named = this(text);
+    let text = named.as_deref().unwrap_or(text);
     let file = parsed(text)?;
     let mut fields = HashSet::new();
     for (_, all) in all_fields(&file) {
@@ -28,7 +31,7 @@ pub fn one_name(text: &str) -> Option<String> {
     let now = same(now.as_deref().unwrap_or(text)).or(now);
     let last =
         each_function(now.as_deref().unwrap_or(text), &[(); 2], &mut |f, ()| without_numbers(f, &fields));
-    last.or(now)
+    last.or(now).or_else(|| named.clone())
 }
 
 /// The function with better names than `target2`.
@@ -73,7 +76,13 @@ impl Numbers<'_, '_> {
                 continue;
             }
             let more = part_names(init, base);
-            let base = (self.bound.contains(base) || more.first().is_some_and(|m| m == base)).then_some(base);
+            // It says which of several it is only where there are several.
+            let alone = (2..=9).all(|n| {
+                let other = format!("{base}{n}");
+                other == of || !self.bound.contains(&other)
+            });
+            let known = self.bound.contains(base) || more.first().is_some_and(|m| m == base);
+            let base = (known || alone).then_some(base);
             let to = base.map(ToString::to_string).into_iter().chain(more).find(|to| {
                 let to = syn::Ident::new(to, p.ident.span());
                 !self.touched.contains(&to.to_string()) && is_free(&p.ident, &to, then)
@@ -526,7 +535,7 @@ mod tests {
                  }
                  let target2 = self.next(target);
                  self.hit(target2, target as i32);
-                 for unit2 in 0..3 { self.ends[unit2].push(target); }
+                 for unit in 0..3 { self.ends[unit].push(target); }
              }",
         );
         let text = "fn length(x1: i32, line: &Line) -> i32 { let x2 = line.x; (x2 - x1).abs() }";

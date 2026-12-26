@@ -24,6 +24,7 @@ mod any_kind;
 mod apart;
 mod asked;
 mod begun;
+mod belongs;
 mod bodies;
 mod bounds;
 mod bridges;
@@ -41,6 +42,7 @@ mod constants;
 mod construct;
 mod copies;
 mod counts;
+mod delegated;
 mod dissolve;
 mod distances;
 mod drained;
@@ -87,6 +89,7 @@ mod latest;
 mod layout;
 pub mod left;
 mod lent;
+mod lent_texts;
 mod lettered;
 mod letters;
 mod listed;
@@ -131,8 +134,10 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spelled;
 mod spent;
 mod spread;
+mod stand_ins;
 mod stateless;
 mod still;
 mod stores;
@@ -385,9 +390,9 @@ impl Output {
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
         added, alike, apart, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
-        fields, filled, flat, function_names, gathered, guards, locks, lone, looked, lookups, maker, matched,
-        maybe, one_name, otherwise, peeks, pieces, plainly, repeated, shorter, spared, steady, stripped,
-        tails, through, twins, unlocked, unused, usual, walked, which, whole,
+        fields, flat, function_names, gathered, guards, itself, locks, lone, looked, lookups, maker, matched,
+        maybe, one_name, otherwise, peeks, pieces, placed, plainly, repeated, shorter, spared, steady,
+        stripped, sure, tails, through, twins, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -398,6 +403,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "chained" => chained::chained(text),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
+        "itself" => itself::itself(text, &none).map(|(new, _)| new),
         "lent" => steady::lent(text, &none),
         "maybe" => maybe::maybe(text),
         "mostly" => usual::mostly(text),
@@ -410,7 +416,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "shared_lent" => steady::shared(text, true, &none),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
+        "parts" => steady::parts(text, &none),
+        "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "sure" => sure::sure(text),
         "through" => ways(through::What::Values),
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
@@ -440,7 +449,6 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "sized" => walked::sized(text),
         "walked" => walked::walked(text),
         "added" => added::added(text),
-        "filled" => filled::filled(text),
         "fields" => fields::named(text),
         "kept" => fields::kept(text),
         "defaults" => fields::defaults(text),
@@ -533,6 +541,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     any_kind::improve(&mut program);
     characters::improve(&mut program);
     ranges::count(&mut program);
+    delegated::improve(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     // With functions for the objects that are no more than that, if all of the program works out so. In
     // a large one something is left open either way, and starting again takes as long as all of it.
@@ -781,6 +790,16 @@ fn accepted(
             of_kinds.push((repair, facts.spots(kind)));
             false
         });
+        // Records can be compared by what they are given for it.
+        if let (true, Err(refusal)) = (next.is_none(), &done) {
+            let of_places = refusal.places().iter().flat_map(|p| &p.records);
+            let records: Vec<String> =
+                of_places.collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
+            if spelled::improve(&mut closed, &records) {
+                first.less.push(Box::new(move |p| _ = spelled::improve(p, &records)));
+                continue;
+            }
+        }
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
@@ -810,6 +829,10 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {
+        closed = with;
+    }
+    passed_step("  belongs");
     left::passes(&mut closed, |p| {
         left::pass("statics", p, constants::improve);
         left::pass("alone", p, alone::improve);

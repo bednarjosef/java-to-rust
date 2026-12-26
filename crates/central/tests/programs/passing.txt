@@ -201,6 +201,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlagsOfOthers
 features/FlagsSwapped
 features/FlexibleConstructors
 features/FloatIncrementValue
@@ -215,6 +216,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FormatsHandedOn
 features/FormatsWithNames
 features/FoundOrNot
 features/FoundWhereItIsMissing
@@ -232,6 +234,7 @@ features/GivenForNothing
 features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
+features/HalvesOfCharacters
 features/HalvesOfItsOwn
 features/HeapArrayBoundsGuards
 features/HeldInBranches
@@ -416,6 +419,7 @@ features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops
 features/RangeDivisionAtZero
 features/RangeDivisionByZero
+features/ReadsForNothing
 features/RealGenericFailures
 features/RecordInstanceOf
 features/RecordNullComponentEquals
@@ -619,6 +623,7 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
+whole-program/BuildersUsedAgain
 whole-program/BuiltByName
 whole-program/BuiltFromAnother
 whole-program/ByOwner
@@ -636,6 +641,7 @@ whole-program/CastsOfWhatIsFound
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
 whole-program/CausesGivenLater
+whole-program/CellsForWalkers
 whole-program/CertainToFailWithout
 whole-program/ChainsInTables
 whole-program/ChangedInside
@@ -660,6 +666,7 @@ whole-program/ConstantArguments
 whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
+whole-program/ConstantsLoaded
 whole-program/ConstantsThatCheck
 whole-program/CopiedObjects
 whole-program/CopiedWhole
@@ -690,6 +697,7 @@ whole-program/EqualByWhatIsIn
 whole-program/EqualOrMissing
 whole-program/EqualToItselfAlone
 whole-program/EqualWhereSaid
+whole-program/EqualsAskedByRecords
 whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney
@@ -751,6 +759,7 @@ whole-program/HashesByKind
 whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HitsThatWait
+whole-program/HooksAndTheirHosts
 whole-program/HuffmanCoder
 whole-program/IdentityHeights
 whole-program/IdentityMapsAndCopies
@@ -759,6 +768,7 @@ whole-program/IntStreams
 whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/KeepsWhatItTakes
 whole-program/KeptButNotRead
 whole-program/KeptByChains
 whole-program/KeptClasses
@@ -767,6 +777,9 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysAboutOthers
+whole-program/KeysGathered
+whole-program/KeysInRecords
 whole-program/KeysThatMayMiss
 whole-program/KeysThatSayEqual
 whole-program/KeysWithMaps
@@ -790,6 +803,7 @@ whole-program/LastFew
 whole-program/LentClosures
 whole-program/LentFunctions
 whole-program/LentIfThere
+whole-program/LentTexts
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
@@ -851,9 +865,11 @@ whole-program/MovedEntries
 whole-program/NamedAfterwards
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
+whole-program/NamedKeys
 whole-program/NamesGivenLater
 whole-program/NamesInSets
 whole-program/NamesInText
+whole-program/NamesOfPlaces
 whole-program/NamesOfTraits
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
@@ -873,6 +889,7 @@ whole-program/NumbersAndLetters
 whole-program/NumbersThatThreadsShare
 whole-program/ObjectMethodsOfBoxes
 whole-program/ObjectRowsInTry
+whole-program/ObjectsAsConstants
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
@@ -912,6 +929,7 @@ whole-program/PartsNamed
 whole-program/PartsOfArrays
 whole-program/PartsOfOthers
 whole-program/PassedAlong
+whole-program/PathsLent
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
@@ -944,11 +962,13 @@ whole-program/RangesAndCollectors
 whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
+whole-program/ReadersHandedOver
 whole-program/ReceiverFirst
 whole-program/RecipesByName
 whole-program/RecordsFromRows
 whole-program/RecordsInBytes
 whole-program/RecordsInTables
+whole-program/RecordsThatSayEqual
 whole-program/RefinedInPlace
 whole-program/RegisteredWhileMade
 whole-program/RememberedTexts
@@ -978,6 +998,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
 whole-program/SetsOfTexts
+whole-program/SettingsCopied
 whole-program/SettingsInLines
 whole-program/SeveralAtOnce
 whole-program/SharedNotes
@@ -995,16 +1016,19 @@ whole-program/SmallWords
 whole-program/SortedCopies
 whole-program/SortedSubMaps
 whole-program/SoughtBySame
+whole-program/SplitAtRuns
 whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
+whole-program/StandIns
 whole-program/StartsAndRests
 whole-program/StartsAnyCase
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StaticsMadeOfStatics
 whole-program/StepsAndTables
+whole-program/StepsSometimes
 whole-program/StockByPrice
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
@@ -1058,8 +1082,10 @@ whole-program/WaitingEvents
 whole-program/WaitingLines
 whole-program/WalkedAsStream
 whole-program/WalkedOn
+whole-program/WalksOfTrees
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
+whole-program/WaysToBegin
 whole-program/WhatAllKindsHave
 whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj

@@ -353,6 +353,7 @@ impl<'a> Unions<'a> {
             what,
             methods: vec![self.method.clone()],
             line,
+            records: Vec::new(),
         });
     }
 

@@ -1,5 +1,8 @@
 import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Flags;
+import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.Types;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import java.io.File;
@@ -71,6 +74,9 @@ final class Library {
             "CharsetDecoder", Pattern.compile("\\.newDecoder\\(\\)"),
             "CharsetEncoder", Pattern.compile("\\.newEncoder\\(\\)"),
             "StackTraceElement", Pattern.compile("\\b(getStackTrace|fillInStackTrace)\\(\\)"));
+    /** Classes with methods that give or take what can be of a class here. */
+    private static final List<String> SIGNED =
+            List.of("java.io.File", "java.nio.file.Files", "java.nio.file.Path", "java.nio.file.Paths");
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
@@ -133,6 +139,26 @@ final class Library {
         return name.substring(0, name.lastIndexOf('.'));
     }
 
+    /** Adds the files, and those that they name. */
+    private void reach(Deque<Path> work, Set<Path> needed, Set<String> found) throws IOException {
+        while (!work.isEmpty()) {
+            Path file = work.pop();
+            if (needed.add(file)) {
+                Matcher m = IMPORT.matcher(Files.readString(file));
+                while (m.find()) {
+                    work.add(files.get(m.group(1)));
+                }
+                // The classes of the same package need no import.
+                files.forEach((name, other) -> {
+                    boolean shared = NUMBERS.contains(simple(name)) && !found.contains(simple(name));
+                    if (other.getParent().equals(file.getParent()) && !needed.contains(other) && !shared) {
+                        work.add(other);
+                    }
+                });
+            }
+        }
+    }
+
     /** The files that the program needs: those whose class its text names, and those that these name. */
     List<File> needed(List<File> program) throws IOException {
         threads = false;
@@ -190,28 +216,33 @@ final class Library {
                 needed.addAll(elements);
             }
         }
-        while (!work.isEmpty()) {
-            Path file = work.pop();
-            if (needed.add(file)) {
-                Matcher m = IMPORT.matcher(Files.readString(file));
-                while (m.find()) {
-                    work.add(files.get(m.group(1)));
-                }
-                // The classes of the same package need no import.
-                files.forEach((name, other) -> {
-                    boolean shared = NUMBERS.contains(simple(name)) && !found.contains(simple(name));
-                    if (other.getParent().equals(file.getParent()) && !needed.contains(other) && !shared) {
-                        work.add(other);
-                    }
-                });
-            }
-        }
-        List<File> all = new ArrayList<>(needed.stream().map(Path::toFile).toList());
         List<String> texts = new ArrayList<>();
         for (File f : program) {
             texts.add(Files.readString(f.toPath()));
         }
-        all.addAll(methods.needed(texts));
+        reach(work, needed, found);
+        // What is here calls such methods, too.
+        List<File> called = List.of();
+        for (int known = -1; known != needed.size() + called.size(); ) {
+            known = needed.size() + called.size();
+            for (Path file : needed) {
+                texts.add(Files.readString(file));
+            }
+            called = methods.needed(texts);
+            for (File file : called) {
+                String text = Files.readString(file.toPath());
+                texts.add(text);
+                IMPORT.matcher(text).results().forEach(m -> work.add(files.get(m.group(1))));
+                files.forEach((name, other) -> {
+                    if (other.getParent().equals(file.toPath().getParent()) && text.matches("(?s).*\\b" + simple(name) + "\\b.*")) {
+                        work.add(other);
+                    }
+                });
+            }
+            reach(work, needed, found);
+        }
+        List<File> all = new ArrayList<>(called);
+        needed.forEach(file -> all.add(file.toFile()));
         return all;
     }
 
@@ -242,6 +273,34 @@ final class Library {
             String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             if (!own.startsWith(PREFIX)) {
                 use(unit, own, here, bases, declared);
+            }
+        }
+    }
+
+    /**
+     * Has the methods of the library that give or take objects of classes that are here do so with those
+     * from here: {@code path.toUri()} gives a {@code library.java.net.URI}. It is for before the
+     * program's code gets its types.
+     */
+    void sign(com.sun.tools.javac.model.JavacElements elements, Types types) {
+        var ours = new Type.StructuralTypeMapping<Void>() {
+            @Override
+            public Type visitClassType(Type.ClassType t, Void none) {
+                String name = t.tsym.getQualifiedName().toString();
+                ClassSymbol own = files.containsKey(name) ? elements.getTypeElement(PREFIX + name) : null;
+                return own == null ? super.visitClassType(t, none) : own.type.getTypeArguments().isEmpty() ? types.erasure(own.type)
+                        : new Type.ClassType(own.type.getEnclosingType(), t.getTypeArguments().map(a -> a.map(this)), own);
+            }
+        };
+        for (String name : SIGNED) {
+            ClassSymbol c = elements.getTypeElement(name);
+            for (Symbol s : c == null ? List.<Symbol>of() : c.getEnclosedElements()) {
+                if (s instanceof Symbol.MethodSymbol && s.type instanceof Type.ForAll f) {
+                    f.tvars.forEach(v -> ((Type.TypeVar) v).setUpperBound(v.getUpperBound().map(ours)));
+                    s.type = new Type.ForAll(f.tvars, f.qtype.map(ours));
+                } else if (s instanceof Symbol.MethodSymbol) {
+                    s.type = s.type.map(ours);
+                }
             }
         }
     }
