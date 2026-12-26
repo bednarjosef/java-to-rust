@@ -166,6 +166,15 @@ pub fn made_empty(name: &str) -> bool {
     )
 }
 
+/// Whether working the value out does nothing but look at what there is and make a container of it.
+fn only_made(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Op(op, args) if made_empty(op) => args.iter().all(only_made),
+        ExprKind::Cond { c, t, e } => pure(c) && only_made(t) && only_made(e),
+        _ => pure(e),
+    }
+}
+
 /// Whether the operation gives a new value and can neither fail nor change anything.
 fn only_gives(name: &str) -> bool {
     matches!(
@@ -770,7 +779,7 @@ pub fn is_const(a: &Expr) -> bool {
 fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, wanted: &Wanted) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
-    let quiet = given.iter().all(|(_, a)| pure(a));
+    let quiet = given.iter().all(|(_, a)| only_made(a));
     let steady = |a: &Expr| match &a.kind {
         ExprKind::This => true,
         ExprKind::Local(n) => quiet || !again.contains(n),
@@ -812,7 +821,7 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, 
         }
         let [(at, sure)] = takes[..] else { return false };
         let before = &all[..at];
-        let ok = if pure(a) {
+        let ok = if only_made(a) {
             !before.iter().any(|s| matches!(s, Step::Acts))
         } else {
             sure && !before.iter().any(|s| matches!(s, Step::Acts | Step::Reads))
@@ -1360,6 +1369,9 @@ fn run_here(
 /// The constructor that takes the values of all fields and does nothing else.
 pub const FIELDS: &str = "fields/all";
 
+/// How many fields there are at the most that get their values where the object is made.
+const NAMED: usize = 128;
+
 /// A constructor that works out the fields and does nothing else.
 struct Literal {
     params: Vec<Param>,
@@ -1449,9 +1461,7 @@ fn literals(p: &mut Closed) -> bool {
         {
             continue;
         }
-        let Some((fields, values)) = worked_out(class, m, if of_builder(k) { 8 } else { 4 }) else {
-            continue;
-        };
+        let Some((fields, values)) = worked_out(class, m, NAMED) else { continue };
         // The order in which the class names its fields, where that is not when they are worked out.
         let mut order: Vec<usize> = (0..values.len()).collect();
         if of_builder(k) {
@@ -1473,6 +1483,13 @@ fn literals(p: &mut Closed) -> bool {
     if made.is_empty() {
         return false;
     }
+    // The names of what the constructors take that take all fields.
+    let whole: HashMap<MethodKey, Vec<Param>> = p
+        .methods
+        .iter()
+        .filter(|(k, _)| takes_fields(&k.1))
+        .map(|(k, m)| (k.clone(), m.params.clone()))
+        .collect();
     let mut numbers = Numbers::take(p);
     let mut changed = false;
     let mut wanted: BTreeSet<(MethodKey, String)> = BTreeSet::new();
@@ -1480,7 +1497,11 @@ fn literals(p: &mut Closed) -> bool {
         let to = targets.of(e);
         let Some(l) = to.first().and_then(|k| made.get(k)) else { return };
         let ExprKind::New { ctor, args } = &mut e.kind else { return };
-        let mut whole = |values: Vec<Expr>| all_filled(values, &l.params, args, &mut numbers, again);
+        let mut whole = |values: Vec<Expr>| {
+            let mut values = values;
+            let (params, args) = parted(&mut values, &l.params, args, &whole);
+            all_filled(values, &params, &args, &mut numbers, again)
+        };
         let (name, values) = match whole(l.values.clone()) {
             Some(values) => (l.name.clone(), values),
             None => {
@@ -1513,6 +1534,69 @@ fn literals(p: &mut Closed) -> bool {
     }
     numbers.give_back(p);
     changed
+}
+
+/// The parameters and what they are given, with the fields of an object in its place that is made for the
+/// call and that nothing but those are read of: `new Config(new Config(range, 7), name)`, where the one
+/// takes over what the other has.
+fn parted(
+    values: &mut [Expr],
+    params: &[Param],
+    args: &[Expr],
+    whole: &HashMap<MethodKey, Vec<Param>>,
+) -> (Vec<Param>, Vec<Expr>) {
+    let (mut own, mut given) = (Vec::new(), Vec::new());
+    for (q, a) in params.iter().zip(args) {
+        let parts = match (&a.kind, &a.ty) {
+            (ExprKind::New { ctor, args }, Type::Class(c, _)) => {
+                whole.get(&(c.clone(), ctor.clone())).map(|fields| (fields, args))
+            }
+            _ => None,
+        };
+        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == q.name);
+        let mut read: HashSet<String> = HashSet::new();
+        let mut alone = 0_i32;
+        for v in values.iter() {
+            walk_expr(
+                v,
+                &mut |e| match &e.kind {
+                    ExprKind::Field { obj, name, .. } if is_it(obj) => {
+                        read.insert(name.clone());
+                        alone -= 1;
+                    }
+                    _ => alone += i32::from(is_it(e)),
+                },
+                &mut |_| {},
+            );
+        }
+        let fine = |(fields, args): &(&Vec<Param>, &Vec<Expr>)| {
+            let lost = |(f, a): (&Param, &Expr)| read.contains(&f.name) || only_made(a);
+            alone == 0
+                && !read.is_empty()
+                && read.iter().all(|n| fields.iter().any(|f| f.name == *n))
+                && fields.iter().zip(*args).all(lost)
+        };
+        let Some((fields, args)) = parts.filter(fine) else {
+            own.push(q.clone());
+            given.push(a.clone());
+            continue;
+        };
+        let name = |field: &str| format!("{}.{field}", q.name);
+        for (f, a) in fields.iter().zip(args).filter(|(f, _)| read.contains(&f.name)) {
+            own.push(Param { name: name(&f.name), ty: f.ty.clone() });
+            given.push(a.clone());
+        }
+        for v in values.iter_mut() {
+            rewrite(v, &mut |e| {
+                if let ExprKind::Field { obj, name: field, .. } = &e.kind
+                    && is_it(obj)
+                {
+                    e.kind = ExprKind::Local(name(field));
+                }
+            });
+        }
+    }
+    (own, given)
 }
 
 /// The name of a constructor that takes all fields in another order.

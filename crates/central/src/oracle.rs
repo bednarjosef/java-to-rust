@@ -10,7 +10,7 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
+    added, alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
     holders, iterated, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter,
     stacks, steady, syntax, tails, twins, unfolded, usual, whole,
 };
@@ -278,10 +278,12 @@ pub fn settle(
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+    let added: Step = &|main, support| Some((added::added(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let steps = [
+        added,
         certain,
         made,
         made_by_steps,

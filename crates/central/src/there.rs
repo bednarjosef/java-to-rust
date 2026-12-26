@@ -42,7 +42,7 @@ pub fn find(p: &Closed) -> There {
         out.demanded = demanded(p, &effects);
         out.empty = only_read_through(p, &out.demanded);
         for (k, m) in &p.methods {
-            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded };
+            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded, late: true };
             for e in turns::read_at_once(&demand, m).0 {
                 sides(e, &mut out.turns);
             }
@@ -53,8 +53,7 @@ pub fn find(p: &Closed) -> There {
                         && !ty.is_prim()
                         && !matches!(e.kind, ExprKind::Null)
                         && !crate::specialize::assigns(&body[i + 1..], name)
-                        && (Demand { p, effects: &effects, name, known: &out.demanded }).stmts(&body[i + 1..])
-                            == First::Reads
+                        && (Demand { name, ..demand }).fails_without(&body[i + 1..])
                     {
                         out.locals.insert((k.clone(), name.clone()));
                         sides(e, &mut out.turns);
@@ -66,8 +65,7 @@ pub fn find(p: &Closed) -> There {
                         && !matches!(value.kind, ExprKind::Null | ExprKind::Assign { .. })
                         && let Some(at) = place(target)
                         && body.get(i + 1).is_some_and(|next| {
-                            let known = &out.demanded;
-                            Demand { p, effects: &effects, name: &at.name, known }.stmt(next) == First::Reads
+                            Demand { name: &at.name, late: false, ..demand }.stmt(next) == First::Reads
                         })
                     {
                         found.push(value.id);
@@ -131,6 +129,12 @@ struct Effects<'a> {
     unseen: Places,
     /// The methods that can write something, or end in a failure of the program's own.
     loud: HashSet<MethodKey>,
+    /// The methods that can end the program, or end in a failure that something in it catches.
+    ends: HashSet<MethodKey>,
+    /// The same for the functions that are kept as values.
+    functions_end: bool,
+    /// The classes of failures that the program catches somewhere.
+    handled: BTreeSet<String>,
     /// The failures that the program catches: to end in one of them shows, too.
     caught: &'a BTreeSet<&'static str>,
 }
@@ -138,8 +142,11 @@ struct Effects<'a> {
 impl<'a> Effects<'a> {
     fn new(p: &Closed, caught: &'a BTreeSet<&'static str>) -> Effects<'a> {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
-        // What each assigns, and whether it is loud.
-        let mut does: HashMap<MethodKey, (Places, bool)> = HashMap::new();
+        let handled = handled(p);
+        // What each assigns, whether it is loud, and whether it can end the program.
+        let mut does: HashMap<MethodKey, (Places, bool, bool)> = HashMap::new();
+        let mut functions: Vec<MethodKey> = Vec::new();
+        let (mut functions_end, mut functions_throw) = (false, false);
         let mut hidden: Vec<MethodKey> = Vec::new();
         let mut unseen = Places::default();
         for (k, m) in &p.methods {
@@ -154,39 +161,49 @@ impl<'a> Effects<'a> {
             let mut assigned = Places::default();
             let mut thrown = false;
             let mut noisy = false;
+            let (mut ends, mut throwing) = (false, false);
             walk(
                 body,
                 &mut |e| {
                     called.extend(targets(p, e));
                     assigned_field(e).into_iter().for_each(|f| assigned.insert(f));
-                    noisy |= matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op)) || fails(e, caught);
+                    ends |= matches!(&e.kind, ExprKind::Op(op, _) if op == "sys.exit") || fails(e, caught);
+                    noisy |= ends || matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op));
                     if let ExprKind::Lambda { body, .. } = &e.kind {
                         walk(
                             body,
                             &mut |x| {
                                 assigned_field(x).into_iter().for_each(|f| unseen.insert(f));
                                 hidden.extend(targets(p, x));
+                                functions.extend(targets(p, x));
+                                functions_end |= fails(x, caught);
                             },
-                            &mut |_| {},
+                            &mut |s| functions_throw |= throws(p, s, &handled),
                         );
                     }
                 },
-                &mut |s| thrown |= matches!(s.kind, StmtKind::Throw(_)),
+                &mut |s| {
+                    thrown |= matches!(s.kind, StmtKind::Throw(_));
+                    throwing |= throws(p, s, &handled);
+                },
             );
-            does.insert(k.clone(), (assigned, noisy || thrown));
+            does.insert(k.clone(), (assigned, noisy || thrown, ends || throwing));
             calls.insert(k.clone(), called);
         }
         spread(&mut does, &calls, |a, b| {
-            let louder = b.1 && !a.1;
+            let louder = b.1 && !a.1 || b.2 && !a.2;
             a.1 |= b.1;
+            a.2 |= b.2;
             a.0.join(&b.0) || louder
         });
         let loud = does.iter().filter(|(_, d)| d.1).map(|(k, _)| k.clone()).collect();
+        let ends: HashSet<MethodKey> = does.iter().filter(|(_, d)| d.2).map(|(k, _)| k.clone()).collect();
+        functions_end |= functions_throw || functions.iter().any(|k| ends.contains(k));
         let assigns: HashMap<MethodKey, Places> = does.into_iter().map(|(k, d)| (k, d.0)).collect();
         for k in hidden {
             assigns.get(&k).into_iter().for_each(|a| _ = unseen.join(a));
         }
-        Effects { assigns, unseen, loud, caught }
+        Effects { assigns, unseen, loud, ends, functions_end, handled, caught }
     }
 
     /// The fields that `e` alone, without what is in it, assigns.
@@ -205,6 +222,28 @@ impl<'a> Effects<'a> {
             out.join(&self.unseen);
         }
         out
+    }
+}
+
+/// The classes of failures that something in the program catches.
+fn handled(p: &Closed) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, .. } = &s.kind {
+                out.extend(catches.iter().flat_map(|c| c.classes.iter().cloned()));
+            }
+        });
+    }
+    out
+}
+
+/// Whether the statement ends in a failure that something in the program can catch.
+fn throws(p: &Closed, s: &Stmt, handled: &BTreeSet<String>) -> bool {
+    let StmtKind::Throw(e) = &s.kind else { return false };
+    match &e.ty {
+        Type::Class(c, _) => handled.iter().any(|k| p.extends(c, k) || p.extends(k, c)),
+        _ => !handled.is_empty(),
     }
 }
 
@@ -731,7 +770,7 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
         let mut found = out.clone();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
-            let again = turns::read_at_once(&Demand { p, effects, name: "", known: &out }, m).1;
+            let again = turns::read_at_once(&Demand { p, effects, name: "", known: &out, late: true }, m).1;
             for (i, param) in m.params.iter().enumerate() {
                 if param.ty.is_prim() || again.contains(&i) {
                     found.extend(again.contains(&i).then(|| (k.clone(), i)));
@@ -740,8 +779,8 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
                 if crate::specialize::assigns(body, &param.name) {
                     continue;
                 }
-                let d = Demand { p, effects, name: &param.name, known: &out };
-                if d.stmts(body) == First::Reads {
+                let d = Demand { p, effects, name: &param.name, known: &out, late: true };
+                if d.fails_without(body) {
                     found.insert((k.clone(), i));
                 }
             }
@@ -859,11 +898,15 @@ fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> Hash
     out
 }
 
+#[derive(Clone, Copy)]
 struct Demand<'a> {
     p: &'a Closed,
     effects: &'a Effects<'a>,
     name: &'a str,
     known: &'a HashSet<(MethodKey, usize)>,
+    /// Whether it is as well to fail before the program does something else that shows, if it is certain
+    /// to fail after that.
+    late: bool,
 }
 
 impl Demand<'_> {
@@ -872,6 +915,20 @@ impl Demand<'_> {
             ExprKind::Local(n) => n == self.name,
             ExprKind::Field { .. } | ExprKind::Static { .. } => place(e).is_some_and(|p| p.name == self.name),
             _ => false,
+        }
+    }
+
+    /// Whether running one of the methods can show, where nobody has read through the value yet.
+    fn can_show(&self, to: &[MethodKey]) -> bool {
+        let shows = if self.late { &self.effects.ends } else { &self.effects.loud };
+        self.is_field() || to.iter().any(|t| shows.contains(t))
+    }
+
+    /// The same for an operation.
+    fn is_loud(&self, op: &str) -> bool {
+        match self.late {
+            true => op == "sys.exit" || op == "call" && self.effects.functions_end,
+            false => is_loud(op),
         }
     }
 
@@ -919,7 +976,9 @@ impl Demand<'_> {
                 let mut parts = Vec::new();
                 children(target, &mut |x| parts.push(x), &mut |_| {});
                 parts.push(value);
-                self.all(&parts)
+                let through = matches!(&target.kind,
+                    ExprKind::Field { obj: on, .. } | ExprKind::Index { array: on, .. } if self.is(on));
+                then(self.all(&parts), &|| read(through))
             }
             ExprKind::Is { e, .. } => {
                 then(self.expr(e), &|| if self.is(e) { First::Other } else { First::Nothing })
@@ -938,7 +997,7 @@ impl Demand<'_> {
                     });
                     if passed {
                         First::Reads
-                    } else if self.is_field() || to.iter().any(|t| self.effects.loud.contains(t)) {
+                    } else if self.can_show(&to) {
                         First::Other
                     } else {
                         First::Nothing
@@ -952,7 +1011,7 @@ impl Demand<'_> {
                 };
                 if args.iter().enumerate().any(passed) {
                     First::Reads
-                } else if self.is_field() || to.iter().any(|t| self.effects.loud.contains(t)) {
+                } else if self.can_show(&to) {
                     First::Other
                 } else {
                     First::Nothing
@@ -961,7 +1020,7 @@ impl Demand<'_> {
             ExprKind::Op(op, args) => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
                 if args.first().is_some_and(|a| self.is(a)) && reads_through(op) {
                     First::Reads
-                } else if is_loud(op) {
+                } else if self.is_loud(op) {
                     First::Other
                 } else {
                     First::Nothing
@@ -985,8 +1044,8 @@ impl Demand<'_> {
             walk(
                 body,
                 &mut |e| {
-                    shows |= matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op))
-                        || targets(self.p, e).iter().any(|t| self.effects.loud.contains(t));
+                    shows |= matches!(&e.kind, ExprKind::Op(op, _) if self.is_loud(op))
+                        || self.can_show(&targets(self.p, e));
                 },
                 &mut |s| {
                     leaves |= matches!(

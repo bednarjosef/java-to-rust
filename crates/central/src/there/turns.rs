@@ -33,8 +33,13 @@ pub fn read_at_once<'a>(demand: &Demand<'a>, m: &'a Method) -> (Vec<&'a Expr>, V
         &mut |_| {},
     );
     for name in assigned.difference(&kept) {
-        let mut turns =
-            Turns { demand: Demand { name, ..*demand }, around: Vec::new(), given: Some(&mut given) };
+        let mut turns = Turns {
+            demand: Demand { name, ..*demand },
+            around: Vec::new(),
+            given: Some(&mut given),
+            read: false,
+            yields: Vec::new(),
+        };
         if turns.list(body, false) {
             params.extend(m.params.iter().position(|p| p.name == **name));
         }
@@ -62,6 +67,20 @@ struct Turns<'a, 'g> {
     /// The values that are read through; a loop is gone through more than once, and only the last
     /// time counts.
     given: Option<&'g mut Vec<&'a Expr>>,
+    /// Whether anything reads through it at all, or asks whether it is there.
+    read: bool,
+    /// What is so after the values of the `switch`es around that are being gone through.
+    yields: Vec<bool>,
+}
+
+impl Demand<'_> {
+    /// Whether the statements are certain to fail if there is no value under the name, which none of
+    /// them assigns.
+    pub fn fails_without(&self, body: &[Stmt]) -> bool {
+        let mut turns =
+            Turns { demand: *self, around: Vec::new(), given: None, read: false, yields: Vec::new() };
+        turns.list(body, false) && turns.read
+    }
 }
 
 impl<'a> Turns<'a, '_> {
@@ -70,7 +89,18 @@ impl<'a> Turns<'a, '_> {
     }
 
     /// Whether the local is read through in `e`, or after it.
-    fn value(&self, e: &Expr, after: bool) -> bool {
+    fn value(&mut self, e: &'a Expr, after: bool) -> bool {
+        // `switch` runs one of its cases.
+        if let ExprKind::Match { subject, arms } = &e.kind
+            && !arms.iter().any(|a| a.guard.is_some() || a.pats.iter().any(|q| matches!(q, Pat::Null)))
+        {
+            self.yields.push(after);
+            let last = !arms.iter().any(|a| a.pats.iter().any(|q| matches!(q, Pat::Default)));
+            let all = arms.iter().fold(after || !last, |all, a| self.list(&a.body, after) && all);
+            self.yields.pop();
+            self.read |= self.demand.is(subject);
+            return self.demand.is(subject) || self.value(subject, all);
+        }
         let mut other = false;
         let mut look = |e: &Expr| {
             other |= matches!(&e.kind, ExprKind::Assign { target, .. } if is_name(target, self.demand.name));
@@ -78,7 +108,10 @@ impl<'a> Turns<'a, '_> {
         walk_expr(e, &mut look, &mut |_| {});
         !other
             && match self.demand.expr(e) {
-                First::Reads => true,
+                First::Reads => {
+                    self.read = true;
+                    true
+                }
                 First::Other => false,
                 First::Nothing => after,
             }
@@ -94,10 +127,22 @@ impl<'a> Turns<'a, '_> {
         self.value(value, false)
     }
 
-    fn test(&self, c: &Expr, then: bool, other: bool) -> bool {
+    /// The same for a test, given what is so where it holds and where it does not.
+    fn test(&mut self, c: &'a Expr, then: bool, other: bool) -> bool {
         match &c.kind {
-            ExprKind::Logic { and: true, l, r } => self.test(l, self.test(r, then, other), other),
-            ExprKind::Logic { and: false, l, r } => self.test(l, then, self.test(r, then, other)),
+            ExprKind::Logic { and, l, r } => {
+                let more = self.test(r, then, other);
+                if *and { self.test(l, more, other) } else { self.test(l, then, more) }
+            }
+            // `if (key == null) throw ..`: what happens without a value is what counts.
+            ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r }
+                if self.demand.is(l) && matches!(r.kind, ExprKind::Null)
+                    || self.demand.is(r) && matches!(l.kind, ExprKind::Null) =>
+            {
+                self.read = true;
+                if *op == BinOp::Eq { then } else { other }
+            }
+            ExprKind::Is { e, .. } if self.demand.is(e) => other,
             ExprKind::Unary { op: UnOp::Not, e } => self.test(e, other, then),
             _ => self.value(c, then && other),
         }
@@ -130,7 +175,8 @@ impl<'a> Turns<'a, '_> {
             }
             StmtKind::Loop { label, cond, update, body, after: tested_after } => {
                 let label = label.as_deref();
-                let tested = |g: &Self, more: bool| cond.as_ref().map_or(more, |c| g.test(c, more, after));
+                let tested =
+                    |g: &mut Self, more: bool| cond.as_ref().map_or(more, |c| g.test(c, more, after));
                 self.round(&mut |g, start| {
                     let next = if *tested_after { tested(g, start) } else { start };
                     let next = g.list(update, next);
@@ -148,10 +194,18 @@ impl<'a> Turns<'a, '_> {
                     g.around.pop();
                     round
                 });
-                if self.demand.is(over) { true } else { self.value(over, more && after) }
+                self.read |= self.demand.is(over);
+                self.demand.is(over) || self.value(over, more && after)
             }
             StmtKind::Return(e) => e.as_ref().is_some_and(|e| self.value(e, false)),
-            StmtKind::Throw(e) => self.value(e, false),
+            StmtKind::Throw(e) => {
+                let fails = self.demand.late && !throws(self.demand.p, s, &self.demand.effects.handled);
+                self.value(e, fails)
+            }
+            StmtKind::Yield(e) => {
+                let after = self.yields.last().copied().unwrap_or(false);
+                self.value(e, after)
+            }
             StmtKind::Break(label) => {
                 let to = |a: &&Around| match label {
                     None => a.goes_on.is_some(),
@@ -164,6 +218,11 @@ impl<'a> Turns<'a, '_> {
                 self.around.iter().rev().filter(to).find_map(|a| a.goes_on).unwrap_or(false)
             }
             StmtKind::Block(body) => self.list(body, after),
+            // What can leave it for one of the `catch`es says so itself.
+            StmtKind::Try { resources, body, last, .. } if resources.is_empty() => {
+                let after = self.list(last, after);
+                self.list(body, after)
+            }
             StmtKind::Labeled { label, body } => {
                 self.around.push(Around { label: Some(label), ends: after, goes_on: None });
                 let first = self.list(body, after);

@@ -35,7 +35,7 @@ EXPORTS = [x for p in "api code comp main model tree util".split()
            for x in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{p}=ALL-UNNAMED")]
 SETS = {"targets": ROOT / "targets", "programs": ROOT / "corpus/programs", "features": ROOT / "corpus/features",
         "whole-program": ROOT / "corpus/whole-program", "projects": ROOT / "corpus/projects",
-        "whole-projects": ROOT / "corpus/whole-projects",
+        "whole-projects": ROOT / "corpus/whole-projects", "porter": ROOT / "corpus/porter",
         "benchmarks": ROOT / "corpus/benchmarks", "python": ROOT / "corpus/python"}
 ENDINGS = {"projects": "*/main", "whole-projects": "*/main", "python": "*.py"}
 

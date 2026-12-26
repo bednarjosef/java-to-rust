@@ -337,6 +337,7 @@ fn close_with(
     if pass("common", p, crate::common::common) {
         pass("dissolved", p, dissolved);
     }
+    pass("later", p, crate::later::begin_empty);
     Ok(s.out)
 }
 

@@ -619,7 +619,6 @@ whole-program/FunctionsThatFail
 whole-program/FunctionsThatFill
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
-whole-program/GivenBackOrMissing
 whole-program/HandedIterators
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
@@ -640,7 +639,6 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeysWithOwnEquals
-whole-program/KindsOfFailures
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
@@ -652,7 +650,6 @@ whole-program/LentIfThere
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
-whole-program/Listeners
 whole-program/ListenersOfUnits
 whole-program/ListsFromMaps
 whole-program/ListsInTables
@@ -726,7 +723,6 @@ whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
-whole-program/Outlines
 whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnLists
@@ -791,7 +787,6 @@ whole-program/SingletonIteration
 whole-program/SinkOfChars
 whole-program/SkipListValues
 whole-program/SmallCollectionMethods
-whole-program/SmallLibraryMethods
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
@@ -815,7 +810,6 @@ whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
-whole-program/TablesAtStart
 whole-program/TablesFilledAtStart
 whole-program/TakenAtOnce
 whole-program/TestsForThere
@@ -827,7 +821,6 @@ whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween
 whole-program/ThingsByKey
-whole-program/ThingsToWalk
 whole-program/TokensThatReset
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns

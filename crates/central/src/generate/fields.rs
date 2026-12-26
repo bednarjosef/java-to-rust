@@ -11,6 +11,9 @@ use syn::{Expr, Pat, Stmt};
 /// How many values nobody tells apart by their order.
 const MANY: usize = 8;
 
+/// The same where the constructor has nothing to add to them.
+const PLAIN: usize = 4;
+
 /// How many lines all the objects can take that are made with names, if there are several places.
 const LINES: usize = 80;
 
@@ -139,7 +142,7 @@ fn filler<'a>(of: &str, f: &'a syn::ImplItemFn) -> Option<Filler<'a>> {
         }
         worked.insert(name.ident.to_string(), &init.expr);
     }
-    if f.sig.inputs.len() < MANY || !f.sig.generics.params.is_empty() || made.rest.is_some() {
+    if f.sig.inputs.len() < PLAIN || !f.sig.generics.params.is_empty() || made.rest.is_some() {
         return None;
     }
     if !made.path.is_ident("Self") && !made.path.is_ident(of) {
@@ -182,7 +185,8 @@ fn filler<'a>(of: &str, f: &'a syn::ImplItemFn) -> Option<Filler<'a>> {
         }
         fields.push((name.to_string(), value, of));
     }
-    if used.iter().any(|n| *n > 1) || !left.is_empty() {
+    let plain = fields.iter().all(|(.., of)| of.is_some());
+    if used.iter().any(|n| *n > 1) || !left.is_empty() || !plain && params.len() < MANY {
         return None;
     }
     fields.sort_by_key(|(.., of)| of.unwrap_or(usize::MAX));
