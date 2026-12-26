@@ -67,6 +67,9 @@ struct Kin {
     unsaid: Vec<MethodKey>,
 }
 
+/// How a method ends that gives the field which its name begins with.
+const READS: &str = "~/0";
+
 pub type MethodKey = (String, String);
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,8 @@ struct Specializer<'a> {
     locals: HashMap<String, Type>,
     /// What the types that leave something out stand for.
     same: HashMap<String, Vec<Type>>,
+    /// Those that stand for several kinds of a class, by it: these are of theirs then.
+    wide: HashMap<String, Vec<(String, Vec<Type>)>>,
     /// Those of them that are given a second value.
     changing: HashSet<String>,
     /// The operations that the interfaces' methods are for containers.
@@ -144,7 +149,7 @@ pub fn open(program: &mut Program) {
 pub fn close(program: &Program) -> Result<Closed, String> {
     // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is,
     // or that there are objects of.
-    let first = close_with(program, HashMap::new())?;
+    let first = close_with(program, HashMap::new(), HashMap::new())?;
     let made: HashSet<&str> = first.created.iter().flat_map(|c| first.all_supers(c)).collect();
     let mut kinds: HashMap<&str, (Vec<&String>, Vec<&String>)> = HashMap::new();
     // A class that says it is a `Visitor<Object>` leaves nothing out.
@@ -158,13 +163,29 @@ pub fn close(program: &Program) -> Result<Closed, String> {
         if args.iter().any(Type::vague) { vague.push(name) } else { whole.push(name) }
     }
     let mut same = HashMap::new();
+    let mut wide: HashMap<String, Vec<(String, Vec<Type>)>> = HashMap::new();
+    let mut used = None;
     for (vague, whole) in kinds.into_values() {
         let (objects, none): (Vec<_>, Vec<_>) = if whole.len() == 1 {
             (whole, Vec::new())
         } else {
             whole.into_iter().partition(|name| made.contains(name.as_str()))
         };
-        let [one] = objects[..] else { continue };
+        let [one] = objects[..] else {
+            for v in vague {
+                let (class, args) = &first.kinds[v];
+                let mut of = objects.iter().copied().filter(|k| covers(&first, args, &first.kinds[*k].1));
+                let used = used.get_or_insert_with(|| crate::plan::held_types(&first));
+                match (of.next(), of.next()) {
+                    (Some(one), None) => _ = same.insert(v.clone(), first.kinds[one].1.clone()),
+                    (Some(_), Some(_)) if used.contains(v) && !first.created.contains(v) => {
+                        wide.entry(class.clone()).or_default().push((v.clone(), args.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        };
         let one = &first.kinds[one].1;
         // Nor does one say more that has what the kind has as something wider.
         let wider = |name: &&String| {
@@ -184,7 +205,27 @@ pub fn close(program: &Program) -> Result<Closed, String> {
         let args: Vec<Type> = args.iter().map(|a| meant(a, &first, &same)).collect();
         same.insert(key(class, &args), one);
     }
-    if same.is_empty() { Ok(first) } else { close_with(program, same) }
+    if same.is_empty() && wide.is_empty() { Ok(first) } else { close_with(program, same, wide) }
+}
+
+/// Whether a kind of a class that leaves something out can be the other one.
+fn covers(p: &Closed, vague: &[Type], whole: &[Type]) -> bool {
+    fn one(p: &Closed, vague: &Type, whole: &Type) -> bool {
+        match (vague, whole) {
+            (Type::Any, _) => true,
+            (Type::Class(a, _), Type::Class(b, _)) => match (p.kinds.get(a), p.kinds.get(b)) {
+                (Some((a, x)), Some((b, y))) if a == b => covers(p, x, y),
+                _ => a == b,
+            },
+            _ => {
+                let (a, b) = (vague.parts(), whole.parts());
+                std::mem::discriminant(vague) == std::mem::discriminant(whole)
+                    && a.len() == b.len()
+                    && a.iter().zip(&b).all(|(a, b)| one(p, a, b))
+            }
+        }
+    }
+    vague.iter().zip(whole).all(|(a, b)| one(p, a, b))
 }
 
 /// The type with the kinds of classes that are meant by those in it.
@@ -198,7 +239,11 @@ fn meant(t: &Type, p: &Closed, same: &HashMap<String, Vec<Type>>) -> Type {
     }
 }
 
-fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Closed, String> {
+fn close_with(
+    program: &Program,
+    same: HashMap<String, Vec<Type>>,
+    wide: HashMap<String, Vec<(String, Vec<Type>)>>,
+) -> Result<Closed, String> {
     let source = program.classes.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut s = Specializer {
         source,
@@ -222,6 +267,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         next: 1,
         locals: HashMap::new(),
         same,
+        wide,
         changing: HashSet::new(),
         containers: &program.containers,
     };
@@ -245,6 +291,8 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
             for c in kin.made.get(class).into_iter().flatten() {
                 if let Some(owner) = s.implementation(c, method) {
                     s.reach(&owner, method, targs);
+                } else if let Some(name) = method.strip_suffix(READS) {
+                    s.reads(c, name);
                 }
             }
         }
@@ -253,6 +301,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
         }
     }
     s.name_objects();
+    s.say_widely();
     s.out.settle();
     s.complete()?;
     crate::any_kind::refuse(&mut s.out);
@@ -261,6 +310,8 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.order_statics();
     s.out.exprs = s.next;
     let p = &mut s.out;
+    pass("bridges", p, crate::bridges::improve);
+    pass("one kind", p, crate::one_kind::named);
     pass("locks", p, crate::locks::without);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
@@ -512,11 +563,17 @@ impl<'a> Specializer<'a> {
         if c.absent {
             self.out.created.insert(k.clone());
         }
-        let supers = c.supers.iter().map(|s| self.ty(s, &subst)).collect();
+        let mut supers: Vec<Type> = c.supers.iter().map(|s| self.ty(s, &subst)).collect();
+        let above = self.wide.get(name).cloned().unwrap_or_default();
+        let is_wide = above.iter().any(|(n, _)| *n == k);
+        let covering = above.into_iter().filter(|(n, of)| *n != k && covers(&self.out, of, &args));
+        for (_, of) in &covering.collect::<Vec<_>>() {
+            supers.push(Type::Class(self.class(name, of), Vec::new()));
+        }
         let fields = c
             .fields
             .iter()
-            .filter(|f| !f.is_static)
+            .filter(|f| !f.is_static && !is_wide)
             .map(|f| Field { ty: self.ty(&f.ty, &subst), init: None, ..f.clone() })
             .collect();
         let closed = self.out.classes.get_mut(&k).expect("just made");
@@ -542,6 +599,76 @@ impl<'a> Specializer<'a> {
             }
         }
         k
+    }
+
+    /// Whether the class stands for several kinds of one in the source.
+    fn is_wide(&self, class: &str) -> bool {
+        self.origin
+            .get(class)
+            .and_then(|(source, _)| self.wide.get(*source))
+            .is_some_and(|all| all.iter().any(|(n, _)| n == class))
+    }
+
+    /// Gives the class a method for a field: what stands for several kinds of a class has none itself.
+    fn reads(&mut self, class: &str, name: &str) {
+        let Some(owner) = self.out.declaring(class, name).map(str::to_string) else { return };
+        let field = self.out.classes[&owner].fields.iter().find(|f| f.name == name).expect("it declares it");
+        let ty = field.ty.clone();
+        let this = Type::Class(owner.clone(), Vec::new());
+        self.next += 2;
+        let obj = Box::new(Expr { id: self.next - 1, ty: this, line: 0, kind: ExprKind::This });
+        let kind = ExprKind::Field { obj, class: owner.clone(), name: name.to_string() };
+        let value = Expr { id: self.next, ty: ty.clone(), line: 0, kind };
+        let method = Method {
+            name: format!("{name}{READS}"),
+            short: name.to_string(),
+            kind: MethodKind::Instance,
+            params: Vec::new(),
+            ret: ty,
+            body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(value)) }]),
+            tparams: Vec::new(),
+            line: 0,
+        };
+        self.out.methods.insert((owner, method.name.clone()), method);
+    }
+
+    /// Notes what the methods without code say of values of any kind: what overrides them can say more.
+    fn say_widely(&mut self) {
+        let mut saying: HashMap<String, Vec<String>> = HashMap::new();
+        for (class, name) in &self.out.declared {
+            saying.entry(name.clone()).or_default().push(class.clone());
+        }
+        let calls: BTreeSet<(String, Vec<Type>)> =
+            self.virtual_calls.iter().map(|(_, name, targs)| (name.clone(), targs.clone())).collect();
+        for (name, targs) in calls {
+            for class in saying.get(&name).into_iter().flatten() {
+                let Some(m) = self.method_of(class, &name).filter(|m| m.body.is_none()) else { continue };
+                let mut subst = self.origin[class].1.clone();
+                subst.extend(m.tparams.iter().cloned().zip(targs.iter().cloned()));
+                let mut m = Method { name: key(&name, &targs), tparams: Vec::new(), ..m.clone() };
+                m.ret = self.ty(&m.ret, &subst);
+                m.params.iter_mut().for_each(|q| q.ty = self.ty(&q.ty, &subst));
+                let wide = m.ret == Type::Any || m.params.iter().any(|q| q.ty == Type::Any);
+                if wide && m.kind == MethodKind::Instance {
+                    self.out.methods.entry((class.clone(), m.name.clone())).or_insert(m);
+                }
+            }
+        }
+        for (class, name, _) in self.virtual_calls.clone() {
+            if let Some(field) = name.strip_suffix(READS) {
+                let read = Method {
+                    name: name.clone(),
+                    short: field.to_string(),
+                    kind: MethodKind::Instance,
+                    params: Vec::new(),
+                    ret: Type::Any,
+                    body: None,
+                    tparams: Vec::new(),
+                    line: 0,
+                };
+                self.out.methods.insert((class, name), read);
+            }
+        }
     }
 
     /// The text of an object whose class does not say it is the name of its class.
@@ -1075,6 +1202,21 @@ impl<'a> Specializer<'a> {
                     Type::Class(n, _) => n.clone(),
                     _ => String::new(),
                 });
+                if self.is_wide(&on) {
+                    let method = format!("{name}{READS}");
+                    self.virtual_calls.insert((on.clone(), method.clone(), Vec::new()));
+                    self.next += 1;
+                    let kind = ExprKind::Call {
+                        class: on,
+                        on: None,
+                        method,
+                        recv: Some(obj),
+                        args: Vec::new(),
+                        direct: false,
+                        targs: Vec::new(),
+                    };
+                    return Expr { id: self.next, ty, line: e.line, kind };
+                }
                 if hollow(&ty)
                     && let Some(f) =
                         self.out.classes.get(&on).and_then(|c| c.fields.iter().find(|f| f.name == *name))

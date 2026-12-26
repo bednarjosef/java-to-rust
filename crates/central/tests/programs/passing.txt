@@ -229,6 +229,7 @@ features/Interfaces
 features/InternedStringIdentity
 features/IteratorRemove
 features/KeptUpLines
+features/KindsLeftOpen
 features/LabeledForEachWritingItsArray
 features/Labels
 features/LambdaCaptures

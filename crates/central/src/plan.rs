@@ -382,8 +382,15 @@ pub struct Plan {
     pub changed: Arc<HashSet<u32>>,
 }
 
-/// The classes of every variable, method and field that the program really uses.
+/// The classes of every variable, method and field that the program really uses, and those with code
+/// for their objects.
 pub fn used_types(p: &Closed) -> HashSet<String> {
+    let own = p.methods.iter().filter(|(_, m)| m.kind != MethodKind::Static && m.body.is_some());
+    own.map(|(k, _)| k.0.clone()).chain(held_types(p)).collect()
+}
+
+/// The classes of every variable, method and field that the program really uses.
+pub fn held_types(p: &Closed) -> HashSet<String> {
     fn add(t: &Type, out: &mut HashSet<String>) {
         if let Type::Class(n, _) = t {
             out.insert(n.clone());
@@ -395,8 +402,9 @@ pub fn used_types(p: &Closed) -> HashSet<String> {
     }
     let mut out = HashSet::new();
     let mut found = Vec::new();
-    for (k, m) in &p.methods {
-        found.push(&m.ret);
+    for m in p.methods.values() {
+        // What a constructor makes is known by where it is called.
+        found.extend((m.kind != MethodKind::Ctor).then_some(&m.ret));
         found.extend(m.params.iter().map(|p| &p.ty));
         let mut more = Vec::new();
         walk(
@@ -413,9 +421,6 @@ pub fn used_types(p: &Closed) -> HashSet<String> {
             },
         );
         found.extend(more);
-        if m.kind == MethodKind::Instance && m.body.is_some() {
-            out.insert(k.0.clone());
-        }
     }
     for c in &p.created {
         found.extend(p.classes[c].fields.iter().map(|f| &f.ty));
@@ -451,7 +456,7 @@ impl Plan {
                 let Some((s, sup)) = p.classes.get_key_value(s) else { continue };
                 let linked = c.kind == ClassKind::Exception
                     || sup.kind != ClassKind::Interface
-                    || used.contains(s.as_str());
+                    || p.all_supers(s).iter().any(|above| used.contains(*above));
                 if linked {
                     let (a, b) = (find(&group, n), find(&group, s));
                     group.insert(a, b);
