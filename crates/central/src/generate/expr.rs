@@ -2821,7 +2821,16 @@ impl Gen<'_> {
             };
             return self.made_as(two_ways(&test.0, &a, &b.0), BLOCK, ty, null);
         }
-        let other = lend(self, b);
+        let mut lent = lent;
+        let mut other = lend(self, b);
+        // Each side is a loan of the same type, also where nothing says which one that is.
+        if null && self.is_text(ty) && other != "None" && lent != "None" {
+            match (whole_text(&lent), whole_text(&other)) {
+                (Some(text), None) => lent = text,
+                (None, Some(text)) => other = text,
+                _ => {}
+            }
+        }
         let mode = if write { Mode::Mut } else { Mode::Ref };
         if let Some(code) = found_if(&test.0, &lent, &other) {
             return Val { null, mode, ..self.own_val(code, ATOM, ty) };
@@ -4722,6 +4731,16 @@ pub fn as_slice(code: &str) -> Option<String> {
     let items = code.strip_prefix("vec!")?;
     let array = syn::parse_str::<syn::ExprArray>(items).is_ok();
     array.then(|| format!("&{items}"))
+}
+
+/// `Some(name.as_str())` for `Some(&name)`.
+fn whole_text(code: &str) -> Option<String> {
+    let syn::Expr::Call(call) = syn::parse_str::<syn::Expr>(code).ok()? else { return None };
+    let some = matches!(&*call.func, syn::Expr::Path(p) if p.path.is_ident("Some"));
+    let (Some(syn::Expr::Reference(_)), true) = (call.args.first(), some) else { return None };
+    let text = code.strip_prefix("Some(&")?.strip_suffix(')')?;
+    let prec = if text.starts_with('*') { UNARY } else { ATOM };
+    Some(format!("Some({}.as_str())", tight(text, prec, ATOM)))
 }
 
 fn wrapping(op: BinOp) -> Option<&'static str> {

@@ -732,7 +732,8 @@ impl Gen<'_> {
         let null = x.null || y.null;
         if self.is_text(x.ty) {
             let shape = |g: &mut Self, v: &Val| -> String {
-                if null && !v.null && g.f.dynamic(v.ty) && matches!(v.mode, Mode::Own | Mode::Place) {
+                let owned = matches!(v.mode, Mode::Own | Mode::Place) || g.is_string_loan(v);
+                if null && !v.null && g.f.dynamic(v.ty) && owned {
                     return format!("Some({}.as_str())", tight(&v.code, v.prec, ATOM));
                 }
                 if null {
@@ -758,6 +759,13 @@ impl Gen<'_> {
             return (tight(&x.code, x.prec, 51), tight(&y.code, y.prec, 51));
         }
         (self.adapt_ref(&x, null), self.adapt_ref(&y, null))
+    }
+
+    /// Whether the value is a name for the loan of a `String` as it is.
+    fn is_string_loan(&self, v: &Val) -> bool {
+        let locals = self.locals.values().chain(self.narrow.values()).chain(self.built.values());
+        let mut all = locals.chain(self.aliases.iter().map(|(_, l)| l));
+        v.mode == Mode::Ref && all.any(|l| l.string == Some(true) && l.rust == v.code)
     }
 
     /// Rust compares only maps of the same kind, and sets: of two kinds, one becomes the other's.

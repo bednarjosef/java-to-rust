@@ -667,6 +667,7 @@ whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
+whole-program/EitherText
 whole-program/EitherWay
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank

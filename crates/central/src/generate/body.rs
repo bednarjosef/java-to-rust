@@ -4039,7 +4039,8 @@ impl Gen<'_> {
         } else if null {
             Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
         } else {
-            Local { boxed, ..Local::new(rust, Mode::Ref, t) }
+            let string = (self.is_text(t) && self.f.dynamic(t) && !boxed).then_some(true);
+            Local { boxed, string, ..Local::new(rust, Mode::Ref, t) }
         };
         Local { declared: true, ..l }
     }
