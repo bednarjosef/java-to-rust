@@ -2,6 +2,7 @@
 //! is written when code that is written calls it.
 
 pub mod added;
+pub mod adders;
 pub mod alike;
 pub mod apart;
 mod arguments;

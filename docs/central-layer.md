@@ -290,13 +290,13 @@ as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is on
 once, `let target = target.unwrap();`, where it is needed first
 ([`assured.rs`](../crates/central/src/generate/assured.rs)), or named by the test that asks whether it is
 there ([`sure.rs`](../crates/central/src/generate/sure.rs)): `if let Some(target) = target && self.near(target)`.
+Where the test leaves if it is not there, what comes after it has it by that name
+([`guarded.rs`](../crates/central/src/generate/guarded.rs)): `let Some(action) = &data.on_hit else { return };`.
 In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
 Kind::Tower(_))`, is a method, `unit.is_tower()`
 ([`which.rs`](../crates/central/src/generate/which.rs)). A struct whose fields nearly all
-Where the test leaves if it is not there, what comes after it has it by that name
-([`guarded.rs`](../crates/central/src/generate/guarded.rs)): `let Some(action) = &data.on_hit else { return };`.
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
 so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
@@ -321,7 +321,9 @@ that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.s
 ([`stripped.rs`](../crates/central/src/generate/stripped.rs)); and what is made of a value that may be missing
 is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/generate/maybe.rs)). The
 objects that live in such a list are made like any others, and one function puts them there:
-`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
+`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)), which
+code that did so itself calls as well, and which there is where the same empty list is added in three
+places or more ([`adders.rs`](../crates/central/src/generate/adders.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
 `..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)), and names those that it
 adds to another object, `Config { key, range, ..Config::for_unit(data) }`; a value that is only there to go into an object

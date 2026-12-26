@@ -631,9 +631,6 @@ fn longest<'a>(
         }
         let shown = room.known.names == Names::Parts;
         let has_name = matches!(first.itself(), Some((_, made)) if inside(&n.at, &made) && loan_of(n, &made));
-        if has_name && !shown {
-            continue;
-        }
         let until = room.until(first.at.start, path);
         // A local that gets its name again is another one.
         let mine = |o: &&Need| {
@@ -670,7 +667,7 @@ fn longest<'a>(
             if let Some((name, made)) = own {
                 let until = needs.iter().find(|n| matches!(&n.what, What::Held(_, m) if *m == made));
                 let fits = until.is_some_and(|n| !stops(&n.at, writes(&more)));
-                if !shown && i > 0 || shown && !(fits && room.bindings(&name) == (1, 0)) {
+                if !shown && i > 0 || !(fits && room.bindings(&name) == (1, 0)) {
                     break;
                 }
                 has.push(name);
@@ -697,7 +694,12 @@ fn longest<'a>(
             }
             break;
         }
-        let often = if shown && index_of(&path.code).is_some() { OFTEN_SHOWN } else { OFTEN };
+        // What has a name already gets no other, but has it wherever that is looked up again.
+        let again = has_name && !shown;
+        let often = match shown && index_of(&path.code).is_some() || again {
+            true => OFTEN_SHOWN,
+            false => OFTEN,
+        };
         if all.len() >= often && best.as_ref().is_none_or(|b| all.len() > b.uses.len()) {
             best = Some(Loan { rest, path, uses: all, has });
         }

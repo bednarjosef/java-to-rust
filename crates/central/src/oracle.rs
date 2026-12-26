@@ -14,12 +14,12 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained, changed,
-    direct, fields, first, flat, function_names, gathered, guarded, guards, hashes, holders, iterated,
-    itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise,
-    outright, parted, peeks, pieces, placed, plainly, repeated, root, selected, shorter, spared, stacks,
-    steady, stripped, sure, syntax, tails, through, twins, uncopied, unfolded, unlocked, unused, usual,
-    walked, which, whole,
+    added, adders, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained,
+    changed, direct, fields, first, flat, function_names, gathered, guarded, guards, hashes, holders,
+    iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name,
+    otherwise, outright, parted, peeks, pieces, placed, plainly, repeated, root, selected, shorter, spared,
+    stacks, steady, stripped, sure, syntax, tails, through, twins, uncopied, unfolded, unlocked, unused,
+    usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -828,6 +828,7 @@ impl Oracle<'_> {
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
         let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
         let branches: Step = &|main, support| Some((branches::branches(main)?, support));
+        let adders: Step = &|main, support| Some((adders::adders(main)?, support));
         let selected: Step = &|main, support| Some((selected::selected(main)?, support));
         let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
         let made: Step = &|main, support| Some((maker::made(main, true)?, support));
@@ -922,8 +923,8 @@ impl Oracle<'_> {
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, placed, fields, maybe, cloned, kept, fields, defaults, mostly, plain, released,
-            one_name, asides, lone, selected,
+            adders, pieces, names, placed, adders, fields, maybe, cloned, kept, fields, defaults, mostly,
+            plain, released, one_name, asides, lone, selected,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
