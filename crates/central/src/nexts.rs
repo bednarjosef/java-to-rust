@@ -57,7 +57,7 @@ pub fn improve(p: &mut Closed) -> bool {
         found.iter().enumerate().flat_map(|(i, g)| g.iter().map(move |k| (k, i))).collect();
     let next = |e: &Expr| -> Option<usize> {
         let ExprKind::Call { method, recv: Some(_), direct: false, .. } = &e.kind else { return None };
-        (method == NEXT).then(|| targets.of(e).first().and_then(|k| of.get(k)).copied()).flatten()
+        (method == NEXT).then(|| targets.all(e).first().and_then(|k| of.get(k)).copied()).flatten()
     };
     let mut all: HashMap<usize, (usize, usize)> = HashMap::new();
     let mut calls: HashMap<ExprId, usize> = HashMap::new();
@@ -70,7 +70,7 @@ pub fn improve(p: &mut Closed) -> bool {
             && method == NEXT
         {
             // One that a class above has.
-            kept.extend(targets.of(e).iter().filter_map(|k| of.get(k)));
+            kept.extend(targets.all(e).iter().filter_map(|k| of.get(k)));
         }
     });
     let (mut right_after, mut dropped) = (HashSet::new(), HashSet::new());

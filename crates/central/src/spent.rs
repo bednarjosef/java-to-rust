@@ -17,6 +17,7 @@ use crate::specialize::{Closed, MethodKey};
 use crate::there::targets;
 use crate::touches::fresh;
 use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// What an object hands on that nobody uses any more.
@@ -56,6 +57,7 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
         off.extend(taken.map(|(of, ..)| *of));
     }
     let mut found: Vec<(Of, ExprId)> = Vec::new();
+    let mut takes: BTreeSet<MethodKey> = BTreeSet::new();
     for w in &all {
         for s in &w.sites {
             if s.to.as_ref().is_some_and(|to| !to.iter().any(|q| kept.contains(q))) {
@@ -63,13 +65,18 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
             }
             if w.ends(s.of, &s.when, Some(s.field.1), &spent) {
                 found.push((s.field, s.id));
+                if let Some((k, _)) = w.method.filter(|_| s.of == Some("this")) {
+                    takes.insert(k.clone());
+                }
             } else {
                 off.insert(s.field);
             }
         }
     }
     found.retain(|(of, _)| {
-        let there = f.fields.get(&(of.0.to_string(), of.1.to_string())).is_some_and(|t| !f.null(*t));
+        // A container that is taken out leaves an empty one.
+        let whole = p.classes[of.0].fields.iter().any(|x| x.name == of.1 && !holds(&x.ty));
+        let there = whole || f.fields.get(&(of.0.to_string(), of.1.to_string())).is_some_and(|t| !f.null(*t));
         there && !bad.contains(of.0) && !off.contains(of)
     });
     if found.is_empty() {
@@ -89,6 +96,7 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
         });
     }
     out.exprs = last;
+    out.takes = takes;
     Some(out)
 }
 
@@ -101,7 +109,7 @@ fn candidates(p: &Closed) -> HashSet<&str> {
     let is = |(name, c): (&String, &Class)| {
         c.kind == ClassKind::Class
             && p.created.contains(name)
-            && c.fields.iter().any(|f| !f.is_static && holds(&f.ty))
+            && c.fields.iter().any(|f| !f.is_static && is_part(p, &f.ty))
             && alone(name)
     };
     p.classes.iter().filter(|(n, c)| is((n, c))).map(|(n, _)| n.as_str()).collect()
@@ -109,6 +117,17 @@ fn candidates(p: &Closed) -> HashSet<&str> {
 
 fn holds(t: &Type) -> bool {
     matches!(t, Type::Array(_) | Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
+}
+
+/// Whether the value was made here, so that nothing else has it.
+fn made(e: &Expr) -> bool {
+    fresh(e) || matches!(e.kind, ExprKind::New { .. })
+}
+
+/// A container, or an object that can have only one holder.
+fn is_part(p: &Closed, t: &Type) -> bool {
+    let object = |c: &Class| matches!(c.kind, ClassKind::Class | ClassKind::Interface | ClassKind::Record);
+    holds(t) || matches!(t, Type::Class(c, _) if p.classes.get(c).is_some_and(object))
 }
 
 /// Whether a value of the type can lead back to the container that it comes from.
@@ -363,7 +382,7 @@ impl<'a> Walk<'a> {
                 let known = self.class(&obj.ty).filter(|c| c == class);
                 self.expr(obj, &How::Asked(name));
                 let when = self.then();
-                if let Some(c) = known.filter(|_| holds(&e.ty)) {
+                if let Some(c) = known.filter(|_| is_part(self.p, &e.ty)) {
                     let to = match how {
                         How::Here | How::Alone | How::Asked(_) => return,
                         How::Lost | How::Named(_) => {
@@ -379,8 +398,8 @@ impl<'a> Walk<'a> {
             ExprKind::Assign { target, value } => {
                 if let ExprKind::Field { obj, name, .. } = &target.kind
                     && let Some(c) = self.class(&obj.ty)
-                    && holds(&target.ty)
-                    && !(fresh(value) || matches!(value.kind, ExprKind::Null))
+                    && is_part(self.p, &target.ty)
+                    && !(made(value) || fresh(value) || matches!(value.kind, ExprKind::Null))
                 {
                     let once = self.now.late == 0 && self.now.loops == When::default().loops;
                     match Self::name(value).and_then(|n| Some((n, self.param(n).filter(|_| once)?))) {
@@ -443,12 +462,11 @@ impl<'a> Walk<'a> {
             let field = if let How::Asked(f) = how { Some(*f) } else { None };
             self.uses.entry(name).or_default().push(Use { when: self.now.clone(), field });
         }
-        if holds(&e.ty) {
+        let part = is_part(self.p, &e.ty);
+        if part {
             *self.seen.entry(name).or_default() += 1;
         }
-        if holds(&e.ty)
-            && let Some(q) = self.param(name)
-        {
+        if part && let Some(q) = self.param(name) {
             match how {
                 How::Here | How::Alone | How::Asked(_) if self.now.late == 0 => {}
                 How::To(to) if self.now.late == 0 => self.onto.push((q, to.clone())),
@@ -490,7 +508,7 @@ impl<'a> Walk<'a> {
                 continue;
             }
             self.expr(a, &How::To(to.clone()));
-            if holds(&a.ty) && !fresh(a) {
+            if is_part(self.p, &a.ty) && !made(a) {
                 self.old.extend(to.iter().cloned());
             }
             if self.class(&a.ty).is_some() {

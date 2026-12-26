@@ -6,15 +6,13 @@
 //! that a step changes have nothing to do with each other, a function that cannot take it still takes
 //! it in those of its blocks that rustc has nothing against.
 
-use super::{Draft, Oracle, Step};
+use super::{Draft, Of, Oracle, Step, Text};
 use crate::generate::Written;
 use crate::generate::arms::Functions;
+use crate::generate::syntax::{self, parsed};
 use crate::generate::units::Units;
 use crate::{Refusal, passed_step};
 use hashbrown::{HashMap, HashSet};
-
-/// The program and its support library.
-type Text = (String, Option<String>);
 
 /// How often the functions that cannot take a step go on with those after it.
 const ROUNDS: usize = 4;
@@ -68,10 +66,16 @@ impl Oracle<'_> {
         for _ in 0..ROUNDS {
             let mut texts = vec![(now.clone(), Functions::of(&now.0))];
             for (i, step) in steps.iter().enumerate() {
+                syntax::forget();
                 let (last, _) = &texts[i];
-                let next = step(&last.0, last.1.clone()).map(|(new, with)| {
+                let next = step(&last.0, last.1.clone()).and_then(|(new, with)| {
+                    // What cannot be read would keep all of the steps after it from what they do.
+                    if parsed(&new).is_none() {
+                        self.say(|| format!("step {i} does not write Rust"));
+                        return None;
+                    }
                     let stay = over.iter().filter(|(_, n)| **n > i).map(|(name, _)| name.clone()).collect();
-                    (Functions::kept(&last.0, &new, &stay), with)
+                    Some((self.whole(&last.0, Functions::kept(&last.0, &new, &stay)), with))
                 });
                 let next = next.unwrap_or_else(|| last.clone());
                 let functions = Functions::of(&next.0);
@@ -95,6 +99,16 @@ impl Oracle<'_> {
             now = self.furthest(&texts, &singly, next, refused, &mut over)?;
         }
         Ok(now)
+    }
+
+    /// The text of a step with the functions as they were that it made something of which is not Rust.
+    fn whole(&self, last: &str, new: String) -> String {
+        let broken = Functions::broken(last, &new);
+        if broken.is_empty() {
+            return new;
+        }
+        self.say(|| format!("not Rust: {broken:?}"));
+        Functions::kept(last, &new, &broken.into_keys().collect())
     }
 
     /// The last of the texts, but with each of the functions that rustc refuses there in the last form
@@ -183,7 +197,8 @@ impl Oracle<'_> {
     /// The program after a step, with the functions as they were where rustc has something against what
     /// becomes of them.
     pub(super) fn but_refused(&self, now: Text, step: Step) -> Result<Text, Refusal> {
-        let Some(new) = step(&now.0, now.1.clone()) else { return Ok(now) };
+        let Some((new, with)) = step(&now.0, now.1.clone()) else { return Ok(now) };
+        let new = (self.whole(&now.0, new), with);
         Ok(self.but(&now, &new)?.map_or(now, |(text, _)| text))
     }
 
@@ -212,7 +227,7 @@ impl Oracle<'_> {
     fn against(&self, text: &str, support: &Option<String>) -> Result<Against, Refusal> {
         let written = Written { main: text.to_string(), ..Written::default() };
         let draft = Draft { written, support: support.clone(), ..Draft::default() };
-        let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
+        let checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
         let (mut functions, mut places) = (HashSet::new(), Vec::new());
         if !checked.errors.is_empty() {
             let all = Functions::of(text);

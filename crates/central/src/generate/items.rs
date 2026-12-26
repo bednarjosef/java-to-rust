@@ -104,7 +104,7 @@ const MUCH: usize = 40;
 type Shared = (String, String, String);
 
 /// What runs once the world is there: the field that it gives a value, with that, if it is no more.
-struct Later {
+pub(super) struct Later {
     of: Option<(String, String)>,
     code: String,
 }
@@ -500,6 +500,9 @@ impl Gen<'_> {
         } else if family.copy {
             self.this = This::Copied;
             "self"
+        } else if self.takes_object(class, &self.group) {
+            self.this = This::Taken;
+            if self.d.mutable_self.contains(&self.group) { "mut self" } else { "self" }
         } else {
             self.this = This::Borrowed;
             match self.d.mutable_self.contains(&self.group) {
@@ -2026,7 +2029,7 @@ impl Gen<'_> {
 
     /// The statics that the program changes, or that are not plain constants: `(name, type, value)`;
     /// and what gives some of them their value once the world is there.
-    fn statics(&mut self) -> (String, Vec<Shared>, Vec<Later>) {
+    pub(super) fn statics(&mut self) -> (String, Vec<Shared>, Vec<Later>) {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = Vec::new();
@@ -2172,6 +2175,12 @@ impl Gen<'_> {
         let (main, fails) = self.main.clone().expect("the program has a main function");
         // A type is there if what is written names it.
         let mut texts: BTreeMap<usize, String> = BTreeMap::new();
+        let mut named: HashSet<String> = HashSet::new();
+        let list = statics.iter().flat_map(|(_, ty, code)| [ty, code]);
+        [&free, &main, &constants, &after, &first]
+            .into_iter()
+            .chain(list)
+            .for_each(|t| words(t).for_each(|w| _ = named.get_or_insert_with(w, str::to_string)));
         loop {
             let mut found = Vec::new();
             for i in &order {
@@ -2184,11 +2193,7 @@ impl Gen<'_> {
                 let name = self.names[i].clone();
                 let has = !self.section(Section::Type(*i)).is_empty()
                     || self.pools.contains_key(&name)
-                    || [&free, &main, &constants, &after, &first]
-                        .into_iter()
-                        .chain(texts.values())
-                        .any(|t| mentions(t, &name))
-                    || statics.iter().any(|(_, t, code)| mentions(t, &name) || mentions(code, &name));
+                    || named.contains(&name);
                 if has {
                     found.push(*i);
                 }
@@ -2198,6 +2203,7 @@ impl Gen<'_> {
             }
             for i in found {
                 let text = self.type_text(i);
+                words(&text).for_each(|w| _ = named.get_or_insert_with(w, str::to_string));
                 texts.insert(i, text);
             }
         }
@@ -2276,53 +2282,59 @@ impl Gen<'_> {
             // The one of comparisons goes by that name.
             code = code.replace(ATOMIC_ORDER, &format!("atomic::{ATOMIC_ORDER}"));
         }
-        let uses = self.uses(&code);
-        let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
+        let (uses, helpers) = {
+            let words = Words::of(&code);
+            let uses = self.uses(&code, &words);
+            let helpers = crate::support::names(&self.helpers).into_iter().filter(|h| words.has(h));
+            (uses, helpers.collect::<Vec<_>>())
+        };
+        let code = super::hidden::by_whole_names(code, &helpers);
         format!("{uses}{code}")
     }
 
     /// The types with a text for the places in pools that others show for themselves.
     fn shown_ids(&self, mut code: String) -> String {
-        for id in self.ids.values() {
-            let mut items = code.split("\n\n").filter(|item| {
-                item.split_once("#[derive(")
-                    .and_then(|i| i.1.split_once(')'))
-                    .is_some_and(|i| i.0.contains("Debug"))
+        let ids: Vec<&String> = {
+            let shown = code.split("\n\n").filter(|item| {
+                let derives = item.split_once("#[derive(").and_then(|i| i.1.split_once(')'));
+                derives.is_some_and(|i| i.0.contains("Debug"))
             });
-            if items.any(|item| mentions(item, id)) {
-                let plain = format!("({ID_DERIVES})]\nstruct {id}(usize);");
-                code = code.replacen(&plain, &plain.replacen(')', ", Debug)", 1), 1);
-            }
+            let shown: HashSet<&str> = shown.flat_map(words).collect();
+            self.ids.values().filter(|id| shown.contains(id.as_str())).collect()
+        };
+        for id in ids {
+            let plain = format!("({ID_DERIVES})]\nstruct {id}(usize);");
+            code = code.replacen(&plain, &plain.replacen(')', ", Debug)", 1), 1);
         }
         code
     }
 
     /// What the program names from elsewhere.
-    fn uses(&mut self, code: &str) -> String {
+    fn uses(&mut self, code: &str, words: &Words) -> String {
         let mut out = String::new();
         let mut collections = Vec::new();
         for c in ["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"] {
-            if mentions(code, c) {
+            if words.has(c) {
                 collections.push(c);
             }
         }
         let list = |v: &[&str]| if v.len() == 1 { v[0].to_string() } else { format!("{{{}}}", v.join(", ")) };
-        if mentions(code, "ControlFlow") {
+        if words.has("ControlFlow") {
             out.push_str("use std::ops::ControlFlow;\n");
         }
-        let compared = code.replace(ATOMIC_ORDER, "");
-        if mentions(&compared, "Ordering") || mentions(code, "Reverse") {
-            let v: Vec<&str> =
-                ["Ordering", "Reverse"].into_iter().filter(|w| mentions(&compared, w)).collect();
+        let compared = words.has("Ordering") && mentions(&code.replace(ATOMIC_ORDER, ""), "Ordering");
+        if compared || words.has("Reverse") {
+            let v = ["Ordering", "Reverse"].into_iter().filter(|w| *w == "Reverse" || compared);
+            let v: Vec<&str> = v.filter(|w| words.has(w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
         }
-        if mentions(code, "Infallible") {
+        if words.has("Infallible") {
             out.push_str("use std::convert::Infallible;\n");
         }
         if !collections.is_empty() {
             out.push_str(&format!("use std::collections::{};\n", list(&collections)));
         }
-        let linked: Vec<&str> = ["IndexMap", "IndexSet"].into_iter().filter(|c| mentions(code, c)).collect();
+        let linked: Vec<&str> = ["IndexMap", "IndexSet"].into_iter().filter(|c| words.has(c)).collect();
         if !linked.is_empty() {
             out.insert_str(0, &format!("use indexmap::{};\n", list(&linked)));
         }
@@ -2336,7 +2348,7 @@ impl Gen<'_> {
             _ => {}
         }
         if code.contains(".write_all(") {
-            let bare = !write && !mentions(code, "Write");
+            let bare = !write && !words.has("Write");
             out.push_str(if bare { "use std::io::Write;\n" } else { "use std::io::Write as _;\n" });
         }
         if code.contains("H: Hasher") {
@@ -2345,25 +2357,25 @@ impl Gen<'_> {
         if code.contains("Bound::Excluded") || code.contains("Bound::Included") {
             out.push_str("use std::ops::Bound;\n");
         }
-        if mentions(code, "panic_any") {
+        if words.has("panic_any") {
             out.push_str("use std::panic::panic_any;\n");
         }
         if code.contains("ptr::") {
             out.push_str("use std::ptr;\n");
         }
-        if mentions(code, "Rc") {
+        if words.has("Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
         let own = code.contains(&format!("atomic::{ATOMIC_ORDER}"));
         let order = code.contains(ATOMIC_ORDER).then_some(if own { "self" } else { "Ordering" });
-        let atomics = ["AtomicBool", "AtomicI32", "AtomicI64"].into_iter().filter(|c| mentions(code, c));
+        let atomics = ["AtomicBool", "AtomicI32", "AtomicI64"].into_iter().filter(|c| words.has(c));
         let mut atomics: Vec<&str> = atomics.chain(order).collect();
         atomics.sort_by_key(|n| *n != "self");
         if !atomics.is_empty() {
             out.push_str(&format!("use std::sync::atomic::{};\n", list(&atomics)));
         }
         let shared: Vec<&str> =
-            ["Arc", "Condvar", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
+            ["Arc", "Condvar", "LazyLock", "Mutex"].into_iter().filter(|w| words.has(w)).collect();
         if !shared.is_empty() {
             out.push_str(&format!("use std::sync::{};\n", list(&shared)));
         }
@@ -2378,9 +2390,8 @@ impl Gen<'_> {
         if code.contains("fs::") {
             out.push_str("use std::fs;\n");
         }
-        for (named, of) in [("ToPrimitive", ".to_f64()"), ("Signed", ".abs()")]
-            .into_iter()
-            .filter(|_| mentions(code, "BigInt"))
+        for (named, of) in
+            [("ToPrimitive", ".to_f64()"), ("Signed", ".abs()")].into_iter().filter(|_| words.has("BigInt"))
         {
             if code.contains(of) {
                 out = format!("use num_traits::{named};\n{out}");
@@ -2389,11 +2400,11 @@ impl Gen<'_> {
         if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
-        if mentions(code, "BigInt") {
+        if words.has("BigInt") {
             out = format!("use num_bigint::BigInt;\n{out}");
         }
         let patterns: Vec<&str> =
-            ["Captures", "Match", "Regex"].into_iter().filter(|w| mentions(code, w)).collect();
+            ["Captures", "Match", "Regex"].into_iter().filter(|w| words.has(w)).collect();
         if self.f.uses_library("Pattern") && !patterns.is_empty() {
             out = format!("use regex::{};\n{out}", list(&patterns));
         }
@@ -2402,12 +2413,12 @@ impl Gen<'_> {
         }
         let paths: Vec<&str> = ["MAIN_SEPARATOR_STR", "Path", "PathBuf"]
             .into_iter()
-            .filter(|w| mentions(code, w) && (self.f.uses_library("Path") || w.starts_with("MAIN")))
+            .filter(|w| words.has(w) && (self.f.uses_library("Path") || w.starts_with("MAIN")))
             .collect();
         if !paths.is_empty() {
             out.push_str(&format!("use std::path::{};\n", list(&paths)));
         }
-        if self.f.uses_library("Json") && mentions(code, "Value") {
+        if self.f.uses_library("Json") && words.has("Value") {
             out = format!("use serde_json::Value;\n{out}");
         }
         for name in crate::support::names(&self.helpers) {
@@ -2417,7 +2428,7 @@ impl Gen<'_> {
         }
         let names: Vec<&str> = crate::support::names(&self.helpers)
             .into_iter()
-            .filter(|n| used(code, n))
+            .filter(|n| used(code, words, n))
             .map(|n| n.trim_end_matches('!'))
             .collect();
         if !names.is_empty() {
@@ -2439,10 +2450,10 @@ pub fn bare(code: &str) -> &str {
 }
 
 /// Whether the code names a helper: a macro is followed by `!`, and a trait by its methods.
-fn used(code: &str, name: &str) -> bool {
+fn used(code: &str, words: &Words, name: &str) -> bool {
     match name {
         "HashCode" => code.contains("HashCode") || code.contains(".hash_code()"),
-        _ => mentions(code, name),
+        _ => words.has(name),
     }
 }
 

@@ -3,16 +3,18 @@
 //! added, so that it does not matter who came to one first. The text itself is of no use.
 
 use super::known::Known;
-use super::{Gen, Wanted, exceptions, group_of};
+use super::scopes::Reached;
+use super::{Gen, Names, Wanted, exceptions, group_of, snake};
 use crate::failures::Failures;
-use crate::infer::Facts;
+use crate::infer::{Facts, Ty};
+use crate::ir::{Expr, ExprKind, Type, walk};
 use crate::left;
 use crate::plan::{Decisions, Family, Plan, Repair};
 use crate::specialize::{Closed, MethodKey};
 use crate::spread;
 use hashbrown::{HashMap, HashSet};
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The parts that the functions are written in, however many cores there are: what is decided must
 /// not depend on them.
@@ -27,8 +29,64 @@ pub struct Start {
     pub known: Arc<Known>,
     pub told: BTreeSet<String>,
     pub buffered: bool,
+    pub common: Arc<Common>,
+    pub names: Named,
     /// What the containers in pools are called.
     words: HashMap<String, String>,
+}
+
+/// What the functions look up again and again.
+pub struct Common {
+    /// What the program's statics are called in Rust.
+    pub statics: HashSet<String>,
+    /// The types of the fields that the classes of each family have, by its number.
+    pub fields: Vec<Vec<Ty>>,
+    /// What can be reached from the statics.
+    pub shared: OnceLock<Reached>,
+    /// How many places of the methods make objects with each constructor.
+    made: OnceLock<HashMap<MethodKey, usize>>,
+}
+
+/// The names that all of them start with: those of the families, and of the parts of what the program
+/// shares.
+#[derive(Default)]
+pub struct Named {
+    pub families: HashMap<usize, String>,
+    pub shares: HashMap<(String, String), (String, String)>,
+    pub share_types: BTreeMap<String, String>,
+    pub(super) taken: HashMap<String, Names>,
+}
+
+impl Common {
+    fn new(p: &Closed, f: &Facts, plan: &Plan) -> Common {
+        let of = |c: &String| {
+            let fields = p.classes.get(c).into_iter().flat_map(|k| &k.fields);
+            fields.filter_map(|x| f.fields.get(&(c.clone(), x.name.clone())).copied()).collect::<Vec<_>>()
+        };
+        Common {
+            statics: p.statics.iter().map(|s| snake(&s.name)).collect(),
+            fields: plan.families.iter().map(|family| family.classes.iter().flat_map(of).collect()).collect(),
+            shared: OnceLock::new(),
+            made: OnceLock::new(),
+        }
+    }
+
+    /// Whether only one place of the program makes objects with the constructor.
+    pub fn made_once(&self, p: &Closed, key: &MethodKey) -> bool {
+        let count = || {
+            let mut out: HashMap<MethodKey, usize> = HashMap::new();
+            let mut see = |e: &Expr| {
+                if let (ExprKind::New { ctor, .. }, Type::Class(c, _)) = (&e.kind, &e.ty) {
+                    *out.entry((c.clone(), ctor.clone())).or_default() += 1;
+                }
+            };
+            for m in p.methods.values() {
+                walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+            }
+            out
+        };
+        self.made.get_or_init(count).get(key) == Some(&1)
+    }
 }
 
 impl Start {
@@ -54,9 +112,19 @@ impl Start {
         d.known().failures = Some((groups, failures.clone()));
         let (told, buffered) = (exceptions::told(p), crate::printing::much(p));
         let known = Arc::default();
-        let mut start =
-            Start { from, plan: Arc::new(plan), failures, known, told, buffered, words: HashMap::new() };
+        let common = Arc::new(Common::new(p, f, &plan));
+        let (names, words) = (Named::default(), HashMap::new());
+        let plan = Arc::new(plan);
+        let mut start = Start { from, plan, failures, known, told, buffered, common, names, words };
         let mut g = Gen::from(p, f, d, &start);
+        g.name_families();
+        g.name_shares();
+        start.names = Named {
+            families: g.names.clone(),
+            shares: g.shares.clone(),
+            share_types: g.share_types.clone(),
+            taken: g.taken.clone(),
+        };
         // The sets in this are made of the numbers of this thread, which the others know.
         g.makes(&p.entry);
         g.name_pools();
@@ -65,6 +133,19 @@ impl Start {
         d.known().start = Some(start.clone());
         start
     }
+}
+
+/// The statics that are worked out with something that the program changes, by these decisions. Whoever
+/// reads one is to know that before all of the text is written.
+pub fn worked_out(p: &Closed, f: &Facts, d: &Decisions) -> HashSet<(String, String)> {
+    let mut d = d.clone();
+    let start = Start::new(p, f, &mut d);
+    let used = d.known().statics.clone();
+    let mut g = Gen::from(p, f, &mut d, &start);
+    g.pool_words.clone_from(&start.words);
+    g.statics_used = used;
+    g.statics();
+    d.worked_out
 }
 
 /// Writes the functions of these groups, or all that the last text had.

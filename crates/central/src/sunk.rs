@@ -41,6 +41,13 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
                 *init = Some(std::mem::replace(value, nothing));
                 kept.line = body[first].line;
                 body[first] = kept;
+            } else if let StmtKind::Let { init, ty, .. } = &mut kept.kind
+                && held(ty)
+                && let Some((value, _)) = chosen(&body[first], &name, ty)
+            {
+                *init = Some(value);
+                kept.line = body[first].line;
+                body[first] = kept;
             } else {
                 body.insert(first, kept);
             }
@@ -51,6 +58,34 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
             sink(inner, names);
         }
         inner_bodies(s, &mut |b| sink(b, names));
+    }
+}
+
+/// Whether it makes a difference if the local has the value, or only looks at it where it is.
+fn held(ty: &Type) -> bool {
+    use Type::*;
+    matches!(ty, Class(..) | List(_) | Array(_) | Deque(_) | Set(_) | Map(..))
+}
+
+/// The value that the statement gives the local in each of its ways, and that is all that it does:
+/// `if (early) all = first; else all = second;`. With it the number of an expression that is gone.
+fn chosen(s: &Stmt, name: &str, ty: &Type) -> Option<(Expr, ExprId)> {
+    match &s.kind {
+        StmtKind::Expr(Expr { id, kind: ExprKind::Assign { target, value }, .. }) => {
+            let gives = matches!(&target.kind, ExprKind::Local(n) if n == name) && !names_it(value, name);
+            gives.then(|| ((**value).clone(), *id))
+        }
+        StmtKind::Block(body) => match &body[..] {
+            [only] => chosen(only, name, ty),
+            _ => None,
+        },
+        StmtKind::If { c, t, e } if !names_it(c, name) => {
+            let ([t], [e]) = (&t[..], &e[..]) else { return None };
+            let ((t, id), (e, left)) = (chosen(t, name, ty)?, chosen(e, name, ty)?);
+            let kind = ExprKind::Cond { c: Box::new(c.clone()), t: Box::new(t), e: Box::new(e) };
+            Some((Expr { id, ty: ty.clone(), line: s.line, kind }, left))
+        }
+        _ => None,
     }
 }
 

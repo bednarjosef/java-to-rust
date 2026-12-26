@@ -21,7 +21,7 @@ pub fn same(p: &mut Closed) -> bool {
     }
     // The calls, and those that a statement begins with.
     let mut calls: HashMap<ExprId, bool> = HashMap::new();
-    let given = |e: &Expr| targets.of(e).iter().any(|k| known.contains_key(k));
+    let given = |e: &Expr| targets.all(e).iter().any(|k| known.contains_key(k));
     each_expr(p, &mut |e| {
         if given(e) {
             calls.insert(e.id, false);

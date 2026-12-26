@@ -89,6 +89,36 @@ pub fn mentions(code: &str, word: &str) -> bool {
     })
 }
 
+/// The words of the code that [`mentions`] finds in it.
+pub fn words(code: &str) -> impl Iterator<Item = &str> {
+    let each = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty());
+    each.filter(|word| {
+        let before = &code[..word.as_ptr() as usize - code.as_ptr() as usize];
+        !before.ends_with('.') || before.ends_with("..")
+    })
+}
+
+/// What [`mentions`] says of a code, for who asks for many words.
+pub struct Words<'t> {
+    code: &'t str,
+    all: HashSet<&'t str>,
+}
+
+impl<'t> Words<'t> {
+    pub fn of(code: &'t str) -> Words<'t> {
+        Words { code, all: words(code).collect() }
+    }
+
+    pub fn has(&self, word: &str) -> bool {
+        // One with a sign in it, such as `print!`, is not in the list as a whole.
+        let sign = |c: char| !(c.is_alphanumeric() || c == '_');
+        match word.split(sign).next() {
+            Some(first) if first.len() < word.len() => mentions(self.code, word),
+            _ => self.all.contains(word),
+        }
+    }
+}
+
 /// Whether `code` uses `root` as a whole, not just one of its fields.
 fn whole(code: &str, root: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -318,7 +348,7 @@ impl Gen<'_> {
             ExprKind::Field { obj, class, .. }
                 if !matches!(obj.kind, ExprKind::This)
                     && self.p.classes.get(class).is_some_and(|c| !c.absent)
-                    && !self.p.created.iter().any(|c| self.p.extends(c, class)) =>
+                    && self.p.made(class).next().is_none() =>
             {
                 self.of_nobody(Some(obj), ty)
             }
@@ -760,6 +790,12 @@ impl Gen<'_> {
                 ("self", if self.d.mutable_self.contains(&self.group) { Mode::Mut } else { Mode::Ref })
             }
             This::Copied => ("self", Mode::Place),
+            This::Taken => {
+                if write {
+                    self.d.changed |= self.d.mutable_self.insert(self.group.clone());
+                }
+                ("self", Mode::Place)
+            }
             This::Lent => {
                 return Val {
                     code: "*self".into(),
@@ -2471,7 +2507,7 @@ impl Gen<'_> {
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
-            let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
+            let all = self.p.made(a).all(|c| self.p.extends(c, b));
             if !all && self.p.untested.contains(&e.id) {
                 // Nothing is tested here: what asks for something of that class finds out.
                 if self.type_name(a) == self.type_name(b) && !self.holds_one(b) {
@@ -3337,7 +3373,7 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, class)).collect();
+            let made: Vec<&String> = self.p.made(class).collect();
             if !made.is_empty() {
                 // An enum has the method from its library class.
                 let enums = made.iter().all(|c| self.p.classes[*c].kind == ClassKind::Enum);
@@ -3545,6 +3581,11 @@ impl Gen<'_> {
                 let mark = self.mark(Repair::Place(group.clone(), None));
                 format!("{mark}{place}.{name}")
             }
+            Some(r) if self.takes_object(class, &group) => {
+                let (object, prec) = self.own_in(r, false, false, false);
+                let mark = self.mark(Repair::Keep(group.clone()));
+                format!("{mark}{}.{name}", tight(&object, prec, ATOM))
+            }
             Some(r) => {
                 if self.by_count(class, &group) && self.is_bare_loan(r) {
                     match &r.kind {
@@ -3632,6 +3673,17 @@ impl Gen<'_> {
         Val { code, prec, mode, ty: ret, null, boxed }
     }
 
+    /// Whether the method takes its object, which nobody uses after it, instead of a loan of it.
+    pub fn takes_object(&self, class: &str, group: &MethodKey) -> bool {
+        self.p.takes.contains(&(class.to_string(), group.1.clone()))
+            && !self.d.has(&Repair::Keep(group.clone()))
+            && !self.is_exception(class)
+            && !self.pooled(class)
+            && !self.is_shared(class)
+            && !self.family(class).copy
+            && self.family(class).form == Form::Struct
+    }
+
     /// Whether a method gives its caller a loan of something it already has.
     pub fn lends(&self, k: &MethodKey) -> bool {
         let ret = self.f.returns[k];
@@ -3641,6 +3693,7 @@ impl Gen<'_> {
         kind != MethodKind::Ctor
             && !self.p.methods[k].body.as_ref().is_some_and(|b| b.first().is_some_and(open))
             && !self.is_copy(ret)
+            && !self.takes_object(&k.0, &self.group_of(k))
             && !matches!(self.f.shape(ret), Shape::Fn | Shape::Void)
             && !self.d.has(&Repair::Return(self.group_of(k)))
     }
@@ -3800,7 +3853,8 @@ impl Gen<'_> {
             return None;
         }
         // What every such object has is said in one place, unless there is only one to say it.
-        let short = plan.fields.len() == m.params.len() || m.params.len() > MANY && self.made_once(key);
+        let short = plan.fields.len() == m.params.len()
+            || m.params.len() > MANY && self.common.made_once(self.p, key);
         if !short {
             return None;
         }
@@ -3862,24 +3916,6 @@ impl Gen<'_> {
         let given = |f: &Filled| if let Filled::With(i, _) = f { *i } else { usize::MAX };
         out.sort_by_key(|(_, f)| given(f));
         (out.iter().filter(|(_, f)| given(f) < usize::MAX).count() == m.params.len()).then_some(out)
-    }
-
-    /// Whether only one place of the program makes objects with the constructor.
-    fn made_once(&self, key: &MethodKey) -> bool {
-        let mut times = 0;
-        for m in self.p.methods.values() {
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| {
-                    times += usize::from(
-                        matches!(&e.kind, ExprKind::New { ctor, .. } if *ctor == key.1)
-                            && matches!(&e.ty, Type::Class(c, _) if *c == key.0),
-                    );
-                },
-                &mut |_| {},
-            );
-        }
-        times == 1
     }
 
     /// The name of a method, in its type's `impl` or as a function of its own.

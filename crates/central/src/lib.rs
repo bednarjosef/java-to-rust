@@ -46,6 +46,7 @@ mod early;
 mod elements;
 mod endings;
 mod ends;
+mod entire;
 mod entries;
 mod enums;
 mod erased;
@@ -54,6 +55,7 @@ mod facts;
 mod failures;
 mod files;
 mod fill;
+mod filled;
 mod flags;
 mod forks;
 mod formats;
@@ -74,6 +76,7 @@ mod its_own;
 pub mod java;
 mod joined;
 mod keepers;
+mod kept;
 mod keyed;
 mod kinds;
 mod laid;
@@ -105,7 +108,6 @@ mod passed;
 mod patterns;
 mod peeked;
 mod phantom;
-mod pieces;
 mod plan;
 mod pointers;
 mod polish;
@@ -152,6 +154,7 @@ mod twice;
 mod unchanged;
 mod unions;
 mod unrelated;
+mod usually;
 mod views;
 mod visit;
 mod waits;
@@ -378,13 +381,16 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, direct, maybe, one_name, otherwise, plainly, repeated, shorter, steady, tails, through,
-        unused, usual,
+        apart, assured, certain, chained, direct, maybe, one_name, otherwise, plainly, repeated, shorter,
+        spared, steady, tails, through, unused, usual, which,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
     match name {
         "asked" => apart::asked(text, &apart::parts(text)),
+        "assured" => assured::assured(text),
+        "certain" => certain::certain(text, &none),
+        "chained" => chained::chained(text),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
         "lent" => steady::lent(text, &none),
@@ -399,9 +405,11 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "shared_lent" => steady::shared(text, true, &none),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
+        "spared" => spared::spared(text),
         "through" => ways(through::What::Values),
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
+        "which" => which::which(text),
         _ => None,
     }
 }
@@ -807,7 +815,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 19] = [
+    let passes: &[Pass] = &[
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("truths", truths::improve),
@@ -820,6 +828,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("keyed", keyed::walked),
         ("keyed values", keyed::with_values),
         ("passed", passed::improve),
+        ("entire", entire::improve),
+        ("usually", usually::improve),
         ("layout", layout::improve),
         ("asked", asked::improve),
         ("parts", parts::improve),
@@ -828,7 +838,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("waits", waits::improve),
         ("guards", guards::improve),
     ];
-    for (name, improve) in passes {
+    for &(name, improve) in passes {
         if facts.errors.is_empty()
             && let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten()
         {

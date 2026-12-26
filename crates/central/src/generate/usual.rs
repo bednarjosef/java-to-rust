@@ -80,7 +80,7 @@ fn with(text: &str, file: &syn::File, choose: Choose) -> Option<String> {
             let value = |word: &str| field(literal, word).expect("it has all fields");
             let differs: Vec<String> = own
                 .iter()
-                .filter(|(word, usual)| text[at(value(word))] != **usual)
+                .filter(|(word, usual)| said(text, value(word)) != *usual)
                 .map(|(word, _)| word.clone())
                 .collect();
             if own.len() - differs.len() >= FIELDS / 2 && in_order(literal, &differs, &given) {
@@ -172,7 +172,7 @@ fn most_begin_with(
         for literal in all {
             let value = field(literal, &name)?;
             if is_plain(value) || is_constant(value) || empty(value) {
-                *times.entry(&text[at(value)]).or_default() += 1;
+                *times.entry(said(text, value)).or_default() += 1;
             }
         }
         let most = times.iter().find(|(_, n)| **n * 2 > all.len()).map(|(value, _)| value.to_string());
@@ -185,6 +185,14 @@ fn most_begin_with(
     let worth =
         all.len() > 1 && given <= FEW && common * 3 >= fields.len() * 2 && spared >= fields.len() + SAVED;
     worth.then_some(usual)
+}
+
+/// The value as the program says it, with one word for an empty text.
+fn said<'t>(text: &'t str, value: &Expr) -> &'t str {
+    match &text[at(value)] {
+        "\"\".to_string()" | "String::from(\"\")" => "String::new()",
+        said => said,
+    }
 }
 
 /// What a thing of the type is that nothing was put into.

@@ -611,6 +611,7 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
+whole-program/BuiltByName
 whole-program/BuiltFromAnother
 whole-program/ByOwner
 whole-program/BytesAsText
@@ -730,6 +731,7 @@ whole-program/GenericRecordPatterns
 whole-program/GivenBackAndKept
 whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
+whole-program/GridAskedWhole
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
 whole-program/HandedOnByAMethod
@@ -770,6 +772,7 @@ whole-program/KindsOfCharacters
 whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
+whole-program/KnownOnceRead
 whole-program/LabelledSet
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
@@ -847,6 +850,7 @@ whole-program/NamesOfTraits
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
+whole-program/NeededInAnyCase
 whole-program/NestedNamesThatJoin
 whole-program/NeverMade
 whole-program/NextAtTheEnd
@@ -914,6 +918,7 @@ whole-program/PlacesOfFiles
 whole-program/PlacesToLook
 whole-program/PlansInUse
 whole-program/PlansKeptUntilTheyChange
+whole-program/PlansWithTheUsual
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
@@ -1022,6 +1027,7 @@ whole-program/ThingsBetween
 whole-program/ThingsByKey
 whole-program/ThreadsThatAreJoined
 whole-program/ThreadsThatTakeTurns
+whole-program/TokensOneAhead
 whole-program/TokensThatReset
 whole-program/ToldApart
 whole-program/TreeOfValues
@@ -1039,6 +1045,7 @@ whole-program/ValuesThatAreThere
 whole-program/ValuesThroughFunctions
 whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
+whole-program/WaitingEvents
 whole-program/WaitingLines
 whole-program/WalkedAsStream
 whole-program/WalkedOn
