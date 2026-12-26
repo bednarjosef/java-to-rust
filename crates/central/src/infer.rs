@@ -183,8 +183,23 @@ impl Facts {
     }
 }
 
+/// What was found out about two classes, by their names.
+type Pairs<T> = std::cell::RefCell<HashMap<String, HashMap<String, T>>>;
+
+fn once<T: Clone>(known: &Pairs<T>, x: &str, y: &str, find: impl FnOnce() -> T) -> T {
+    if let Some(found) = known.borrow().get(x).and_then(|all| all.get(y)) {
+        return found.clone();
+    }
+    let found = find();
+    known.borrow_mut().entry(x.to_string()).or_default().insert(y.to_string(), found.clone());
+    found
+}
+
 struct Infer<'a> {
     p: &'a Closed,
+    /// Whether an object can be of both classes, or both extend one, and the nearest that both do.
+    related: Pairs<bool>,
+    above: Pairs<Option<String>>,
     f: Facts,
     method: MethodKey,
     line: u32,
@@ -250,6 +265,8 @@ pub fn infer(p: &Closed) -> Facts {
     let method = (String::new(), String::new());
     let mut i = Infer {
         p,
+        related: Pairs::default(),
+        above: Pairs::default(),
         f: facts,
         method,
         line: 0,
@@ -811,7 +828,7 @@ impl Infer<'_> {
         }
         let both = match (&self.f.nodes[a as usize].shape, &from.shape) {
             (Shape::Class(x), Shape::Class(y)) if !self.p.extends(x, y) && !self.p.extends(y, x) => {
-                self.above(x, y)
+                once(&self.above, x, y, || self.above(x, y))
             }
             _ => None,
         };
@@ -861,7 +878,7 @@ impl Infer<'_> {
                     self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
                         || self.p.classes.keys().any(|c| self.p.extends(x, c) && self.p.extends(y, c))
                 };
-                x != y && !related(x, y)
+                x != y && !once(&self.related, x, y, || related(x, y))
             }
             (x, y) => x != y,
         }
