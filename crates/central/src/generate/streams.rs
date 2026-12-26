@@ -142,7 +142,9 @@ impl Gen<'_> {
                     let s = self.source(&args[0]);
                     return Items { code: format!("{}.rev()", s.code), ..s };
                 }
-                "str.chars" | "str.units" | "str.lines" => return self.stream(e),
+                "str.chars" | "str.units" | "str.lines" | "str.lines_whole" | "sys.args" => {
+                    return self.stream(e);
+                }
                 "enum.values" => {
                     let elem = self.f.arg(ty, 0);
                     let all = self.enum_all(elem);
@@ -474,20 +476,52 @@ impl Gen<'_> {
                 }
                 of(format!("{base}.chars()"), elem, Mode::Own)
             }
-            "str.lines" => {
+            "str.lines" | "str.lines_whole" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let how = if name == "str.lines" { "lines()" } else { "split_inclusive('\\n')" };
                 Items {
                     strs: true,
                     parts: Vec::new(),
-                    ..of(format!("{}.lines()", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
+                    ..of(format!("{}.{how}", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
                 }
+            }
+            "input.read_lines" => {
+                self.panics = true;
+                of("std::io::stdin().lines().map(Result::unwrap)".into(), elem, Mode::Own)
+            }
+            "sys.args" => of("std::env::args()".into(), elem, Mode::Own),
+            "stream.permutations" | "stream.combinations" => {
+                let s = self.stream(&args[0]);
+                let one = self.f.arg(elem, 0);
+                let code = self.owned_items(s, one);
+                let n = self.index(&args[1]);
+                self.itertools = true;
+                of(format!("{code}.{}({n})", &name[7..]), elem, Mode::Own)
+            }
+            "stream.iterate" if args[0].ty.is_int() && counts_by(&args[1]).is_some() => {
+                let first = match &args[0].kind {
+                    ExprKind::Int(n) if !self.is_size_type(elem) => {
+                        format!("{n}_{}", super::prim(&args[0].ty))
+                    }
+                    _ => {
+                        let first = self.prim(&args[0]);
+                        tight(&first.0, first.1, 36)
+                    }
+                };
+                let code = match counts_by(&args[1]) {
+                    Some(by) if by != 1 => format!("({first}..).step_by({by})"),
+                    _ => format!("({first}..)"),
+                };
+                of(code, elem, Mode::Own)
+            }
+            "stream.cycle" => {
+                let s = self.stream(&args[0]);
+                Items { code: format!("{}.cycle()", s.code), ..s }
             }
             "stream.iterate" => {
                 let first = self.own(&args[0], elem);
-                let copy = self.is_copy(elem);
                 let (p, next) = self.inline(&args[1], &[(elem, Mode::Ref)], false, Inline::Own);
-                let _ = copy;
                 of(
                     format!("std::iter::successors(Some({first}), |{p}| Some({}))", next.code),
                     elem,
@@ -831,7 +865,9 @@ impl Gen<'_> {
                 let first = self.as_function(first, acc);
                 if let Some(op) = simple_fold(&args[2], &args[1]) {
                     let kind = match self.f.shape(s.elem) {
-                        Shape::Prim(p) if p.is_int() => Some(super::prim(p)),
+                        Shape::Prim(p) if p.is_int() || p.is_float() && op == "product" => {
+                            Some(super::prim(p))
+                        }
                         _ => None,
                     };
                     if let Some(kind) = kind {
@@ -1268,8 +1304,12 @@ fn simple_fold(f: &Expr, first: &Expr) -> Option<&'static str> {
     while let ExprKind::Cast(inner) = &start.kind {
         start = inner;
     }
-    let ExprKind::Int(n) = start.kind else { return None };
-    if n == 0 && super::ops::adds(f) { Some("sum") } else { None }
+    match &start.kind {
+        ExprKind::Int(0) if super::ops::adds(f) => Some("sum"),
+        ExprKind::Int(1) if super::ops::joins(f, BinOp::Mul) => Some("product"),
+        ExprKind::Float(x) if x.parse() == Ok(1.0) && super::ops::joins(f, BinOp::Mul) => Some("product"),
+        _ => None,
+    }
 }
 
 /// The numbers that `code` iterates over, as `f64`.
@@ -1278,5 +1318,18 @@ fn as_floats(code: String, elem: &Shape) -> String {
         Shape::Prim(Type::F64) => code,
         Shape::Prim(Type::I64) => format!("{code}.map(|n| n as f64)"),
         _ => format!("{code}.map(f64::from)"),
+    }
+}
+
+/// The number above 0 that the function adds to what it is given, if it does only that.
+fn counts_by(f: &Expr) -> Option<i64> {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else { return None };
+    let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = &body[..] else { return None };
+    match &e.kind {
+        ExprKind::Binary { op: BinOp::Add, l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(n), ExprKind::Int(by)) if *n == params[0].name && *by > 0 => Some(*by),
+            _ => None,
+        },
+        _ => None,
     }
 }

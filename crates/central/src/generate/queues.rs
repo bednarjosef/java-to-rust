@@ -27,6 +27,7 @@ impl Gen<'_> {
             && match self.f.shape(elem) {
                 Shape::Prim(p) => !matches!(p, Type::F32 | Type::F64),
                 Shape::Str => true,
+                Shape::Entry => self.partly_ordered(elem) == Some(true),
                 Shape::Class(c) => {
                     let family = self.family(c);
                     family.form == Form::Constants

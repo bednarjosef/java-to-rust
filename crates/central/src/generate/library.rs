@@ -368,6 +368,12 @@ impl Gen<'_> {
                 let v = self.on(&args[0]);
                 own(self, format!("{v}.{}()", &name[3..]))
             }
+            "input.read_all" => self.or_io("std::io::read_to_string(std::io::stdin())".into(), ty),
+            "input.read_line" => {
+                self.panics = true;
+                let code = "std::io::stdin().lines().next().map(Result::unwrap)".to_string();
+                Val { null: true, ..self.own_val(code, ATOM, ty) }
+            }
             "fs.read_text" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::read_to_string({path})"), ty)

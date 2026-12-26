@@ -429,7 +429,7 @@ def main():
     front = OUT / "front-end"
     front.mkdir(parents=True, exist_ok=True)
     versions = {"Java": digest(*sorted((ROOT / "frontends/java").rglob("*.java"))),
-                "Python": digest(sys.version, *sorted((ROOT / "frontends/python").glob("*.py")))}
+                "Python": digest(sys.version, *sorted((ROOT / "frontends/python").rglob("*.py")))}
     compiled = front / "version"
     if not compiled.exists() or compiled.read_text() != versions["Java"]:
         made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])

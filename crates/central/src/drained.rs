@@ -104,9 +104,13 @@ fn stays_with(e: &Expr, known: &BTreeSet<MethodKey>) -> bool {
         );
     }
     seen || match op.as_str() {
-        "stream.generate" | "stream.iterate" | "stream.until_none" => true,
+        "stream.generate" | "stream.iterate" | "stream.cycle" | "stream.until_none" => true,
         "stream.limit" | "stream.take_while" => match &args[0].kind {
-            ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
+            ExprKind::Op(op, _)
+                if matches!(op.as_str(), "stream.generate" | "stream.iterate" | "stream.cycle") =>
+            {
+                false
+            }
             _ => stays_with(&args[0], known),
         },
         _ => streams(op) && args.iter().any(|a| stays_with(a, known)),
@@ -145,9 +149,11 @@ impl Drain {
                 self.stmts(body, stream);
                 self.stmts(update, stream);
             }
+            // A loop takes the elements one after the other, as the next step of a chain does.
             StmtKind::Each { ty, over, body, .. } => {
                 plain(ty);
-                self.expr(over, false);
+                let steps = matches!(&over.kind, ExprKind::Op(..)) || stays_with(over, &self.goes_on);
+                self.expr(over, steps);
                 self.stmts(body, stream);
             }
             StmtKind::Block(body) | StmtKind::Labeled { body, .. } => self.stmts(body, stream),

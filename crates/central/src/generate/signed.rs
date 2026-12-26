@@ -4,7 +4,7 @@
 
 use super::exceptions::Fate;
 use super::expr::*;
-use super::ops::{Items, root};
+use super::ops::{Inline, Items, root};
 use super::text::Piece;
 use super::*;
 use crate::positions::Numbers;
@@ -231,7 +231,9 @@ impl Gen<'_> {
             "list.heap_push" | "list.heap_pop" | "list.heap_make" => {
                 self.helpers.insert("heap_list");
                 let elem = self.f.arg(self.f.of(&args[0]), 0);
-                if self.partly_ordered(elem).is_none() {
+                if self.ordered_objects(elem) {
+                    self.need(elem, "Ord", 0);
+                } else if self.partly_ordered(elem).is_none() {
                     let code = self.error("a heap of objects with an order of their own");
                     return Some(self.own_val(code, ATOM, ty));
                 }
@@ -420,6 +422,18 @@ impl Gen<'_> {
                 let (a, b) = (self.stream_of(&args[0]), self.stream_of(&args[1]));
                 let (a, b) = (self.owned_items(a, elem), self.owned_items(b, elem));
                 let b = b.strip_suffix(".into_iter()").map_or(b.clone(), str::to_string);
+                // What joins more than two goes on where the last one ended, and a list that is written
+                // here needs no heap.
+                let a = match a.strip_suffix(".collect::<Vec<_>>().into_iter()") {
+                    // What its functions do, they still do before the rest.
+                    Some(a) if !mentions(a, "world") && !a.contains('!') => a.to_string(),
+                    _ => a,
+                };
+                let written = |code: String, end: &str| match code.strip_prefix("vec!") {
+                    Some(list) if one_list(list.strip_suffix(end).unwrap_or(list)) => list.to_string(),
+                    _ => code,
+                };
+                let (a, b) = (written(a, ".into_iter()"), written(b, ""));
                 self.made(format!("{a}.chain({b}).collect::<Vec<_>>()"), ty)
             }
             "list.take_last" => {
@@ -711,7 +725,9 @@ impl Gen<'_> {
                 let x = self.needle(&args[1]);
                 self.own_val(format!("{base}.matches({x}).count() as i64"), AS, ty)
             }
-            "str.words" | "str.split_all" | "str.lines" if matches!(e.ty, Type::List(_)) => {
+            "str.words" | "str.split_all" | "str.lines" | "str.lines_whole" | "sys.args"
+                if matches!(e.ty, Type::List(_)) =>
+            {
                 let s = self.stream(e);
                 let elem = self.f.arg(ty, 0);
                 let code = self.owned_items(s, elem);
@@ -832,6 +848,28 @@ impl Gen<'_> {
                 }
                 out!("{}.{how}()", number!(1))
             }
+            "list.partition_point" => {
+                let v = self.container(&args[0], false);
+                let elem = self.f.arg(v.ty, 0);
+                let base = tight(v.code.strip_prefix('&').unwrap_or(&v.code), v.prec, ATOM);
+                let (p, test) = self.inline(&args[1], &[(elem, Mode::Ref)], false, Inline::Own);
+                self.own_val(format!("{base}.partition_point(|{p}| {}) as i64", test.code), AS, ty)
+            }
+            "args.parse" => {
+                let code = self.command_op(name, args);
+                self.own_val(code, ATOM, ty)
+            }
+            "args.value" => {
+                let code = self.command_op(name, args);
+                let null = self.f.null(ty);
+                Val { mode: Mode::Place, null, ..self.own_val(code, ATOM, ty) }
+            }
+            "sys.arg" => {
+                let i = self.index(&args[0]);
+                let code = self.or_stop(name, &format!("std::env::args().nth({i})"), None);
+                self.own_val(code, ATOM, ty)
+            }
+            "sys.arg_count" => self.own_val("std::env::args().len() as i64", AS, ty),
             // ---- streams, and what may be missing
             "or_else" => {
                 let v = self.val(&args[0], false);
@@ -845,6 +883,14 @@ impl Gen<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// Whether these are objects that have an order of their own, which Rust's operators can have.
+    fn ordered_objects(&self, t: Ty) -> bool {
+        let Shape::Class(c) = self.f.shape(t) else { return false };
+        !self.f.null(t)
+            && !self.pooled(c)
+            && self.family(c).members.iter().any(|m| self.p.implementation(m, "compareTo/1").is_some())
     }
 
     /// Whether Rust's own order of the type is that of the program, and whether any two values have
@@ -915,7 +961,13 @@ impl Gen<'_> {
         let mut letter = String::new();
         match (float, kind.as_str()) {
             (true, "") => letter = "?".into(),
-            (true, "e") => letter = "e".into(),
+            (true, "e" | "g") => {
+                let digits = spec_places.trim_start_matches('.').trim_end_matches('$').to_string();
+                spec_places.clear();
+                let helper = if kind == "e" { "scientific" } else { "significant" };
+                self.helpers.insert(helper);
+                code = format!("{helper}({code}, {digits})");
+            }
             (true, _) => {
                 if kind == "%" {
                     let v = tight(&code, if super::ops::is_name(&code) { ATOM } else { 0 }, 80);
@@ -928,17 +980,20 @@ impl Gen<'_> {
                     spec_places.clear();
                 }
             }
-            (false, "x" | "o" | "b") if args[0].ty != Type::Str => {
+            (false, "x" | "X" | "o" | "b") if args[0].ty != Type::Str => {
                 if self.natural(&args[0]) {
                     letter = kind.clone();
                 } else {
                     self.helpers.insert("in_base");
                     let base = match kind.as_str() {
-                        "x" => 16,
+                        "x" | "X" => 16,
                         "o" => 8,
                         _ => 2,
                     };
                     code = format!("in_base({code}, {base})");
+                    if kind == "X" {
+                        code.push_str(".to_string().to_uppercase()");
+                    }
                 }
             }
             _ if commas => {
@@ -960,7 +1015,8 @@ impl Gen<'_> {
         let text = matches!(self.f.shape(self.f.of(&args[0])), Shape::Str);
         if width.is_some() {
             let usual = if text { "<" } else { ">" };
-            let made = code.starts_with("format!") || code.starts_with("grouped(");
+            let made = ["format!", "grouped(", "scientific(", "significant("];
+            let made = made.iter().any(|f| code.starts_with(f)) || code.ends_with(".to_uppercase()");
             if fill != " " {
                 spec.push_str(&fill);
                 spec.push_str(&align);
@@ -970,6 +1026,9 @@ impl Gen<'_> {
         }
         if plus {
             spec.push('+');
+        }
+        if flags.contains('#') {
+            spec.push('#');
         }
         if zero {
             spec.push('0');
@@ -982,6 +1041,28 @@ impl Gen<'_> {
             out.push(Piece::Text(after));
         }
     }
+}
+
+/// Whether the code is the elements of one list between brackets, not `[0; n]`.
+fn one_list(code: &str) -> bool {
+    let (mut depth, mut quoted, mut before) = (0, false, ' ');
+    for (i, c) in code.char_indices() {
+        let bare = !quoted && before != '\\' && before != '\'';
+        match c {
+            '"' if before != '\\' && before != '\'' => quoted = !quoted,
+            '[' | '(' | '{' if bare => depth += 1,
+            ']' | ')' | '}' if bare => {
+                depth -= 1;
+                if depth == 0 && i + 1 < code.len() {
+                    return false;
+                }
+            }
+            ';' if bare && depth == 1 => return false,
+            _ => {}
+        }
+        before = c;
+    }
+    code.starts_with('[') && depth == 0
 }
 
 /// Whether the value is there already: naming it twice works nothing out twice.

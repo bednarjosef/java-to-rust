@@ -2,10 +2,11 @@
 import ast
 import json
 
+from heaps import Heaps
 from lower import Lowering
-from program import EXCEPTIONS, MODULE, Function
-from scopes import Refused, Scopes, reads, targets
-from shapes import INT, NONE, PRIMS, T
+from program import EXCEPTIONS, MODULE, Function, short
+from scopes import Refused, Scopes, inside, names, reads, targets
+from shapes import BOOL, INT, NONE, PRIMS, Again, T
 
 # Which exception an operation raises that cannot do its work, and what it says. An operation can
 # have an entry of its own; the others are those of the kind of failure.
@@ -16,7 +17,10 @@ FAILURES = {
     "list.take_last": ("IndexError", "pop from empty list"),
     "deque.pop_front": ("IndexError", "pop from an empty deque"),
     "deque.pop_back": ("IndexError", "pop from an empty deque"),
+    "deque.first": ("IndexError", "list index out of range"),
+    "list.heap_pop": ("IndexError", "index out of range"),
     "str.at": ("IndexError", "string index out of range"),
+    "sys.arg": ("IndexError", "list index out of range"),
     "Key": ("KeyError", "{}"),
     "list.place_of": ("ValueError", "{} is not in list"),
     "str.place_of": ("ValueError", "substring not found"),
@@ -29,7 +33,11 @@ FAILURES = {
     "math.floor_mod": ("ZeroDivisionError", "integer modulo by zero"),
     "or_empty": ("ValueError", "{}"),
     "float.in_domain": ("ValueError", "math domain error"),
+    "Io": ("OSError", None),
+    "opt.need": ("EOFError", "EOF when reading a line"),
+    "opt.get": ("StopIteration", ""),
 }
+LIBRARY = {"pattern": "Pattern", "captures": "Captures", "found": "Found", "lines": "Lines", "args": "Args"}
 # What `type(x).__name__` says of the plain values.
 NAMES = {"Bool": "bool", "Char": "str", "I64": "int", "F64": "float", "Str": "str"}
 
@@ -37,24 +45,29 @@ NAMES = {"Bool": "bool", "Char": "str", "I64": "int", "F64": "float", "Str": "st
 class Output(Lowering):
     def __init__(self, declared, file, text):
         super().__init__(declared, file)
-        declared.ascii = text.isascii()
 
     def program(self):
         d = self.d
-        d.signatures()
         d.scopes()
         self.find_globals()
         for c in d.classes.values():
             if c.kind == "enum":
                 c.fields["value"] = self.types.new((c.name, "value"))
-        entry = self.start()
+        self.entry = self.start()
         while True:
-            before = self.types.changes
-            self.classes(entry)
-            if self.types.changes == before:
+            before = self.types.changes, len(self.reached)
+            self.classes()
+            if (self.types.changes, len(self.reached)) == before:
                 break
+        self.join_copies()
         self.last = True
-        classes = self.classes(entry)
+        classes = self.classes()
+        messages = {k: m for k, (_, m) in FAILURES.items() if m is not None}
+        # A queue without elements says what one of the two kinds of queues says.
+        deques = any(m == "collections" for m, _ in d.imports.values())
+        seen = not d.catches.isdisjoint(("IndexError", "LookupError", "Exception"))
+        if not (deques and seen) and Heaps(self.types).turn(classes):
+            messages["deque.pop_front"] = messages["list.heap_pop"]
         needed = set()
         for name in {*self.libraries, "Exception", *(c for c, _ in FAILURES.values())}:
             needed |= {c.name for c in d.classes[name].lineage()}
@@ -62,13 +75,27 @@ class Output(Lowering):
         program = {
             "core": 1, "language": "python", "overflow": "Trap",
             "manner": {"texts": "Literal"},
-            "entry": [MODULE, entry.core],
+            "entry": [MODULE, self.entry.core],
             "failures": {k: c for k, (c, _) in FAILURES.items()},
-            "messages": {k: m for k, (_, m) in FAILURES.items()},
+            "messages": messages,
             "names": NAMES,
+            "command": self.command_core(),
             "classes": classes,
         }
         return json.dumps(self.plain(program), separators=(",", ":")) + "\n"
+
+    def join_copies(self):
+        """Readings of a function that came to the same types are one function."""
+        found, count = {}, {}
+        for f in self.reached:
+            of = getattr(f, "of", None) or f
+            types = json.dumps([self.plain(t) for _, t in [*f.everything, ("", f.ret)]])
+            outer = f.outer and f.outer.number
+            first = found.setdefault((id(f.node), outer, types), f)
+            if first is not f:
+                f.same = first
+            elif of is not f:
+                f.number = count[id(of)] = count.get(id(of), -1) + 1
 
     def plain(self, x):
         """Core with its types written out."""
@@ -80,8 +107,19 @@ class Output(Lowering):
                 out["k"] = {"Char": ord(out["k"]["Str"])}
             return out
         if isinstance(x, (list, tuple)):
-            return [self.plain(v) for v in x]
+            return [self.plain(v) for v in x if not self.known_place(v)]
         return x
+
+    def known_place(self, x):
+        """Whether it is a parameter, a local, a field or a value for one that only says where the program
+        writes to: that is known where it writes."""
+        if not isinstance(x, dict):
+            return False
+        k = x.get("k") if "l" in x and "t" not in x else None
+        if isinstance(k, dict):
+            x = k.get("Let") or k.get("Expr") or {}
+        t = x.get("ty") or x.get("t")
+        return isinstance(t, T) and self.types.con(t) in ("out", "err", "parser")
 
     def shown(self, t):
         t = self.types.find(t)
@@ -89,7 +127,7 @@ class Output(Lowering):
         args = [self.shown(a) for a in t.args]
         if c in PRIMS:
             return PRIMS[c]
-        if c in ("none", "void"):
+        if c in ("none", "void", "parser"):
             return "Void"
         if c is None or c == "never":
             return "Any"
@@ -107,6 +145,10 @@ class Output(Lowering):
             return {"Fn": [args[:-1], args[-1]]}
         if c == "collector":
             return {"Collector": args}
+        if c in LIBRARY:
+            return {"Lib": LIBRARY[c]}
+        if c in ("out", "err"):
+            return c
         return {{"list": "List", "set": "Set", "deque": "Deque", "stream": "Stream"}[c]: args[0]}
 
     # ---- what the program starts with
@@ -116,9 +158,8 @@ class Output(Lowering):
         d = self.d
         used = set()
         for f in d.all():
-            for s in f.node.body:
-                used |= reads(s) - f.scopes.local
-            used |= f.shared
+            used |= {n.id for n in names(f.node)}
+            used |= {x for n in ast.walk(f.node) if isinstance(n, ast.Global) for x in n.names}
         for c in d.classes.values():
             for _, v in c.statics.values():
                 used |= reads(v)
@@ -127,27 +168,35 @@ class Output(Lowering):
         rest = []
         leading = True
         for s in d.body:
-            names = set(targets(s.targets[0])) if isinstance(s, ast.Assign) else \
+            given = set(targets(s.targets[0])) if isinstance(s, ast.Assign) else \
                 set(targets(s.target)) if isinstance(s, ast.AnnAssign) else set()
-            if names & used and len(names) == 1 and s.value is not None:
-                name, = names
+            if given & used and len(given) == 1 and s.value is not None:
+                name, = given
                 if name in d.globals:
                     rest.append(s)
                     continue
-                if not leading or not self.steady_value(s.value):
-                    raise Refused(s, f"{name}, which functions use and the program computes as it runs")
                 t = self.types.new(("global", name))
                 d.globals[name] = t
-                self.constants.append((name, t, s))
+                if leading and self.steady_value(s.value):
+                    self.constants.append((name, t, s))
+                else:
+                    # It has a value from where the program computes it on.
+                    self.constants.append((name, t, None))
+                    rest.append(s)
+                    leading = leading and self.quiet(s)
             else:
                 rest.append(s)
                 leading = leading and self.quiet(s)
         for name in sorted(used - set(d.globals)):
-            raise Refused(d.body[0], f"{name}, which functions use and the program sets in a way that is not plain")
+            t = self.types.new(("global", name))
+            d.globals[name] = t
+            self.constants.append((name, t, None))
         d.body = rest
 
     def quiet(self, s):
         """Whether none of the program's functions run in the statement."""
+        if isinstance(s, (ast.Pass, ast.Import, ast.ImportFrom, ast.FunctionDef, ast.ClassDef)):
+            return True
         return isinstance(s, (ast.Assign, ast.AnnAssign)) and (s.value is None or self.steady_value(s.value))
 
     def steady_value(self, e):
@@ -171,31 +220,52 @@ class Output(Lowering):
         main = d.functions.get("main")
         if len(body) == 1 and ast.unparse(body[0]) == "main()" and main and not main.params:
             return main
-        node = ast.parse("def main(): pass").body[0]
-        node.body = body or [ast.Pass(lineno=1)]
-        node.lineno = node.body[0].lineno
-        f = Function(node, None, "static")
+        if not hasattr(d.tree, "main"):
+            node = d.tree.main = ast.parse("def main(): pass").body[0]
+            node.body = body or [ast.Pass(lineno=1)]
+            node.lineno = node.body[0].lineno
+            node.scopes = Scopes(node.body, [], set(d.globals))
+        f = Function(d.tree.main, None, "static")
         f.name = "__main__" if main else "main"
         f.ret = NONE
         f.shared = set()
-        f.scopes = Scopes(node.body, [], set(d.globals))
+        f.scopes = f.node.scopes
         d.functions[f.name] = f
         return f
 
     # ---- classes and functions
 
-    def classes(self, entry):
+    def classes(self):
+        """All that runs as Core: what the program starts with, and what that calls."""
         d = self.d
-        statics = [self.static_field(n, t, s.value, s) for n, t, s in self.constants]
-        functions = [self.method(f, entry) for f in d.functions.values()]
+        self.reached, self.known = [], set()
+        self.reach(self.entry)
         out = [self.class_core(c) for c in d.classes.values() if c.node is not None]
-        module = self.class_shell(MODULE, "Class", [])
-        module.update(fields=statics, methods=functions)
-        return [*out, module]
+        methods = {}
+        for f in self.reached:
+            # It grows while this goes through it.
+            methods.setdefault(f.owner, []).append((f, self.method(f)))
+        for c, made in zip([c for c in d.classes.values() if c.node is not None], out):
+            texts = {m for k in c.lineage() for m in k.methods}
+            for f, core in methods.get(c.core, []):
+                if f.name == "__repr__" and "__str__" in texts:
+                    core["name"], core["short"] = "literal/0", "literal"
+                made["methods"].append(core)
+        statics, i = {}, 0
+        while i < len(self.constants):
+            n, t, s = self.constants[i]
+            home = self.home(n)
+            statics.setdefault(home["class"], []).append(self.static_field(home["name"], t, s and s.value, s))
+            i += 1
+        own = {c.core for c in d.classes.values()}
+        for name in sorted({*statics, *methods, MODULE} - own, key=lambda n: (n == MODULE, n)):
+            out.append({**self.class_shell(name, "Class", []), "fields": statics.get(name, []),
+                        "methods": [m for _, m in methods.get(name, [])]})
+        return out
 
     def class_shell(self, name, kind, supers):
-        return {"name": name, "short": name, "kind": kind, "params": [], "abstract": False, "supers": supers, "fields": [],
-                "constants": [], "methods": [], "static_code": [], "file": self.file.name}
+        return {"name": name, "short": short(name), "kind": kind, "params": [], "abstract": False, "supers": supers, "fields": [],
+                "constants": [], "methods": [], "static_code": [], "file": self.d.files.get(name, self.file.name)}
 
     def library_class(self, c):
         out = self.class_shell(c.core, "Exception", [{"Class": [c.base.core, []]}] if c.base else [])
@@ -210,8 +280,13 @@ class Output(Lowering):
         self.temps = 0
         self.caught = []
         self.escape = None
+        self.fixed = 0
+        for s in getattr(f.node, "body", []):
+            self.declare_all(s)
 
     def static_field(self, name, t, value, node):
+        if value is None:
+            return {"name": name, "ty": t, "static": True, "final": False, "init": None, "line": 0}
         f = Function(ast.parse("def x(): pass").body[0], None, "static")
         f.scopes = Scopes([], [], set())
         self.enter(f)
@@ -223,7 +298,14 @@ class Output(Lowering):
             raise Refused(node, f"the value of {name}")
         return {"name": name, "ty": t, "static": True, "final": False, "init": e, "line": node.lineno}
 
-    def method(self, f, entry=None):
+    def declare_all(self, s):
+        """The functions inside of this one are known from its start: they can call one another."""
+        for n in inside([s]):
+            if isinstance(n, ast.FunctionDef):
+                self.declare_inner(n)
+
+    def method(self, f):
+        entry = self.entry
         node = f.node
         self.enter(f)
         self.line = node.lineno
@@ -232,7 +314,7 @@ class Output(Lowering):
             t = self.class_type(f.cls)
             self.this = lambda t=t: self.core(t, "This")
             self.scope[node.args.args[0].arg] = self.this
-        for p, t in f.params:
+        for p, t in f.everything:
             self.scope[p] = lambda p=p, t=t: self.local(p, t)
             params.append({"name": p, "ty": t})
         ctor = f.name == "__init__"
@@ -244,10 +326,13 @@ class Output(Lowering):
             body = self.block(node.body)
             if self.con(f.ret) not in ("none", None) and not self.ends(node.body):
                 if self.con(f.ret) != "opt":
-                    raise Refused(node, f"{f.name}, which can end without a value")
+                    if f.node.returns is not None or f.ret.key is None:
+                        raise Refused(node, f"{f.name}, which can end without a value")
+                    self.types.optional.add(f.ret.key)
+                    raise Again()
                 body.append(self.stmt({"Return": self.core(f.ret, "Null")}))
         name = f.core
-        short = "main" if entry is f else "run" if f.name == "main" and f.cls is None else name.split("/")[0]
+        short = "main" if entry is f else "run" if f.name == "main" and f.cls is None and not f.outer else name.split("/")[0]
         return {"name": name, "short": short, "kind": "Ctor" if ctor else "Instance" if f.kind == "instance" else "Static",
                 "params": params, "ret": self.class_type(f.cls) if ctor else f.ret, "body": body, "tparams": [],
                 "line": node.lineno}
@@ -258,8 +343,11 @@ class Output(Lowering):
             return False
         s = body[-1]
         left = isinstance(s, (ast.While, ast.For)) and any(isinstance(n, ast.Break) for b in s.body for n in ast.walk(b))
-        if isinstance(s, (ast.Return, ast.Raise)):
+        if isinstance(s, (ast.Return, ast.Raise)) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) \
+                and self.d.library(s.value.func) == "sys.exit":
             return True
+        if isinstance(s, ast.With):
+            return self.ends(s.body)
         if isinstance(s, ast.If):
             return self.ends(s.body) and self.ends(s.orelse)
         if isinstance(s, ast.While):
@@ -312,6 +400,8 @@ class Output(Lowering):
             params, defaults = self.data_fields(base)
         else:
             params, defaults = (above.params, above.defaults) if above else ([], {})
+        if above:
+            self.reach(above)
         args = self.arguments(call, params, defaults, "super().__init__")
         return self.construct_core(base, f"<init>/{len(params)}", args)
 
@@ -328,28 +418,31 @@ class Output(Lowering):
     def class_core(self, c):
         self.line = c.node.lineno
         kind = {"exception": "Exception", "enum": "Enum"}.get(c.kind, "Class")
-        if kind == "Class" and c.data is not None and c.data["eq"] and not c.method("__eq__"):
+        if kind == "Class" and c.data is not None and c.data["eq"] and not c.method("__eq__") and not self.by_some(c):
             kind = "Record"
         out = self.class_shell(c.core, kind, [self.class_type(c.base)] if c.base else [])
         out["abstract"] = c.abstract
         if c.kind == "enum":
             self.enum_core(c, out)
-        out["fields"] += [{"name": n, "ty": t, "static": False, "final": False, "init": None, "line": c.node.lineno}
+        out["fields"] += [{"name": n, "ty": t, "static": False, "final": False, "line": c.node.lineno,
+                           "init": self.static_field(n, t, c.initial[n], c.initial[n])["init"] if n in c.initial else None}
                           for n, t in c.fields.items()]
         out["fields"] += [self.static_field(n, t, v, v) for n, (t, v) in c.statics.items()]
         texts = {m for k in c.lineage() for m in k.methods}
-        for m in c.methods.values():
-            if m.name == "__post_init__":
-                continue
-            core = self.method(m)
-            if m.name == "__repr__" and "__str__" in texts:
-                core["name"], core["short"] = "literal/0", "literal"
-            out["methods"].append(core)
+        for n in sorted(set(c.statics) & c.varied & self.extra.get("varied", set())):
+            self.enter_plain(c)
+            t = c.statics[n][0]
+            value = self.core(t, {"Static": {"class": c.core, "name": n}})
+            out["methods"].append(self.method_core(c, n, [], t, [self.stmt({"Return": value})]))
         if c.data is not None:
             self.data_core(c, out, texts)
         elif c.kind != "enum" and "__init__" not in c.methods:
             self.plain_constructors(c, out)
         return out
+
+    def by_some(self, c):
+        """Whether a dataclass compares its objects by some of its fields only."""
+        return c.data["eq"] and len(self.all_fields(c, "compare")) < len(self.all_fields(c, "any"))
 
     def method_core(self, c, name, params, ret, body, kind="Instance"):
         return {"name": f"{name}/{len(params)}", "short": name, "kind": kind,
@@ -371,6 +464,8 @@ class Output(Lowering):
                 out["methods"].append(self.constructor_core(c, [("message", t)][:n], [self.exception_above(c.base, args)]))
             return
         params = above.params if above else []
+        if above:
+            self.reach(above)
         first = self.stmt("Fields") if c.base is None else self.construct_core(
             c.base, f"<init>/{len(params)}", [self.local(p, t) for p, t in params])
         out["methods"].append(self.constructor_core(c, params, [first]))
@@ -389,7 +484,12 @@ class Output(Lowering):
             body = [self.construct_core(c.base, f"<init>/{len(above)}", [self.local(p, a) for p, a in above])]
         else:
             body = [self.stmt("Fields")]
-        body += [self.assign(self.field(this, c, n), self.local(n, a)) for n, a in c.fields.items() if n in c.defaults]
+        given = {n for n, _ in params}
+        for n, a in c.fields.items():
+            if n in given:
+                body.append(self.assign(self.field(this, c, n), self.local(n, a)))
+            elif n in c.defaults and self.has_value(c.defaults[n]):
+                body.append(self.assign(self.field(this, c, n), self.default(c.defaults[n], a, c.node)))
         after = c.methods.get("__post_init__")
         if after:
             self.enter(after)
@@ -400,14 +500,20 @@ class Output(Lowering):
         out["methods"].append(self.constructor_core(c, params, body))
         if c.data["repr"] and "__repr__" not in c.methods:
             parts = []
-            for i, (n, _) in enumerate(params):
-                parts += [self.str(f"{', ' if i else f'{c.name}('}{n}="), self.literal(self.field(this, c.field(n), n), c.node)]
+            for i, (n, _) in enumerate(self.all_fields(c, "repr")):
+                parts += [self.str(f"{', ' if i else f'{c.short}('}{n}="), self.literal(self.field(this, c.field(n), n), c.node)]
             e = self.concat([*parts, self.str(")")])
             out["methods"].append(self.method_core(c, "literal" if "__str__" in texts else "toString", [], e["t"],
                                                    [self.stmt({"Return": e})]))
+        other = self.local("other", t)
+        pairs = [(self.field(this, c.field(n), n), self.field(other, c.field(n), n)) for n, _ in self.all_fields(c, "compare")]
+        if self.by_some(c) and "__eq__" not in c.methods:
+            same = None
+            for a, b in pairs:
+                one = self.compare(ast.Eq(), a, b, c.node)
+                same = one if same is None else self.logic(True, same, one)
+            out["methods"].append(self.method_core(c, "equals", [("other", t)], BOOL, [self.stmt({"Return": same or self.bool(True)})]))
         if c.data["order"]:
-            other = self.local("other", t)
-            pairs = [(self.field(this, c.field(n), n), self.field(other, c.field(n), n)) for n, _ in params]
             out["methods"].append(self.method_core(c, "compareTo", [("other", t)], INT, self.chained(pairs)))
 
     def chained(self, pairs):
@@ -452,10 +558,10 @@ class Output(Lowering):
         name = self.op(self.long_type(), "enum.name", this)
         texts = []
         if "__repr__" not in c.methods:
-            texts.append(("literal", [self.str(f"<{c.name}."), name, self.str(": "),
+            texts.append(("literal", [self.str(f"<{c.short}."), name, self.str(": "),
                                       self.literal(self.field(this, c, "value"), c.node), self.str(">")]))
         if "__str__" not in c.methods:
-            texts.append(("toString", [self.str(f"{c.name}."), name]))
+            texts.append(("toString", [self.str(f"{c.short}."), name]))
         for n, parts in texts:
             e = self.concat(parts)
             out["methods"].append(self.method_core(c, n, [], e["t"], [self.stmt({"Return": e})]))
@@ -463,5 +569,5 @@ class Output(Lowering):
             p = self.local("value", value)
             body = [self.stmt({"If": {"c": self.compare(ast.Eq(), p, k["args"][0], c.node), "t": [self.stmt(
                 {"Return": self.core(t, {"Enum": {"class": c.core, "name": k["name"]}})})], "e": []}}) for k in out["constants"]]
-            body.append(self.raising("ValueError", self.concat([self.literal(p, c.node), self.str(f" is not a valid {c.name}")])))
+            body.append(self.raising("ValueError", self.concat([self.literal(p, c.node), self.str(f" is not a valid {c.short}")])))
             out["methods"].append(self.method_core(c, "of", [("value", value)], t, body, "Static"))

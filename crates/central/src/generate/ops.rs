@@ -2387,7 +2387,15 @@ impl Gen<'_> {
                 }
                 "stream.collect" | "stream.to_array" | "stream.to_frozen_list" => {}
                 _ if name.starts_with("stream")
-                    || matches!(name.as_str(), "str.lines" | "str.words" | "str.split_all" | "str.units") =>
+                    || matches!(
+                        name.as_str(),
+                        "str.lines"
+                            | "str.lines_whole"
+                            | "str.words"
+                            | "str.split_all"
+                            | "str.units"
+                            | "sys.args"
+                    ) =>
                 {
                     return self.stream(e);
                 }
@@ -2954,6 +2962,11 @@ impl Gen<'_> {
                         self.format_macro(print, &[a], "")
                     }
                 }
+            }
+            "out.flush" if self.buffered => "support::flush()".into(),
+            "out.flush" => {
+                self.panics = true;
+                "std::io::stdout().flush().unwrap()".into()
             }
             "out.printf" | "err.printf" => {
                 let print = if name.starts_with("out") { "print!" } else { "eprint!" };
@@ -5772,13 +5785,17 @@ impl Gen<'_> {
                 out!("{text}.repeat({n})")
             }
             "str.replace" => {
+                let most = args.get(3).map(|n| self.index(n));
                 let x = self.needle(&args[1]);
                 let y = match &args[2].kind {
                     ExprKind::Char(c) => super::text::literal(&char::from_u32(*c).unwrap_or('?').to_string()),
                     _ if args[2].ty == Type::Char => format!("&{}.to_string()", number!(2)),
                     _ => self.text_of(&args[2]),
                 };
-                out!("{}.replace({x}, {y})", text!(0))
+                match most {
+                    Some(n) => out!("{}.replacen({x}, {y}, {n})", text!(0)),
+                    None => out!("{}.replace({x}, {y})", text!(0)),
+                }
             }
             "str.replace_all" => {
                 let y = self.text_of(&args[2]);
@@ -6956,7 +6973,9 @@ impl Gen<'_> {
             // ---- exceptions
             _ if name.starts_with("exc.") => self.exception_op(name, args, ty),
             _ if name.starts_with("json.") => self.json(e, name, args),
-            _ if name.starts_with("path.") || name.starts_with("fs.") => self.path(e, name, args),
+            _ if name.starts_with("path.") || name.starts_with("fs.") || name.starts_with("input.read_") => {
+                self.path(e, name, args)
+            }
             _ if ["regex.", "found.", "match."].iter().any(|of| name.starts_with(of)) => {
                 self.regex(e, name, args)
             }
@@ -7350,6 +7369,11 @@ fn count(e: &Expr, name: &str) -> usize {
 
 /// Whether a function adds its two arguments.
 pub fn adds(f: &Expr) -> bool {
+    joins(f, BinOp::Add)
+}
+
+/// Whether a function gives its two arguments with this sign between them.
+pub fn joins(f: &Expr, sign: BinOp) -> bool {
     let ExprKind::Lambda { params, body, .. } = &f.kind else { return false };
     let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = &body[..] else { return false };
     let mut e = e;
@@ -7372,8 +7396,8 @@ pub fn adds(f: &Expr) -> bool {
         }
     };
     let (l, r) = match &e.kind {
-        ExprKind::Binary { op: BinOp::Add, l, r } => (&**l, &**r),
-        ExprKind::Op(name, args) if name == "num.add" => (&args[0], &args[1]),
+        ExprKind::Binary { op, l, r } if *op == sign => (&**l, &**r),
+        ExprKind::Op(name, args) if name == "num.add" && sign == BinOp::Add => (&args[0], &args[1]),
         _ => return false,
     };
     let (Some(l), Some(r)) = (bare(l), bare(r)) else { return false };

@@ -18,6 +18,7 @@ pub mod certain;
 pub mod chained;
 mod chains;
 pub mod changed;
+mod command;
 mod compared;
 mod cursors;
 pub mod direct;
@@ -394,6 +395,8 @@ pub struct Gen<'a> {
     pub panics: bool,
     /// Whether it asks for one of its files by a name that only a run tells.
     pub asks: bool,
+    /// Something takes several elements at a time, as the crate `itertools` does.
+    pub itertools: bool,
     /// Whether something catches what the machine raises.
     pub guards: bool,
 
@@ -688,6 +691,7 @@ impl<'a> Gen<'a> {
             told: start.told.clone(),
             panics: false,
             asks: false,
+            itertools: false,
             guards: false,
             method: MethodKey::default(),
             group: MethodKey::default(),
