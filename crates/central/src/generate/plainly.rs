@@ -265,13 +265,28 @@ impl Look<'_> {
         (nots <= 1).then(|| turned.into_iter().map(|t| t.0).collect::<Vec<_>>().join(" && "))
     }
 
-    /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
-    fn asserted(&self, i: &syn::ExprIf) -> Option<String> {
-        let [Stmt::Macro(m)] = &i.then_branch.stmts[..] else { return None };
-        if i.else_branch.is_some() || !m.mac.path.is_ident("panic") || m.mac.tokens.is_empty() {
+    /// `all.iter().all(|x| x > 0)`, for `!all.iter().any(|x| x <= 0)`.
+    fn none(&self, u: &syn::ExprUnary) -> Option<String> {
+        let (syn::UnOp::Not(_), Expr::MethodCall(m)) = (&u.op, &*u.expr) else { return None };
+        let Some(Expr::Closure(c)) = m.args.first().filter(|_| m.method == "any") else { return None };
+        if matches!(&*c.body, Expr::Block(_)) {
             return None;
         }
-        Some(format!("assert!({}, {});", self.holds(&i.cond)?, self.at(&m.mac.tokens)))
+        let given = &self.text[at(c).start..at(&*c.body).start];
+        Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
+    }
+
+    /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
+    fn asserted(&self, i: &syn::ExprIf) -> Option<String> {
+        let mac = match &i.then_branch.stmts[..] {
+            [Stmt::Macro(m)] => &m.mac,
+            [Stmt::Expr(Expr::Macro(m), _)] => &m.mac,
+            _ => return None,
+        };
+        if i.else_branch.is_some() || !mac.path.is_ident("panic") || mac.tokens.is_empty() {
+            return None;
+        }
+        Some(format!("assert!({}, {});", self.holds(&i.cond)?, self.at(&mac.tokens)))
     }
 
     /// A condition without what the rest of it says already.
@@ -803,6 +818,7 @@ impl<'a> Visit<'a> for Look<'_> {
             Expr::Binary(_) => self.condition(e).or_else(|| self.worked_out(e)),
             Expr::If(i) => self.chosen(i),
             Expr::MethodCall(m) => self.called(m),
+            Expr::Unary(u) => self.none(u),
             Expr::Match(m) => match self.arms(m) {
                 Some(found) => {
                     self.found.extend(found);
@@ -870,6 +886,11 @@ mod tests {
     #[test]
     fn what_must_hold_is_asserted() {
         becomes("if x <= 0 {\npanic!(\"no {x}\");\n}", "assert!(x > 0, \"no {x}\");");
+        becomes(
+            "if n.iter().any(|x| x != 2) {\npanic!(\"no\")\n}",
+            "assert!(n.iter().all(|x| x == 2), \"no\");",
+        );
+        becomes("if !s {\npanic!(\"no\")\n}", "assert!(s, \"no\");");
         becomes("if x < 0 || !s {\npanic!(\"no\");\n}", "assert!(x >= 0 && s, \"no\");");
         stays("if x < 0 && s {\npanic!(\"no\");\n}");
         stays("if d < 0.5 {\npanic!(\"no\");\n}");

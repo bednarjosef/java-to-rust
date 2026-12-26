@@ -8,7 +8,7 @@ use super::syntax::{all_functions, arguments, bare, goes_first, is_name, still, 
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, Pat, Stmt};
+use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// How often what is shorter can make something else shorter.
 const ROUNDS: usize = 6;
@@ -446,6 +446,25 @@ pub fn fits_closure(e: &Expr) -> bool {
     !leaves.0
 }
 
+/// Whether the pattern is the name, for a value of its own.
+fn is_named(p: &Pat, name: &syn::Ident) -> bool {
+    match p {
+        Pat::Ident(p) => p.ident == *name && p.by_ref.is_none(),
+        Pat::Type(t) => is_named(&t.pat, name),
+        _ => false,
+    }
+}
+
+/// `at` for `at.map_or(-1, |i| i as i32)`: nothing is less than the first position, as -1 is.
+fn position(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = bare(e) else { return None };
+    let [none, Expr::Closure(c)] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
+    let none = none.to_token_stream().to_string().replace(' ', "") == "-1";
+    let (Pat::Ident(i), Expr::Cast(cast)) = (c.inputs.first()?, &*c.body) else { return None };
+    let kept = is_name(&cast.expr, &i.ident.to_string()) && c.inputs.len() == 1;
+    (m.method == "map_or" && none && kept).then_some(&*m.receiver)
+}
+
 /// Whether the pattern is for numbers from 0 on, whatever their type.
 fn is_count(p: &Pat) -> bool {
     match p {
@@ -512,6 +531,18 @@ impl<'a> Visit<'a> for Look<'_> {
         {
             self.found.push((at(c), self.at(&*c.expr).to_string()));
         }
+        // `a.map_or(-1, |i| i as i32) < b.map_or(-1, |i| i as i32)`
+        if let Expr::Binary(b) = e
+            && matches!(
+                b.op,
+                BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Eq(_) | BinOp::Ne(_)
+            )
+            && let (Some(l), Some(r)) = (position(&b.left), position(&b.right))
+        {
+            self.found.push((at(&*b.left), self.at(l).to_string()));
+            self.found.push((at(&*b.right), self.at(r).to_string()));
+            return;
+        }
         // `for x in all.get(k).unwrap_or(&Vec::new())`
         let (all, whole) = match e {
             Expr::ForLoop(f) => (&*f.expr, at(&*f.expr)),
@@ -543,6 +574,20 @@ impl<'a> Visit<'a> for Look<'_> {
             self.found.push((inner.end..all.end, String::new()));
         }
         visit::visit_expr(self, e);
+    }
+
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        // `None => { println!("nothing") }`
+        if let Expr::Block(b) = &*a.body
+            && b.label.is_none()
+            && let [Stmt::Expr(inner @ Expr::Macro(m), None)] = &b.block.stmts[..]
+            && !m.mac.path.is_ident("matches")
+        {
+            let comma = if a.comma.is_none() { "," } else { "" };
+            self.found.push((at(b), format!("{}{comma}", self.at(inner))));
+            return;
+        }
+        visit::visit_arm(self, a);
     }
 
     fn visit_local(&mut self, l: &'a syn::Local) {
@@ -621,6 +666,16 @@ impl<'a> Visit<'a> for Look<'_> {
             self.found.push((at(l).start..at(&*init.expr).start, String::new()));
             self.found.push((at(&*init.expr).end..at(last).end, String::new()));
         }
+        // `x = f(); x`, where nothing else ever sees what `x` gets.
+        if let [before @ .., Stmt::Expr(Expr::Assign(a), Some(_)), Stmt::Expr(last, None)] = &b.stmts[..]
+            && let Expr::Path(p) = &*a.left
+            && let Some(name) = p.path.get_ident()
+            && is_name(last, &name.to_string())
+            && before.iter().any(|s| matches!(s, Stmt::Local(l) if is_named(&l.pat, name)))
+        {
+            self.found.push((at(a).start..at(&*a.right).start, String::new()));
+            self.found.push((at(&*a.right).end..at(last).end, String::new()));
+        }
         // `Some(if let Ok(v) = f() { v } else { return None })`
         if let Some(Stmt::Expr(Expr::Call(some), None)) = b.stmts.last()
             && matches!(&*some.func, Expr::Path(p) if p.path.is_ident("Some") || p.path.is_ident("Ok"))
@@ -690,6 +745,21 @@ mod tests {
         let whole = |f: &str| format!("impl A {{\n{f}}}\n");
         assert_eq!(shorter(&whole(text)), Some(whole(new)));
         assert_eq!(shorter(&whole(&text.replace("no more", "no {y}"))), None);
+    }
+
+    #[test]
+    fn what_is_given_at_the_end_has_no_name() {
+        let whole = |f: &str| format!("fn f(a: &[i32]) -> String {{\nlet mut s = g(a);\n{f}\n}}\n");
+        assert_eq!(
+            shorter(&whole("s = s.chars().rev().collect();\ns")),
+            Some(whole("s.chars().rev().collect()"))
+        );
+        let position = |x: &str| format!("a.iter().position(|i| *i == {x})");
+        let number = |x: &str| format!("{}.map_or(-1, |i| i as i32)", position(x));
+        assert_eq!(
+            shorter(&whole(&format!("h({} < {})", number("1"), number("2")))),
+            Some(whole(&format!("h({} < {})", position("1"), position("2"))))
+        );
     }
 
     #[test]

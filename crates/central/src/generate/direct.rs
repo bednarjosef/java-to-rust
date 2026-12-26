@@ -39,6 +39,9 @@ pub fn direct(text: &str) -> Option<String> {
     found.then(|| edits.rendered(&(0..text.len())))
 }
 
+/// How long a call is at most that stands in a line with the closure around it.
+const SHORT: usize = 60;
+
 struct Look<'a, 't> {
     types: &'a Types,
     locals: &'a Locals<'a>,
@@ -361,15 +364,19 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         if let (Expr::Block(b), ReturnType::Default) = (&*c.body, &c.output)
             && let [.., Stmt::Expr(Expr::Try(t), Some(_)), Stmt::Expr(last, None)] = &b.block.stmts[..]
             && is_done(last)
-            && self.types.of(&t.expr, self.locals).is_some_and(|t| shown(&t).starts_with("Result < () ,"))
+            && let Some(gives) = self.types.of(&t.expr, self.locals).map(|t| shown(&t))
         {
-            if b.block.stmts.len() == 2 {
-                self.edits.put(at(b).start..at(&*t.expr).start, "");
-                self.edits.put(at(&*t.expr).end..at(b).end, "");
-            } else {
-                self.edits.put(at(&*t.expr).end..at(last).end, "");
+            let one = b.block.stmts.len() == 2;
+            // `|| find(name).map(|_| ())`, where the call gives something that nobody wants.
+            let nothing = gives.starts_with("Result < () ,");
+            if nothing || gives.starts_with("Result <") && one && at(&*t.expr).len() < SHORT {
+                let without = if nothing { "" } else { ".map(|_| ())" };
+                let (from, to) =
+                    if one { (at(b).start, at(b).end) } else { (at(&*t.expr).start, at(last).end) };
+                self.edits.put(from..at(&*t.expr).start, "");
+                self.edits.put(at(&*t.expr).end..to, without);
+                self.found = true;
             }
-            self.found = true;
         }
         let gives = self.gives.take();
         visit::visit_expr_closure(self, c);
@@ -643,7 +650,10 @@ mod tests {
         let text = format!("{check}fn all() {{\nfails(|| {{\ncheck(1)?;\nOk(())\n}});\n}}\n");
         let new = format!("{check}fn all() {{\nfails(|| check(1));\n}}\n");
         assert_eq!(direct(&text), Some(new));
-        assert_eq!(direct(&text.replace("i32) -> Result<()", "i32) -> Result<i32")), None);
+        // What it gives else is dropped.
+        let other = |text: &str| text.replace("i32) -> Result<()", "i32) -> Result<i32");
+        let new = format!("{check}fn all() {{\nfails(|| check(1).map(|_| ()));\n}}\n");
+        assert_eq!(direct(&other(&text)), Some(other(&new)));
     }
 
     #[test]
