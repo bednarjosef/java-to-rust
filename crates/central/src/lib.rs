@@ -324,13 +324,11 @@ impl Output {
         }
         std::fs::create_dir_all(&src).map_err(fail)?;
         // The files of the program as it was written before.
-        let old = std::fs::read_to_string(src.join("main.rs")).unwrap_or_default();
-        for name in old.lines().filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';')) {
-            let _ = std::fs::remove_file(src.join(format!("{name}.rs")));
-        }
+        files::remove(&src, &src.join("main.rs"));
+        std::fs::create_dir_all(&src).map_err(fail)?;
         std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
         for (name, text) in &self.modules {
-            std::fs::write(src.join(format!("{name}.rs")), text).map_err(fail)?;
+            files::write(&src, name, text).map_err(fail)?;
         }
         write_files(directory, &self.files).map_err(fail)?;
         let support = src.join("support.rs");

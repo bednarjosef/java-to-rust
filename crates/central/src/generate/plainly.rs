@@ -541,6 +541,104 @@ impl Look<'_> {
         Some(out)
     }
 
+    /// `all.extend(names.iter().map(|n| n.len()));`, for a loop that does nothing but put that into
+    /// `all`; and `let all: Vec<_> = names.iter().map(|n| n.len()).collect();`, if `all` is empty so far.
+    fn extended(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Expr(Expr::ForLoop(l), _) = &b.stmts[n] else { return None };
+        let [Stmt::Expr(Expr::MethodCall(put), Some(_))] = &l.body.stmts[..] else { return None };
+        let args: Vec<&Expr> = put.args.iter().collect();
+        let item = match (put.method.to_string().as_str(), &args[..]) {
+            ("push" | "push_back" | "insert", [item]) => self.at(*item).to_string(),
+            ("insert", [key, value]) => format!("({}, {})", self.at(*key), self.at(*value)),
+            _ => return None,
+        };
+        let text = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Char(_)));
+        let owner = root(&put.receiver).to_token_stream().to_string();
+        let mut inside = hashbrown::HashSet::new();
+        args.iter().for_each(|a| super::syntax::names_in(a.to_token_stream(), &mut inside));
+        super::syntax::names_in(l.expr.to_token_stream(), &mut inside);
+        // What is put into a list at a place looks like what is put into a map.
+        let known = self.types.of(&put.receiver, self.locals).and_then(|t| super::syntax::type_name(&t));
+        let made = n.checked_sub(1).map(|n| self.at(&b.stmts[n]).to_string()).unwrap_or_default();
+        if args.len() == 2 && !known.is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
+            return None;
+        }
+        let fine = l.label.is_none()
+            && is_place(&put.receiver)
+            && !inside.contains(&owner)
+            && args.iter().all(|a| super::shorter::fits_closure(a) && !text(a));
+        if !fine {
+            return None;
+        }
+        let over = self.walked(&l.expr);
+        let all = if self.at(&*l.pat) == item {
+            over
+        } else {
+            format!("{over}.map(|{}| {item})", self.at(&*l.pat))
+        };
+        let before = n.checked_sub(1).map(|n| &b.stmts[n]);
+        if let Some(Stmt::Local(made)) = before
+            && let Some(init) = made.init.as_ref().filter(|i| i.diverge.is_none())
+            && let Expr::Call(c) = &*init.expr
+            && let Expr::Path(maker) = &*c.func
+            && super::shorter::is_empty(&init.expr)
+            && let Expr::Path(place) = &*put.receiver
+        {
+            let of = maker.path.segments[0].ident.to_string();
+            let (name, ty) = match &made.pat {
+                Pat::Ident(p) if args.len() == 2 => (p, format!("{of}<_, _>")),
+                Pat::Ident(p) => (p, format!("{of}<_>")),
+                Pat::Type(t) => match &*t.pat {
+                    Pat::Ident(p) => (p, self.at(&*t.ty).to_string()),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if place.path.is_ident(&name.ident) && of != "String" {
+                let mut later = Later { name: name.ident.to_string(), changed: false };
+                b.stmts[n + 1..].iter().for_each(|s| later.visit_stmt(s));
+                let word = if later.changed { "mut " } else { "" };
+                let new = format!("let {word}{}: {ty} = {all}.collect();", name.ident);
+                return Some(vec![(at(made).start..at(l).end, new)]);
+            }
+        }
+        Some(vec![(at(&b.stmts[n]), format!("{}.extend({all});", self.at(&*put.receiver)))])
+    }
+
+    /// What a loop goes over, as an iterator.
+    fn walked(&self, e: &Expr) -> String {
+        const WALKS: [&str; 22] = [
+            "bytes",
+            "chain",
+            "chars",
+            "chunks",
+            "cloned",
+            "copied",
+            "drain",
+            "enumerate",
+            "filter",
+            "filter_map",
+            "flat_map",
+            "flatten",
+            "into_iter",
+            "iter",
+            "keys",
+            "lines",
+            "map",
+            "rev",
+            "skip",
+            "take",
+            "values",
+            "zip",
+        ];
+        match e {
+            Expr::Reference(r) if r.mutability.is_none() => format!("{}.iter()", self.at(&*r.expr)),
+            Expr::Range(_) => format!("({})", self.at(e)),
+            Expr::MethodCall(m) if WALKS.iter().any(|w| m.method == w) => self.at(e).to_string(),
+            _ => format!("{}.into_iter()", self.at(e)),
+        }
+    }
+
     /// Has a set of what is written out in the only place that looks something up in it.
     fn in_its_place(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
         let Stmt::Local(l) = &b.stmts[n] else { return None };
@@ -614,6 +712,15 @@ impl Look<'_> {
         let all = at(a);
         let comma = self.text[all.end..].starts_with(',');
         all.start..all.end + usize::from(comma)
+    }
+}
+
+/// Whether the expression is a name or a part of what has one.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        _ => false,
     }
 }
 
@@ -714,6 +821,11 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
+            let new = new.or_else(|| {
+                // A list that is made right before is left to the loop behind it.
+                (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
+            });
+            let new = new.or_else(|| if n == 0 { self.extended(b, 0) } else { None });
             let new = new.or_else(|| match s {
                 Stmt::Expr(Expr::If(i), _) => Some(vec![(at(s), self.asserted(i)?)]),
                 // `rows[3];`
@@ -802,6 +914,22 @@ mod tests {
         becomes("let mut all = Vec::new();\nall.push(x);\nall.push(h(x));\ng(x);", "h(x);\ng(x);");
         becomes("k[0];\ng(x);", "g(x);");
         stays("let mut all = Vec::new();\nall.push(x);\ng(&all);");
+    }
+
+    #[test]
+    fn what_a_loop_only_collects_is_collected() {
+        becomes(
+            "let mut all = Vec::new();\nfor i in 0..x {\nall.push(i * 2);\n}\ng(&all);",
+            "let all: Vec<_> = (0..x).map(|i| i * 2).collect();\ng(&all);",
+        );
+        becomes(
+            "let mut all = FxHashMap::default();\nfor n in names {\nall.insert(n, 1);\n}\ng(&all);",
+            "let all: FxHashMap<_, _> = names.into_iter().map(|n| (n, 1)).collect();\ng(&all);",
+        );
+        becomes("g();\nfor n in &names {\nall.push(n);\n}", "g();\nall.extend(names.iter());");
+        stays("for n in names {\nall.insert(n, 1);\n}");
+        stays("for n in names {\nall.push(h(n)?);\n}");
+        stays("for n in names {\nall.push(all.len());\n}");
     }
 
     #[test]

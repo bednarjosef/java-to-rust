@@ -59,6 +59,17 @@ public class SaidPlainly {
         return sum;
     }
 
+    static List<String> names(String all, boolean more) {
+        List<String> out = new ArrayList<>();
+        out.add("first");
+        if (more) {
+            for (String name : all.split(",")) {
+                out.add(name.trim());
+            }
+        }
+        return out;
+    }
+
     static boolean open(boolean shaped, int radius) {
         return shaped && (!shaped || radius > 2) || radius == 77 || radius == 77;
     }
@@ -83,6 +94,7 @@ public class SaidPlainly {
         System.out.println(only(List.of("Hidden")) + " " + only(List.of("Hidden", "Shown")));
         System.out.println(side(1, 4, false) + " " + side(4, 4, false) + " " + side(6, 4, true));
         System.out.println(dealt(new int[] {3, 4, 5}));
+        System.out.println(names("a, b", true) + " " + names("a, b", false));
         System.out.println(open(true, 3) + " " + open(true, 1) + " " + open(false, 9) + " " + open(false, 77));
         System.out.println(half(20) + " " + half(100));
         System.out.println(half(args.length + 50));

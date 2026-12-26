@@ -240,7 +240,9 @@ one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who
 and not from the classes and packages of the program: a function goes to what uses it or to the type
 that it is about, and the methods of a type that is larger than a file go to the subjects that they
 belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
-its types or functions have in common. `--one-file` keeps all in `main.rs`, as does printing.
+its types or functions have in common. Where there are more than 24, those that have the most to do with
+one another share a directory, which is called after the one that the others name the most: `battle.rs`,
+`battle/launch.rs`, `battle/impact.rs`. `--one-file` keeps all in `main.rs`, as does printing.
 
 A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
 that the program uses. Most programs have none.

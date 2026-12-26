@@ -28,11 +28,16 @@ const MOST: usize = 500;
 /// With fewer, a file goes to the one that it has most to do with.
 const LEAST: usize = 90;
 
+/// From how many files on some share a directory, how many one has at least, and at most.
+const MANY: usize = 24;
+const FEWEST: usize = 4;
+const FULL: usize = 14;
+
 /// What a program is once it is in several files.
 pub struct Apart {
     pub main: String,
     pub support: Option<String>,
-    /// The others, by their names without the `.rs`.
+    /// The others, by their names without the `.rs`: `ship`, or `ship/cargo` in a directory.
     pub files: Vec<(String, String)>,
 }
 
@@ -52,7 +57,7 @@ pub fn apart(
     let file = syn::parse_file(main).ok()?;
     let program = Program::new(main, &file)?;
     let homes = program.homes();
-    let names = program.file_names(&homes, externs);
+    let names = program.directories(&homes, program.file_names(&homes, externs));
     if names.len() < 2 {
         return None;
     }
@@ -78,7 +83,7 @@ pub fn apart(
             if let Some(file) = declared(name).and_then(|n| homes.iter().position(|h| h.contains(&n)))
                 && file > 0
             {
-                edits.put(*place..*place, format!("{}::", names[file]));
+                edits.put(*place..*place, format!("{}::", names[file].replace('/', "::")));
             }
         }
         edits.rendered(&(0..text.len()))
@@ -144,6 +149,83 @@ impl Apart {
     }
 }
 
+/// Writes one of the files, and makes the directory that it is in.
+pub fn write(directory: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let file = directory.join(format!("{name}.rs"));
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, text)
+}
+
+/// Takes away the files that a program had: those that its main file names, and those that they name.
+pub fn remove(directory: &Path, file: &Path) {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let names =
+        |l: &str| Some(l.trim_start_matches("pub ").strip_prefix("mod ")?.strip_suffix(';')?.to_string());
+    for name in text.lines().filter_map(names) {
+        let file = directory.join(format!("{name}.rs"));
+        remove(&directory.join(&name), &file);
+        let _ = std::fs::remove_file(file);
+    }
+    // One with something else in it stays.
+    let _ = std::fs::remove_dir(directory);
+}
+
+/// The names of files that have much to do with one another, in a directory of the one that the others
+/// name the most: `ship/cargo` for `cargo`. The first file is the main one. `by`: which files name each.
+fn grouped(mut ties: Vec<HashMap<usize, f64>>, by: &[HashSet<usize>], names: Vec<String>) -> Vec<String> {
+    let mut groups: Vec<Vec<usize>> = (0..names.len()).map(|n| vec![n]).collect();
+    loop {
+        let all: Vec<f64> = ties.iter().map(|t| t.values().sum()).collect();
+        let mut best: Option<Pair> = None;
+        for (a, others) in ties.iter().enumerate().skip(1) {
+            for (b, how) in others.iter().filter(|(b, _)| **b > a) {
+                let share = how / all[a].min(all[*b]).max(1.0) / (groups[a].len() + groups[*b].len()) as f64;
+                let fits = groups[a].len() + groups[*b].len() <= FULL;
+                let pair = Pair(share, a, *b);
+                if fits && share > 0.02 && best.as_ref().is_none_or(|b| pair > *b) {
+                    best = Some(pair);
+                }
+            }
+        }
+        let Some(Pair(_, to, from)) = best else { break };
+        for (n, how) in std::mem::take(&mut ties[from]) {
+            ties[n].remove(&from);
+            if n != to {
+                *ties[to].entry(n).or_insert(0.0) += how;
+                *ties[n].entry(to).or_insert(0.0) += how;
+            }
+        }
+        let moved = std::mem::take(&mut groups[from]);
+        groups[to].extend(moved);
+    }
+    let mut out = names.clone();
+    for group in groups.into_iter().skip(1).filter(|g| g.len() >= FEWEST) {
+        // One with a plain name says more about all of them.
+        let known = |f: &usize| {
+            let by = by[*f].iter().filter(|n| group.contains(n)).count();
+            by as f64 / (1 + names[*f].matches('_').count()) as f64
+        };
+        let head = group.iter().max_by(|a, b| known(a).total_cmp(&known(b)).then(b.cmp(a)));
+        let head = *head.expect("a group has files");
+        let of = &names[head];
+        let mut taken: HashSet<String> = HashSet::new();
+        for file in group.iter().copied().filter(|f| *f != head) {
+            let whole = names[file].as_str();
+            let short = whole.strip_prefix(&**of).and_then(|n| n.strip_prefix('_'));
+            let short = short.or_else(|| whole.strip_suffix(&**of).and_then(|n| n.strip_suffix('_')));
+            let fine = |n: &&str| {
+                syn::parse_str::<syn::Ident>(n).is_ok() && !VAGUE.contains(n) && !names.iter().any(|o| o == n)
+            };
+            let name = short.filter(fine).filter(|n| !taken.contains(*n)).unwrap_or(whole);
+            taken.insert(name.to_string());
+            out[file] = format!("{of}/{name}");
+        }
+    }
+    out
+}
+
 /// The files, which are in the directory, as rustfmt has them.
 fn formatted(directory: &Path, mut apart: Apart) -> Apart {
     let main = directory.join("main.rs");
@@ -169,7 +251,7 @@ fn unneeded(
 ) -> Option<Result<Vec<(String, String)>, String>> {
     std::fs::write(directory.join("main.rs"), &apart.main).ok()?;
     for (name, text) in &apart.files {
-        std::fs::write(directory.join(format!("{name}.rs")), text).ok()?;
+        write(directory, name, text).ok()?;
     }
     let mut run = Command::new("rustc");
     let size = apart.main.len() + apart.files.iter().map(|(_, text)| text.len()).sum::<usize>();
@@ -193,7 +275,8 @@ fn unneeded(
             continue;
         }
         for s in d["spans"].as_array().into_iter().flatten().filter(|s| s["is_primary"] == true) {
-            let file = Path::new(s["file_name"].as_str()?).file_stem()?.to_str()?.to_string();
+            let file = Path::new(s["file_name"].as_str()?);
+            let file = file.strip_prefix(directory).unwrap_or(file).with_extension("").to_str()?.to_string();
             let text = apart.files.iter().find(|(n, _)| *n == file).map_or(&apart.main, |(_, text)| text);
             let place = |k: &str| s[k].as_u64().map(|n| n as usize);
             let said = text.get(place("byte_start")?..place("byte_end")?)?;
@@ -562,6 +645,32 @@ impl<'a> Program<'a> {
         homes
     }
 
+    /// The names of the files, with the directories that they are in if there are many.
+    fn directories(&self, homes: &[Vec<usize>], names: Vec<String>) -> Vec<String> {
+        if names.len() <= MANY {
+            return names;
+        }
+        let mut home = vec![0; self.units.len()];
+        for (i, h) in homes.iter().enumerate() {
+            h.iter().for_each(|n| home[*n] = i);
+        }
+        let mut ties: Vec<HashMap<usize, f64>> = vec![HashMap::new(); names.len()];
+        for (n, others) in self.ties().into_iter().enumerate() {
+            for (other, how) in others {
+                let (a, b) = (home[n], home[other]);
+                if a != b && a > 0 && b > 0 {
+                    *ties[a].entry(b).or_insert(0.0) += how;
+                }
+            }
+        }
+        let mut by: Vec<HashSet<usize>> = vec![HashSet::new(); names.len()];
+        for (n, u) in self.units.iter().enumerate() {
+            let own = u.names.own.iter().filter_map(|name| self.declared.get(name));
+            own.for_each(|other| _ = by[home[*other]].insert(home[n]));
+        }
+        grouped(ties, &by, names)
+    }
+
     /// What the files are called. The first one is `main`.
     fn file_names(&self, homes: &[Vec<usize>], externs: &[String]) -> Vec<String> {
         let words = |name: &str| -> Vec<String> { called(name).split('_').map(str::to_string).collect() };
@@ -751,7 +860,25 @@ impl<'a> Program<'a> {
         }
         let (_, main) = texts.remove(0);
         texts.sort();
-        let mut mods: Vec<String> = texts.iter().map(|(name, _)| format!("mod {name};\n")).collect();
+        let mut inside: BTreeMap<String, String> = BTreeMap::new();
+        for (name, _) in &texts {
+            if let Some((directory, name)) = name.split_once('/') {
+                inside.entry(directory.to_string()).or_default().push_str(&format!("pub mod {name};\n"));
+            }
+        }
+        for (name, text) in &mut texts {
+            if let Some(mods) = inside.get(name) {
+                *text = format!("{mods}\n{text}");
+            }
+            // What is beside the program's code is one more directory away.
+            if name.contains('/') {
+                for how in ["include_str!(\"", "include_bytes!(\""] {
+                    *text = text.replace(&format!("{how}../"), &format!("{how}../../"));
+                }
+            }
+        }
+        let own = texts.iter().filter(|(name, _)| !name.contains('/'));
+        let mut mods: Vec<String> = own.map(|(name, _)| format!("mod {name};\n")).collect();
         if self.file.items.iter().any(|i| matches!(i, Item::Mod(m) if m.ident == "support")) {
             mods.push("mod support;\n".to_string());
         }
@@ -932,9 +1059,10 @@ impl<'a> Program<'a> {
 }
 
 /// Words that do not tell what a file is about.
-const VAGUE: [&str; 18] = [
+const VAGUE: [&str; 33] = [
     "new", "get", "set", "has", "is", "next", "default", "call", "make", "with", "from", "for", "and", "add",
-    "data", "instance", "host", "start",
+    "data", "instance", "host", "start", "all", "left", "right", "name", "kind", "index", "count", "none",
+    "not", "can", "may", "must", "other", "value", "step",
 ];
 
 /// Traits of the library, and of the support library, whose methods a program calls without naming them.
@@ -971,7 +1099,7 @@ impl<'a> Unit<'a> {
 
 /// How the program calls one of its files, of which the first is the main one.
 fn path(files: &[String], file: usize) -> String {
-    if file == 0 { "crate".to_string() } else { format!("crate::{}", files[file]) }
+    if file == 0 { "crate".to_string() } else { format!("crate::{}", files[file].replace('/', "::")) }
 }
 
 /// What a file about something with this name is called: `dasher` for `AnonymousDasher3`.
@@ -1074,6 +1202,21 @@ mod tests {
             assert!(apart.main.contains(part), "{part} is not in {}", apart.main);
         }
         assert!(apart.files.iter().all(|(_, text)| text.lines().count() <= MOST + MOST / 2));
+    }
+
+    #[test]
+    fn files_that_belong_together_share_a_directory() {
+        let names = ["main", "ship", "ship_cargo", "sail", "price", "crew"].map(str::to_string).to_vec();
+        let mut ties = vec![HashMap::new(); 6];
+        for (a, b, how) in [(1, 5, 4.0), (1, 2, 4.0), (1, 3, 3.0), (2, 3, 1.0), (3, 4, 0.05), (4, 0, 5.0)] {
+            ties[a].insert(b, how);
+            ties[b].insert(a, how);
+        }
+        let by = [vec![], vec![2, 3], vec![1], vec![1], vec![0], vec![1]].map(|b| b.into_iter().collect());
+        assert_eq!(
+            grouped(ties, &by, names),
+            ["main", "ship", "ship/cargo", "ship/sail", "price", "ship/crew"]
+        );
     }
 
     #[test]
