@@ -639,6 +639,7 @@ whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
+whole-program/ClocksOfManyParts
 whole-program/ClosedForNothing
 whole-program/CollectedByLoops
 whole-program/CollectedOwn

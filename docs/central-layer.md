@@ -165,7 +165,8 @@ constructor checks what it is given, if it finds nothing wrong. What a block of 
 asks for it counts as written out. A number or a text that the program works out at the start, from
 nothing but itself, is worked out by the porter
 ([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`, and so is
-what the constructor of an `enum` finds for each of its constants. What
+what the constructor of an `enum` finds for each of its constants. Constants of several classes that have
+one name and one value are one ([`once.rs`](../crates/central/src/constants/once.rs)). What
 is made at the start and never changes after that is a `static`, in a `LazyLock` where code has to
 make it ([`unchanged.rs`](../crates/central/src/unchanged.rs)); only what changes belongs to what the
 program shares.
@@ -347,7 +348,7 @@ one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who
 and not from the classes and packages of the program: a function goes to what uses it or to the type
 that it is about, and the methods of a type that is larger than a file go to the subjects that they
 belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
-its types or functions have in common. Where there are more than 24, those that have the most to do with
+its types or functions have in common. A constant that many files use is in `main.rs`. Where there are more than 24, those that have the most to do with
 one another share a directory, which is called after the one that the others name the most: `battle.rs`,
 `battle/launch.rs`, `battle/impact.rs`. `--one-file` keeps all in `main.rs`, as does printing.
 

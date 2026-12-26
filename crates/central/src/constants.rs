@@ -7,12 +7,14 @@
 //! - `filled`: a block of code that only puts such values into a table is part of the table's value.
 //! - `sets`: one that is only asked whether it has something is a list: `const KEYWORDS: [&str; 4]`, and
 //!   `KEYWORDS.contains(&word)`. Looking through a few values is quicker than hashing one.
+//! - `once`: a number that several classes declare under the same name is declared once.
 //! - `lookups`: a map that is only looked into is a function: `match name { "small" => Some(1), .. }`.
 
 mod checked;
 mod evaluated;
 mod filled;
 mod lookups;
+mod once;
 mod sets;
 
 use crate::construct::{Part, plan};
@@ -28,6 +30,7 @@ pub fn improve(p: &mut Closed) {
     }
     evaluated::improve(p);
     evaluated::give(p);
+    once::improve(p);
     checked::improve(p, &Known::of(p));
     let known = Known::of(p);
     filled::improve(p, &known);
