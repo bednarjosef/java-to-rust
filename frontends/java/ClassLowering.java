@@ -1388,8 +1388,13 @@ final class ClassLowering {
             return op(Json.tuple("List", type(part)), m, "list.reversed", List.of(things));
         }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
-        if (sym.name.contentEquals("next") && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
+        boolean first = sym.name.contentEquals("next");
+        if ((first || sym.name.contentEquals("hasNext")) && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
                 && walk.meth instanceof JCFieldAccess of && "iter".equals(JavaOps.operation((MethodSymbol) of.sym))) {
+            if (!first) {
+                String none = op("\"Bool\"", m, "is_empty", List.of(needed(value(of.selected), of.selected)));
+                return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", none));
+            }
             // `things.iterator().next()`: the first, which has to be there.
             String things = op(Json.tuple("Stream", type(m.type)), m, "stream", List.of(needed(value(of.selected), of.selected)));
             return op(m.type, m, "opt.need", List.of(op(Json.tuple("Opt", type(m.type)), m, "stream.first", List.of(things))));
