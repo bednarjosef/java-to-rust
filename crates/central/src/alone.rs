@@ -5,7 +5,7 @@
 use crate::ir::*;
 use crate::simplify::{make, number};
 use crate::specialize::Closed;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 
 const EQUALS: &str = "equals/1";
 const HASH: &str = "hashCode/0";
@@ -54,13 +54,42 @@ fn lacking(p: &Closed, name: &str, op: &str) -> HashSet<String> {
         _ => {}
     };
     p.methods.values().for_each(|m| walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {}));
+    if asked.is_empty() {
+        return HashSet::new();
+    }
+    let mut near: HashMap<&str, Vec<&str>> = HashMap::new();
+    for c in p.classes.keys() {
+        for above in p.supers(c).filter(|s| p.classes.contains_key(*s)) {
+            near.entry(above).or_default().push(c);
+            near.entry(c).or_default().push(above);
+        }
+    }
     let mut out = HashSet::new();
-    for class in asked {
-        let made = || p.created.iter().filter(|c| p.extends(c, &class));
-        let classes = made().all(|c| p.classes[c].kind == ClassKind::Class);
-        if classes && made().any(|c| p.implementation(c, name).is_some()) {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for class in &asked {
+        if seen.contains(class.as_str()) {
+            continue;
+        }
+        // What is asked of one is written for all that something of the program stands for together.
+        let family = related(p, &near, class);
+        seen.extend(&family);
+        let made = || family.iter().filter(|c| p.created.contains(**c));
+        if made().any(|c| p.implementation(c, name).is_some()) {
             let without = made().filter(|c| p.implementation(c, name).is_none());
-            out.extend(without.map(|c| topmost(p, c)));
+            let classes = without.filter(|c| p.classes[**c].kind == ClassKind::Class);
+            out.extend(classes.map(|c| topmost(p, c)));
+        }
+    }
+    out
+}
+
+/// The classes of the program that have something above or below them in common with the class.
+fn related<'p>(p: &'p Closed, near: &HashMap<&str, Vec<&'p str>>, class: &str) -> HashSet<&'p str> {
+    let mut out = HashSet::new();
+    let mut left: Vec<&str> = p.classes.get_key_value(class).map(|(c, _)| c.as_str()).into_iter().collect();
+    while let Some(c) = left.pop() {
+        if out.insert(c) {
+            left.extend(near.get(c).into_iter().flatten());
         }
     }
     out

@@ -298,7 +298,14 @@ impl Gen<'_> {
                 tight(&code, prec, 46)
             })
             .collect();
-        let tests = tests.join(" && ");
+        let mut tests = tests.join(" && ");
+        if !copy {
+            // What looks for a key takes a loan of any type, and this one is of a loan.
+            for method in ["contains", "contains_key", "get", "remove", "shift_remove"] {
+                let by = |mark: &str| format!(".{method}({mark}{})", l.rust);
+                tests = tests.replace(&by(""), &by("*"));
+            }
+        }
         self.leave(known);
         if leaves(&tests) || self.pre != pre || !copy && !reaches(&tests, &l.rust) && !gives(&tests, &l.rust)
         {

@@ -1,109 +1,26 @@
 //! What a value is called first is what it is called: `for id in 0..n { .. }` for
 //! `for i in 0..n { let id = i; .. }`, and `let Some(next) = queue.pop() else { break };` for one that
-//! gives `next` the value after it. And a name begins where it has its value. What only gives another
-//! name to what has one, as in `let tower = target;` or `let limit = MOST;`, goes, and what it named
-//! has the name that it had. A name with a number, which tells it from another one, loses the number
-//! where the other one is not needed any more, or gets the name of the field that it is.
+//! gives `next` the value after it. And a name begins where it has its value. A name with a number,
+//! which tells it from another one, loses the number where the other one is not needed any more, or
+//! gets the name of the field that it is.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_fields, all_functions, arguments, is_name, parsed, times_alone};
+use super::syntax::{all_fields, all_functions, arguments, is_name, parsed, renamed, times_alone};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
-    let mut now: Option<String> = None;
-    for step in [once, once, first_names, first_names, first_names, without_numbers, without_numbers] {
-        now = step(now.as_deref().unwrap_or(text)).or(now);
+    let mut now = once(text, false);
+    for moves in [false, true, true, true] {
+        now = once(now.as_deref().unwrap_or(text), moves).or(now);
+    }
+    for _ in 0..2 {
+        now = without_numbers(now.as_deref().unwrap_or(text)).or(now);
     }
     now
-}
-
-/// The program with the first name of a value where another one stands for it.
-fn first_names(text: &str) -> Option<String> {
-    let file = parsed(text)?;
-    let mut edits = Edits::new(text);
-    let mut found = false;
-    for (_, _, sig, block) in all_functions(&file) {
-        let mut bound = Bound(Vec::new());
-        sig.inputs.iter().for_each(|i| bound.visit_fn_arg(i));
-        bound.visit_block(block);
-        let names = |changing: bool| -> HashSet<String> {
-            let found = bound.0.iter().filter(|p| p.mutability.is_some() == changing);
-            found.map(|p| p.ident.to_string()).collect()
-        };
-        let mut seconds = Seconds {
-            steady: names(false),
-            changing: names(true),
-            edits: &mut edits,
-            touched: HashSet::new(),
-        };
-        seconds.visit_block(block);
-        found |= !seconds.touched.is_empty();
-    }
-    found.then(|| edits.rendered(&(0..text.len())))
-}
-
-/// Whether the name is one of a constant, and not of a type or function.
-fn is_constant(name: &str) -> bool {
-    name.len() > 1 && !name.contains(char::is_lowercase)
-}
-
-struct Seconds<'e, 't> {
-    /// The names of the function's variables that change, and of those that do not.
-    changing: HashSet<String>,
-    steady: HashSet<String>,
-    edits: &'e mut Edits<'t>,
-    /// The names that something has been done to; what else there is to do to them comes later.
-    touched: HashSet<String>,
-}
-
-impl Seconds<'_, '_> {
-    fn second(&mut self, l: &syn::Local, then: &[Stmt]) {
-        let (Pat::Ident(second), Some(init)) = (&l.pat, &l.init) else { return };
-        let (Expr::Path(first), None) = (&*init.expr, &init.diverge) else { return };
-        let Some(first) = first.path.get_ident() else { return };
-        let (of, name) = (second.ident.to_string(), first.to_string());
-        if second.mutability.is_some()
-            || second.by_ref.is_some()
-            || second.subpat.is_some()
-            || self.changing.contains(&name)
-            || !self.steady.contains(&name) && !is_constant(&name)
-            || [&of, &name].iter().any(|n| self.touched.contains(*n))
-        {
-            return;
-        }
-        if of != name {
-            let mut uses = Uses { of: &second.ident, first, all: Vec::new(), other: 0, again: false };
-            then.iter().for_each(|s| uses.visit_stmt(s));
-            let there: usize = then.iter().map(|s| times_alone(s.to_token_stream(), &second.ident)).sum();
-            if uses.again || uses.all.len() + uses.other != there {
-                return;
-            }
-            for (at, text) in uses.all {
-                self.edits.put(at, text);
-            }
-        }
-        self.edits.without(at(l));
-        self.touched.extend([of, name]);
-    }
-}
-
-impl<'a> Visit<'a> for Seconds<'_, '_> {
-    fn visit_block(&mut self, b: &'a syn::Block) {
-        for (i, s) in b.stmts.iter().enumerate() {
-            if let Stmt::Local(l) = s {
-                self.second(l, &b.stmts[i + 1..]);
-            }
-        }
-        visit::visit_block(self, b);
-    }
-
-    fn visit_macro(&mut self, m: &'a syn::Macro) {
-        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
-    }
 }
 
 /// The program with better names than `target2`.
@@ -252,14 +169,14 @@ impl<'a> Visit<'a> for Numbers<'_, '_> {
 }
 
 /// Where a name is used, and what to write there for it to be another one.
-struct Uses<'n> {
-    of: &'n syn::Ident,
-    first: &'n syn::Ident,
-    all: Vec<(At, String)>,
+pub struct Uses<'n> {
+    pub of: &'n syn::Ident,
+    pub first: &'n syn::Ident,
+    pub all: Vec<(At, String)>,
     /// How often it is the name of a field.
-    other: usize,
+    pub other: usize,
     /// Whether one of the two names is given to something else.
-    again: bool,
+    pub again: bool,
 }
 
 impl<'a> Visit<'a> for Uses<'_> {
@@ -315,15 +232,17 @@ fn filled(l: &syn::ExprLit, from: &syn::Ident, to: &syn::Ident, out: &mut Vec<(A
     }
 }
 
-fn once(text: &str) -> Option<String> {
+/// `moves`: whether to look for values that get another name after they are made.
+fn once(text: &str, moves: bool) -> Option<String> {
     let file = parsed(text)?;
-    let mut names = Names { edits: Edits::new(text), found: false };
+    let mut names = Names { edits: Edits::new(text), moves, found: false };
     all_functions(&file).for_each(|(_, _, _, block)| names.visit_block(block));
     names.found.then(|| names.edits.rendered(&(0..text.len())))
 }
 
 struct Names<'t> {
     edits: Edits<'t>,
+    moves: bool,
     found: bool,
 }
 
@@ -354,9 +273,54 @@ impl Names<'_> {
         }
     }
 
+    /// Gives a value from the start the name that it has in the end: `let mut list = Vec::new();
+    /// list.push(1); let words = list;`.
+    fn moved(&mut self, b: &syn::Block) -> bool {
+        for (j, s) in b.stmts.iter().enumerate() {
+            let Stmt::Local(l) = s else { continue };
+            let (Pat::Ident(to), Some(init)) = (&l.pat, &l.init) else { continue };
+            let Expr::Path(from) = &*init.expr else { continue };
+            let Some(from) = from.path.get_ident() else { continue };
+            let uses = |list: &[Stmt], name| {
+                list.iter().map(|s| times_alone(s.to_token_stream(), name)).sum::<usize>()
+            };
+            let plain = |p: &PatIdent| p.by_ref.is_none() && p.subpat.is_none();
+            let begins = b.stmts[..j].iter().enumerate().rev().find_map(|(i, s)| match s {
+                Stmt::Local(syn::Local { pat: Pat::Ident(p), init: Some(_), .. }) if p.ident == *from => {
+                    plain(p).then_some((i, p.mutability.is_some()))
+                }
+                _ => None,
+            });
+            let Some((i, mutable)) = begins else { continue };
+            if init.diverge.is_some()
+                || !plain(to)
+                || to.ident.to_string().ends_with(|c: char| c.is_ascii_digit())
+                || !l.attrs.is_empty()
+                || uses(&b.stmts[j + 1..], from) > 0
+                || uses(&b.stmts[i..j], &to.ident) > 0
+                || b.stmts[i..j].iter().any(|s| Field::finds(s, from))
+            {
+                continue;
+            }
+            let Stmt::Local(first) = &b.stmts[i] else { continue };
+            let mark = if mutable || to.mutability.is_some() { "mut " } else { "" };
+            for s in &b.stmts[i + 1..j] {
+                renamed(s.to_token_stream(), &from.to_string(), &to.ident.to_string(), &mut self.edits);
+            }
+            self.edits.put(at(&first.pat), format!("{mark}{}", to.ident));
+            self.edits.without(at(l));
+            self.found = true;
+            return true;
+        }
+        false
+    }
+
     /// Gives what `pat` binds the name that the first statement gives it, if nothing else uses the
     /// first name.
     fn renamed(&mut self, pat: &Pat, then: &[Stmt]) {
+        if self.moves {
+            return;
+        }
         let Some(Stmt::Local(l)) = then.first() else { return };
         let to = if let Pat::Type(t) = &l.pat { &*t.pat } else { &l.pat };
         let (Pat::Ident(to), Some(init)) = (to, &l.init) else { return };
@@ -432,8 +396,40 @@ impl<'a> Visit<'a> for Short<'_> {
     }
 }
 
+/// Whether the code makes or takes apart something with a field of the name.
+struct Field<'a>(&'a syn::Ident, bool);
+
+impl Field<'_> {
+    fn finds(s: &Stmt, name: &syn::Ident) -> bool {
+        let mut look = Field(name, false);
+        look.visit_stmt(s);
+        look.1
+    }
+}
+
+impl<'a> Visit<'a> for Field<'_> {
+    fn visit_member(&mut self, m: &'a syn::Member) {
+        self.1 |= matches!(m, syn::Member::Named(n) if n == self.0);
+    }
+
+    fn visit_expr_field(&mut self, f: &'a syn::ExprField) {
+        self.visit_expr(&f.base);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
+}
+
 impl<'a> Visit<'a> for Names<'_> {
     fn visit_block(&mut self, b: &'a syn::Block) {
+        if self.moves {
+            // One by one: the next round sees what it is called then.
+            if !self.moved(b) {
+                visit::visit_block(self, b);
+            }
+            return;
+        }
         for (i, s) in b.stmts.iter().enumerate() {
             let Stmt::Local(l) = s else { continue };
             match &l.init {
@@ -494,25 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn second_names() {
-        check(
-            "fn aim(units: &[Unit], target: usize) -> Shot {
-                 let unit = target;
-                 let kind = KIND_SHOT;
-                 let level = units[unit].level;
-                 println!(\"{unit} {:>3} {unit:>4}\", unit + 1);
-                 let again = unit;
-                 Shot { unit, kind, level: level + again }
-             }",
-            "fn aim(units: &[Unit], target: usize) -> Shot {
-                 let level = units[target].level;
-                 println!(\"{target} {:>3} {target:>4}\", target + 1);
-                 Shot { unit: target, kind: KIND_SHOT, level: level + target }
-             }",
-        );
-    }
-
-    #[test]
     fn numbers() {
         check(
             "fn hit(&mut self, target: usize, damage: i32) {
@@ -547,19 +524,19 @@ mod tests {
     }
 
     #[test]
-    fn names_of_their_own() {
-        // What the first name stands for changes, or it stands for something else later.
-        let text = "fn sum(mut at: usize, to: usize, all: &[usize]) -> usize {
-                 let from = at;
-                 at += to;
-                 let end = to;
-                 let sum: usize = all.iter().map(|to| to + end).sum();
-                 let mut left = to;
-                 left -= from;
-                 sum + at + left
-             }";
-        check(text, text);
-        let text = "fn main() { let _flush = Flush; run(); }";
-        check(text, text);
+    fn a_value_has_the_name_that_it_gets_in_the_end() {
+        let before = "fn f() -> V {\n    let mut list = V::new();\n    list.push(1);\n    let words = list;\n    words.shown();\n    words\n}\n";
+        let after = "fn f() -> V {\n    let mut words = V::new();\n    words.push(1);\n        words.shown();\n    words\n}\n";
+        assert_eq!(one_name(before).as_deref(), Some(after));
+        assert_eq!(
+            one_name("fn f() {\n    let list = V::new();\n    let words = list;\n    list.b(words);\n}\n"),
+            None
+        );
+        assert_eq!(
+            one_name(
+                "fn f() {\n    let list = 1;\n    let p = P { list: 2 };\n    let words = list;\n    g(words, p);\n}\n"
+            ),
+            None
+        );
     }
 }

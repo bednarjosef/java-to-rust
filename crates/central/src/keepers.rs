@@ -26,22 +26,69 @@ pub fn keepers(p: &mut Closed) -> bool {
         return false;
     }
     let lone = crate::only::only(p);
+    let mut about = About::new(p);
     let mut any = false;
     for (key, of) in all {
         // What the program has only one of is not handed around at all in the end.
         if !lone.contains(&of)
-            && let Some(kept) = kept(p, &key, &of)
+            && let Some(kept) = kept(p, &about, &key, &of)
         {
             instead(p, &key, &kept);
+            about = About::new(p);
             any = true;
         }
     }
     any
 }
 
+/// The methods that make objects of each class or have to do with their fields, and its constructors.
+struct About(HashMap<String, Vec<MethodKey>>);
+
+impl About {
+    fn new(p: &Closed) -> About {
+        let mut out: HashMap<String, Vec<MethodKey>> = HashMap::new();
+        for (k, m) in &p.methods {
+            let classes = std::cell::RefCell::new(HashSet::new());
+            let see = |class: &str| {
+                let mut classes = classes.borrow_mut();
+                if !classes.contains(class) {
+                    classes.insert(class.to_string());
+                }
+            };
+            if m.kind == MethodKind::Ctor {
+                see(&k.0);
+            }
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| match (&e.kind, &e.ty) {
+                    (ExprKind::Field { class, .. }, _) | (ExprKind::New { .. }, Type::Class(class, _)) => {
+                        see(class);
+                    }
+                    _ => {}
+                },
+                &mut |s| {
+                    if let StmtKind::Construct { on: Type::Class(c, _), .. } = &s.kind {
+                        see(c);
+                    }
+                },
+            );
+            for class in classes.into_inner() {
+                out.entry(class).or_default().push(k.clone());
+            }
+        }
+        About(out)
+    }
+
+    fn methods<'a>(&self, p: &'a Closed, class: &str) -> Vec<(&'a MethodKey, &'a Method)> {
+        let all = self.0.get(class).into_iter().flatten();
+        all.filter_map(|k| p.methods.get_key_value(k)).collect()
+    }
+}
+
 /// The fields that hold an object of a class which made theirs: the field, and the class.
 fn candidates(p: &Closed) -> Vec<(FieldKey, String)> {
-    let mut makers: HashSet<(&str, &str)> = HashSet::new();
+    // By what is made: who makes it.
+    let mut makers: HashMap<&str, HashSet<&str>> = HashMap::new();
     for m in p.methods.values() {
         walk(
             m.body.as_deref().unwrap_or_default(),
@@ -50,7 +97,7 @@ fn candidates(p: &Closed) -> Vec<(FieldKey, String)> {
                 let Type::Class(made, _) = &e.ty else { return };
                 for a in args {
                     if let (ExprKind::This, Type::Class(by, _)) = (&a.kind, &a.ty) {
-                        makers.insert((made, by));
+                        makers.entry(made).or_default().insert(by);
                     }
                 }
             },
@@ -59,9 +106,10 @@ fn candidates(p: &Closed) -> Vec<(FieldKey, String)> {
     }
     let mut out = Vec::new();
     for (name, c) in p.classes.iter().filter(|(_, c)| c.kind == ClassKind::Class) {
+        let Some(by) = makers.get(name.as_str()) else { continue };
         for f in c.fields.iter().filter(|f| !f.is_static) {
             if let Type::Class(of, _) = &f.ty
-                && makers.iter().any(|(made, by)| made == name && p.extends(by, of))
+                && by.iter().any(|by| p.extends(by, of))
             {
                 out.push(((name.clone(), f.name.clone()), of.clone()));
             }
@@ -114,8 +162,9 @@ struct Kept {
     ctors: HashMap<MethodKey, usize>,
 }
 
-fn kept(p: &Closed, key: &FieldKey, of: &str) -> Option<Kept> {
+fn kept(p: &Closed, about: &About, key: &FieldKey, of: &str) -> Option<Kept> {
     let (class, field) = key;
+    let methods = about.methods(p, class);
     if p.classes.keys().any(|c| c != class && p.extends(c, class)) {
         return None;
     }
@@ -137,7 +186,7 @@ fn kept(p: &Closed, key: &FieldKey, of: &str) -> Option<Kept> {
         0
     };
     let mut ctors: HashMap<MethodKey, usize> = HashMap::new();
-    for (k, m) in &p.methods {
+    for &(k, m) in &methods {
         let body = m.body.as_deref().unwrap_or_default();
         walk(
             body,
@@ -186,7 +235,7 @@ fn kept(p: &Closed, key: &FieldKey, of: &str) -> Option<Kept> {
     }
     // Everyone who makes one gives it the object that it is in.
     let (mut within, mut ok, mut extended) = (true, true, false);
-    for (k, m) in &p.methods {
+    for (k, m) in methods {
         let body = m.body.as_deref().unwrap_or_default();
         let mut sites = 0;
         walk(
@@ -222,7 +271,9 @@ fn kept(p: &Closed, key: &FieldKey, of: &str) -> Option<Kept> {
     let mut fields = Vec::new();
     for (c, name) in wanted {
         let ty = &p.classes.get(&c)?.fields.iter().find(|f| f.name == name && !f.is_static)?.ty;
-        if !stays(p, &(c.clone(), name.clone()), within) || !(is_plain(p, ty) || within && is_small(ty)) {
+        if !stays(p, about, &(c.clone(), name.clone()), within)
+            || !(is_plain(p, ty) || within && is_small(ty))
+        {
             return None;
         }
         let (first, rest) = name.split_at(name.chars().next()?.len_utf8());
@@ -268,8 +319,8 @@ fn known_there(p: &Closed, k: &MethodKey, body: &[Stmt], class: &str, field: &Fi
 
 /// Whether the field only ever has the value that the constructors give it before anything else can
 /// see the object. `handed`: an object in it has to be one that the constructor was given.
-fn stays(p: &Closed, field: &FieldKey, handed: bool) -> bool {
-    p.methods.iter().all(|(k, m)| {
+fn stays(p: &Closed, about: &About, field: &FieldKey, handed: bool) -> bool {
+    about.methods(p, &field.0).into_iter().all(|(k, m)| {
         let body = m.body.as_deref().unwrap_or_default();
         let mut set = 0;
         walk(

@@ -120,6 +120,10 @@ pub struct Facts {
     pub positions: Positions,
     /// The containers that are only written before anything else has them, by their nodes.
     pub settled: HashSet<u32>,
+    /// The fields that get their values while nobody else has the object, as they are written there.
+    pub given_first: HashSet<ExprId>,
+    /// The classes whose objects get containers filled after they are made.
+    pub begun: HashSet<String>,
     /// What the changes of containers change: the expressions that give them.
     pub writes: HashSet<ExprId>,
     /// The nodes of an `i32` and an `i64` that are no place's, and of the `usize` in place of each.
@@ -185,8 +189,23 @@ impl Facts {
     }
 }
 
+/// What was found out about two classes, by their names.
+type Pairs<T> = std::cell::RefCell<HashMap<String, HashMap<String, T>>>;
+
+fn once<T: Clone>(known: &Pairs<T>, x: &str, y: &str, find: impl FnOnce() -> T) -> T {
+    if let Some(found) = known.borrow().get(x).and_then(|all| all.get(y)) {
+        return found.clone();
+    }
+    let found = find();
+    known.borrow_mut().entry(x.to_string()).or_default().insert(y.to_string(), found.clone());
+    found
+}
+
 struct Infer<'a> {
     p: &'a Closed,
+    /// Whether an object can be of both classes, or both extend one, and the nearest that both do.
+    related: Pairs<bool>,
+    above: Pairs<Option<String>>,
     f: Facts,
     method: MethodKey,
     line: u32,
@@ -238,6 +257,8 @@ pub fn infer(p: &Closed) -> Facts {
         positions: Positions::default(),
         writes: HashSet::new(),
         settled: HashSet::new(),
+        given_first: HashSet::new(),
+        begun: HashSet::new(),
         numbers: [(0, 0); 2],
         lent: Vec::new(),
         alike: Default::default(),
@@ -253,6 +274,8 @@ pub fn infer(p: &Closed) -> Facts {
     let method = (String::new(), String::new());
     let mut i = Infer {
         p,
+        related: Pairs::default(),
+        above: Pairs::default(),
         f: facts,
         method,
         line: 0,
@@ -361,7 +384,8 @@ pub fn infer(p: &Closed) -> Facts {
         why.write(&i.f);
     }
     i.f.sort_keys();
-    i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    let settled = crate::settled::find(p, &i.f, &i.writes);
+    (i.f.settled, i.f.given_first, i.f.begun) = (settled.nodes, settled.fields, settled.begun);
     i.f.young = crate::young::find(p);
     i.f.lends();
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
@@ -815,7 +839,7 @@ impl Infer<'_> {
         }
         let both = match (&self.f.nodes[a as usize].shape, &from.shape) {
             (Shape::Class(x), Shape::Class(y)) if !self.p.extends(x, y) && !self.p.extends(y, x) => {
-                self.above(x, y)
+                once(&self.above, x, y, || self.above(x, y))
             }
             _ => None,
         };
@@ -865,7 +889,7 @@ impl Infer<'_> {
                     self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
                         || self.p.classes.keys().any(|c| self.p.extends(x, c) && self.p.extends(y, c))
                 };
-                x != y && !related(x, y)
+                x != y && !once(&self.related, x, y, || related(x, y))
             }
             (x, y) => x != y,
         }
@@ -1586,7 +1610,9 @@ impl Infer<'_> {
                 while let Type::Array(inner) = of {
                     of = inner;
                 }
-                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)) {
+                let none = matches!(dims[0].kind, ExprKind::Int(0));
+                if !none && (!matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)))
+                {
                     self.mark(element.null);
                 }
                 out

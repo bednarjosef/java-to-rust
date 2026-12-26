@@ -97,6 +97,7 @@ mod outset;
 mod parts;
 mod passed;
 mod patterns;
+mod peeked;
 mod phantom;
 mod pieces;
 mod plan;
@@ -120,6 +121,7 @@ mod specialize;
 mod spread;
 mod still;
 mod stores;
+mod stretches;
 mod subjects;
 mod sunk;
 mod support;
@@ -139,6 +141,8 @@ mod unchanged;
 mod unions;
 mod unrelated;
 mod views;
+mod visit;
+mod walked;
 mod walks;
 mod whole;
 mod why;
@@ -420,6 +424,11 @@ fn worked() -> Option<f64> {
     Some(ticks.iter().sum::<f64>() / 100.0)
 }
 
+/// Says how long each of the passes since the last time has taken.
+pub(crate) fn passes_took() {
+    explained(&format!("the passes took, in seconds: {}", left::took()));
+}
+
 /// Says something else to them.
 pub(crate) fn explained(what: &str) {
     if CLOCK.get().is_some() {
@@ -473,6 +482,7 @@ fn made(mut program: ir::Program, options: &Options, whole: bool) -> Result<Outp
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");
+    passes_took();
     if whole {
         return written(&program, closed, options);
     }
@@ -493,6 +503,7 @@ fn made(mut program: ir::Program, options: &Options, whole: bool) -> Result<Outp
 fn written(program: &ir::Program, closed: specialize::Closed, options: &Options) -> Result<Output, Refusal> {
     let first = improved(closed)?;
     passed_step("improved");
+    passes_took();
     // With the classes that are used by themselves as structs that the enums hold, if that is nicer.
     let apart = parted(&first, options.explain);
     if first.methods.len() > MANY {

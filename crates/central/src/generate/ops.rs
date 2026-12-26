@@ -12,6 +12,7 @@ const UNSEEN: &str = "'\\0'..='\\x08' | '\\x0e'..='\\x1b' | '\\x7f'..='\\u{9f}' 
     | '\\u{202a}'..='\\u{202e}' | '\\u{2060}'..='\\u{206f}' | '\\u{feff}'";
 
 /// What a loop can walk over.
+#[derive(Clone)]
 pub struct Items {
     pub code: String,
     pub elem: Ty,
@@ -418,10 +419,27 @@ impl Gen<'_> {
     /// The class of objects that are places in a pool, and equal where their own `equals` says so.
     fn own_equals(&self, t: Ty) -> Option<String> {
         let Shape::Class(c) = self.f.shape(t) else { return None };
-        let family = self.family(c);
-        let own = |m: &String| self.p.implementation(m, "equals/1").is_some();
-        (family.storage == Storage::Pooled && !self.f.null(t) && family.members.iter().any(own))
-            .then(|| c.clone())
+        (self.pooled(c) && !self.f.null(t) && self.asks_contents(c)).then(|| c.clone())
+    }
+
+    /// Whether some object of the class is equal to another one: one whose `equals` is
+    /// `return this == other;` is not.
+    fn asks_contents(&self, class: &str) -> bool {
+        let same = |m: &Method| {
+            let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref() else {
+                return false;
+            };
+            let ExprKind::Binary { op: BinOp::Eq, l, r } = &e.kind else { return false };
+            let given = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == m.params[0].name);
+            let this = |e: &Expr| matches!(e.kind, ExprKind::This);
+            this(l) && given(r) || given(l) && this(r)
+        };
+        let key = |owner| (owner, "equals/1".to_string());
+        let of_class = |m: &&String| self.p.extends(m, class);
+        let asks = |m: &String| {
+            self.p.implementation(m, "equals/1").is_some_and(|o| !same(&self.p.methods[&key(o)]))
+        };
+        self.family(class).members.iter().filter(of_class).any(asks)
     }
 
     /// `it.equals(other, world)`, for two places in a pool.
@@ -586,6 +604,21 @@ impl Gen<'_> {
         if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
     }
 
+    /// Whether no two functions that the program writes for places of the type do the same: rustc can
+    /// make one `fn` of such two.
+    fn told_apart(&self, t: Ty) -> bool {
+        let mut seen = HashSet::new();
+        let mut apart = true;
+        crate::dissolve::each_expr(self.p, &mut |e| {
+            if matches!(e.kind, ExprKind::Lambda { .. })
+                && self.f.root(self.f.of(e).node) == self.f.root(t.node)
+            {
+                apart &= seen.insert(crate::specialize::form(e));
+            }
+        });
+        apart
+    }
+
     /// The `Option` that the name in a loop lends, as a place.
     fn whole_option(&self, v: Val) -> Val {
         match self.locals.values().any(|l| l.lent && l.rust == v.code) {
@@ -730,8 +763,53 @@ impl Gen<'_> {
         if there { code } else { format!("*{code}") }
     }
 
+    /// `a.getClass() == b.getClass()`, for two objects of a family: whether they are of one kind.
+    fn same_class(&mut self, a: &Expr, b: &Expr, not: bool) -> Option<(String, u8)> {
+        let (ExprKind::Op(of, a), ExprKind::Op(or, b)) = (&a.kind, &b.kind) else { return None };
+        let ([a], [b]) = (&a[..], &b[..]) else { return None };
+        if of != "class_of" || or != "class_of" {
+            return None;
+        }
+        let class = |e: &Expr| match self.f.shape(self.f.of(e)) {
+            Shape::Class(c) if !self.is_exception(c) => Some(c.clone()),
+            _ => None,
+        };
+        let (class, other) = (class(a)?, class(b)?);
+        let family = self.family(&class).clone();
+        if self.family_index(&class) != self.family_index(&other)
+            || !matches!(family.form, Form::Flat | Form::Enum)
+            || self.pooled(&class)
+        {
+            return None;
+        }
+        let flat = family.form == Form::Flat;
+        let mut kinds = Vec::new();
+        for e in [a, b] {
+            let v = self.val(e, false);
+            if v.null {
+                return None;
+            }
+            kinds.push(match () {
+                () if flat => format!("{}.kind", tight(&v.code, v.prec, ATOM)),
+                () if self.is_shared(&class) => format!("&{}", self.behind_count(e, &v)),
+                () => self.adapt_ref(&v, false),
+            });
+        }
+        let equals = if not { "!=" } else { "==" };
+        if flat && family.members.iter().all(|m| self.plan.held(self.p, m).is_empty()) {
+            self.kind_equal(&class);
+            return Some((format!("{} {equals} {}", kinds[0], kinds[1]), 50));
+        }
+        let mark = if flat { "&" } else { "" };
+        let [a, b] = [0, 1].map(|i| format!("std::mem::discriminant({mark}{})", kinds[i]));
+        Some((format!("{a} {equals} {b}"), 50))
+    }
+
     /// `==` on objects: whether they are the same one. The code, and how strongly it binds.
     pub fn same_object(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
+        if let Some(code) = self.same_class(a, b, not) {
+            return code;
+        }
         let (x, y) = (self.val(a, false), self.val(b, false));
         let equals = if not { "!=" } else { "==" };
         if let Shape::Class(c) = self.f.shape(x.ty).clone() {
@@ -763,12 +841,26 @@ impl Gen<'_> {
         }
         let null = x.null || y.null;
         if [&x, &y].iter().all(|v| *self.f.shape(v.ty) == Shape::Fn) {
-            if null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty)) {
+            let pointers = [&x, &y].iter().all(|v| self.f.is_pointer(v.ty) && self.told_apart(v.ty));
+            if !pointers && (null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty))) {
                 self.error("whether two functions are the same");
             }
+            let (no, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+            if pointers && null {
+                let is = |v: &Val| tight(&v.code, v.prec, ATOM);
+                if x.null && y.null {
+                    let [a, b] = [&x, &y].map(|v| format!("{}.map(|f| f as usize)", is(v)));
+                    return (format!("{a} {equals} {b}"), 50);
+                }
+                let (some, one) = if x.null { (&x, &y) } else { (&y, &x) };
+                let there = format!("{}.is_some_and(|f| std::ptr::fn_addr_eq(f, {}))", is(some), one.code);
+                return (format!("{no}{there}"), prec);
+            }
+            if pointers {
+                return (format!("{no}std::ptr::fn_addr_eq({}, {})", x.code, y.code), prec);
+            }
             let [a, b] = [&x, &y].map(|v| self.adapt_ref(v, false));
-            let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
-            return (format!("{not}Rc::ptr_eq({a}, {b})"), prec);
+            return (format!("{no}Rc::ptr_eq({a}, {b})"), prec);
         }
         if matches!(self.f.shape(x.ty), Shape::Class(c) if self.is_exception(c)) {
             // What an exception was caused by is one of those there are.
@@ -878,8 +970,13 @@ impl Gen<'_> {
             let family = self.family(c).clone();
             if family.storage == Storage::Pooled && !self.contents_apart(t) {
                 // They are compared by their places in the pool.
-                let equal = family.members.iter().find_map(|m| self.p.implementation(m, "equals/1"));
-                if what != "Ord" && equal.is_some() {
+                let index = self.plan.family_of.get(c);
+                let mut looked_for: Vec<String> = self.looked_for.clone();
+                looked_for.retain(|c| self.plan.family_of.get(c) == index);
+                if looked_for.is_empty() {
+                    looked_for.push(c.clone());
+                }
+                if what != "Ord" && looked_for.iter().any(|c| self.asks_contents(c)) {
                     self.error(format!(
                         "looking for objects of {}, which several places share, by their equals",
                         family.name
@@ -929,18 +1026,18 @@ impl Gen<'_> {
                 return;
             }
             if self.derives.entry(index).or_default().insert(what) {
-                for m in &family.members {
-                    for x in self.p.classes[m].fields.clone() {
-                        let t = self.f.fields[&(m.clone(), x.name.clone())];
-                        self.need(t, what, depth + 1);
+                let classes: std::collections::BTreeSet<String> =
+                    family.members.iter().flat_map(|m| super::lineage(self.p, m)).collect();
+                for m in classes {
+                    for x in self.p.classes[&m].fields.clone() {
+                        self.need(self.f.fields[&(m.clone(), x.name)], what, depth + 1);
                     }
                 }
             }
             return;
         }
         if n.shape == Shape::Fn && what == "PartialEq" {
-            // By where they are, which says nothing of a plain `fn`.
-            if self.f.is_pointer(t) {
+            if self.f.is_pointer(t) && !self.told_apart(t) {
                 self.error("whether two functions are the same");
             }
             return;
@@ -1997,6 +2094,23 @@ impl Gen<'_> {
         (patterns.join(", "), out)
     }
 
+    /// `all.extend_from_slice(&part[from..to])`
+    fn push_part(&mut self, to: &Expr, args: &[Expr]) -> Option<String> {
+        let (all, of) = (self.f.of(to), self.f.of(&args[0]));
+        let (elem, inner) = (self.f.arg(all, 0), self.f.arg(of, 0));
+        let same = self.f.null(inner) == self.f.null(elem) && self.f.dynamic(inner) == self.f.dynamic(elem);
+        if !same || !self.is_value(inner) || self.pooled_node(all) || self.pooled_node(of) {
+            return None;
+        }
+        self.held_twice(&args[0], elem);
+        let from = self.container(&args[0], false);
+        let all = self.container(to, true);
+        let (from, all) = (tight(&from.code, from.prec, ATOM), tight(&all.code, all.prec, ATOM));
+        let (low, high) = (self.index_code(&args[1]), self.index_code(&args[2]));
+        let code = part(&from, low, high);
+        (!conflicts(&all, &code)).then(|| format!("{all}.extend_from_slice(&{code})"))
+    }
+
     /// The local or the field with a list whose elements go into another one: the list itself if
     /// nothing needs it afterwards, or a loan of it.
     fn whole_list(&mut self, e: &Expr, elem: Ty) -> Option<(String, bool)> {
@@ -2102,6 +2216,9 @@ impl Gen<'_> {
     // ---- what a loop walks over
 
     pub fn items(&mut self, e: &Expr, write: bool) -> Items {
+        if let Some(items) = self.left(e) {
+            return items;
+        }
         if let Some(items) = self.document_items(e) {
             return items;
         }
@@ -2706,6 +2823,13 @@ impl Gen<'_> {
 
     /// An operation for what it does.
     pub fn op_effect(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
+        let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
+        let code = self.op_effect_as_is(e, name, args);
+        self.looked_for = around;
+        code
+    }
+
+    fn op_effect_as_is(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
         let top = std::mem::take(&mut self.top);
         match name {
             _ if super::body::frozen(self.f, e) => {
@@ -3376,6 +3500,13 @@ impl Gen<'_> {
 
     #[allow(clippy::too_many_lines)]
     pub fn op(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
+        let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
+        let v = self.op_as_is(e, name, args, write);
+        self.looked_for = around;
+        v
+    }
+
+    fn op_as_is(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
         let top = std::mem::take(&mut self.top);
         let ty = self.f.of(e);
         macro_rules! out {
@@ -3540,6 +3671,12 @@ impl Gen<'_> {
                         return out!("{b}.extend({items})");
                     }
                 }
+                if let ExprKind::Op(name, args_of) = &args[1].kind
+                    && name == "array.copy_range"
+                    && let Some(code) = self.push_part(&args[0], args_of)
+                {
+                    return self.own_val(code, ATOM, ty);
+                }
                 // What a stream gives needs no list of its own on the way.
                 let from = match &args[1].kind {
                     ExprKind::Op(n, of) if n == "stream.to_frozen_list" => self.stream_of(&of[0]),
@@ -3560,7 +3697,7 @@ impl Gen<'_> {
                     && let Some(given) = self.whole_list(&args[1], elem)
                     && !conflicts(&b, &given.0)
                 {
-                    let slice = given.1 && *self.f.shape(t) == Shape::List;
+                    let slice = given.1 && matches!(self.f.shape(t), Shape::List | Shape::Array);
                     if slice || !given.1 {
                         let how = if slice { "extend_from_slice" } else { "extend" };
                         return out!("{b}.{how}({})", given.0);
@@ -3892,6 +4029,7 @@ impl Gen<'_> {
             "list.copies" => {
                 let elem = self.f.arg(ty, 0);
                 let n = self.index(&args[0]);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 self.made(format!("vec![{x}; {n}]"), ty)
             }
@@ -4214,6 +4352,7 @@ impl Gen<'_> {
             "list.fill" => {
                 let (b, _) = base!(&args[0], true);
                 let elem = self.f.arg(self.f.of(&args[0]), 0);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 out!("{b}.fill({x})")
             }
@@ -4294,6 +4433,7 @@ impl Gen<'_> {
             "array.fill" => {
                 let (mut b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
+                self.held_twice(&args[1], elem);
                 let mut list = vec![("value".to_string(), self.own(&args[1], elem))];
                 let lets = self.all_ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let code = format!("{b}.fill({})", list[0].1);
@@ -4307,6 +4447,7 @@ impl Gen<'_> {
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
                 let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                self.held_twice(&args[3], elem);
                 let x = self.own(&args[3], elem);
                 out!("{b}[{}..{}].fill({x})", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36))
             }
@@ -4338,8 +4479,7 @@ impl Gen<'_> {
                 }
                 if name == "array.copy_range" {
                     let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
-                    let from = if from.0 == "0" { String::new() } else { tight(&from.0, from.1, 36) };
-                    return self.made(format!("{b}[{from}..{}].to_vec()", tight(&to.0, to.1, 36)), ty);
+                    return self.made(format!("{}.to_vec()", part(&b, from, to)), ty);
                 }
                 let is_whole = |e: &Expr| matches!(&e.kind, ExprKind::Op(n, of) if n == "array.len" && same_place(&of[0], &args[0]));
                 let whole = if v.mode == Mode::Own { v.code.clone() } else { format!("{b}.to_vec()") };
@@ -6625,6 +6765,21 @@ impl Gen<'_> {
         }
         let t = self.f.of(of);
         let elem = self.f.arg(t, 0);
+        if let ExprKind::Op(name, args) = &of.kind
+            && name == "list.copies"
+            && sep == "\"\""
+            && args[1].ty == Type::Str
+            && !self.f.null(elem)
+        {
+            let n = self.index(&args[0]);
+            let x = self.text_of(&args[1]);
+            let x = match x.strip_prefix('&') {
+                Some(x) => x.to_string(),
+                None if x.starts_with(['"', '*', '-']) && !x.ends_with('"') => format!("({x})"),
+                None => x,
+            };
+            return self.own_val(format!("{x}.repeat({n})"), ATOM, ty);
+        }
         if matches!(self.f.shape(t), Shape::List | Shape::Array)
             && self.is_text(elem)
             && !self.f.null(elem)
@@ -7123,4 +7278,31 @@ fn begun(code: String) -> String {
         end if code.starts_with('{') && end < code.len() => format!("({}){}", &code[..end], &code[end..]),
         _ => code,
     }
+}
+
+/// The classes of what an operation looks for in a container, or of the keys and elements of the one
+/// that it makes. None where it could be something else.
+fn looked_for(e: &Expr, name: &str, args: &[Expr]) -> Vec<String> {
+    fn classes(t: &Type, out: &mut Vec<String>) {
+        if let Type::Class(c, _) = t {
+            out.push(c.clone());
+        }
+        t.parts().iter().for_each(|t| classes(t, out));
+    }
+    let within = |t: &Type, out: &mut Vec<String>| match t {
+        t if t.vague() => {}
+        Type::Map(k, _) => classes(k, out),
+        Type::Set(of) | Type::List(of) | Type::Deque(of) | Type::Array(of) => classes(of, out),
+        _ => {}
+    };
+    let mut out = Vec::new();
+    match name.split_once('.') {
+        _ if name == "equals" => args.iter().for_each(|a| classes(&a.ty, &mut out)),
+        Some(("map" | "set" | "list" | "deque" | "array", what)) => {
+            let made = matches!(what, "of" | "empty") || what.starts_with("new") || args.is_empty();
+            within(if made { &e.ty } else { &args[0].ty }, &mut out);
+        }
+        _ => {}
+    }
+    out
 }

@@ -161,7 +161,7 @@ fn catches(p: &Closed) -> bool {
 }
 
 /// Calls `f` on each list of statements.
-fn lists(body: &[Stmt], f: &mut dyn FnMut(&[Stmt])) {
+pub fn lists(body: &[Stmt], f: &mut dyn FnMut(&[Stmt])) {
     f(body);
     for s in body {
         let mut inner: Vec<&[Stmt]> = Vec::new();

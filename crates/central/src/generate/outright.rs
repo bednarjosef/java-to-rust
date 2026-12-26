@@ -6,9 +6,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, names_in, parsed};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Stmt};
 
 /// Library methods that change what they are called on.

@@ -168,7 +168,7 @@ fn stepwise(
                 return false;
             };
             // What the statement gives a name to anyway needs no other one.
-            let short = p.classes[class].short.to_lowercase();
+            let short = crate::generate::snake(&p.classes[class].short);
             let name = named.clone().unwrap_or_else(|| numbers.name(&short));
             Expr { kind: ExprKind::Local(name), ..base.clone() }
         }

@@ -23,6 +23,9 @@ use hashbrown::HashSet;
 type Name = (String, String);
 
 pub fn improve(p: &mut Closed) {
+    if crate::enums::starts_watched(p.methods.values()) {
+        p.failing = evaluated::failing(p);
+    }
     evaluated::improve(p);
     checked::improve(p, &Known::of(p));
     let known = Known::of(p);

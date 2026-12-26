@@ -8,10 +8,10 @@ mod walk;
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, bare, is_name, names_in, parsed, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::ops::Range;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 use walk::{Parent, Part, tested, walk};
 

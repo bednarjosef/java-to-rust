@@ -7,9 +7,9 @@ use super::certain::copied;
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, is_name, parsed, times_alone, type_name};
 use super::typed::{Locals, Types, element};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// The longest text that is written twice where one of several tests becomes a pattern.

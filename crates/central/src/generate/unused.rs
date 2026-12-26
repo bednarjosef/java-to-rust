@@ -6,9 +6,9 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{arguments, bare, names_in, parsed, times_alone, type_name};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, FnArg, Pat, ReturnType, Stmt};
 
 /// How often what is gone leaves something else unused, at most.

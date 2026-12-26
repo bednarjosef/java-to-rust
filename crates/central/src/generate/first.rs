@@ -6,10 +6,10 @@ use super::syntax::{
     all_functions, arguments, first_in, goes_first, is_assignment, is_name, names_in, parsed, still,
     type_name,
 };
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::Expr;
-use syn::visit::{self, Visit};
 
 /// Where rustc complains: the place itself, and the others that it names.
 pub type Places = Vec<(usize, usize)>;

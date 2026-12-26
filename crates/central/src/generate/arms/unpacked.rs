@@ -9,9 +9,9 @@ use crate::generate::snake;
 use crate::generate::syntax::{
     all_fields, all_functions, arguments, is_assignment, parsed, times, type_name,
 };
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// What the methods of the standard library do that only look.

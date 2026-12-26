@@ -6,6 +6,7 @@ mod functions;
 mod inferred;
 mod leftover;
 mod lifetimes;
+mod unread;
 
 use crate::generate::{closing, split};
 use serde_json::Value;
@@ -65,6 +66,7 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     let Some(mut seen) = looked(&texts) else { return texts };
     // What clippy says again after it was tried is what the program does not build with.
     let mut asked: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut forgotten: BTreeSet<unread::Unread> = BTreeSet::new();
     for _ in 0..ROUNDS {
         let mut changes = std::mem::take(&mut seen.changes);
         changes.extend(elements::lent(&texts.main));
@@ -72,6 +74,22 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
         let changes = apart(changes);
         asked.extend(changes.iter().map(|c| shown(&texts, c)));
         if changes.is_empty() {
+            let mut any = false;
+            for field in std::mem::take(&mut seen.unread) {
+                if !forgotten.insert(field.clone()) {
+                    continue;
+                }
+                let without = unread::without(&texts.main, &field);
+                let without = without.map(|main| Texts { main, support: texts.support.clone() });
+                if let Some((better, next)) = without.and_then(|t| looked(&t).map(|seen| (t, seen))) {
+                    (texts, any) = (better, true);
+                    seen.changes = next.changes;
+                    seen.maybe = next.maybe;
+                }
+            }
+            if any {
+                continue;
+            }
             break;
         }
         crate::passed_step(&format!("  clippy knows better in {} places", changes.len()));
@@ -302,6 +320,7 @@ struct Seen {
     builds: bool,
     changes: Vec<Change>,
     maybe: Vec<Change>,
+    unread: Vec<unread::Unread>,
 }
 
 /// The texts with the changes that they still build with.
@@ -501,7 +520,7 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
 /// `None` where there is no clippy.
 fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     let report = report(directory, texts, externs)?;
-    let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
+    let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new(), unread: Vec::new() };
     // An `else` after a `return` can go, and so can the `return` before an `else`, but not both.
     let mut elses = Vec::new();
     let mut returns = false;
@@ -510,9 +529,14 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
         if d["level"] == "error" {
             let said = d["rendered"].as_str().unwrap_or("clippy fails");
             crate::explained(&format!("clippy does not get through: {said}"));
-            return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
+            out.builds = false;
+            return Some(out);
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
+        if lint == "dead_code" {
+            out.unread.extend(unread::told(&d, &texts.main));
+            continue;
+        }
         if let Some(change) = leftover::change(lint, &d, &texts.main) {
             out.changes.push(change);
             continue;

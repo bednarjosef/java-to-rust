@@ -85,7 +85,7 @@ fn unseen(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
 }
 
-fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         match c {
@@ -848,7 +848,8 @@ impl Gen<'_> {
                         text.push_str(&format!("{{{name}{spec}}}"));
                     } else {
                         text.push_str(&format!("{{{spec}}}"));
-                        args.push(code.to_string());
+                        let whole = code.starts_with('(') && super::closing(code) == Some(code.len() - 1);
+                        args.push(if whole { &code[1..code.len() - 1] } else { code }.to_string());
                     }
                 }
             }
