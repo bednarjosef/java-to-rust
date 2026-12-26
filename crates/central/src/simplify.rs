@@ -1783,7 +1783,35 @@ pub fn stmts(body: &mut Vec<Stmt>) {
         })
         .collect();
     out.retain(|s| !matches!(&s.kind, StmtKind::Let { name, init: None, .. } if unused.contains(name)));
+    declared(&mut out);
     *body = out;
+}
+
+/// `Parts copy; copy = made();` declares it where it gets its value, once nothing is between the two.
+fn declared(body: &mut Vec<Stmt>) {
+    let mut i = 0;
+    while i < body.len() {
+        i += 1;
+        let StmtKind::Let { name, ty, init: None } = &body[i - 1].kind else { continue };
+        let asks = |s: &Stmt| {
+            let mut found = false;
+            walk_stmt(s, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+            found
+        };
+        let Some(first) = body[i..].iter().position(asks).map(|at| at + i) else { continue };
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &body[first].kind else {
+            continue;
+        };
+        let mut again = false;
+        walk_expr(value, &mut |e| again |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+        if again || !matches!(&target.kind, ExprKind::Local(n) if n == name) {
+            continue;
+        }
+        body[first].kind =
+            StmtKind::Let { name: name.clone(), ty: ty.clone(), init: Some((**value).clone()) };
+        i -= 1;
+        body.remove(i);
+    }
 }
 
 /// Whether nothing after the statements runs.

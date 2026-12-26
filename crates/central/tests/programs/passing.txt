@@ -90,6 +90,7 @@ features/ChosenThenTested
 features/ClassCastCaught
 features/ClassNumberTests
 features/CloneCloneable
+features/ClonesOfItself
 features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
