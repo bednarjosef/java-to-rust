@@ -12,6 +12,185 @@ use std::collections::{HashMap, HashSet};
 pub fn formats(p: &mut Closed) {
     // A method that hands its format on to another one formats it itself after that one's turn.
     while round(p) {}
+    named(p);
+}
+
+/// Writes out the formats that have a name, or are one of two.
+fn named(p: &mut Closed) {
+    let mut numbers = Numbers::take(p);
+    let texts: HashMap<(String, String), Expr> = p
+        .statics
+        .iter()
+        .filter(|s| s.is_final && (s.ty == Type::Str || s.ty.is_number()))
+        .filter_map(|s| Some(((s.class.clone(), s.name.clone()), s.init.clone()?)))
+        .collect();
+    let fields = fields(p);
+    for m in p.methods.values_mut() {
+        let body = m.body.get_or_insert_default();
+        let mut formats = false;
+        walk(body, &mut |e| formats |= open_format(e).is_some(), &mut |_| {});
+        if !formats {
+            continue;
+        }
+        let known =
+            Known { texts: &texts, fields: &fields, locals: locals(body), steady: steady(body, &m.params) };
+        each_stmt(body, &mut |s| {
+            // `System.out.printf(wide ? "%10s" : "%5s", x);`
+            if let StmtKind::Expr(e) = &mut s.kind
+                && let ExprKind::Op(op, _) = &e.kind
+                && op.ends_with(".printf")
+                && let Some((c, t, e)) = chosen(e, &known, &mut numbers)
+            {
+                let line = s.line;
+                let one = |e: Expr| vec![Stmt { line, kind: StmtKind::Expr(e) }];
+                s.kind = StmtKind::If { c, t: one(t), e: one(e) };
+            }
+        });
+        rewrite_stmts(body, &mut |e| {
+            if let Some(f) = open_format(e).and_then(|f| known.written(f, 0)) {
+                let ExprKind::Op(_, args) = &mut e.kind else { return };
+                args[0] = f;
+                numbers.renew(&mut args[0]);
+            } else if matches!(&e.kind, ExprKind::Op(op, _) if op == "str.format")
+                && let Some((c, t, f)) = chosen(e, &known, &mut numbers)
+            {
+                e.kind = ExprKind::Cond { c: Box::new(c), t: Box::new(t), e: Box::new(f) };
+            }
+        });
+    }
+    numbers.give_back(p);
+}
+
+/// The values of the final fields that are given one in one place of the program.
+fn fields(p: &Closed) -> HashMap<(String, String), Expr> {
+    let mut out: HashMap<(String, String), Option<Expr>> = HashMap::new();
+    for m in p.methods.values() {
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                if let ExprKind::Assign { target, value } = &e.kind
+                    && let ExprKind::Field { class, name, .. } = &target.kind
+                {
+                    let key = (class.clone(), name.clone());
+                    let once = !out.contains_key(&key)
+                        && matches!(value.kind, ExprKind::Str(_) | ExprKind::Concat(_));
+                    out.insert(key, once.then(|| (**value).clone()));
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    let last = |(class, name): &(String, String)| {
+        p.classes.get(class).is_some_and(|c| c.fields.iter().any(|f| f.name == *name && f.is_final))
+    };
+    out.into_iter().filter(|(k, _)| last(k)).filter_map(|(k, e)| Some((k, e?))).collect()
+}
+
+/// The format of an operation, where that is no literal.
+fn open_format(e: &Expr) -> Option<&Expr> {
+    let ExprKind::Op(op, args) = &e.kind else { return None };
+    let format = matches!(op.as_str(), "str.format" | "out.printf" | "err.printf");
+    args.first().filter(|f| format && !matches!(f.kind, ExprKind::Str(_)))
+}
+
+/// An operation whose format is one of two: the test, and the operation with each of them.
+fn chosen(e: &Expr, known: &Known, numbers: &mut Numbers) -> Option<(Expr, Expr, Expr)> {
+    let ExprKind::Cond { c, t, e: other } = &open_format(e)?.kind else { return None };
+    let mut with = |f: &Expr| {
+        let mut e = e.clone();
+        let ExprKind::Op(_, args) = &mut e.kind else { return None };
+        args[0] = known.written(f, 0)?;
+        numbers.renew(&mut e);
+        Some(e)
+    };
+    Some(((**c).clone(), with(t)?, with(other)?))
+}
+
+/// What the names of a method stand for that always have the same value.
+struct Known<'a> {
+    texts: &'a HashMap<(String, String), Expr>,
+    fields: &'a HashMap<(String, String), Expr>,
+    locals: HashMap<String, Expr>,
+    /// The locals that are never given another value.
+    steady: HashSet<String>,
+}
+
+impl Known<'_> {
+    /// The text with the values of names in their places, if it is known at once.
+    fn written(&self, e: &Expr, depth: u8) -> Option<Expr> {
+        if depth > 8 {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Char(_) => Some(e.clone()),
+            ExprKind::Static { class, name } => {
+                self.written(self.texts.get(&(class.clone(), name.clone()))?, depth + 1)
+            }
+            ExprKind::Local(n) => self.written(self.locals.get(n)?, depth + 1),
+            ExprKind::Field { class, name, .. } => {
+                // The locals there are others.
+                let there = Known { locals: HashMap::new(), steady: HashSet::new(), ..*self };
+                there.written(self.fields.get(&(class.clone(), name.clone()))?, depth + 1)
+            }
+            ExprKind::Concat(parts) => {
+                let mut out = Vec::new();
+                for p in parts {
+                    match self.written(p, depth + 1) {
+                        Some(Expr { kind: ExprKind::Concat(more), .. }) => out.extend(more),
+                        Some(p) => out.push(p),
+                        // The width of a column can be a number that the program computes.
+                        None if p.ty.is_number() && p.ty != Type::Char && (depth == 0 || self.alone(p)) => {
+                            out.push(p.clone())
+                        }
+                        None => return None,
+                    }
+                }
+                Some(Expr { kind: ExprKind::Concat(out), ..e.clone() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the value is the same wherever it is computed.
+    fn alone(&self, e: &Expr) -> bool {
+        let mut alone = true;
+        walk_expr(
+            e,
+            &mut |e| {
+                alone &= match &e.kind {
+                    ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Binary { .. } | ExprKind::Cast(_) => true,
+                    ExprKind::Local(n) => self.steady.contains(n),
+                    ExprKind::Op(name, _) => name == "str.len" || name.starts_with("math."),
+                    _ => false,
+                }
+            },
+            &mut |_| {},
+        );
+        alone
+    }
+}
+
+fn steady(body: &[Stmt], params: &[Param]) -> HashSet<String> {
+    let mut names: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, init: Some(_), .. } = &s.kind {
+            names.insert(name.clone());
+        }
+    });
+    names.retain(|n| !assigns(body, n));
+    names
+}
+
+/// The locals that keep the text that they start with.
+fn locals(body: &[Stmt]) -> HashMap<String, Expr> {
+    let mut out: HashMap<String, Option<Expr>> = HashMap::new();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, ty: Type::Str, init } = &s.kind {
+            let twice = out.contains_key(name);
+            out.insert(name.clone(), init.clone().filter(|_| !twice));
+        }
+    });
+    out.into_iter().filter_map(|(n, e)| Some((n, e?))).filter(|(n, _)| !assigns(body, n)).collect()
 }
 
 fn round(p: &mut Closed) -> bool {
