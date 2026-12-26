@@ -1336,6 +1336,15 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             _ => None,
         },
         ExprKind::Logic { l, r, .. } if pure(l) && crate::cached::same_test(l, r) => Some(take(l).kind),
+        // `x == null || x != null && f(x)`: the second test asks what the first has said.
+        ExprKind::Logic { and, l, r }
+            if matches!(&r.kind, ExprKind::Logic { and: inner, l: again, .. }
+                    if inner != and && crate::cached::same_test(&crate::tidy::opposite(l), again)) =>
+        {
+            let ExprKind::Logic { r: rest, .. } = &mut r.kind else { unreachable!("checked") };
+            let rest = Box::new(take(rest));
+            Some(ExprKind::Logic { and: *and, l: Box::new(take(l)), r: rest })
+        }
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
@@ -1353,6 +1362,15 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                     e.ty = one.ty;
                 }
                 Some(one.kind)
+            }
+            // `x == null ? null : x`
+            ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), ref l, ref r }
+                if matches!(r.kind, ExprKind::Null) && pure(l) =>
+            {
+                let (none, some) = if op == BinOp::Eq { (t, other) } else { (other, t) };
+                let whole =
+                    matches!(none.kind, ExprKind::Null) && some.ty == e.ty && crate::tidy::alike(l, some);
+                whole.then(|| take(some).kind)
             }
             _ => None,
         },

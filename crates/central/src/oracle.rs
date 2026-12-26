@@ -11,8 +11,8 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
-    holders, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter, stacks, steady,
-    syntax, tails, twins, unfolded, usual, whole,
+    holders, iterated, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter,
+    stacks, steady, syntax, tails, twins, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -257,6 +257,8 @@ pub fn settle(
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
+    let main = oracle.where_fine(main, &support, &iterated::iterated)?;
+    passed_step("iterators");
     let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
     let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
@@ -681,6 +683,8 @@ impl Oracle<'_> {
             }
             let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>(), false)?;
             let mut better = None;
+            // Alone each of them would do; whether they all do with the other one gone, too, is next.
+            let mut fine: Vec<Repair> = Vec::new();
             for ((group, draft), checked) in drafts.into_iter().zip(checked) {
                 if !checked.errors.is_empty() {
                     if group.len() == 1 {
@@ -693,10 +697,10 @@ impl Oracle<'_> {
                     self.say(|| format!("does without {group:?}"));
                     better = Some((draft, checked));
                 } else {
-                    // Alone it would do; whether it does with the other one gone, too, is next.
-                    groups.push(group);
+                    fine.extend(group);
                 }
             }
+            groups.extend((!fine.is_empty()).then_some(fine));
             if let Some((draft, checked)) = better {
                 (best, accepted) = (draft, checked);
             }

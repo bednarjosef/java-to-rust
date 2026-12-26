@@ -26,6 +26,7 @@ mod asked;
 mod begun;
 mod bodies;
 mod bounds;
+mod bridges;
 mod built;
 mod cached;
 mod characters;
@@ -72,11 +73,14 @@ mod layout;
 pub mod left;
 mod lent;
 mod letters;
+mod locks;
 mod loose;
 mod made;
 mod matchers;
 mod missing;
+mod nexts;
 mod nobody;
+mod one_kind;
 mod only;
 mod opened;
 mod oracle;
@@ -126,6 +130,7 @@ mod unrelated;
 mod views;
 mod walks;
 mod whole;
+mod wrappers;
 
 use hashbrown::HashSet;
 use left::Place;
@@ -402,9 +407,11 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
-    // With functions for the objects that are no more than that, if all of the program works out so.
+    // With functions for the objects that are no more than that, if all of the program works out so. In
+    // a large one something is left open either way, and starting again takes as long as all of it.
+    let large = program.classes.iter().map(|c| c.methods.len()).sum::<usize>() > MANY;
     if let Some(program) = functional::opened(&program) {
-        match left::guarded(|| made(program, options, true)) {
+        match left::guarded(|| made(program, options, options.strict || !large)) {
             Err(refusal) if options.explain => eprintln!("no functions for objects:\n{refusal}"),
             Err(_) => {}
             done => return done.map(apart),

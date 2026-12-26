@@ -593,7 +593,8 @@ impl Gen<'_> {
         if through == 0 || all != through && !flat || read.is_empty() || assigned {
             return None;
         }
-        let v = self.val(of, false);
+        let write = !flat && !self.is_shared(c) && read.iter().any(|f| self.is_changed(n, f));
+        let v = self.val(of, write);
         if flat && (v.null || v.boxed) {
             return None;
         }
@@ -604,9 +605,12 @@ impl Gen<'_> {
         } else {
             tight(&v.code, v.prec, ATOM)
         };
-        let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name));
+        let changed = |g: &Self, name: &str| write && g.is_changed(n, name);
+        let (pattern, fields) = self.taken_apart(class, &|name| read.contains(name), &changed);
         let shared = self.is_shared(c);
-        let (pattern, subject) = if v.null {
+        let (pattern, subject) = if v.null && write {
+            (format!("Some(&mut {pattern})"), self.adapt_mut(v.clone(), true))
+        } else if v.null {
             let mark = if self.is_copy(v.ty) { "" } else { "&" };
             let subject = if shared { self.lend_counted(of, v.clone()) } else { self.adapt_ref(&v, true) };
             (format!("Some({mark}{pattern})"), subject)
@@ -3318,7 +3322,15 @@ impl Gen<'_> {
         let on = self.f.of(subject);
         let has_null = arms.iter().any(|a| a.pats.iter().any(|p| matches!(p, Pat::Null)));
         let mut pre = String::new();
-        let v = self.val(subject, false);
+        let class = match self.f.shape(on) {
+            Shape::Class(c) => Some(c.clone()),
+            _ => None,
+        };
+        let write = class
+            .as_ref()
+            .is_some_and(|c| self.family(c).form == Form::Enum && !self.pooled(c) && !self.is_shared(c))
+            && arms.iter().flat_map(|a| &a.pats).any(|p| self.is_pattern_changed(p));
+        let v = self.val(subject, write);
         let there: Vec<Arm>;
         let (arms, has_null) = if has_null && !v.null {
             // What is there needs no arm for nothing.
@@ -3333,11 +3345,7 @@ impl Gen<'_> {
         } else {
             (arms, has_null)
         };
-        let v = if has_null { v } else { self.solid(v, false) };
-        let class = match self.f.shape(on) {
-            Shape::Class(c) => Some(c.clone()),
-            _ => None,
-        };
+        let v = if has_null { v } else { self.solid(v, write) };
         // Patterns on classes read the object where it is: give it a name if it has none.
         let mut subject_local = match &subject.kind {
             ExprKind::Local(n) => self.narrow.get(n).or(self.locals.get(n)).cloned(),
@@ -3354,9 +3362,14 @@ impl Gen<'_> {
             let name = self.free_name("subject");
             self.names_used.insert(name.clone());
             let copy = self.is_copy(v.ty);
-            let code = if copy || v.mode == Mode::Own { v.code.clone() } else { self.adapt_ref(&v, v.null) };
-            pre = format!("let {name} = {code};\n");
-            let mode = if copy || v.mode == Mode::Own { Mode::Own } else { Mode::Ref };
+            let own = copy || v.mode == Mode::Own;
+            let (code, mode) = match (own, write) {
+                (true, _) => (v.code.clone(), Mode::Own),
+                (_, true) => (self.adapt_mut(v.clone(), v.null), Mode::Mut),
+                _ => (self.adapt_ref(&v, v.null), Mode::Ref),
+            };
+            let word = if own && write { "mut " } else { "" };
+            pre = format!("let {word}{name} = {code};\n");
             let l = Local { null: v.null, declared: true, ..Local::new(&name, mode, v.ty) };
             v = self.local_val(&l);
             subject_local = Some(l);
@@ -3379,6 +3392,7 @@ impl Gen<'_> {
             (Some(_), _) if shared && has_null => self.lend_counted(subject, v.clone()),
             (Some(_), Some(form)) if shared && form != Form::Flat => self.behind_count(subject, &v),
             (Some(_), Some(Form::Flat)) if !has_null => format!("{object}.kind"),
+            (Some(_), _) if has_null && write => self.adapt_mut(v.clone(), true),
             (Some(_), _) if has_null => self.adapt_ref(&v, true),
             (Some(_), _) if v.mode == Mode::Ref || v.mode == Mode::Mut => format!("*{base}"),
             (Some(_), _) => object.clone(),
@@ -3450,6 +3464,7 @@ impl Gen<'_> {
                     &Matched {
                         local: subject_local.clone(),
                         null: has_null,
+                        write,
                         body: &a.body,
                         guard: a.guard.as_ref(),
                     },
@@ -3548,7 +3563,8 @@ impl Gen<'_> {
         let some = |s: String| if m.null { format!("Some({s})") } else { s };
         // The object in the `Option` is lent.
         let lent = m.null && !self.is_copy(on);
-        let object = |s: String| some(if lent && s != "_" { format!("&{s}") } else { s });
+        let loan = if m.write { "&mut " } else { "&" };
+        let object = |s: String| some(if lent && s != "_" { format!("{loan}{s}") } else { s });
         match p {
             Pat::Default => "_".to_string(),
             Pat::Null => "None".to_string(),
@@ -3587,7 +3603,9 @@ impl Gen<'_> {
                             .any(|f| written(f) && field_used(n, &f.1, m))
                     };
                     if form == Form::Enum && still && self.only_fields(n, m) {
-                        let (pattern, fields) = self.taken_apart(&members[0], &|name| field_used(n, name, m));
+                        let changed = |g: &Self, name: &str| m.write && g.is_changed(n, name);
+                        let used = |name: &str| field_used(n, name, m);
+                        let (pattern, fields) = self.taken_apart(&members[0], &used, &changed);
                         let l = Local { fields: Some(fields), ..Local::new("", Mode::Ref, on) };
                         self.locals.insert(n.clone(), l);
                         return object(pattern);
@@ -3598,7 +3616,7 @@ impl Gen<'_> {
                     let held = self.held_still(class);
                     if form == Form::Flat && held.iter().any(|(_, f)| field_used(n, f, m)) {
                         let used = |f: &str| held.iter().any(|(_, h)| h == f) && field_used(n, f, m);
-                        let (pattern, found) = self.taken_apart(class, &used);
+                        let (pattern, found) = self.taken_apart(class, &used, &|_, _| false);
                         (whole, fields) = (Some(pattern), Some(found));
                     }
                     if let Some(l) = &m.local {
@@ -3652,7 +3670,8 @@ impl Gen<'_> {
                             (None, false) if boxed && v.mode == Mode::Ref => format!("**{}", v.code),
                             (None, _) => self.adapt_ref(&v, null),
                         };
-                        let inner = Matched { local: Some(l), null, body: m.body, guard: m.guard };
+                        let inner =
+                            Matched { local: Some(l), null, write: false, body: m.body, guard: m.guard };
                         let at = self.deeper.len();
                         let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
                         self.deeper.insert(at, format!("let {text} = {there}"));
@@ -3665,13 +3684,19 @@ impl Gen<'_> {
                             let copy = self.is_copy(t);
                             let rust =
                                 self.declare(n, Local { declared: true, ..Local::new("", Mode::Ref, t) });
+                            let write = !copy && m.write && self.is_name_changed(n);
                             let l = self.field_local(&rust, t, null, boxed);
-                            self.locals.insert(n.clone(), l);
+                            let mode = if write && l.mode == Mode::Ref { Mode::Mut } else { l.mode };
+                            self.locals.insert(n.clone(), Local { mode, ..l });
                             if !bound(n, m) {
                                 parts.push(format!("{f}: _"));
                                 continue;
                             }
-                            let by = if copy { "" } else { "ref " };
+                            let by = match (copy, write) {
+                                (true, _) => "",
+                                (_, true) => "ref mut ",
+                                _ => "ref ",
+                            };
                             parts.push(if rust == f {
                                 format!("{by}{f}")
                             } else {
@@ -3679,7 +3704,8 @@ impl Gen<'_> {
                             });
                         }
                         _ => {
-                            let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+                            let write = m.write && self.is_pattern_changed(sub);
+                            let inner = Matched { local: None, null, write, body: m.body, guard: m.guard };
                             let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
                             parts.push(format!("{f}: {text}"));
                         }
@@ -3727,7 +3753,7 @@ impl Gen<'_> {
                 self.locals.insert(n.clone(), l);
                 continue;
             }
-            let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+            let inner = Matched { local: None, null, write: false, body: m.body, guard: m.guard };
             let text = self.pattern(sub, t, &inner, &mut BTreeSet::new(), false);
             self.deeper.push(format!("let {text} = {place}"));
         }
@@ -3759,7 +3785,7 @@ impl Gen<'_> {
                     }
                 }
                 _ => {
-                    let inner = Matched { local: None, null, body: m.body, guard: m.guard };
+                    let inner = Matched { local: None, null, write: false, body: m.body, guard: m.guard };
                     parts.push(format!("{f}: {}", self.pattern(sub, t, &inner, &mut BTreeSet::new(), false)));
                 }
             }
@@ -3855,11 +3881,37 @@ impl Gen<'_> {
         }
     }
 
+    /// Whether something changes the local that a pattern gives, other than a number.
+    fn is_name_changed(&self, n: &str) -> bool {
+        let has = |set: &HashSet<(MethodKey, String)>| set.contains(&(self.method.clone(), n.to_string()));
+        has(&self.d.exclusive_locals) || has(&self.d.mutable_locals)
+    }
+
+    /// Whether something changes what the field of the object holds, which a pattern gives a name.
+    fn is_changed(&self, n: &str, field: &str) -> bool {
+        self.d.exclusive_locals.contains(&(self.method.clone(), format!("{n}.{field}")))
+    }
+
+    /// Whether something is changed through a name that the pattern gives.
+    fn is_pattern_changed(&self, p: &Pat) -> bool {
+        match p {
+            Pat::Type { class: Type::Class(c, _), bind: Some(n) } => {
+                let fields =
+                    super::items::lineage(self.p, c).into_iter().filter_map(|c| self.p.classes.get(&c));
+                self.is_name_changed(n) || fields.flat_map(|c| &c.fields).any(|f| self.is_changed(n, &f.name))
+            }
+            Pat::Type { bind: Some(n), .. } => self.is_name_changed(n),
+            Pat::Record { subs, .. } => subs.iter().any(|p| self.is_pattern_changed(p)),
+            _ => false,
+        }
+    }
+
     /// The pattern that takes an object of `class` apart, and its fields as locals.
     pub fn taken_apart(
         &mut self,
         class: &str,
         used: &dyn Fn(&str) -> bool,
+        changed: &dyn Fn(&Self, &str) -> bool,
     ) -> (String, HashMap<String, Local>) {
         let form = self.family(class).form;
         let mut fields = Vec::new();
@@ -3884,10 +3936,16 @@ impl Gen<'_> {
             let level = form == Form::Flat && !copy;
             let mark =
                 if level { self.level_mark(class, std::slice::from_ref(&base)) } else { String::new() };
-            let by = if copy { String::new() } else { format!("{mark}ref ") };
+            let write = !copy && changed(self, &f.name);
+            let by = match (copy, write) {
+                (true, _) => String::new(),
+                (_, true) => "ref mut ".to_string(),
+                _ => format!("{mark}ref "),
+            };
             parts.push(if rust == base { format!("{by}{base}") } else { format!("{base}: {by}{rust}") });
             let l = self.field_local(&rust, t, null, boxed);
-            out.insert(f.name.clone(), l);
+            let mode = if write && l.mode == Mode::Ref { Mode::Mut } else { l.mode };
+            out.insert(f.name.clone(), Local { mode, ..l });
         }
         // One of a class that others extend is one of these too.
         let classes = if form == Form::Struct { vec![class.to_string()] } else { self.members_of(class) };
@@ -3907,6 +3965,8 @@ impl Gen<'_> {
 struct Matched<'a> {
     local: Option<Local>,
     null: bool,
+    /// Something is changed through a name of the pattern.
+    write: bool,
     body: &'a [Stmt],
     guard: Option<&'a Expr>,
 }

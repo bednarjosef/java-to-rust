@@ -16,10 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 20] = [
+    let steps: [Step; 21] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
+        ("wrappers", crate::wrappers::without),
         ("thrown", crate::thrown::thrown),
         ("applied", applied),
         ("inline", inline),
@@ -364,6 +365,8 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            // What an iterator is asked is known as long as it is a call.
+            || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
             || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
@@ -591,7 +594,7 @@ fn walks(value: &Expr) -> bool {
         && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
         || crate::iterators::walked(value).is_some_and(|list| match &list.kind {
             ExprKind::Op(op, args) => op == "list.copy" && pure(&args[0]),
-            _ => false,
+            kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Local(_)) && pure(list),
         })
 }
 
