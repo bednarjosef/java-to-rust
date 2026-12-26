@@ -2250,8 +2250,15 @@ impl Gen<'_> {
             return format!("{s}.split_whitespace()");
         }
         let mark = separator.pattern();
-        if matches!(separator, super::text::Separator::Class { many: true, .. }) {
-            return format!("{s}.split({mark}).filter(|part| !part.is_empty())");
+        if let super::text::Separator::Class { many: true, test } = &separator {
+            // A text without any at its start has no empty part there.
+            let trimmed =
+                matches!(&args[0].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "str.trim" | "str.strip"));
+            if trimmed {
+                return format!("{s}.split({mark}).filter(|part| !part.is_empty())");
+            }
+            self.helpers.insert("split_runs");
+            return format!("split_runs({}, {test})", self.text_of(&args[0]));
         }
         let whole = matches!((&args[0].kind, &separator), (ExprKind::Str(s), super::text::Separator::Text(t))
             if !s.ends_with(t.as_str()));
@@ -5634,11 +5641,12 @@ impl Gen<'_> {
                 };
                 let own = if self.f.dynamic(self.f.arg(ty, 0)) { ".map(String::from)" } else { "" };
                 if let super::text::Separator::Class { test, many: true } = &separator
-                    && *n > 2
+                    && (*n > 2 || *n < 0)
                 {
                     self.helpers.insert("splitn_runs");
                     let s = self.text_of(&args[0]);
-                    let code = format!("splitn_runs({s}, {n}, {test})");
+                    let most = if *n < 0 { "usize::MAX".to_string() } else { n.to_string() };
+                    let code = format!("splitn_runs({s}, {most}, {test})");
                     let code = if own.is_empty() {
                         code
                     } else {
@@ -5649,11 +5657,8 @@ impl Gen<'_> {
                 let mark = separator.pattern();
                 let how = if *n > 0 { format!("splitn({n}, {mark})") } else { format!("split({mark})") };
                 let less = match &separator {
-                    super::text::Separator::Class { many: true, .. } if *n > 0 => {
-                        format!(".map(|part| part.trim_start_matches({mark}))")
-                    }
                     super::text::Separator::Class { many: true, .. } => {
-                        ".filter(|part| !part.is_empty())".to_string()
+                        format!(".map(|part| part.trim_start_matches({mark}))")
                     }
                     super::text::Separator::Around(_) => ".map(str::trim)".to_string(),
                     _ => String::new(),

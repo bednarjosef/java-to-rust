@@ -933,6 +933,7 @@ whole-program/SmallWords
 whole-program/SortedCopies
 whole-program/SortedSubMaps
 whole-program/SoughtBySame
+whole-program/SplitAtRuns
 whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
