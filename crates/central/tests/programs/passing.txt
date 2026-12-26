@@ -207,6 +207,7 @@ features/FloatingPrinting
 features/FloatingPrintingSweep
 features/FloatingRemainders
 features/FloorModExceptions
+features/FloorsOfTwoSizes
 features/ForEachEnumIterable
 features/ForEachIterable
 features/ForEachNullStringAsObject

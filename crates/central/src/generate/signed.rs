@@ -766,16 +766,35 @@ impl Gen<'_> {
             "math.floor_div" | "math.floor_mod" => {
                 let div = name == "math.floor_div";
                 let float = args[0].ty.is_float();
+                // Two numbers of different sizes are both taken as the larger one.
+                let mixed = args[0].ty != args[1].ty && args.iter().any(|a| a.ty == Type::I64);
+                let widened = |of: &Expr, code: (String, u8)| {
+                    if mixed && of.ty != Type::I64 && !matches!(of.kind, ExprKind::Int(_)) {
+                        (format!("{} as i64", tight(&code.0, code.1, AS)), AS)
+                    } else {
+                        code
+                    }
+                };
+                let at = if mixed { &Type::I64 } else { &args[0].ty };
+                let narrowed = |g: &Self, code: String, prec: u8| {
+                    if mixed && e.ty == Type::I32 {
+                        g.own_val(format!("{} as i32", tight(&code, prec, AS)), AS, ty)
+                    } else {
+                        g.own_val(code, prec, ty)
+                    }
+                };
                 let a = self.prim(&args[0]);
-                let (l, a) = (tight(&a.0, a.1, 80), tight(&with_type(&a.0), a.1, ATOM));
+                let a = widened(&args[0], a);
+                let (l, a) = (tight(&a.0, a.1, 80), tight(&typed(&a.0, at), a.1, ATOM));
                 let b = self.prim(&args[1]);
+                let b = widened(&args[1], b);
                 let r = self.divisor(name, &args[1], b);
                 if float && div {
                     return Some(out!("({} / {}).floor()", with_type(&l), tight(&r.0, r.1, 81)));
                 }
                 if !float && self.natural(&args[0]) && self.natural(&args[1]) {
                     let sign = if div { "/" } else { "%" };
-                    return Some(self.own_val(format!("{l} {sign} {}", tight(&r.0, r.1, 81)), 80, ty));
+                    return Some(narrowed(self, format!("{l} {sign} {}", tight(&r.0, r.1, 81)), 80));
                 }
                 let positive = match &args[1].kind {
                     ExprKind::Int(n) => *n > 0,
@@ -783,7 +802,8 @@ impl Gen<'_> {
                     _ => !float && self.natural(&args[1]),
                 };
                 if positive {
-                    return Some(out!("{a}.{}_euclid({})", if div { "div" } else { "rem" }, r.0));
+                    let how = if div { "div" } else { "rem" };
+                    return Some(narrowed(self, format!("{a}.{how}_euclid({})", r.0), ATOM));
                 }
                 let helper = match (float, div) {
                     (true, _) => "floor_mod_f64",
@@ -791,7 +811,9 @@ impl Gen<'_> {
                     _ => "floor_mod",
                 };
                 self.helpers.insert(helper);
-                out!("{helper}({}, {})", self.prim(&args[0]).0, r.0)
+                let a = self.prim(&args[0]);
+                let a = widened(&args[0], a);
+                narrowed(self, format!("{helper}({}, {})", a.0, r.0), ATOM)
             }
             "int.power" => {
                 self.panics = true;
@@ -1004,13 +1026,19 @@ fn settled_or_number(e: &Expr) -> bool {
 
 /// A number that a method is called on has to say what it is.
 fn with_type(code: &str) -> String {
+    typed(code, &Type::I64)
+}
+
+/// The code of a number of the type: one that is written out does not say what it is.
+fn typed(code: &str, of: &Type) -> String {
     if let Some(size) = code.strip_prefix('-')
         && size.starts_with(|c: char| c.is_ascii_digit())
     {
-        return format!("-{}", with_type(size));
+        return format!("-{}", typed(size, of));
     }
-    if !code.is_empty() && code.chars().all(|c| c.is_ascii_digit()) {
-        return format!("{code}_i64");
+    if code.starts_with(|c: char| c.is_ascii_digit()) && code.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return format!("{code}_{}", super::prim(of));
     }
     if code.contains('.') && code.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return format!("{code}_f64");

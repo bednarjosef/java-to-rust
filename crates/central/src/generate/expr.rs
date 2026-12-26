@@ -4702,7 +4702,9 @@ impl Gen<'_> {
             if at == ty {
                 (code.to_string(), prec)
             } else {
-                (format!("{} as {}", tight(code, prec, AS), super::prim(at)), AS)
+                // A character is a whole number first.
+                let first = if *ty == Type::Char && at.is_float() { "u32 as " } else { "" };
+                (format!("{} as {first}{}", tight(code, prec, AS), super::prim(at)), AS)
             }
         };
         // The next letter.
@@ -4718,6 +4720,9 @@ impl Gen<'_> {
         let v = self.arithmetic(op, left, r, at, value, &old, t);
         if at == ty {
             v.code
+        } else if *ty == Type::Char && at.is_float() {
+            let whole = format!("{} as i32", tight(&v.code, v.prec, AS));
+            self.char_from(None, (whole, AS)).0
         } else if *ty == Type::Char {
             self.char_from(None, (v.code, v.prec)).0
         } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
