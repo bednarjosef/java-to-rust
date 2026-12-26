@@ -906,6 +906,7 @@ whole-program/OwnSetsOfKinds
 whole-program/OwnSetsWalked
 whole-program/OwnTable
 whole-program/ParameterNullMessages
+whole-program/ParcelsOfADepot
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
 whole-program/PartsCopied

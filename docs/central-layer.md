@@ -332,7 +332,11 @@ and functions that have become the same are one ([`twins.rs`](../crates/central/
 choice within a test is one more test, and a turn or a block that ends by itself does not say so
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
-`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, and nothing for what an `if false` holds. Variables that
+each way of a choice fills in get their values from it
+([`branches.rs`](../crates/central/src/generate/branches.rs)),
+`let (x, y) = if near { (a.x, a.y) } else { (b.x, b.y) };`, and three or more tests of one value against
+constants are a `match` ([`selected.rs`](../crates/central/src/generate/selected.rs)). Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other

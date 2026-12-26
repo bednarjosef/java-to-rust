@@ -83,6 +83,7 @@ pub mod root;
 mod rounds;
 mod same;
 mod scopes;
+pub mod selected;
 mod shadows;
 pub mod shorter;
 mod shown;

@@ -385,7 +385,8 @@ impl Output {
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
         apart, assured, branches, certain, chained, direct, guarded, itself, maybe, one_name, otherwise,
-        placed, plainly, repeated, shorter, spared, steady, sure, tails, through, unused, usual, which,
+        placed, plainly, repeated, selected, shorter, spared, steady, sure, tails, through, unused, usual,
+        which,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -412,6 +413,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "parts" => steady::parts(text, &none),
         "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "selected" => selected::selected(text),
         "guarded" => guarded::guarded(text),
         "branches" => branches::branches(text),
         "sure" => sure::sure(text),
