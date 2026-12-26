@@ -3,7 +3,7 @@
 //! a function of its own that did both.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, parsed, times, type_name};
+use super::syntax::{all_functions, all_times, arguments, parsed, times, type_name};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -59,6 +59,7 @@ pub fn added(text: &str) -> Option<String> {
     }
     let mut calls = Calls { found: HashMap::new(), within: String::new() };
     calls.visit_file(&file);
+    let named = all_times(file.to_token_stream());
     let mut edits = Edits::new(text);
     let mut found = false;
     for (of, all) in &makers {
@@ -67,9 +68,8 @@ pub fn added(text: &str) -> Option<String> {
         let own: HashSet<&str> = all.iter().map(|m| m.name.as_str()).collect();
         // Each of them is called, and not used in any other way.
         let whole = all.iter().all(|m| {
-            let ident = syn::Ident::new(&m.name, proc_macro2::Span::call_site());
             let calls = calls.found.get(&m.name).map_or(0, Vec::len);
-            calls > 0 && times(file.to_token_stream(), &ident) == calls + 1
+            calls > 0 && named[&m.name] == calls + 1
         });
         if !whole || count.contains_key(&add) && !own.contains(add.as_str()) {
             continue;

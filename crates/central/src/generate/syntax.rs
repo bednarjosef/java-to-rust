@@ -2,7 +2,7 @@
 
 use super::edits::{At, Edits, at};
 use crate::visit::{self, Visit};
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -305,6 +305,28 @@ pub fn times(code: TokenStream, name: &syn::Ident) -> usize {
             TokenTree::Punct(_) => 0,
         })
         .sum()
+}
+
+/// How often each name is in a program, as [`times`] says it for one of them.
+pub fn all_times(code: TokenStream) -> HashMap<String, usize> {
+    fn count(code: TokenStream, out: &mut HashMap<String, usize>) {
+        for t in code {
+            match t {
+                TokenTree::Ident(i) => *out.entry(i.to_string()).or_default() += 1,
+                TokenTree::Group(g) => count(g.stream(), out),
+                TokenTree::Literal(l) => {
+                    for rest in l.to_string().split('{').skip(1) {
+                        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
+                        *out.entry(rest[..end.unwrap_or(rest.len())].to_string()).or_default() += 2;
+                    }
+                }
+                TokenTree::Punct(_) => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    count(code, &mut out);
+    out
 }
 
 /// What is between two brackets.
