@@ -713,6 +713,7 @@ whole-program/KeptWhenFound
 whole-program/KeysThatSayEqual
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
+whole-program/KindsHandedOn
 whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
@@ -924,6 +925,7 @@ whole-program/TestsThatFail
 whole-program/TextLayout
 whole-program/TextsInMaps
 whole-program/TextsOfObjects
+whole-program/TextsOfTwoKinds
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween

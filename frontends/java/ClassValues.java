@@ -123,8 +123,8 @@ final class ClassValues {
 
     /** What a class is asked for, or null: {@code args} are of {@code given}. */
     String call(ClassLowering in, JCTree at, String receiver, JCExpression site, String name, List<String> args, List<Type> given, Type result) {
-        boolean known = site != null && is(site.type) && site.type.getTypeArguments().size() == 1 && !loose(site.type.getTypeArguments().head)
-                && !all.reached.loose();
+        boolean known = site != null && is(site.type) && site.type.getTypeArguments().size() == 1 && !open(site.type.getTypeArguments().head)
+                && !all.reached.loose(site.type.getTypeArguments().head);
         if (known && LibraryCalls.steady(TreeInfo.skipParens(site)) || site != null && direct(site)) {
             Type of = site.type.getTypeArguments().head;
             if (name.equals("isInstance")) {
@@ -155,8 +155,8 @@ final class ClassValues {
                 "recv", receiver, "args", Json.list(with), "direct", "false", "targs", "[]"));
     }
 
-    /** Whether {@code Class<T>} for this {@code T} can be a class below it. */
-    static boolean loose(Type t) {
+    /** Whether the type says no more of a class than one that it is below. */
+    static boolean open(Type t) {
         return t.hasTag(TypeTag.WILDCARD) || t instanceof CapturedType;
     }
 

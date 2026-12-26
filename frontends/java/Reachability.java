@@ -117,8 +117,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     }
 
     /** Whether a {@code Class<T>} of the program can be a class below {@code T}. */
-    boolean loose() {
-        return kinds.loose;
+    boolean loose(Type of) {
+        return kinds.loose(of);
     }
 
     /** Whether the program sets properties of the JVM. */

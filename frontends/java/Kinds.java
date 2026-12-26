@@ -30,8 +30,10 @@ final class Kinds {
         private boolean any;
     }
 
-    /** Whether some {@code Class<T>} gets a class of which only a class above is known. */
-    boolean loose;
+    /** The {@code T} of each {@code Class<T>} that gets a class of which only a class above is known. */
+    private final Set<Symbol> loose = new HashSet<>();
+    /** Those that a {@code Class<T>} is handed on as. */
+    private final Map<Symbol, Set<Symbol>> handedOn = new HashMap<>();
     private final Reachability reached;
     private final Map<Object, Node> nodes = new HashMap<>();
     /** What containers, arrays and the library's own code hold. */
@@ -153,6 +155,7 @@ final class Kinds {
             case JCLiteral l -> null;
             case JCTypeCast c -> {
                 Node to = node(c);
+                handOn(c.expr.type, c.type);
                 flow(of(c.expr), to, c.type);
                 yield to;
             }
@@ -256,10 +259,7 @@ final class Kinds {
     void arguments(MethodSymbol m, List<JCExpression> args, boolean spread) {
         boolean own = reached.has(m.owner);
         for (int i = 0; i < args.size() && i < m.params().size(); i++) {
-            // `Class<T>` for a `T` that is `? extends Node` can be a class below it.
-            loose |= ClassValues.is(m.params().get(i).type) && ClassValues.is(args.get(i).type) && !args.get(i).type.getTypeArguments().isEmpty()
-                    && ClassValues.loose(args.get(i).type.getTypeArguments().head)
-                    && !m.params().get(i).type.getTypeArguments().isEmpty() && !ClassValues.loose(m.params().get(i).type.getTypeArguments().head);
+            handOn(args.get(i).type, m.params().get(i).type);
         }
         int fixed = spread ? m.params().size() - 1 : args.size();
         for (int i = 0; i < args.size(); i++) {
@@ -270,6 +270,62 @@ final class Kinds {
         if (own && m.isConstructor() && ((ClassSymbol) m.owner).isRecord()) {
             components(m);
         }
+    }
+
+    /** {@code Class<T>} for a {@code T} that is {@code ? extends Node} can be a class below it. */
+    private void handOn(Type from, Type to) {
+        if (!ClassValues.is(from) || !ClassValues.is(to) || from.getTypeArguments().isEmpty() || to.getTypeArguments().isEmpty()
+                || !to.getTypeArguments().head.hasTag(TypeTag.TYPEVAR) || ClassValues.open(to.getTypeArguments().head)) {
+            return;
+        }
+        Type of = from.getTypeArguments().head;
+        Symbol into = to.getTypeArguments().head.tsym;
+        if (ClassValues.open(of)) {
+            loose.add(into);
+        } else if (of.hasTag(TypeTag.TYPEVAR)) {
+            handedOn.computeIfAbsent(of.tsym, k -> new LinkedHashSet<>()).add(into);
+        }
+    }
+
+    /** Whether a {@code Class<T>} of the program can be a class below {@code T}. */
+    boolean loose(Type of) {
+        if (!of.hasTag(TypeTag.TYPEVAR)) {
+            return false;
+        }
+        Set<Symbol> all = new HashSet<>(loose);
+        Deque<Symbol> work = new ArrayDeque<>(loose);
+        while (!work.isEmpty()) {
+            for (Symbol to : handedOn.getOrDefault(work.pop(), Set.of())) {
+                if (all.add(to)) {
+                    work.push(to);
+                }
+            }
+        }
+        return above(of.tsym).anyMatch(all::contains);
+    }
+
+    /** The variable, and what stands in its place in the classes and methods above. */
+    private static Stream<Symbol> above(Symbol of) {
+        Symbol owner = of.owner;
+        ClassSymbol in = owner.enclClass();
+        List<Symbol> all = new ArrayList<>(List.of(of));
+        int i = owner.type.getTypeArguments().indexOf(of.type);
+        for (Type t : JavaFrontend.types.closure(in.type)) {
+            if (owner instanceof MethodSymbol m && t.tsym != in) {
+                for (Symbol other : t.tsym.members().getSymbolsByName(m.name)) {
+                    if (other instanceof MethodSymbol o && m.overrides(o, in, JavaFrontend.types, false) && i < o.type.getTypeArguments().size()) {
+                        all.add(o.type.getTypeArguments().get(i).tsym);
+                    }
+                }
+            } else if (owner == in && t.tsym.type.getTypeArguments().size() == t.getTypeArguments().size()) {
+                for (int j = 0; j < t.getTypeArguments().size(); j++) {
+                    if (t.getTypeArguments().get(j).tsym == of) {
+                        all.add(t.tsym.type.getTypeArguments().get(j).tsym);
+                    }
+                }
+            }
+        }
+        return all.stream();
     }
 
     /** The parameters of a record's own constructor are its fields. */

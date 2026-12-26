@@ -168,6 +168,15 @@ fn found(p: &mut Program) -> HashMap<String, Erased> {
     out
 }
 
+/// Whether the pattern is for objects of the class that the variable stands for.
+fn tells(p: &Pat, of: &str) -> bool {
+    match p {
+        Pat::Type { class, .. } => mentions(class, of),
+        Pat::Record { class, subs, .. } => mentions(class, of) || subs.iter().any(|p| tells(p, of)),
+        Pat::Default | Pat::Null | Pat::Const(_) => false,
+    }
+}
+
 /// Whether the methods all have as many type variables.
 fn named_params(all: &[&Method]) -> bool {
     all.iter().all(|m| m.tparams.len() == all[0].tparams.len())
@@ -194,6 +203,11 @@ fn erasable(m: &mut Method, of: &str, by: &mut Vec<Type>) -> bool {
         }
         ExprKind::Assign { target, value } if target.ty == Type::Any && bare(&value.ty) => by.push(Type::Any),
         ExprKind::Call { targs, .. } => fine &= !targs.iter().any(|t| mentions(t, of)),
+        // Which class an object is of is another question for each of the kinds.
+        ExprKind::Is { class, .. } => fine &= !mentions(class, of),
+        ExprKind::Match { arms, .. } => {
+            fine &= !arms.iter().flat_map(|a| &a.pats).any(|p| tells(p, of));
+        }
         ExprKind::Lambda { .. } => fine = false,
         _ => {}
     };
