@@ -1,12 +1,14 @@
 //! What is looked up only after a test of whether it is there: `if let Some(name) = all.get("name")`
-//! has both in one, for `if all.contains_key("name")` with `all["name"]` in what it guards.
+//! has both in one, for `if all.contains_key("name")` with `all["name"]` in what it guards, and so has
+//! `let Some(name) = all.get("name") else { return };` for a test that leaves without it.
 
 use super::edits::{At, Edits, at};
+use super::outright::leaves;
 use super::shorter::is_steady;
 use super::syntax::{arguments, times};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{Expr, ExprIf, ExprMethodCall};
+use syn::{Block, Expr, ExprIf, ExprMethodCall, Stmt};
 
 /// The program with such tests as they are asked in Rust.
 pub fn looked(text: &str) -> Option<String> {
@@ -25,6 +27,15 @@ struct Look<'t> {
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         arguments(m).into_iter().flatten().for_each(|e| self.visit_expr(e));
+    }
+
+    fn visit_block(&mut self, b: &'a Block) {
+        for (n, s) in b.stmts.iter().enumerate() {
+            if let Stmt::Expr(Expr::If(i), _) = s {
+                self.guarded(i, matches!(s, Stmt::Expr(_, Some(_))), &b.stmts[n + 1..]);
+            }
+        }
+        visit::visit_block(self, b);
     }
 
     fn visit_expr_if(&mut self, i: &'a ExprIf) {
@@ -61,16 +72,9 @@ impl Look<'_> {
             if uses.is_empty() {
                 continue;
             }
-            let taken = |name: &str| {
-                syn::parse_str::<syn::Ident>(name).map_or(true, |name| {
-                    times(i.cond.to_token_stream(), &name) + times(i.then_branch.to_token_stream(), &name) > 0
-                })
-            };
-            let named = match key {
-                Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(super::snake(&s.value())),
-                _ => None,
-            };
-            let name = named.into_iter().chain(["value".into(), "found".into()]).find(|n| !taken(n))?;
+            let name = free(key, |name| {
+                times(i.cond.to_token_stream(), name) + times(i.then_branch.to_token_stream(), name)
+            })?;
             self.edits
                 .instead(at(*test), format!("let Some({name}) = {}.get({})", self.text(of), self.text(key)));
             for (part, whole) in uses {
@@ -82,9 +86,53 @@ impl Look<'_> {
         None
     }
 
+    /// `if !all.contains_key(&k) { return; }`, and what comes after it needs `all[&k]`.
+    fn guarded(&mut self, i: &ExprIf, ends: bool, after: &[Stmt]) -> Option<()> {
+        let (of, key) = match &*i.cond {
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => lookup(&u.expr)?,
+            Expr::MethodCall(m) if m.method == "is_none" => looks(&m.receiver)?,
+            _ => return None,
+        };
+        if i.else_branch.is_some() || !leaves(&i.then_branch) {
+            return None;
+        }
+        let mut uses =
+            Uses { text: self.text, of: &self.text[at(of)], key: &self.text[at(key)], found: Vec::new() };
+        after.iter().for_each(|s| uses.visit_stmt(s));
+        let uses = uses.found;
+        if uses.is_empty() {
+            return None;
+        }
+        let name = free(key, |name| after.iter().map(|s| times(s.to_token_stream(), name)).sum())?;
+        // What is only copied is copied at once.
+        let copied = uses.iter().all(|(_, whole)| *whole);
+        let bound = if copied { format!("&{name}") } else { name.clone() };
+        let then = at(&i.then_branch);
+        let head = format!("let Some({bound}) = {}.get({}) else ", self.text(of), self.text(key));
+        self.edits.put(at(i).start..then.start, head);
+        if !ends {
+            self.edits.put(then.end..then.end, ";");
+        }
+        for (part, whole) in uses {
+            self.edits.instead(part, if whole && !copied { format!("*{name}") } else { name.clone() });
+        }
+        self.changed = true;
+        Some(())
+    }
+
     fn text(&self, e: &Expr) -> &str {
         &self.text[at(e)]
     }
+}
+
+/// A name for what is there under the key, which `times` finds nowhere else.
+fn free(key: &Expr, times: impl Fn(&syn::Ident) -> usize) -> Option<String> {
+    let named = match key {
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(super::snake(&s.value())),
+        _ => None,
+    };
+    let free = |name: &String| syn::parse_str::<syn::Ident>(name).is_ok_and(|name| times(&name) == 0);
+    named.into_iter().chain(["value".into(), "found".into()]).find(free)
 }
 
 /// The parts of a condition that all have to hold.
@@ -107,6 +155,18 @@ fn lookup(e: &Expr) -> Option<(&Expr, &Expr)> {
         _ if one(m, "contains_key") => m,
         _ => return None,
     };
+    place(get)
+}
+
+/// `all.get(key)`: where it looks, and for what.
+fn looks(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match e {
+        Expr::MethodCall(get) if get.method == "get" && get.args.len() == 1 => place(get),
+        _ => None,
+    }
+}
+
+fn place(get: &ExprMethodCall) -> Option<(&Expr, &Expr)> {
     let key = get.args.first()?;
     let fixed = match key {
         Expr::Reference(r) => is_steady(&r.expr),
@@ -177,5 +237,13 @@ mod tests {
         );
         assert_eq!(of("if !a.get(1).is_some() { b(); }").unwrap(), "if a.get(1).is_none() { b(); }");
         assert_eq!(of("if all.contains_key(&k) { n += 1; }"), None);
+        assert_eq!(
+            of("if !all.contains_key(&k) { return 0; }\nn += all[&k];\nn * all[&k]").unwrap(),
+            "let Some(&value) = all.get(&k) else { return 0; };\nn += value;\nn * value"
+        );
+        assert_eq!(
+            of("if all.get(&k).is_none() { continue; }\nshow(&all[&k])").unwrap(),
+            "let Some(value) = all.get(&k) else { continue; };\nshow(value)"
+        );
     }
 }

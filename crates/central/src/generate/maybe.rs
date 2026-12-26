@@ -25,6 +25,7 @@ pub fn maybe(text: &str) -> Option<String> {
             Expr::If(i) => chosen(i, &edits, after),
             Expr::MethodCall(c) => owned(c, &edits),
             Expr::Binary(b) => turned(b, &edits),
+            Expr::Unary(u) => straight(u, &edits, after),
             _ => None,
         };
         if let Some(new) = new {
@@ -39,6 +40,32 @@ pub fn maybe(text: &str) -> Option<String> {
         }
     }
     changed.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// `!seen && first.is_some()` for `!(seen || first.is_none())`: what is said without the brackets, if
+/// that takes fewer negations. `beside` tells that it is one side of something.
+fn straight(u: &syn::ExprUnary, edits: &Edits, beside: bool) -> Option<String> {
+    let (syn::UnOp::Not(_), Expr::Paren(inner)) = (&u.op, &*u.expr) else { return None };
+    let e = bare(&inner.expr);
+    let (new, either) = match e {
+        Expr::Macro(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Path(_) | Expr::Field(_) => {
+            (format!("!{}", edits.rendered(&at(e))), false)
+        }
+        Expr::Binary(_) => opposite(e, edits)?,
+        _ => return None,
+    };
+    let nots = |text: &str| {
+        let bare =
+            text.replace("is_none()", "!").replace("!=", "!").replace("matches!", "").replace("!(", "!!");
+        bare.matches('!').count()
+    };
+    let old = format!("!({})", edits.rendered(&at(e)));
+    let is_test = matches!(e, Expr::Binary(b) if !matches!(b.op, syn::BinOp::Or(_) | syn::BinOp::And(_)));
+    let shorter = matches!(e, Expr::Binary(_)) && !is_test;
+    if new.starts_with("!(") || shorter && nots(&new) >= nots(&old) {
+        return None;
+    }
+    Some(if beside && either { format!("({new})") } else { new })
 }
 
 /// `seen || n > 1` for `if seen { return true; } n > 1`, at the end of a function that answers a
@@ -87,7 +114,17 @@ pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
             syn::BinOp::Ne(_) => Some((format!("{} == {}", of(&b.left), of(&b.right)), false)),
             // Of a number that is none, both can be wrong; for all others there is a shorter word.
             syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) => {
-                Some((format!("!({})", of(e)), false))
+                let whole = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_)));
+                if !whole(&b.left) && !whole(&b.right) {
+                    return Some((format!("!({})", of(e)), false));
+                }
+                let op = match b.op {
+                    syn::BinOp::Lt(_) => ">=",
+                    syn::BinOp::Le(_) => ">",
+                    syn::BinOp::Gt(_) => "<=",
+                    _ => "<",
+                };
+                Some((format!("{} {op} {}", of(&b.left), of(&b.right)), false))
             }
             syn::BinOp::Or(_) => {
                 let both = [opposite(&b.left, edits)?, opposite(&b.right, edits)?];
@@ -258,9 +295,23 @@ struct Found<'a> {
     /// The last test of a function that answers a question, and what is its answer else.
     tests: Vec<(&'a syn::ExprIf, &'a Expr)>,
     before: Option<At>,
+    /// Whether the next negation is one side of `&&` or `||`.
+    beside: bool,
 }
 
 impl<'a> Found<'a> {
+    /// One side of an operation, which `joins` two conditions or needs its sides whole.
+    fn side(&mut self, e: &'a Expr, joins: bool) {
+        match e {
+            Expr::Unary(_) if !joins => visit::visit_expr(self, e),
+            Expr::Unary(_) => {
+                self.beside = true;
+                self.visit_expr(e);
+            }
+            e => self.visit_expr(e),
+        }
+    }
+
     fn function(&mut self, sig: &syn::Signature, b: &'a syn::Block) {
         let asks = matches!(&sig.output, syn::ReturnType::Type(_, ty)
             if matches!(&**ty, syn::Type::Path(p) if p.path.is_ident("bool")));
@@ -302,8 +353,17 @@ impl<'a> Visit<'a> for Found<'a> {
                 self.before = Some(at(&c.receiver));
                 visit::visit_expr(self, e);
             }
-            Expr::Binary(_) => {
+            Expr::Binary(b) => {
                 self.all.push((e, false));
+                let joins = matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_));
+                for side in [&b.left, &b.right] {
+                    self.side(side, joins);
+                }
+            }
+            Expr::Cast(c) => self.side(&c.expr, false),
+            Expr::Unary(_) => {
+                let beside = std::mem::take(&mut self.beside);
+                self.all.push((e, beside));
                 visit::visit_expr(self, e);
             }
             _ => visit::visit_expr(self, e),
@@ -333,6 +393,10 @@ mod tests {
                 "self.name.as_ref().map_or(0, |n| n.len())",
             ),
             ("Some(\"a\") == t.get(1)", "t.get(1) == Some(\"a\")"),
+            ("!(!a && b.is_none())", "a || b.is_some()"),
+            ("c && !(!a || n < 0)", "c && a && n >= 0"),
+            ("!(n == 3)", "n != 3"),
+            ("!(matches!(a, 1 | 2))", "!matches!(a, 1 | 2)"),
             ("if a && b { Some(c / 2) } else { None }", "(a && b).then(|| c / 2)"),
             (
                 "if let Some(v) = t.list(1).as_deref() { v.to_vec() } else { Vec::new() }",

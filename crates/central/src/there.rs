@@ -948,6 +948,19 @@ impl Demand<'_> {
         }
     }
 
+    /// Whether `e` shows that there is no value under the name, which is then no failure yet.
+    fn shown_missing(&self, e: &Expr) -> bool {
+        let given = |parts: &[Expr]| parts.iter().any(|a| self.is(a));
+        match &e.kind {
+            ExprKind::Concat(parts) => given(parts),
+            ExprKind::Op(op, args) => (is_loud(op) || op == "str.of") && given(args),
+            ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
+                given(args) && targets(self.p, e).iter().any(|t| self.effects.loud.contains(t))
+            }
+            _ => false,
+        }
+    }
+
     fn first(&self, e: &Expr) -> First {
         let then =
             |first: First, next: &dyn Fn() -> First| if first == First::Nothing { next() } else { first };
@@ -997,7 +1010,7 @@ impl Demand<'_> {
                     });
                     if passed {
                         First::Reads
-                    } else if self.can_show(&to) {
+                    } else if self.can_show(&to) || self.late && self.shown_missing(e) {
                         First::Other
                     } else {
                         First::Nothing
@@ -1011,7 +1024,7 @@ impl Demand<'_> {
                 };
                 if args.iter().enumerate().any(passed) {
                     First::Reads
-                } else if self.can_show(&to) {
+                } else if self.can_show(&to) || self.late && self.shown_missing(e) {
                     First::Other
                 } else {
                     First::Nothing
@@ -1020,7 +1033,7 @@ impl Demand<'_> {
             ExprKind::Op(op, args) => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
                 if args.first().is_some_and(|a| self.is(a)) && reads_through(op) {
                     First::Reads
-                } else if self.is_loud(op) {
+                } else if self.is_loud(op) || self.late && self.shown_missing(e) {
                     First::Other
                 } else {
                     First::Nothing
@@ -1029,7 +1042,9 @@ impl Demand<'_> {
             _ => {
                 let mut parts = Vec::new();
                 children(e, &mut |x| parts.push(x), &mut |_| {});
-                self.all(&parts)
+                then(self.all(&parts), &|| {
+                    if self.late && self.shown_missing(e) { First::Other } else { First::Nothing }
+                })
             }
         }
     }

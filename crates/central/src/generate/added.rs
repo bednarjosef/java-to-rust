@@ -199,9 +199,9 @@ fn maker(f: &syn::ImplItemFn) -> Option<Maker> {
     if !apart || times(f.sig.to_token_stream(), &same) > 0 || times(f.block.to_token_stream(), &same) > 0 {
         return None;
     }
-    let params: Vec<At> = inputs.map(|q| at(q)).collect();
+    let params: Vec<At> = inputs.map(at).collect();
     let span = |all: &[At]| Some(all.first()?.start..all.last()?.end);
-    let statements: Vec<At> = before.iter().map(|s| at(s)).collect();
+    let statements: Vec<At> = before.iter().map(at).collect();
     Some(Maker {
         name: f.sig.ident.to_string(),
         whole: at(f),

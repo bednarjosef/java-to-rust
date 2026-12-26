@@ -50,8 +50,7 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
         each_list(body, &mut |list| {
             for i in 0..list.len() {
                 let Some(g) = Given::after(&list[i..], &quiet) else { continue };
-                let values = g.values.into_iter().map(|v| (v.field, v.kind)).collect();
-                sites.entry(g.maker).or_default().push(values);
+                sites.entry(g.maker.clone()).or_default().push(g.said());
             }
         });
     }
@@ -61,28 +60,29 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
         walk_expr(e, &mut |e| taken.extend(maker(e)), &mut |_| {});
     });
     let mut common: HashMap<MethodKey, Vec<Field>> = HashMap::new();
+    let mut whole: HashMap<MethodKey, Vec<Field>> = HashMap::new();
     for (k, all) in sites {
         let fine = !taken.contains(&k)
             && !refused.contains(&k)
             && made.get(&k) == Some(&all.len())
             && p.classes[&k.0].kind == ClassKind::Class
             && p.methods.get(&k).is_some_and(|m| !leaves(m));
-        // One that takes all fields has a place for each already.
-        let there: Option<Vec<Field>> = takes_fields(&k.1).then(|| {
-            p.methods
-                .get(&k)
-                .into_iter()
-                .flat_map(|m| &m.params)
-                .map(|q| (k.0.clone(), q.name.clone()))
-                .collect()
-        });
-        let fields = if fine { by_all(&all, there.as_deref()) } else { Vec::new() };
-        let more = if there.is_some() { 0 } else { fields.len() };
-        if !fields.is_empty() && p.methods[&k].params.len() + more <= MOST {
+        // One that takes all fields has a place for each already: whoever makes one gives what it has.
+        if takes_fields(&k.1) {
+            let names = p.methods.get(&k).map_or(&[][..], |m| &m.params);
+            let there: Vec<Field> = names.iter().map(|q| (k.0.clone(), q.name.clone())).collect();
+            if !refused.contains(&k) && all.iter().any(|one| !by_all(&[one], Some(&there)).is_empty()) {
+                whole.insert(k, there);
+            }
+            continue;
+        }
+        let all: Vec<&Vec<(Field, Kind)>> = all.iter().collect();
+        let fields = if fine { by_all(&all, None) } else { Vec::new() };
+        if !fields.is_empty() && p.methods[&k].params.len() + fields.len() <= MOST {
             common.insert(k, fields);
         }
     }
-    if common.is_empty() {
+    if common.is_empty() && whole.is_empty() {
         return None;
     }
     let mut numbers = Numbers::take(p);
@@ -96,9 +96,6 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
     let mut makers: Vec<(&MethodKey, &Vec<Field>)> = common.iter().collect();
     makers.sort();
     for (key, fields) in makers {
-        if takes_fields(&key.1) {
-            continue;
-        }
         let m = methods.get_mut(key).expect("a constructor");
         for f in fields {
             let ty = types[f].clone();
@@ -114,11 +111,6 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
         }
     }
     let mut wrong: Option<MethodKey> = None;
-    let places: HashMap<&MethodKey, Vec<String>> = common
-        .keys()
-        .filter(|k| takes_fields(&k.1))
-        .map(|k| (k, before[k].params.iter().map(|q| q.name.clone()).collect()))
-        .collect();
     for m in methods.values_mut() {
         let Some(body) = &mut m.body else { continue };
         each_list(body, &mut |list| {
@@ -128,9 +120,13 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
                 let new = made_in(&list[i]).map(|(_, e)| e.id);
                 let given =
                     Given::after(&list[i..], &quiet).filter(|_| new.is_some_and(|id| done.insert(id)));
-                match given.and_then(|g| Some((common.get(&g.maker)?, g))) {
-                    Some((fields, g)) => {
-                        if !g.taken(fields, places.get(&g.maker), list, i) {
+                let fields = given.and_then(|g| match whole.get(&g.maker) {
+                    Some(there) => Some((by_all(&[&g.said()], Some(there)), Some(there), g)),
+                    None => Some((common.get(&g.maker)?.clone(), None, g)),
+                });
+                match fields.filter(|(fields, ..)| !fields.is_empty()) {
+                    Some((fields, there, g)) => {
+                        if !g.taken(&fields, there, list, i) {
                             wrong.get_or_insert(g.maker);
                         }
                     }
@@ -147,9 +143,9 @@ fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
 /// The fields that each place gives a value before anything else can tell, in one order. The
 /// constructor is given all of them first, and what else there is comes after it. `there` are those
 /// that it takes already, if it takes all.
-fn by_all(sites: &[Vec<(Field, Kind)>], there: Option<&[Field]>) -> Vec<Field> {
+fn by_all(sites: &[&Vec<(Field, Kind)>], there: Option<&Vec<Field>>) -> Vec<Field> {
     let mut fields: Vec<Field> =
-        there.map_or_else(|| sites[0].iter().map(|(f, _)| f.clone()).collect(), <[_]>::to_vec);
+        there.cloned().unwrap_or_else(|| sites[0].iter().map(|(f, _)| f.clone()).collect());
     fields.retain(|f| sites.iter().all(|s| s.iter().any(|(own, _)| own == f)));
     loop {
         let place = |f: &Field| fields.iter().position(|own| own == f);
@@ -287,6 +283,10 @@ struct Value {
 }
 
 impl Given {
+    fn said(&self) -> Vec<(Field, Kind)> {
+        self.values.iter().map(|v| (v.field.clone(), v.kind)).collect()
+    }
+
     fn after(list: &[Stmt], quiet: &Quiet) -> Option<Given> {
         let (name, new) = made_in(list.first()?)?;
         let ExprKind::New { args, .. } = &new.kind else { return None };
@@ -332,7 +332,7 @@ impl Given {
 
     /// Has the constructor take the values of these fields, for the object that is made at `i`:
     /// after what it takes already, or in the `places` of those.
-    fn taken(&self, fields: &[Field], places: Option<&Vec<String>>, list: &mut Vec<Stmt>, i: usize) -> bool {
+    fn taken(&self, fields: &[Field], places: Option<&Vec<Field>>, list: &mut Vec<Stmt>, i: usize) -> bool {
         let place = |f: &Field| self.values.iter().find(|v| v.field == *f).map(|v| v.at);
         let Some(gone) = fields.iter().map(place).collect::<Option<Vec<usize>>>() else { return false };
         let last = gone.iter().copied().max().unwrap_or(0);
@@ -356,7 +356,7 @@ impl Given {
                 let Some(value) = given.remove(n) else { return false };
                 match places {
                     None => args.push(value),
-                    Some(places) => match places.iter().position(|name| *name == f.1) {
+                    Some(places) => match places.iter().position(|own| own == f) {
                         Some(at) if is_empty(&args[at]) => args[at] = value,
                         _ => return false,
                     },
