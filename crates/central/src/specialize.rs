@@ -271,6 +271,9 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     pass("unrelated", p, crate::unrelated::apart);
     pass("joined", p, crate::joined::join);
     pass("gathered", p, crate::gathered::gather);
+    if pass("common", p, crate::common::common) {
+        pass("dissolved", p, dissolved);
+    }
     Ok(s.out)
 }
 
@@ -280,8 +283,9 @@ pub fn dissolved(p: &mut Closed) {
     if pass("settings", p, crate::settings::improve) {
         simplify(p);
     }
-    for round in 1..=12 {
-        if !crate::dissolve::dissolve(p) && !pass("settings", p, crate::settings::improve) {
+    let mut idle = HashSet::new();
+    for round in 1..=30 {
+        if !crate::dissolve::dissolve(p, &mut idle) && !pass("settings", p, crate::settings::improve) {
             break;
         }
         crate::passed_step(&format!("    dissolved, round {round}"));

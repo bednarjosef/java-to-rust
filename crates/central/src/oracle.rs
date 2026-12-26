@@ -290,6 +290,7 @@ pub fn settle(
     });
     let texts = Texts { main: support.0, support: support.1 };
     passed_step("the format");
+    crate::explained(&format!("the passes took, in seconds: {}", crate::left::took()));
     let externs = crate::kinds::externs(&texts.main)?;
     let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
     passed_step("the advice of clippy");

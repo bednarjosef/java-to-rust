@@ -476,6 +476,19 @@ pub fn whole(p: &Closed) -> Vec<&str> {
     whole
 }
 
+/// The classes of which something is left that code still hands around, though it has nothing.
+pub fn left(p: &Closed) -> HashSet<String> {
+    let mut out = HashSet::new();
+    crate::dissolve::each_expr(p, &mut |e| {
+        if let (ExprKind::New { ctor, .. }, Type::Class(c, _)) = (&e.kind, &e.ty)
+            && ctor == NOTHING
+        {
+            out.insert(c.clone());
+        }
+    });
+    out
+}
+
 /// How many fields what a program shares has at most without parts.
 const FIELDS: usize = 16;
 

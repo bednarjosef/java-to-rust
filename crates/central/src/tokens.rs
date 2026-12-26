@@ -5,20 +5,12 @@
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::touches::UNSAID;
-use std::collections::BTreeSet;
 
 /// Lets a truth value say whether there is an object of a class that has nothing any more, where the
 /// program asks for no more of it than that. `nothing`: the constructor of what is left.
 pub fn flags(p: &mut Closed, nothing: &str) -> bool {
-    let mut left: BTreeSet<&String> = BTreeSet::new();
-    crate::dissolve::each_expr(p, &mut |e| {
-        if let (ExprKind::New { ctor, .. }, Type::Class(c, _)) = (&e.kind, &e.ty)
-            && ctor == nothing
-        {
-            left.insert(c);
-        }
-    });
-    let left: Vec<String> = left.into_iter().filter(|c| is_token(p, c)).cloned().collect();
+    let mut left: Vec<String> = crate::only::left(p).into_iter().filter(|c| is_token(p, c)).collect();
+    left.sort();
     left.iter().for_each(|c| flag(p, c, nothing));
     !left.is_empty()
 }
@@ -51,6 +43,8 @@ fn is_token(p: &Closed, class: &str) -> bool {
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } if none(l) || none(r) => one(l) + one(r),
             ExprKind::Assign { target, value } if is(&target.ty) => 1 + one(value),
             ExprKind::Cond { t, e: other, .. } if is(&e.ty) => one(t) + one(other),
+            // What it says of itself is no more than what it is.
+            ExprKind::Op(name, args) if name == "text" => args.iter().map(one).sum(),
             ExprKind::Call { class, method, args, .. } => {
                 let (fits, lacks) = given(class, method, args);
                 fine &= !lacks;
@@ -90,24 +84,23 @@ fn is_token(p: &Closed, class: &str) -> bool {
     fine &= !fields.any(|t| within(t, &is)) && !p.statics.iter().any(|s| within(&s.ty, &is));
     for m in bodies() {
         let body = m.body.as_deref().unwrap_or_default();
-        let mut functions = false;
         let mut taken = |e: &Expr| {
             if let ExprKind::Lambda { params, .. } = &e.kind {
-                functions = true;
                 fine &= !params.iter().any(|q| is(&q.ty) || within(&q.ty, &is));
             }
         };
         walk(body, &mut taken, &mut |_| {});
-        fine &= !is(&m.ret) || !functions;
+        if is(&m.ret) {
+            crate::collections::returned(m, &mut |e| {
+                known += one(e);
+                fine &= is(&e.ty);
+            });
+        }
         fine &= !within(&m.ret, &is) && !m.params.iter().any(|q| within(&q.ty, &is));
         walk(body, &mut |_| {}, &mut |s| match &s.kind {
             StmtKind::Let { ty, init: Some(e), .. } if is(ty) => known += one(e),
             StmtKind::Let { ty, .. } => fine &= !within(ty, &is),
             StmtKind::Expr(e) => known += one(e),
-            StmtKind::Return(Some(e)) if is(&m.ret) => {
-                known += one(e);
-                fine &= is(&e.ty);
-            }
             StmtKind::Construct { on, .. } => fine &= !is(on),
             _ => {}
         });
@@ -119,6 +112,7 @@ fn flag(p: &mut Closed, class: &str, nothing: &str) {
     // Nobody has an object that these could be asked for.
     p.methods.retain(|k, _| k.0 != class || k.1 != nothing && !UNSAID.contains(&k.1.as_str()));
     let is = |t: &Type| matches!(t, Type::Class(c, _) if c == class);
+    let short = p.classes[class].short.clone();
     let none = |e: &mut Expr| {
         if matches!(e.kind, ExprKind::Null) {
             (e.kind, e.ty) = (ExprKind::Bool(false), Type::Bool);
@@ -137,6 +131,9 @@ fn flag(p: &mut Closed, class: &str, nothing: &str) {
                 };
             }
             ExprKind::Assign { target, value } if is(&target.ty) => none(value),
+            ExprKind::Op(name, args) if name == "text" && args.iter().any(|a| is(&a.ty)) => {
+                e.kind = ExprKind::Str(short.clone());
+            }
             ExprKind::Cond { t, e, .. } if found => [t, e].into_iter().for_each(|e| none(e)),
             _ => {}
         }

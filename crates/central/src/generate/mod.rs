@@ -625,6 +625,7 @@ impl<'a> Gen<'a> {
     fn name_shares(&mut self) {
         let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
         parts.sort();
+        let left = crate::only::left(self.p);
         for (key, (of, field)) in parts {
             let short = self.p.classes[&of].short.clone();
             let part = self.function_name("statics", &of, &snake(&short), "part");
@@ -632,9 +633,8 @@ impl<'a> Gen<'a> {
             if !self.share_types.contains_key(&part) {
                 let family = self.plan.family_of.get(&of).and_then(|i| self.names.get(i));
                 let mut name = family.cloned().unwrap_or_else(|| camel(&short));
-                if family.is_none()
-                    && (TAKEN.contains(&name.as_str()) || self.names.values().any(|n| *n == name))
-                {
+                let other = TAKEN.contains(&name.as_str()) || self.names.values().any(|n| *n == name);
+                if family.is_none() && other || left.contains(&of) {
                     name.push_str("State");
                 }
                 self.share_types.insert(part.clone(), name);

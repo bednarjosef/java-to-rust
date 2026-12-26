@@ -17,7 +17,11 @@ type FieldKey = (String, String);
 
 /// Makes such objects of the program keep fields; says whether there were any.
 pub fn keepers(p: &mut Closed) -> bool {
-    let all = candidates(p);
+    let mut all = candidates(p);
+    if !all.is_empty() {
+        let asked = only_asked(p, &all);
+        all.retain(|(key, _)| asked.contains(key));
+    }
     if all.is_empty() {
         return false;
     }
@@ -62,6 +66,43 @@ fn candidates(p: &Closed) -> Vec<(FieldKey, String)> {
                 out.push(((name.clone(), f.name.clone()), of.clone()));
             }
         }
+    }
+    out
+}
+
+/// Those of the fields that stand nowhere but where the object is asked for something, and once in each
+/// constructor.
+fn only_asked(p: &Closed, all: &[(FieldKey, String)]) -> HashSet<FieldKey> {
+    let mut left: HashMap<&str, HashMap<&str, isize>> = HashMap::new();
+    for ((class, name), _) in all {
+        left.entry(class).or_default().insert(name, 0);
+    }
+    for (class, _) in p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor).map(|(k, _)| k) {
+        left.get_mut(class.as_str()).into_iter().flatten().for_each(|(_, n)| *n -= 1);
+    }
+    let mut count = |e: &Expr, by: isize| {
+        if let ExprKind::Field { class, name, .. } = &e.kind
+            && let Some(n) = left.get_mut(class.as_str()).and_then(|f| f.get_mut(name.as_str()))
+        {
+            *n += by;
+        }
+    };
+    for m in p.methods.values() {
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                count(e, 1);
+                if let ExprKind::Field { obj, .. } = &e.kind {
+                    count(obj, -1);
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    let mut out = HashSet::new();
+    for (class, fields) in left {
+        let asked = fields.into_iter().filter(|(_, n)| *n == 0);
+        out.extend(asked.map(|(name, _)| (class.to_string(), name.to_string())));
     }
     out
 }

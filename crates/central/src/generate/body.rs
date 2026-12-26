@@ -295,7 +295,8 @@ impl Gen<'_> {
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
                 .or_else(|| self.taken_at_once(&body[i], rest, tail))
-                .or_else(|| self.sign(&body[i], rest, tail));
+                .or_else(|| self.sign(&body[i], rest, tail))
+                .or_else(|| self.bounded(&body[i], rest));
             // One that is a copy stays what it was in each branch, up to where the branch changes the place.
             if whole.is_none()
                 && let StmtKind::If { c, .. } = &body[i].kind
@@ -2050,6 +2051,24 @@ impl Gen<'_> {
         };
         self.leave(known);
         code
+    }
+
+    /// `for (int i = 0, n = list.size(); i < n; i++)`: a loop that needs no name for how many there are.
+    fn bounded(&mut self, s: &Stmt, rest: &[Stmt]) -> Option<(String, usize)> {
+        let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return None };
+        let Some(Stmt { kind: StmtKind::Block(block), .. }) = rest.first() else { return None };
+        let c = counted(block)?;
+        let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+        let mut times = 0;
+        walk(rest, &mut |e| times += usize::from(is(e)), &mut |_| {});
+        if !is(c.bound) || times != 1 || !self.steady(init, c.body) {
+            return None;
+        }
+        let mut block = block.clone();
+        let StmtKind::Loop { cond: Some(cond), .. } = &mut block[1].kind else { return None };
+        let ExprKind::Binary { r, .. } = &mut cond.kind else { return None };
+        **r = init.clone();
+        Some((self.counted(&block)?, 1))
     }
 
     /// `if (q.isEmpty()) { return; } T x = q.poll();` is `let Some(x) = q.pop_front() else { return };`,
