@@ -1,6 +1,8 @@
 package library.java.util;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -52,6 +54,11 @@ public class Properties {
 
     public boolean containsKey(Object name) {
         return all.containsKey(name);
+    }
+
+    /** The names, those of the settings that hold where nothing is said here included. */
+    public Enumeration<?> propertyNames() {
+        return Collections.enumeration(stringPropertyNames());
     }
 
     public int size() {

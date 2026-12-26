@@ -111,7 +111,7 @@ final class JavaOps {
         types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
-        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
+        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer", "java.lang.Appendable");
         types("Str", "java.lang.String", "java.lang.CharSequence");
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
@@ -135,12 +135,14 @@ final class JavaOps {
             isIntToByteExact/1=int.fits_i8 isIntToShortExact/1=int.fits_i16 isIntToCharExact/1=int.fits_u16
             isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
             isLongToIntExact/1=int.fits_i32""");
+        ops("java.nio.charset.UnsupportedCharsetException java.nio.charset.IllegalCharsetNameException", "getCharsetName/0=exc.message");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.
         types("Str", "java.io.InputStream", "java.io.Reader", "java.io.InputStreamReader", "java.io.FileReader",
                 "java.io.FileInputStream", "java.io.StringReader");
+        ops("java.io.InputStream", "readAllBytes/0=str.bytes");
         types("Lib:Big", "java.math.BigInteger");
         types("Lib:Pattern", "java.util.regex.Pattern");
         types("Lib:Matcher", "java.util.regex.Matcher");
@@ -279,7 +281,7 @@ final class JavaOps {
             sum/0=stream.sum average/0=stream.average count/0=stream.count anyMatch/1=stream.any allMatch/1=stream.all
             noneMatch/1=stream.none findFirst/0=stream.first findAny/0=stream.first min/0=stream.min max/0=stream.max
             min/1=stream.min_by max/1=stream.max_by collect/1=stream.collect toList/0=stream.to_frozen_list
-            forEach/1=stream.for_each boxed/0=stream.same toArray/0=stream.to_array toArray/1=stream.to_array
+            forEach/1=stream.for_each forEachOrdered/1=stream.for_each boxed/0=stream.same toArray/0=stream.to_array toArray/1=stream.to_array
             range/2=stream.range rangeClosed/2=stream.range_closed of/v=stream.of_items of/1=stream.of_items peek/1=stream.peek
             iterate/2=stream.iterate iterate/3=stream.iterate_while generate/1=stream.generate asDoubleStream/0=stream.to_f64 asLongStream/0=stream.to_i64
             takeWhile/1=stream.take_while dropWhile/1=stream.drop_while concat/2=stream.chain iterator/0=stream.iter empty/0=stream.empty
@@ -296,7 +298,7 @@ final class JavaOps {
         ops("java.util.Arrays", """
             toString/1=array.text sort/1=array.sort sort/2=array.sort_by fill/2=array.fill asList/v=array.to_list
             copyOf/2=array.copy_of copyOfRange/3=array.copy_range equals/2=array.equals stream/1=array.stream
-            hashCode/1=hash deepToString/1=array.text deepEquals/2=array.equals sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search
+            hashCode/1=hash deepHashCode/1=hash deepToString/1=array.text deepEquals/2=array.equals sort/3=array.sort_range fill/4=array.fill_range binarySearch/2=list.binary_search
             binarySearch/4=list.binary_search_range sort/4=array.sort_range_by""");
         ops("java.util.Collections", """
             sort/1=list.sort_natural sort/2=list.sort reverse/1=list.reverse max/1=list.max min/1=list.min max/2=list.max_by
@@ -321,7 +323,7 @@ final class JavaOps {
         ops("java.lang.Appendable", "append/1=sb.push append/3=sb.push_range");
         ops("java.lang.System", """
             nanoTime/0=time.nanos currentTimeMillis/0=time.millis exit/1=sys.exit arraycopy/5=array.copy
-            identityHashCode/1=identity lineSeparator/0=sys.newline getenv/1=sys.env""");
+            identityHashCode/1=identity lineSeparator/0=sys.newline getenv/1=sys.env gc/0=sys.gc""");
         ops("java.util.Random", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 nextGaussian/0=rand.gaussian""");

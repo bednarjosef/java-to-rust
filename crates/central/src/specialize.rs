@@ -337,6 +337,7 @@ fn made_simple(p: &mut Closed) {
     pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
+    pass("causes", p, crate::causes::given);
     pass("matchers", p, crate::matchers::matchers);
     pass("simplify", p, crate::simplify::simplify);
     pass("begun", p, crate::begun::begin);
@@ -345,6 +346,8 @@ fn made_simple(p: &mut Closed) {
     pass("views", p, crate::views::views);
     pass("texts", p, crate::texts::texts);
     pass("widened", p, crate::widened::widened);
+    pass("remembered", p, crate::remembered::forget);
+    pass("worded", p, crate::worded::word);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     if pass("builders", p, crate::builders::merge) {
@@ -532,6 +535,16 @@ impl Closed {
     /// The implementations that a call of `method` on a `class` can run, by the object's class.
     pub fn targets(&self, class: &str, method: &str) -> Vec<(String, String)> {
         self.made(class).filter_map(|c| Some((c.clone(), self.implementation(c, method)?))).collect()
+    }
+
+    /// The classes whose code such a call can run, each once.
+    pub fn owners<'a>(&'a self, class: &'a str, method: &str) -> Vec<&'a str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for of in self.made(class) {
+            out.extend(self.runs(of, method).filter(|o| seen.insert(o)));
+        }
+        out
     }
 
     pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {
@@ -846,6 +859,12 @@ impl<'a> Specializer<'a> {
             // The generator writes only those that something does ask for.
             for m in ASKED {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
+            }
+            // What an exception says of itself is part of what it is made with.
+            if self.out.classes.get(class).is_some_and(|c| c.kind == ClassKind::Exception)
+                && self.implementation(class, "getMessage/0").is_some()
+            {
+                self.virtual_calls.insert((class.to_string(), "getMessage/0".into(), Vec::new()));
             }
             self.statics_of(class);
         }
@@ -1880,6 +1899,7 @@ impl<'a> Specializer<'a> {
                 && self.out.classes[owner].kind != ClassKind::Enum
                 && !method.starts_with("toString/")
                 && !method.starts_with("hashCode/")
+                && !(method == "getMessage/0" && self.out.classes[owner].kind == ClassKind::Exception)
             {
                 accessors.insert((class, method), e.clone());
             }

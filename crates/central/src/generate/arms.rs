@@ -763,15 +763,43 @@ impl Function<'_> {
 
     /// `return x;` as the last of what the function does is `x`.
     fn body(&self, b: &syn::Block, tail: bool) -> String {
-        let text = self.inside(b);
-        let from = at(b).start + 1;
+        self.body_with(b, tail, &Edits::new(&self.text))
+    }
+
+    fn body_with(&self, b: &syn::Block, tail: bool, edits: &Edits) -> String {
+        let inside = at(b).start + 1..at(b).end - 1;
         let Some(last) = b.stmts.last() else { return String::new() };
         if let (true, Stmt::Expr(Expr::Return(r), _)) = (tail, last) {
-            let before = &self.text[from..at(last).start];
-            let value = r.expr.as_ref().map(|e| self.at(&**e)).unwrap_or_default();
+            let before = edits.rendered(&(inside.start..at(last).start));
+            let value = r.expr.as_ref().map(|e| edits.rendered(&at(&**e))).unwrap_or_default();
             return format!("{before}{value}");
         }
-        text.to_string()
+        edits.rendered(&inside)
+    }
+
+    /// What is done where a test holds that is an arm of `match head`. A test of a loan of what the
+    /// others take over has given names to loans.
+    fn body_of(&self, t: &Test, head: &str, b: &'static syn::Block, tail: bool) -> String {
+        if !t.lets || self.at(t.head).strip_prefix('&') != Some(head) {
+            return self.body(b, tail);
+        }
+        let mut edits = Edits::new(&self.text);
+        let names: Vec<&str> =
+            t.pattern.alts.iter().flat_map(|a| &a.binds).filter(|b| !b.by_ref).map(|b| &*b.name).collect();
+        for name in &names {
+            let mut lend = |e: &Expr, parent: &Parent| {
+                if is_name(e, name) {
+                    match parent {
+                        Parent::Shorthand => edits.put(at(e), format!("{name}: &{name}")),
+                        Parent::Other | Parent::Looked => edits.put(at(e), format!("&{name}")),
+                        _ => {}
+                    }
+                }
+            };
+            walk(&[Part::Stmts(&b.stmts)], name, &mut lend, &mut |_, _| {});
+        }
+        let body = self.body_with(b, tail, &edits);
+        names.iter().fold(body, |body, name| body.replace(&format!("*&{name}"), name))
     }
 
     fn arm(&self, pattern: &str, guard: &[&Expr], body: &str) -> String {
@@ -867,7 +895,7 @@ impl Function<'_> {
     }
 
     fn chain_at(&self, block: &'static syn::Block, from: usize, tail: bool) -> Option<String> {
-        let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
+        let mut tests: Vec<(Test, &'static syn::Block)> = Vec::new();
         let mut rest = from;
         let mut last = None;
         for s in &block.stmts[from..] {
@@ -898,7 +926,8 @@ impl Function<'_> {
         let head = self.head(tests.iter().map(|t| &t.0).chain(last.iter().map(|l| &l.0)))?;
         let mut arms = String::new();
         for (t, b) in &tests {
-            arms.push_str(&self.arm(&self.kinds.written(&t.pattern), &t.guard, &self.body(b, tail)));
+            let body = self.body_of(t, &head, b, tail);
+            arms.push_str(&self.arm(&self.kinds.written(&t.pattern), &t.guard, &body));
         }
         let rest = match after.last() {
             Some(Stmt::Expr(Expr::Return(_), _)) if tail => {
@@ -920,13 +949,20 @@ impl Function<'_> {
         Some(format!("match {head} {{\n{arms}}}"))
     }
 
-    /// What all of the tests are held against.
+    /// What all of the tests are held against: what one of them takes over all do.
     fn head<'t>(&self, tests: impl Iterator<Item = &'t Test<'static>>) -> Option<String> {
         let mut found: Option<(bool, String)> = None;
         for t in tests {
             let text = self.at(t.head).to_string();
             match &found {
-                Some((true, other)) if t.lets && *other != text => return None,
+                Some((true, other)) if t.lets && *other != text => {
+                    if text.strip_prefix('&') != Some(other) {
+                        if other.strip_prefix('&') != Some(&text) {
+                            return None;
+                        }
+                        found = Some((true, text));
+                    }
+                }
                 Some((lets, _)) if *lets || !t.lets => {}
                 _ => found = Some((t.lets, text)),
             }
@@ -954,7 +990,7 @@ impl Function<'_> {
         let mut f = |e: &Expr| -> Option<(At, String)> {
             // SAFETY: the function stays in memory: it is leaked where it is parsed.
             let e: &'static Expr = unsafe { &*std::ptr::from_ref(e) };
-            let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
+            let mut tests: Vec<(Test, &'static syn::Block)> = Vec::new();
             let mut at_hand = e;
             let last = loop {
                 let Expr::If(i) = at_hand else { break Some(at_hand) };
@@ -995,7 +1031,8 @@ impl Function<'_> {
             let covered = self.covers(tests.iter().map(|t| &t.0));
             let mut arms = String::new();
             for (t, b) in &tests {
-                arms.push_str(&self.arm(&self.kinds.written(&t.pattern), &t.guard, &self.body(b, tail(b))));
+                let body = self.body_of(t, &head, b, tail(b));
+                arms.push_str(&self.arm(&self.kinds.written(&t.pattern), &t.guard, &body));
             }
             if let Some((t, fails, block)) = &more {
                 let rest = &block.stmts[1..];
@@ -1525,4 +1562,20 @@ fn bound_in(s: &Stmt, out: &mut HashSet<String>) {
         }
     }
     Names(out).visit_stmt(s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tests_of_a_value_and_of_a_loan_of_it_are_one_match() {
+        let text = "enum Job {\nFee { of: usize },\nLetter(String),\n}\nstruct Bank {\njobs: Vec<Job>,\n}\nimpl Bank {\nfn work(&mut self, i: usize) {\nlet job = self.jobs[i].clone();\nif let Job::Fee { of } = job {\nself.pay(of);\n} else if let Job::Letter(letter) = &job {\nself.send(letter, letter.len());\n}\n}\n}\n";
+        let (new, _) = armed(text, &HashMap::new()).unwrap();
+        let new = new.split_once(".clone();\n").unwrap().1;
+        assert_eq!(
+            new,
+            "match job {\nJob::Fee { of } => {\nself.pay(of);\n}\nJob::Letter(letter) => {\nself.send(&letter, letter.len());\n}\n}\n}\n}\n"
+        );
+    }
 }

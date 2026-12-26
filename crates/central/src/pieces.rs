@@ -211,6 +211,29 @@ pub fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
+/// Where the first text in quotes begins and ends in the code.
+pub fn quoted(code: &str) -> Option<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let mut at = 0;
+    while let Some(&c) = bytes.get(at) {
+        match c {
+            b'"' => {
+                let mut end = at + 1;
+                while *bytes.get(end)? != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                return Some((at, end + 1));
+            }
+            b'r' if raw(code, at).is_some() => return raw(code, at).map(|end| (at, end + 1)),
+            b'\'' if bytes.get(at + 1) == Some(&b'\\') => at += 3,
+            b'\'' if bytes.get(at + 2) == Some(&b'\'') => at += 2,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
 /// Where the text without escapes ends that begins at the place, if one does.
 fn raw(text: &str, at: usize) -> Option<usize> {
     let before = text[..at].chars().next_back();

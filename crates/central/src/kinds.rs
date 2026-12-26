@@ -46,7 +46,9 @@ pub fn is_atomic(name: &str) -> bool {
 /// The crates that the text of a program names, as its `Cargo.toml` asks for them.
 pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
-    if text.contains("use indexmap::") {
+    // The support file has it for these.
+    let kept = ["EqualMap<", "EqualMap::", "EqualSet<", "EqualSet::"];
+    if text.contains("use indexmap::") || kept.iter().any(|w| text.contains(w)) {
         out.push(("indexmap", "\"2\""));
     }
     if text.contains("regex::") {

@@ -6,8 +6,83 @@ use crate::infer::pure;
 use crate::ir::*;
 use crate::simplify::{Of, expr, stmts};
 use crate::specialize::{Closed, MethodKey};
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
+
+/// Drops an `equals` and a `hashCode` that only say what every object does without them: that it is
+/// equal to itself alone.
+pub fn own(p: &mut Program) {
+    let supers: HashMap<String, Vec<String>> = p
+        .classes
+        .iter()
+        .map(|c| {
+            let above = c
+                .supers
+                .iter()
+                .filter_map(|t| if let Type::Class(n, _) = t { Some(n.clone()) } else { None });
+            (c.name.clone(), above.collect())
+        })
+        .collect();
+    let plain = |m: &Method| {
+        let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref() else { return false };
+        let this = |e: &Expr| matches!(e.kind, ExprKind::This);
+        match (&e.kind, &m.params[..]) {
+            (ExprKind::Binary { op: BinOp::Eq, l, r }, [other]) if m.name == EQUALS => {
+                let given = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == other.name);
+                this(l) && given(r) || given(l) && this(r)
+            }
+            (ExprKind::Op(op, args), []) if m.name == HASH => op == "identity" && this(&args[0]),
+            _ => false,
+        }
+    };
+    let mut gone: HashSet<MethodKey> = HashSet::new();
+    let mut says: HashSet<MethodKey> = HashSet::new();
+    for c in &p.classes {
+        for m in c.methods.iter().filter(|m| m.name == EQUALS || m.name == HASH) {
+            let key = (c.name.clone(), m.name.clone());
+            if plain(m) {
+                gone.insert(key)
+            } else {
+                says.insert(key)
+            };
+        }
+    }
+    // It takes back what a class above says.
+    gone.retain(|(class, name)| {
+        let (mut above, mut at) = (vec![class], 0);
+        while let Some(c) = above.get(at) {
+            if says.contains(&(c.to_string(), name.clone())) {
+                return false;
+            }
+            above.extend(supers.get(*c).into_iter().flatten());
+            at += 1;
+        }
+        true
+    });
+    if gone.is_empty() {
+        return;
+    }
+    for c in &mut p.classes {
+        let name = c.name.clone();
+        c.methods.retain(|m| !gone.contains(&(name.clone(), m.name.clone())));
+        let codes = c.methods.iter_mut().filter_map(|m| m.body.as_mut());
+        let mut ask = |e: &mut Expr| {
+            let ExprKind::Call { class, method, recv, args, .. } = &mut e.kind else { return };
+            if !gone.contains(&(class.clone(), method.clone())) {
+                return;
+            }
+            let Some(of) = recv.take() else { return };
+            let op = if method == EQUALS { "equals" } else { "hash" };
+            let args = std::iter::once(*of).chain(std::mem::take(args)).collect();
+            e.kind = ExprKind::Op(op.into(), args);
+        };
+        codes.for_each(|b| rewrite_stmts(b, &mut ask));
+        c.fields.iter_mut().filter_map(|f| f.init.as_mut()).for_each(|e| rewrite(e, &mut ask));
+    }
+}
+
+const EQUALS: &str = "equals/1";
+const HASH: &str = "hashCode/0";
 
 /// How many methods `equals` can ask in turn.
 const DEPTH: u32 = 4;

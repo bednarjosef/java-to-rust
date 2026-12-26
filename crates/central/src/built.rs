@@ -6,6 +6,10 @@
 //! built from them is one `new` of that, by a constructor that takes what the chain sets, in the
 //! chain's order, and gives the rest what the builder starts with. The same goes for a chain that
 //! starts with what a whole object has: `card.toBuilder().cost(4).build()`.
+//!
+//! Where a builder does more than to set fields, or any other object gives itself back so that the next
+//! call can follow, the chain is a step at a time, `builder.stop("Mill"); builder.fare(3);`, and there is
+//! no second name for the object that would have to be told from the first.
 
 use crate::dissolve::{Numbers, each_list};
 use crate::generate::same_value;
@@ -81,13 +85,9 @@ fn fluent(p: &Closed) -> HashSet<MethodKey> {
         .collect();
     loop {
         let itself = |k: &MethodKey| {
-            let mut always = true;
-            walk(p.methods[k].body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-                if let StmtKind::Return(e) = &s.kind {
-                    always &= e.as_ref().is_some_and(|e| gives_this(p, &out, e));
-                }
-            });
-            always
+            let body = p.methods[k].body.as_deref().unwrap_or_default();
+            let fits = |e: &Option<Expr>| e.as_ref().is_some_and(|e| gives_this(p, &out, e));
+            body.iter().all(|s| returns(s, &fits))
         };
         let still: HashSet<MethodKey> = out.iter().filter(|k| itself(k)).cloned().collect();
         if still.len() == out.len() {
@@ -95,6 +95,26 @@ fn fluent(p: &Closed) -> HashSet<MethodKey> {
         }
         out = still;
     }
+}
+
+/// Whether all that the method returns in the statement fits; what its functions return is theirs.
+fn returns(s: &Stmt, fits: &dyn Fn(&Option<Expr>) -> bool) -> bool {
+    fn within(e: &Expr, fits: &dyn Fn(&Option<Expr>) -> bool) -> bool {
+        let mut all = true;
+        if !matches!(e.kind, ExprKind::Lambda { .. }) {
+            parts(e, &mut |x| match x {
+                Part::Expr(e) => all &= within(e, fits),
+                Part::Stmt(s) => all &= returns(s, fits),
+            });
+        }
+        all
+    }
+    let mut all = if let StmtKind::Return(e) = &s.kind { fits(e) } else { true };
+    stmt_parts(s, &mut |x| match x {
+        Part::Expr(e) => all &= within(e, fits),
+        Part::Stmt(s) => all &= returns(s, fits),
+    });
+    all
 }
 
 /// Whether the expression is the object itself, with methods that give it back asked of it.
@@ -128,7 +148,10 @@ fn stepwise(
     let chain = match &mut s.kind {
         StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
         StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if pure(target) => value,
-        StmtKind::Expr(e) => e,
+        StmtKind::Expr(e)
+        | StmtKind::Throw(e)
+        | StmtKind::If { c: e, .. }
+        | StmtKind::Each { over: e, .. } => e,
         _ => {
             out.push(s);
             return false;
@@ -138,8 +161,16 @@ fn stepwise(
         let ExprKind::Call { class, method, recv: Some(_), .. } = &e.kind else { return false };
         p.implementation(class, method).is_some_and(|c| fluent.contains(&(c, method.clone())))
     };
+    let asked = |e: &Expr| matches!(&e.kind, ExprKind::Call { recv: Some(recv), .. } if gives(recv));
+    let mut chain = chain;
+    let mut nested = false;
+    while !gives(chain) && !asked(chain) && first_part(chain).is_some() {
+        chain = first_part(chain).expect("it was there");
+        nested = true;
+    }
     // The object is asked for something else in the end, or is what the chain is for.
     let whole = gives(chain);
+    let (alone, named) = (alone && !nested, named.filter(|_| whole && !nested));
     let at = match &mut chain.kind {
         ExprKind::Call { recv: Some(recv), .. } if !whole => &mut **recv,
         _ => chain,
@@ -162,7 +193,7 @@ fn stepwise(
     let new = matches!(base.kind, ExprKind::New { .. } | ExprKind::Call { .. });
     let object = match &base.kind {
         ExprKind::Local(_) | ExprKind::This => base.clone(),
-        _ if new && whole => {
+        _ if new => {
             let Type::Class(class, _) = &base.ty else {
                 out.push(s);
                 return false;
@@ -201,6 +232,26 @@ fn stepwise(
         out.push(s);
     }
     true
+}
+
+/// The part of the expression that is worked out before all others that do or ask something.
+fn first_part(e: &mut Expr) -> Option<&mut Expr> {
+    let settled = |e: &Expr| matches!(e.kind, ExprKind::Local(_) | ExprKind::This) || constant(e);
+    match &mut e.kind {
+        ExprKind::Call { recv: Some(recv), .. } if !settled(recv) => Some(recv),
+        ExprKind::Call { args, .. }
+        | ExprKind::New { args, .. }
+        | ExprKind::Op(_, args)
+        | ExprKind::Concat(args)
+        | ExprKind::NewArray(args)
+        | ExprKind::Items(args) => args.iter_mut().find(|e| !settled(e)),
+        ExprKind::Field { obj, .. } => Some(obj),
+        ExprKind::Binary { l, r, .. } => Some(if settled(l) { r } else { l }),
+        ExprKind::Logic { l, .. } => Some(l),
+        ExprKind::Cond { c, .. } => Some(c),
+        ExprKind::Cast(e) | ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => Some(e),
+        _ => None,
+    }
 }
 
 /// Whether objects of the class are only there to be asked for another: their own methods set

@@ -30,6 +30,7 @@ mod bridges;
 mod builders;
 mod built;
 mod cached;
+mod causes;
 mod characters;
 mod chosen;
 mod collections;
@@ -110,6 +111,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod remembered;
 mod said;
 mod same;
 mod selfsame;
@@ -122,6 +124,7 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spent;
 mod spread;
 mod still;
 mod stores;
@@ -141,6 +144,7 @@ mod titles;
 mod tokens;
 mod touches;
 mod trim;
+mod truths;
 mod turned;
 mod twice;
 mod unchanged;
@@ -154,6 +158,7 @@ mod walks;
 mod whole;
 mod why;
 mod widened;
+mod worded;
 mod wrappers;
 mod young;
 
@@ -367,6 +372,38 @@ impl Output {
     }
 }
 
+/// For work on the porter: a Rust program after one of the steps that make it read well, if it does
+/// anything to it.
+pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
+    use generate::{
+        apart, direct, maybe, one_name, otherwise, plainly, repeated, shorter, steady, tails, through,
+        unused, usual,
+    };
+    let none = HashSet::new();
+    let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
+    match name {
+        "asked" => apart::asked(text, &apart::parts(text)),
+        "direct" => direct::direct(text),
+        "elements" => steady::elements(text, &none),
+        "lent" => steady::lent(text, &none),
+        "maybe" => maybe::maybe(text),
+        "mostly" => usual::mostly(text),
+        "one_name" => one_name::one_name(text),
+        "otherwise" => otherwise::otherwise(text),
+        "plainly" => plainly::plainly(text),
+        "repeated" => repeated::repeated(text),
+        "shorter" => shorter::shorter(text),
+        "shared" => steady::shared(text, false, &none),
+        "shared_lent" => steady::shared(text, true, &none),
+        "steady" => steady::steady(text, &none),
+        "tails" => tails::tails(text),
+        "through" => ways(through::What::Values),
+        "through_loans" => ways(through::What::Loans),
+        "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
+        _ => None,
+    }
+}
+
 /// The user's directory for what can be made again.
 pub fn cache() -> PathBuf {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -439,6 +476,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    selfsame::own(&mut program);
     flags::improve(&mut program);
     held::improve(&mut program);
     heads::improve(&mut program);
@@ -766,13 +804,15 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 17] = [
+    let passes: [Pass; 19] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
+        ("truths", truths::improve),
         ("turned", turned::improve),
         ("ordered", ordered::improve),
         ("twice", twice::improve),
         ("given", given::improve),
+        ("spent", spent::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),
         ("keyed values", keyed::with_values),

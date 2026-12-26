@@ -871,7 +871,7 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 75] = [
+    const READERS: [&str; 76] = [
         "array.copy",
         "array.empty",
         "array.len",
@@ -889,6 +889,7 @@ pub fn reads(op: &str) -> bool {
         "class.",
         "cmp.",
         "tuple.",
+        crate::spent::MOVED,
         "deque.new",
         "deque.peek",
         "each.index",
@@ -974,6 +975,7 @@ fn silent(op: &str) -> bool {
         op,
         "len"
             | "is_empty"
+            | crate::spent::MOVED
             | "clear"
             | "list.push"
             | "list.push_first"

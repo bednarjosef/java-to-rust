@@ -475,9 +475,9 @@ fn ends_at(e: &Expr, is_it: &impl Fn(&Expr) -> bool) -> bool {
     }
 }
 
-struct Known<'a> {
-    positions: &'a Positions,
-    method: &'a MethodKey,
+pub struct Known<'a> {
+    pub positions: &'a Positions,
+    pub method: &'a MethodKey,
 }
 
 impl Numbers for Known<'_> {

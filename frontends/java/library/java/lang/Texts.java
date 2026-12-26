@@ -4,6 +4,9 @@ package library.java.lang;
 public final class Texts {
     private Texts() {}
 
+    /** The number with so many places: the front end has an operation for it. */
+    public static native String fixed(double number, int places);
+
     /** The lines without the white space that all of them begin with, and that any of them ends with. */
     public static String stripIndent(String text) {
         if (text.isEmpty()) {
