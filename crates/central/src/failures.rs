@@ -1198,7 +1198,8 @@ impl<'a> Visit<'a> {
 /// Whether the operation keeps a function that it is given, to be run later.
 fn keeps(op: &str) -> bool {
     matches!(op, "call" | "entry.new" | "opt.some" | "opt.of_nullable" | "same_value" | "non_null")
-        || ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
-            .iter()
-            .any(|w| op.contains(w))
+        || !op.starts_with("map.compute")
+            && ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
+                .iter()
+                .any(|w| op.contains(w))
 }
