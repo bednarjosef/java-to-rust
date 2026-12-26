@@ -718,6 +718,15 @@ fn accepted(
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
                 Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
+            if next.is_some() && options.explain {
+                let why = match ask {
+                    Ask::Arrays(_) => "containers are in a pool".to_string(),
+                    Ask::Pool(family, _) => format!("{} would be in a pool", family.unwrap_or("a container")),
+                    Ask::Unread(_) | Ask::Unasked(..) => "nothing reads some of its fields".to_string(),
+                    Ask::Whole => String::new(),
+                };
+                eprintln!("the program is another one, as {why}");
+            }
             match ask {
                 Ask::Unread(fields) if next.is_some() => {
                     let fields = fields.to_vec();
@@ -728,6 +737,9 @@ fn accepted(
                     first.without(move |p| dissolve::unasked(p, &looked_at, &asked));
                 }
                 _ => {}
+            }
+            if next.is_some() && !matches!(ask, Ask::Pool(..)) {
+                tries.changed();
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };

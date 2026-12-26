@@ -31,6 +31,7 @@ use hashbrown::{HashMap, HashSet};
 use known_bodies::{Accepted, Look};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -49,6 +50,8 @@ const ALMOST: usize = 8;
 
 /// The checks that run at the same time.
 const WORKERS: usize = 4;
+/// With more methods than this, only the functions are written again that a decision matters to.
+const SOME: usize = 100;
 /// How often rustc is asked at most, by all workers at once, whether the program does without some
 /// of its repairs. It is a number and not a time, so that what is written does not depend on how
 /// busy the machine is.
@@ -328,7 +331,7 @@ impl Oracle<'_> {
     }
 
     /// The text by these decisions and what else they come to. `instead` is asked early on whether what
-    /// a large program does not need changes it.
+    /// a large program does not need changes it, and about containers in a pool as soon as there are any.
     fn draft(
         &self,
         repairs: HashSet<Repair>,
@@ -344,6 +347,7 @@ impl Oracle<'_> {
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
         let last = self.last.take().filter(goes_on).unwrap_or_default();
         let mut before = pools(&repairs);
+        let given = repairs.clone();
         let goes_on = !last.repairs.is_empty()
             && !found.lock().expect("nothing fails while it holds this").wanted.is_empty();
         let mut old = last.clone();
@@ -355,11 +359,12 @@ impl Oracle<'_> {
         let mut links: Option<Links> = None;
         // The functions to write, or `None` for all of them.
         let mut some = None;
-        if goes_on && self.large {
+        let by_parts = self.closed.methods.len() > SOME;
+        if goes_on && by_parts {
             some = links.insert(self.links(&decisions)).affected(&old, &decisions);
         }
         // Whether writing the functions of the last text has shown nothing new.
-        let mut settled = !self.large || decisions.known().wanted.is_empty();
+        let mut settled = !by_parts || decisions.known().wanted.is_empty();
         // Any text of the program is about the same things, also the first one.
         let mut ask = self.large;
         for _ in 0..ROUNDS {
@@ -384,22 +389,24 @@ impl Oracle<'_> {
                 }
                 continue;
             }
-            if self.large {
+            if by_parts {
                 old = decisions.clone();
             }
             calls.clear();
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             decisions.spread_world(&mut calls);
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
-            if ask && written.is_ok() {
-                ask = false;
-                let (looked_at, asked) = self.asked(&decisions);
-                let mut other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+            if written.is_ok() {
+                let mut other = false;
+                if std::mem::take(&mut ask) {
+                    let (looked_at, asked) = self.asked(&decisions);
+                    other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+                }
                 // What is in a pool now is so in the last text as well.
-                for r in &decisions.repairs {
-                    if let Repair::PoolNode(node) = r {
-                        other |= instead(Ask::Arrays(*node)) == Answer::Yes;
-                    }
+                other |= tied(&decisions.repairs, instead);
+                // In a small one, so is another way to write the program for the objects in one.
+                if !other && !self.large {
+                    other = pooled(decisions.repairs.difference(&given), &[], instead);
                 }
                 if other {
                     return Ok(Drafted::Instead(decisions.repairs));
@@ -429,14 +436,14 @@ impl Oracle<'_> {
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
                 let repairs = decisions.repairs.clone();
-                let decisions = self.large.then_some(decisions);
+                let decisions = by_parts.then_some(decisions);
                 if self.goes_on.get() {
                     self.last.replace(decisions.clone());
                     self.calls.replace(calls);
                 }
                 return Ok(Drafted::Done(Box::new(Draft { repairs, written, support, shares, decisions })));
             }
-            if self.large {
+            if by_parts {
                 self.say(|| format!("the draft moved others: {}", decisions.others(&old).join(", ")));
                 settled = false;
                 if pools(&decisions.repairs) != before {
@@ -496,19 +503,11 @@ impl Oracle<'_> {
                 Drafted::Done(draft) => *draft,
                 Drafted::Instead(repairs) => return Ok(Repaired::Instead(repairs)),
             };
-            for r in &draft.repairs {
-                // What a pool lends is lent in one way.
-                if let Repair::PoolNode(node) = r
-                    && instead(Ask::Arrays(*node)) == Answer::Yes
-                {
-                    return Ok(Repaired::Instead(HashSet::new()));
-                }
+            if tied(&draft.repairs, instead) {
+                return Ok(Repaired::Instead(HashSet::new()));
             }
-            for r in draft.repairs.difference(&before) {
-                let blamed: Vec<&MethodKey> = blamed.iter().collect();
-                if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
-                    return Ok(Repaired::Instead(HashSet::new()));
-                }
+            if pooled(draft.repairs.difference(&before), &blamed.iter().collect::<Vec<_>>(), instead) {
+                return Ok(Repaired::Instead(HashSet::new()));
             }
             let mut checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
@@ -1774,6 +1773,30 @@ fn shares(r: &Repair) -> Option<Option<&str>> {
 
 /// What the forms that share objects through a pool cost, at the least.
 const POOL: u32 = 7;
+
+/// Whether there is another way to write the program as the containers of some kinds are in a pool: what
+/// a pool lends is lent in one way.
+fn tied(repairs: &HashSet<Repair>, instead: &mut dyn FnMut(Ask) -> Answer) -> bool {
+    let nodes =
+        repairs.iter().filter_map(|r| if let Repair::PoolNode(node) = r { Some(*node) } else { None });
+    let mut other = false;
+    for node in nodes {
+        other |= instead(Ask::Arrays(node)) == Answer::Yes;
+    }
+    other
+}
+
+/// Whether there is another way to write the program as some repairs put objects in a pool, given the
+/// methods that rustc complains about.
+fn pooled<'a>(
+    repairs: impl Iterator<Item = &'a Repair>,
+    blamed: &[&MethodKey],
+    instead: &mut dyn FnMut(Ask) -> Answer,
+) -> bool {
+    // In the same order each time.
+    let families: BTreeSet<Option<&str>> = repairs.filter_map(shares).collect();
+    families.into_iter().any(|family| instead(Ask::Pool(family, blamed)) == Answer::Yes)
+}
 
 /// Whether the form is about what the program shares, or what it is made of: it is known again where
 /// the program is written once more from the start.
