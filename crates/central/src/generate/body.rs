@@ -1136,13 +1136,15 @@ impl Gen<'_> {
         };
         if let ExprKind::Op(op, _) = &e.kind
             && op == crate::guards::LOCK
-            && (null || self.is_copy(ty) || self.assigned(core))
+            && (null || self.is_copy(ty) || self.assigned(core) || crate::waits::waits_with(rest, core))
         {
             // The name is that of the guard, and the value what it leads to.
             let lock = self.val(e, false).code;
             let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Place, ty) });
             self.locals.get_mut(core).expect("just declared").rust = format!("*{name}");
-            return (format!("let {}{name} = {};", self.mut_word(core), lock.trim_start_matches('*')), 0);
+            // Waiting gives the lock back and gets another guard.
+            let word = if crate::waits::waits_with(rest, core) { "mut " } else { self.mut_word(core) };
+            return (format!("let {word}{name} = {};", lock.trim_start_matches('*')), 0);
         }
         if let ExprKind::Op(op, args) = &e.kind
             && (op == "iter" || op == "deque.iter_back")
@@ -1238,7 +1240,22 @@ impl Gen<'_> {
             return (let_some(&format!("{word}{name}"), &code, &other), 1);
         }
         if lent {
-            let mark = self.local_mark(core, ty);
+            let mut mark = self.local_mark(core, ty);
+            if v.mode == Mode::Place
+                && !v.null
+                && !null
+                && self.pre.is_empty()
+                && self.is_part_of(core, e, rest)
+            {
+                let unnamed = Repair::Unnamed(self.method.clone(), core.to_string());
+                if self.d.has(&unnamed) {
+                    let (boxed, code) = (v.boxed, tight(&v.code, v.prec, ATOM));
+                    let l = Local { boxed, declared: true, ..Local::new(&code, Mode::Place, ty) };
+                    self.locals.insert(core.to_string(), l);
+                    return (String::new(), 0);
+                }
+                mark = self.mark(unnamed);
+            }
             // As it is, unless something else is to be in its place, too.
             let vec = !write && null && !self.assigned(core) && self.lends_vec(&v);
             let code = if write {
@@ -1294,6 +1311,53 @@ impl Gen<'_> {
             _ => code,
         };
         (format!("{mark}let {word}{name}{annotate} = {code};"), 0)
+    }
+
+    /// Whether the local is a row of a table, `rows[i]`, that `rest` only reads and changes the
+    /// elements of, while the row stays in its place: `rows[i][j]` says the same.
+    fn is_part_of(&self, core: &str, e: &Expr, rest: &[Stmt]) -> bool {
+        let ExprKind::Index { array: table, index } = &e.kind else { return false };
+        let ty = self.f.of(e);
+        if self.assigned(core)
+            || !matches!(self.f.shape(ty), Shape::Array | Shape::List)
+            || !self.is_copy(self.f.arg(ty, 0))
+            || !crate::infer::pure(table)
+            || !crate::infer::pure(index)
+            || self.changes(&Then::Body(rest), e)
+        {
+            return false;
+        }
+        let kind = self.f.root(self.f.of(table).node);
+        let own = matches!(table.kind, ExprKind::Local(_));
+        let named = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == core);
+        let (mut names, mut parts, mut tables, mut rows) = (0, 0, 0, 0);
+        let mut stays = true;
+        walk(
+            rest,
+            &mut |e| {
+                names += usize::from(named(e));
+                tables += usize::from(moves::same_spot(e, table));
+                match &e.kind {
+                    ExprKind::Index { array, .. } => {
+                        parts += usize::from(named(array));
+                        rows += usize::from(moves::same_spot(array, table));
+                    }
+                    ExprKind::Op(op, args) if op == "array.len" || op == "len" => {
+                        parts += usize::from(named(&args[0]));
+                        rows += usize::from(moves::same_spot(&args[0], table));
+                    }
+                    ExprKind::Assign { target, .. } => {
+                        // Another row takes its place.
+                        stays &= !matches!(&target.kind, ExprKind::Index { array, .. }
+                            if self.f.root(self.f.of(array).node) == kind);
+                    }
+                    ExprKind::Call { .. } | ExprKind::New { .. } => stays &= own,
+                    _ => {}
+                }
+            },
+            &mut |_| {},
+        );
+        stays && names == parts && tables == rows
     }
 
     /// Whether the statements need the value of the local wherever they name it, and come to that
@@ -2332,10 +2396,8 @@ impl Gen<'_> {
             let a = self.prim(start);
             let b = self.prim(r);
             let (a, b) = (tight(&a.0, a.1, 36), tight(&b.0, b.1, 36));
-            let a = if (typed || *self.f.shape(ty) != Shape::Prim(Type::I32))
-                && a.chars().all(|c| c.is_ascii_digit())
-                && b.chars().all(|c| c.is_ascii_digit())
-            {
+            let number = |code: &str| code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit());
+            let a = if (typed || *self.f.shape(ty) != Shape::Prim(Type::I32)) && number(&a) && number(&b) {
                 format!("{a}_{}", prim(&start.ty))
             } else {
                 a
@@ -2654,8 +2716,9 @@ impl Gen<'_> {
                     let is_final =
                         self.p.statics.iter().any(|s| s.class == *class && s.name == *name && s.is_final);
                     ok &= is_final
-                        || !self.calls_with(body, &|k| self.plan.assigns(k, &key))
-                            && !assigns_static(body, &key);
+                        || !self.calls_with(body, self.plan.unseen_assigns.contains(&key), &|k| {
+                            self.plan.assigns(k, &key)
+                        }) && !assigns_static(body, &key);
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
@@ -2753,10 +2816,13 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        found || self.calls_with(body, &|k| self.plan.resizes(k, node))
+        let unseen = self.plan.unseen_resizes.contains(&node);
+        found || self.calls_with(body, unseen, &|k| self.plan.resizes(k, node))
     }
 
-    fn calls_with(&self, body: &[Stmt], test: &dyn Fn(&MethodKey) -> bool) -> bool {
+    /// Whether something in `body` calls a method that passes the test, or a function value, where
+    /// one of these does it.
+    fn calls_with(&self, body: &[Stmt], unseen: bool, test: &dyn Fn(&MethodKey) -> bool) -> bool {
         let mut found = false;
         walk(
             body,
@@ -2777,8 +2843,7 @@ impl Gen<'_> {
                         found |= test(&(c.clone(), ctor.clone()));
                     }
                 }
-                // What a function value does is not known here.
-                ExprKind::Op(name, _) if name == "call" => found = true,
+                ExprKind::Op(name, _) if name == "call" => found |= unseen,
                 _ => {}
             },
             &mut |_| {},

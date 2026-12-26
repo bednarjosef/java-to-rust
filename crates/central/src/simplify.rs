@@ -6,6 +6,7 @@ use crate::ir::*;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
 use crate::unions::VALUE;
+use crate::worded::SAYS;
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
@@ -1158,6 +1159,20 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         {
             Some(take(&mut args[0]).kind)
         }
+        ExprKind::Op(name, args) if name == "sys.property" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(asked) = &args[0].kind else { unreachable!("checked") };
+            match asked.as_str() {
+                "line.separator" => Some(ExprKind::Str("\n".into())),
+                "file.separator" => Some(ExprKind::Str("/".into())),
+                "path.separator" => Some(ExprKind::Str(":".into())),
+                "user.dir" | "user.home" | "java.io.tmpdir" | "os.name" => {
+                    Some(ExprKind::Op("sys.known".into(), std::mem::take(args)))
+                }
+                "user.name" | "file.encoding" | "native.encoding" | "os.arch" => None,
+                // What only an option of the JVM sets.
+                _ => Some(ExprKind::Null),
+            }
+        }
         ExprKind::Op(name, args) if name == "str.len" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(text.chars().count() as i64))
@@ -1351,6 +1366,11 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
             {
                 Some(ExprKind::Bool(false))
+            }
+            (ExprKind::Int(0), other, BinOp::And) | (other, ExprKind::Int(0), BinOp::And)
+                if e.ty.is_int() && !matches!(other, ExprKind::Call { .. }) && pure(l) && pure(r) =>
+            {
+                Some(ExprKind::Int(0))
             }
             // `1 + (n - 1)`
             (ExprKind::Int(_), ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l: x, r: n }, BinOp::Add)
@@ -1676,6 +1696,12 @@ pub fn stmts(body: &mut Vec<Stmt>) {
     while let Some(mut s) = left.next() {
         match &mut s.kind {
             StmtKind::Each { over, .. } if empty(over) => continue,
+            // It has that value already.
+            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+                if crate::fill::same(target, value) && crate::infer::pure(target) =>
+            {
+                continue;
+            }
             StmtKind::If { c, t, e } => {
                 missing(c, true, t);
                 missing(c, false, e);
@@ -1809,6 +1835,10 @@ fn prune(p: &mut Closed) {
     for c in &p.created {
         for m in ASKED {
             work.extend(p.implementation(c, m).map(|o| (o, m.to_string())));
+        }
+        // What an exception says of itself, until `worded` has it in what the exception is made with.
+        if p.classes[c].kind == ClassKind::Exception {
+            work.extend(p.implementation(c, SAYS).map(|o| (o, SAYS.to_string())));
         }
     }
     while let Some(k) = work.pop() {

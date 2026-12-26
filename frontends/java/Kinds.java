@@ -34,6 +34,8 @@ final class Kinds {
     private final Set<Symbol> loose = new HashSet<>();
     /** Those that a {@code Class<T>} is handed on as. */
     private final Map<Symbol, Set<Symbol>> handedOn = new HashMap<>();
+    /** Whether the library ever gives one of its buffers as what it is. */
+    private boolean buffers;
     private final Reachability reached;
     private final Map<Object, Node> nodes = new HashMap<>();
     /** What containers, arrays and the library's own code hold. */
@@ -77,12 +79,14 @@ final class Kinds {
     /** The library gives a value of the type. */
     void give(Type type, Node to) {
         Type t = JavaFrontend.types.erasure(type);
+        buffers |= t.tsym instanceof ClassSymbol c && buffer(c);
         if (t.hasTag(TypeTag.CLASS) && !reached.has(t.tsym) && !t.tsym.getQualifiedName().contentEquals("java.lang.Object")) {
             add(to, new Kind((ClassSymbol) t.tsym, true));
         }
     }
 
     void make(ClassSymbol c, Node to) {
+        buffers |= buffer(c);
         add(to, new Kind(c, false));
     }
 
@@ -448,6 +452,17 @@ final class Kinds {
     /** Whether no value of the expression can be of the class. */
     boolean never(JCExpression e, ClassSymbol c) {
         Node n = of(e);
-        return n != null && !n.any && n.kinds.stream().noneMatch(k -> can(k, c));
+        return n != null && !n.any && (buffer(c) && !buffers || n.kinds.stream().noneMatch(k -> can(k, c)));
+    }
+
+    /** Whether the class is one of the buffers that nothing gives unless it says so. */
+    private static boolean buffer(ClassSymbol c) {
+        return c.packge().getQualifiedName().contentEquals("java.nio");
+    }
+
+    /** Whether some variable, or what some method gives, is of the library's type. */
+    boolean named(Symbol type) {
+        return nodes.keySet().stream().anyMatch(of -> (of instanceof VarSymbol v ? v.type.tsym
+                : of instanceof MethodSymbol m ? m.getReturnType().tsym : of instanceof JCExpression e ? e.type.tsym : null) == type);
     }
 }

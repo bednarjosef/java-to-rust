@@ -161,6 +161,8 @@ pub fn made_empty(name: &str) -> bool {
             | "map.new_linked"
             | "map.new_concurrent"
             | "map.new_tree"
+            | "map.new_identity"
+            | "set.new_identity"
             | "set.new_hash"
             | "set.new_linked"
             | "set.new_tree"
@@ -392,9 +394,28 @@ impl Numbers {
     }
 }
 
+/// The methods whose results are numbers that the program only compares, or takes bits of.
+fn only_compared(p: &Closed, targets: &Targets) -> HashSet<MethodKey> {
+    let (mut asked, mut calls) = (HashSet::new(), Vec::new());
+    each_expr(p, &mut |e| match &e.kind {
+        ExprKind::Binary { op, l, r } if *op == BinOp::And || op.turned().is_some() => {
+            asked.extend([l.id, r.id]);
+        }
+        ExprKind::Call { .. } if e.ty.is_int() => calls.push(e),
+        _ => {}
+    });
+    let mut out: HashSet<MethodKey> = calls.iter().flat_map(|e| targets.of(e)).collect();
+    for e in calls.into_iter().filter(|e| !asked.contains(&e.id)) {
+        targets.of(e).iter().for_each(|k| _ = out.remove(k));
+    }
+    out
+}
+
 fn inline(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
+    let compared = only_compared(p, &targets);
+    let entrances = crate::waits::entrances(p, &targets);
     let mut short: BTreeMap<MethodKey, Short> = BTreeMap::new();
     for (k, m) in &p.methods {
         let (value, void) = match m.body.as_deref() {
@@ -410,10 +431,11 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            || entrances.contains(k)
             // What an iterator is asked is known as long as it is a call.
             || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
-            || matches!(value.kind, ExprKind::Int(0))
+            || matches!(value.kind, ExprKind::Int(0)) && !compared.contains(k)
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
                 || walks(value)
                 || times == 1 && weight(m, value) <= 10 && !branches(value))
@@ -943,6 +965,7 @@ pub fn given_again(body: &[Stmt]) -> HashSet<String> {
 fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
+    let entrances = crate::waits::entrances(p, &targets);
     let filling = filling(p, &targets);
     let mut given = crate::drained::goes_on(p);
     given.retain(|k| !changes_others(p, &targets, k));
@@ -951,7 +974,8 @@ fn in_place(p: &mut Closed) -> bool {
         let Some(body) = &m.body else { continue };
         let zero =
             |s: &Stmt| matches!(&s.kind, StmtKind::Return(Some(e)) if matches!(e.kind, ExprKind::Int(0)));
-        if m.kind == MethodKind::Ctor || is_fixed(p, k) || body.last().is_some_and(zero) {
+        let fixed = is_fixed(p, k) || entrances.contains(k);
+        if m.kind == MethodKind::Ctor || fixed || body.last().is_some_and(zero) {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
@@ -1018,6 +1042,45 @@ struct Few {
     body: Vec<Stmt>,
     /// The parameter that has to be a function, so that it runs where it is written.
     function: Option<usize>,
+}
+
+/// The fields that `e` reads, if it does no more than work with some of them and with locals that stay
+/// what they are.
+fn fields_read<'e>(e: &'e Expr, steady: &dyn Fn(&Expr) -> bool) -> Option<HashSet<&'e str>> {
+    let mut out = HashSet::new();
+    let mut fine = true;
+    walk_expr(
+        e,
+        &mut |x| match &x.kind {
+            ExprKind::Field { name, .. } => _ = out.insert(&name[..]),
+            ExprKind::Local(_) | ExprKind::This => fine &= steady(x),
+            ExprKind::Binary { op, .. } => fine &= !matches!(op, BinOp::Div | BinOp::Rem),
+            ExprKind::Unary { .. } => {}
+            _ => fine &= is_const(x),
+        },
+        &mut |_| {},
+    );
+    fine.then_some(out)
+}
+
+/// The fields that get a value before the first statement that uses the local, where no statement up to
+/// there does anything else.
+fn set_before<'b>(body: &'b [Stmt], local: &str) -> Option<HashSet<&'b str>> {
+    let mut out = HashSet::new();
+    for s in body {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else {
+            return None;
+        };
+        let ExprKind::Field { obj, name, .. } = &target.kind else { return None };
+        if !crate::infer::pure(obj) || !crate::infer::pure(value) {
+            return None;
+        }
+        if uses_local(std::slice::from_ref(s), local) > 0 {
+            return Some(out);
+        }
+        out.insert(&name[..]);
+    }
+    None
 }
 
 /// Whether the method runs the one method of the object that it is given, as a statement of its
@@ -1327,13 +1390,21 @@ fn run_here(
         receiver = Some(own);
     }
     let mut made = Vec::new();
+    let reads: Option<Vec<HashSet<&str>>> = args.iter().map(|a| fields_read(a, &steady)).collect();
+    let mut stays: HashSet<&str> = HashSet::new();
+    for (q, reads) in params.iter().zip(reads.iter().flatten()) {
+        if set_before(&body, &q.name).is_some_and(|set| set.is_disjoint(reads)) {
+            stays.insert(&q.name);
+        }
+    }
     for (a, q) in args.iter().zip(params) {
         let uses = uses(&q.name);
         if uses == 0 && idle(a, &numbers.wanted) {
             continue;
         }
         let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
-        if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
+        let asked = stays.contains(&q.name[..]) && uses == 1;
+        if (steady(a) || once && uses < 2 || asked) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
             if matches!(a.kind, ExprKind::New { .. })
                 || matches!(a.kind, ExprKind::Local(_)) && !a.ty.is_prim() && !matches!(a.ty, Type::Null)
@@ -2440,6 +2511,8 @@ fn unread(p: &mut Closed) -> bool {
                     filled.insert(n.clone());
                 }
             }
+            // What a guard is given is there for all who take the lock.
+            StmtKind::Let { init: Some(e), .. } if crate::guards::is_lock(e) => {}
             StmtKind::Let { name, init, .. } => {
                 names.insert(name.clone());
                 if !init.as_ref().is_some_and(made) {

@@ -84,6 +84,13 @@ impl Known {
                 functions.insert(c);
             }
         });
+        // So does what makes the constants of an enum, and a constructor that another one hands on to.
+        called.extend(constants(p).map(|(k, _)| k));
+        for m in p.methods.values() {
+            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+                called.extend(handed_on(s).map(|(k, _)| k));
+            });
+        }
         let function = |k: &MethodKey| functions.iter().any(|f| p.extends(f, &k.0));
         let mut params = HashSet::new();
         let mut results = HashSet::new();
@@ -98,21 +105,6 @@ impl Known {
             if m.kind != MethodKind::Ctor && !function(k) {
                 results.insert(k.clone());
             }
-        }
-        // Nothing looks at what constructors give each other, nor at that of the constants of enums.
-        let mut drop = |class: &str, ctor: &str, args: &[Expr]| {
-            let k = (class.to_string(), ctor.to_string());
-            (0..args.len()).for_each(|i| _ = params.remove(&(k.clone(), i)));
-        };
-        for (class, c) in &p.classes {
-            c.constants.iter().for_each(|of| drop(of.class.as_ref().unwrap_or(class), &of.ctor, &of.args));
-        }
-        for m in p.methods.values() {
-            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-                if let StmtKind::Construct { on: Type::Class(c, _), ctor, args } = &s.kind {
-                    drop(c, ctor, args);
-                }
-            });
         }
         Known { fields: fields(p), params, results, targets }
     }
@@ -208,6 +200,7 @@ impl Known {
         let mut fields = Vec::new();
         let mut params = Vec::new();
         let mut results = Vec::new();
+        let mut made: Vec<(MethodKey, usize)> = Vec::new();
         let mut look = |e: &Expr, locals: &HashSet<&str>| {
             let args = match &e.kind {
                 ExprKind::Assign { target, value } => {
@@ -230,22 +223,48 @@ impl Known {
         for s in &p.statics {
             s.init.iter().for_each(|e| walk_expr(e, &mut |e| look(e, &none), &mut |_| {}));
         }
-        for of in p.classes.values().flat_map(|c| &c.constants) {
-            of.args.iter().for_each(|e| walk_expr(e, &mut |e| look(e, &none), &mut |_| {}));
+        let missing = |args: &[Expr], locals: &HashSet<&str>| -> Vec<usize> {
+            (0..args.len()).filter(|i| !self.is_there(&args[*i], locals)).collect()
+        };
+        for (k, args) in constants(p) {
+            args.iter().for_each(|e| walk_expr(e, &mut |e| look(e, &none), &mut |_| {}));
+            made.extend(missing(args, &none).into_iter().map(|i| (k.clone(), i)));
         }
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
             let locals = self.locals(k, m);
-            walk(body, &mut |e| look(e, &locals), &mut |_| {});
+            walk(body, &mut |e| look(e, &locals), &mut |s| {
+                if let Some((k, args)) = handed_on(s) {
+                    made.extend(missing(args, &locals).into_iter().map(|i| (k.clone(), i)));
+                }
+            });
             if self.results.contains(k) && !returns(body, &mut |e| self.is_there(e, &locals)) {
                 results.push(k.clone());
             }
         }
         let mut changed = false;
         fields.iter().for_each(|f| changed |= self.fields.remove(f));
-        params.iter().for_each(|q| changed |= self.params.remove(q));
+        params.iter().chain(&made).for_each(|q| changed |= self.params.remove(q));
         results.iter().for_each(|k| changed |= self.results.remove(k));
         changed
+    }
+}
+
+/// The constructors that make the constants of enums, with what each constant gives them.
+fn constants(p: &Closed) -> impl Iterator<Item = (MethodKey, &[Expr])> {
+    p.classes.iter().flat_map(|(class, c)| {
+        c.constants.iter().flat_map(move |of| {
+            let classes = [Some(class), of.class.as_ref()].into_iter().flatten();
+            classes.map(|c| ((c.clone(), of.ctor.clone()), of.args.as_slice()))
+        })
+    })
+}
+
+/// The constructor that this one hands on to, and what that one gets.
+fn handed_on(s: &Stmt) -> Option<(MethodKey, &[Expr])> {
+    match &s.kind {
+        StmtKind::Construct { on: Type::Class(c, _), ctor, args } => Some(((c.clone(), ctor.clone()), args)),
+        _ => None,
     }
 }
 

@@ -21,7 +21,7 @@ use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
-pub use elements::elements;
+pub use elements::{Takes, elements};
 pub use lent::lent;
 
 /// Library methods that change what they are called on.
@@ -65,6 +65,9 @@ const CHANGING: [&str; 34] = [
 /// How many names a function gets at most.
 const MOST: usize = 60;
 
+/// How often something shared is needed before it gets a name.
+const OFTEN_SHARED: usize = 3;
+
 /// The program with such names, but in the functions that are `refused`.
 pub fn steady(text: &str, refused: &HashSet<String>) -> Option<String> {
     let file = parsed(text)?;
@@ -73,6 +76,26 @@ pub fn steady(text: &str, refused: &HashSet<String>) -> Option<String> {
         return None;
     }
     each_function(text, &file, refused, |of, text| known.function(of, text))
+}
+
+/// The program with a name for what an object shares with others, such as the data of a unit, where a
+/// function needs it again and again: `let data = &world.units[id].data;`, or its own share of it if it
+/// is needed for longer than the world can be lent.
+pub fn shared(text: &str, lent: bool, refused: &HashSet<String>) -> Option<String> {
+    let file = parsed(text)?;
+    let names = if lent { Names::Lent } else { Names::Shared };
+    let known = Known { names, ..Known::new(&file) };
+    each_function(text, &file, refused, |of, text| known.function(of, text))
+}
+
+/// What gets a name.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// What is as good as a number.
+    Copied,
+    /// What is in an `Rc`: a loan of that, or another one of it.
+    Lent,
+    Shared,
 }
 
 /// The program with other texts for some of the functions, but not for those that are `refused`. Each
@@ -144,6 +167,7 @@ enum Change {
 
 /// What the program knows of itself.
 struct Known {
+    names: Names,
     types: Types,
     copied: HashSet<String>,
     /// The structs and enums, and the traits.
@@ -165,6 +189,7 @@ struct Known {
 impl Known {
     fn new(file: &syn::File) -> Known {
         let mut known = Known {
+            names: Names::Copied,
             types: Types::new(file),
             copied: copied(file),
             own: HashSet::new(),
@@ -318,6 +343,10 @@ impl Known {
         (now != text).then(|| without_idle(&now).unwrap_or(now))
     }
 
+    fn often(&self) -> usize {
+        if self.names == Names::Copied { 2 } else { OFTEN_SHARED }
+    }
+
     fn named(&self, of: &str, text: &str) -> Option<String> {
         let f: ImplItemFn = syn::parse_str(text).ok()?;
         let locals = Locals::new(of, &f.sig, &f.block);
@@ -327,7 +356,7 @@ impl Known {
             by_key.entry(&u.path.key).or_default().push(u);
         }
         let mut often: Vec<(&str, Vec<&Use>)> =
-            by_key.into_iter().filter(|(_, uses)| uses.len() > 1).collect();
+            by_key.into_iter().filter(|(_, uses)| uses.len() >= self.often()).collect();
         if often.is_empty() {
             return None;
         }
@@ -359,35 +388,80 @@ struct Run<'a> {
 
 /// A function that a name is put into.
 struct Room<'a> {
+    known: &'a Known,
     text: &'a str,
     f: &'a ImplItemFn,
     look: &'a Look<'a>,
     names: HashSet<String>,
     changes: Vec<(usize, Numbers, Change)>,
+    /// The arms of each `match` and the blocks of each `if`, of which only one is ever gone through.
+    ways: Vec<Vec<At>>,
+    /// In which of them the uses and the changes are, each as the number of the `match` and of its arm.
+    arms: HashMap<usize, Vec<(usize, usize)>>,
 }
 
 impl<'a> Room<'a> {
-    fn new(known: &Known, locals: &Locals, text: &'a str, f: &'a ImplItemFn, look: &'a Look<'a>) -> Room<'a> {
+    fn new(
+        known: &'a Known,
+        locals: &Locals,
+        text: &'a str,
+        f: &'a ImplItemFn,
+        look: &'a Look<'a>,
+    ) -> Room<'a> {
         let mut names = HashSet::new();
         names_in(f.to_token_stream(), &mut names);
         let changes = changes(known, locals, &f.block);
         let changes = changes.into_iter().map(|(place, c)| (place, known.numbers(&c), c)).collect();
-        Room { text, f, look, names, changes }
+        let changes: Vec<(usize, Numbers, Change)> = changes;
+        let mut ways = Ways(Vec::new());
+        ways.visit_block(&f.block);
+        let ways = ways.0;
+        let places = changes.iter().map(|c| c.0).chain(look.uses.iter().map(|u| u.at.start));
+        let arms_of = |place: usize| -> Vec<(usize, usize)> {
+            // What a call does is done at its end.
+            let arm = |all: &Vec<At>| all.iter().position(|w| w.start <= place && place <= w.end);
+            ways.iter().enumerate().filter_map(|(n, all)| Some((n, arm(all)?))).collect()
+        };
+        let arms = places.map(|place| (place, arms_of(place))).collect();
+        Room { known, text, f, look, names, changes, ways, arms }
     }
 
-    /// Up to where the value stays as it is from a place on.
-    fn until(&self, from: usize, path: &Path) -> usize {
+    /// Where the value can become another one.
+    fn changed(&self, path: &Path) -> Vec<usize> {
         let changed = |numbers: &Numbers, c: &Change| {
             path.on.iter().any(|n| numbers.has(*n))
                 || matches!(c, Change::Local(name) if path.locals.contains(name))
         };
-        let after = self.changes.iter().filter(|(place, ..)| *place >= from);
-        after.filter(|(_, n, c)| changed(n, c)).map(|(place, ..)| *place).min().unwrap_or(usize::MAX)
+        let mut places: Vec<usize> =
+            self.changes.iter().filter(|(_, n, c)| changed(n, c)).map(|(place, ..)| *place).collect();
+        places.sort_unstable();
+        places.dedup();
+        places
+    }
+
+    /// Whether the two are in different arms of one `match`.
+    fn apart(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.arms[&a], &self.arms[&b]);
+        a.iter().any(|(way, arm)| b.iter().any(|(other, there)| way == other && arm != there))
+    }
+
+    /// Up to where the value stays as it is from a place on.
+    fn until(&self, from: usize, path: &Path) -> usize {
+        self.changed(path).into_iter().find(|place| *place >= from).unwrap_or(usize::MAX)
+    }
+
+    /// Whether these are in so many arms of one `match` that a name for all of them says something.
+    fn in_most(&self, uses: &[&Use]) -> bool {
+        self.ways.iter().any(|all| {
+            let of = all.iter().filter(|w| uses.iter().any(|u| inside(&u.at, w))).count();
+            of > 2 && of * 3 >= all.len()
+        })
     }
 
     /// The most uses of a value that one name can do for.
     fn run<'r>(&'r self, uses: &[&'r Use]) -> Option<Run<'r>> {
         let mut best: Option<Run> = None;
+        let changed = self.changed(&uses[0].path);
         for space in &self.look.spaces {
             for s in &space.parts {
                 let first = uses.iter().find(|u| {
@@ -396,12 +470,22 @@ impl<'a> Room<'a> {
                         && (!u.path.perhaps || s.always(&u.at))
                 });
                 let Some(first) = first else { continue };
-                let until = self.until(s.at.start, &first.path);
-                let here =
-                    |u: &&Use| inside(&u.at, &space.at) && s.at.start <= u.at.start && u.at.start < until;
-                let here: Vec<&Use> = uses.iter().copied().filter(here).collect();
+                let after = &changed[changed.partition_point(|place| *place < s.at.start)..];
+                let until = after.first().copied().unwrap_or(usize::MAX);
+                let within =
+                    uses.iter().copied().filter(|u| inside(&u.at, &space.at) && s.at.start <= u.at.start);
+                let within: Vec<&Use> = within.collect();
+                // What happens in one arm does not matter to another one.
+                let stays = |u: &&&Use| {
+                    let before = after.iter().take_while(|place| **place <= u.at.start);
+                    { before }.all(|place| self.apart(*place, u.at.start))
+                };
+                let mut here: Vec<&Use> = within.iter().filter(stays).copied().collect();
+                if !self.in_most(&here) {
+                    here.retain(|u| u.at.start < until);
+                }
                 // Of the places that do for as many, the one that is the furthest in, and the last.
-                if here.len() > 1
+                if here.len() >= self.known.often()
                     && best.as_ref().is_none_or(|b| {
                         here.len() > b.uses.len() || here.len() == b.uses.len() && inside(&s.at, &b.before.at)
                     })
@@ -420,27 +504,35 @@ impl<'a> Room<'a> {
         // One that has a name already.
         let known =
             s.itself().filter(|(name, e)| here.iter().any(|u| u.at == *e) && self.bindings(name).0 == 1);
+        let itself = |u: &Use| {
+            let parts = self.look.spaces.iter().flat_map(|b| &b.parts);
+            { parts }.find_map(|s| s.itself().filter(|(_, e)| *e == u.at).map(|(other, _)| (s, other)))
+        };
+        // A name is free, too, that is only there for this value so far.
+        let free = |n: &String| {
+            let own = || here.iter().filter(|u| itself(u).is_some_and(|(_, other)| other == *n)).count();
+            !self.names.contains(n) || self.bindings(n).0 == own() && own() > 0
+        };
         let name = match &known {
             Some((name, _)) => name.clone(),
-            None => first.names().into_iter().find(|n| !self.names.contains(n) && !is_word(n))?,
+            None => first.names().into_iter().find(|n| free(n) && !is_word(n))?,
         };
         for u in here {
             if known.as_ref().is_some_and(|(_, e)| u.at == *e) {
                 continue;
             }
-            let own = self
-                .look
-                .spaces
-                .iter()
-                .flat_map(|b| &b.parts)
-                .find_map(|s| s.itself().filter(|(_, e)| *e == u.at).map(|(other, _)| (s, other)));
+            let own = itself(u);
             match own {
+                Some((s, other)) if other == name && known.is_none() => edits.without(s.at.clone()),
                 Some((s, other)) if self.bindings(&other) == (1, 0) => {
                     edits.without(s.at.clone());
                     renamed(self.f.block.to_token_stream(), &other, &name, &mut edits);
                 }
                 _ => match &u.field {
                     Some((part, field)) if *field == name => edits.instead(part.clone(), name.clone()),
+                    _ if u.lent && self.known.names == Names::Shared => {
+                        edits.instead(u.at.clone(), format!("&{name}"));
+                    }
                     _ => edits.instead(u.at.clone(), name.clone()),
                 },
             }
@@ -448,7 +540,13 @@ impl<'a> Room<'a> {
         // At last, as what is put in the place of something takes that of all that is there.
         if known.is_none() {
             let bare = matches!(s.node, Node::Expr(_));
-            edits.put(from..from, format!("{}let {name} = {};\n", if bare { "{ " } else { "" }, first.code));
+            let (lent, own) = match self.known.names {
+                Names::Copied => ("", ""),
+                Names::Lent => ("&", ""),
+                Names::Shared => ("", ".clone()"),
+            };
+            let open = if bare { "{ " } else { "" };
+            edits.put(from..from, format!("{open}let {name} = {lent}{}{own};\n", first.code));
             if bare {
                 edits.put(space.end..space.end, " }");
             }
@@ -477,6 +575,23 @@ impl<'a> Room<'a> {
         let mut times = Times(name, (0, 0));
         times.visit_impl_item_fn(self.f);
         times.1
+    }
+}
+
+/// Finds what of a function only one part of is ever gone through.
+struct Ways(Vec<Vec<At>>);
+
+impl<'a> Visit<'a> for Ways {
+    fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+        self.0.push(m.arms.iter().map(|a| at(&*a.body)).collect());
+        visit::visit_expr_match(self, m);
+    }
+
+    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
+        if let Some((_, other)) = &i.else_branch {
+            self.0.push(vec![at(&i.then_branch), at(&**other)]);
+        }
+        visit::visit_expr_if(self, i);
     }
 }
 
@@ -539,8 +654,10 @@ impl Part<'_> {
     fn itself(&self) -> Option<(String, At)> {
         let Node::Stmt(Stmt::Local(l)) = self.node else { return None };
         let (Pat::Ident(p), Some(init)) = (&l.pat, &l.init) else { return None };
+        // Another one of what is shared.
+        let of = shared_of(&init.expr).unwrap_or(&init.expr);
         (p.mutability.is_none() && p.by_ref.is_none() && init.diverge.is_none())
-            .then(|| (p.ident.to_string(), at(&*init.expr)))
+            .then(|| (p.ident.to_string(), at(of)))
     }
 
     /// Whether it always works out what is at the place.
@@ -549,6 +666,16 @@ impl Part<'_> {
             Node::Stmt(s) => always(s, part),
             Node::Expr(e) => certainly(e, part),
         }
+    }
+}
+
+/// `unit.data` of `unit.data.clone()`.
+fn shared_of(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::MethodCall(m) if m.method == "clone" && matches!(*m.receiver, Expr::Field(_)) => {
+            Some(&m.receiver)
+        }
+        _ => None,
     }
 }
 
@@ -865,6 +992,8 @@ struct Use {
     at: At,
     /// The field of a struct that it is the value of, with its name.
     field: Option<(At, String)>,
+    /// Whether it is `&` with what has the value.
+    lent: bool,
 }
 
 /// Finds the uses of such values in a function.
@@ -984,6 +1113,9 @@ impl<'a> Look<'a> {
 
     fn found(&mut self, e: &Expr, field: Option<(At, String)>) {
         self.element(e);
+        if self.known.names != Names::Copied {
+            return self.found_shared(e);
+        }
         let way = match e {
             Expr::Field(_) => true,
             Expr::MethodCall(m) => m.method == "unwrap",
@@ -993,7 +1125,25 @@ impl<'a> Look<'a> {
             && let Some(path) = self.path(e).filter(|p| p.deep)
             && self.known.types.of(e, self.locals).is_some_and(|t| self.known.is_small(&t))
         {
-            self.uses.push(Use { path, at: at(e), field });
+            self.uses.push(Use { path, at: at(e), field, lent: false });
+        }
+    }
+
+    /// `&unit.data`, `&unit.data.clone()` or `unit.data`.
+    fn found_shared(&mut self, e: &Expr) {
+        let (on, lent) = match e {
+            Expr::Reference(r) if r.mutability.is_none() => (shared_of(&r.expr).unwrap_or(&r.expr), true),
+            e => (e, false),
+        };
+        let Expr::Field(f) = on else { return };
+        let syn::Member::Named(name) = &f.member else { return };
+        if let Some(path) = self.path(on).filter(|p| p.deep)
+            && let Some(ty) = self.known.types.field(&path.of, &name.to_string())
+            && type_name(ty).is_some_and(|n| n == "Rc")
+            && element(ty).and_then(|t| type_name(&t)).is_some_and(|n| self.known.own.contains(&n))
+            && !self.uses.iter().any(|u| inside(&at(on), &u.at))
+        {
+            self.uses.push(Use { path, at: at(e), field: None, lent });
         }
     }
 
@@ -1193,6 +1343,86 @@ println!(\"{{:?}}\", world.units[unit].target);
 }}\n"
             ),
         );
+    }
+
+    #[test]
+    fn what_one_arm_changes_is_the_same_in_another() {
+        let arm =
+            |n: i32| format!("{n} => {{\nworld.units.clear();\nmove_by(world.units[unit].body, {n});\n}}\n");
+        let early = |n: i32| {
+            format!("{n} => {{\nmove_by(world.units[unit].body, {n});\nworld.units[unit].body = {n};\n}}\n")
+        };
+        let head = "fn go(unit: UnitId, way: i32, world: &mut World) {\n";
+        check(
+            &format!("{head}match way {{\n{}{}{}{}_ => {{}}\n}}\n}}\n", early(1), arm(2), early(3), early(4)),
+            &format!(
+                "{head}let body = world.units[unit].body;\nmatch way {{\n{}{}{}{}_ => {{}}\n}}\n}}\n",
+                early(1).replacen("world.units[unit].body", "body", 1),
+                arm(2),
+                early(3).replacen("world.units[unit].body", "body", 1),
+                early(4).replacen("world.units[unit].body", "body", 1)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_name_that_two_arms_have_is_one_before_them() {
+        check(
+            "fn go(unit: UnitId, way: i32, world: &mut World) {
+match way {
+1 => {
+let body = world.units[unit].body;
+world.bodies[body].x = 0;
+}
+2 => world.bodies[world.units[unit].body].x = 1,
+_ => {
+let body = world.units[unit].body;
+world.bodies[body].x = 2;
+}
+}
+}\n",
+            "fn go(unit: UnitId, way: i32, world: &mut World) {
+let body = world.units[unit].body;
+match way {
+1 => {
+world.bodies[body].x = 0;
+}
+2 => world.bodies[body].x = 1,
+_ => {
+world.bodies[body].x = 2;
+}
+}
+}\n",
+        );
+    }
+
+    #[test]
+    fn what_is_shared_has_a_name() {
+        let head = "type UnitId = usize;
+struct Data { speed: i32, reach: i32 }
+struct Unit { data: Rc<Data>, x: i32 }
+struct World { units: Vec<Unit> }
+";
+        let text = |name: &str, one: &str, lent: &str| {
+            format!(
+                "{head}fn go(unit: UnitId, world: &mut World) {{
+if world.units[unit].x > 0 {{
+{name}step({one}.speed, world);
+step({one}.reach, world);
+show({lent});
+}}
+}}
+"
+            )
+        };
+        let data = "world.units[unit].data";
+        let old = text("", data, "&world.units[unit].data.clone()");
+        let new = shared(&old, true, &HashSet::new()).unwrap();
+        assert_eq!(new, text("let data = &world.units[unit].data;\n", "data", "data"));
+        let new = shared(&old, false, &HashSet::new()).unwrap();
+        assert_eq!(new, text("let data = world.units[unit].data.clone();\n", "data", "&data"));
+        let few = text("", data, "0");
+        assert_eq!(shared(&few, true, &HashSet::new()), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub const SCOPE: &str = "scope";
 const WAIT: &str = "task.wait";
 
 pub fn improve(p: &mut Closed) {
+    crate::thread_names::give(p);
     let ours = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if is_ours(name));
     let mut keys = Vec::new();
     for (k, m) in &p.methods {
@@ -81,7 +82,7 @@ fn starts(m: &Method) -> bool {
 }
 
 fn is_ours(op: &str) -> bool {
-    ["thread.", "task.", "pool."].iter().any(|n| op.starts_with(n))
+    !op.starts_with("thread.name") && ["thread.", "task.", "pool."].iter().any(|n| op.starts_with(n))
 }
 
 struct Work {

@@ -107,6 +107,7 @@ fn constant(e: &Expr) -> bool {
 /// Moves the declaration into the blocks of the statement that name the local, if nothing else in it
 /// does, and no block hands a value on to when it runs again.
 fn enter(s: &mut Stmt, declared: &Stmt, name: &str, names: &mut BTreeSet<String>) -> bool {
+    asked_inside(s, name);
     let mut outside = false;
     own_exprs(s, &mut |e| outside |= names_it(e, name));
     let again = match &s.kind {
@@ -142,6 +143,24 @@ fn enter(s: &mut Stmt, declared: &Stmt, name: &str, names: &mut BTreeSet<String>
         list.insert(0, declared);
     }
     true
+}
+
+/// A loop whose test is after its body has it at the end of the body, where it asks for a local that
+/// each round gives a value of its own.
+fn asked_inside(s: &mut Stmt, name: &str) {
+    let line = s.line;
+    if let StmtKind::Loop { cond, update, body, after, .. } = &mut s.kind
+        && *after
+        && update.is_empty()
+        && !goes_on(body)
+        && Look(name).block(body, false) == Some(true)
+        && let Some(test) = cond.take_if(|c| names_it(c, name))
+    {
+        let leave = vec![Stmt { line, kind: StmtKind::Break(None) }];
+        let c = crate::tidy::opposite(&test);
+        body.push(Stmt { line, kind: StmtKind::If { c, t: leave, e: Vec::new() } });
+        *after = false;
+    }
 }
 
 /// The lists of statements directly in the statement.

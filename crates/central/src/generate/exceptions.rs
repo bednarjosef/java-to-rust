@@ -530,7 +530,9 @@ impl Gen<'_> {
 
     /// What the message is called among the fields of a class, which can have one of that name.
     fn message_field(&self, class: &str) -> &'static str {
-        if self.error_fields(class).iter().any(|(_, n)| n == "message") { "text" } else { "message" }
+        let taken = self.error_fields(class);
+        let free = |name: &&str| !taken.iter().any(|(_, n)| n == name);
+        ["message", "text", "wording"].into_iter().find(free).unwrap_or("said")
     }
 
     /// The constructor of one of the program's exceptions, as a function of `Error`.

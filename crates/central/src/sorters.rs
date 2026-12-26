@@ -47,7 +47,7 @@ fn init_only(p: &Closed, s: &crate::specialize::Static) -> bool {
 }
 
 /// Whether the expression makes a function that compares two values, from nothing around it.
-fn is_order(e: &Expr) -> bool {
+pub fn is_order(e: &Expr) -> bool {
     let Type::Fn(params, ret) = &e.ty else { return false };
     if params.len() != 2 || params[0] != params[1] || **ret != Type::I32 {
         return false;
@@ -199,7 +199,7 @@ fn fresh(e: &mut Expr, numbers: &mut Numbers) {
 }
 
 /// The body of a function that compares the two values by the order.
-fn compare(mut order: Expr, values: Vec<Expr>, numbers: &mut Numbers) -> Vec<Stmt> {
+pub fn compare(mut order: Expr, values: Vec<Expr>, numbers: &mut Numbers) -> Vec<Stmt> {
     let line = order.line;
     fresh(&mut order, numbers);
     let mut values: Vec<Expr> = values.into_iter().map(|e| Expr { id: numbers.id(), ..e }).collect();
@@ -292,7 +292,7 @@ fn own_orders(p: &mut Closed, numbers: &mut Numbers) {
 }
 
 /// Whether two orders are the same, whatever their locals are called.
-fn same(a: &Expr, b: &Expr) -> bool {
+pub fn same(a: &Expr, b: &Expr) -> bool {
     let shown = |e: &Expr| {
         let mut numbers = 0;
         let mut names: HashMap<String, usize> = HashMap::new();

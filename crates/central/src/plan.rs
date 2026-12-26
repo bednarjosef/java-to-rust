@@ -399,6 +399,8 @@ pub struct Plan {
     /// The fields that code assigns which runs where no call names it: functions kept as values,
     /// and the methods that printing and comparing an object run.
     pub unseen_assigns: Places,
+    /// The containers that it makes longer or shorter.
+    pub unseen_resizes: Nodes,
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
     pub touches: Arc<Touches>,
@@ -511,6 +513,7 @@ impl Plan {
             varied: HashSet::new(),
             does: HashMap::new(),
             unseen_assigns: Places::default(),
+            unseen_resizes: Nodes::default(),
             dispatched: HashSet::new(),
             touches,
             changed,
@@ -953,12 +956,16 @@ impl Plan {
         }
         spread(&mut self.does, &calls, Does::join);
         let mut unseen = Places::default();
+        let mut resized = Nodes::default();
         for (k, m) in &p.methods {
             if matches!(
                 k.1.split('/').next(),
                 Some("toString" | "equals" | "hashCode" | "compareTo" | "compare")
             ) {
-                self.does.get(k).into_iter().for_each(|d| _ = unseen.join(&d.assigns));
+                self.does.get(k).into_iter().for_each(|d| {
+                    unseen.join(&d.assigns);
+                    resized.join(&d.resizes);
+                });
             }
             let mut functions = Vec::new();
             walk(
@@ -971,10 +978,27 @@ impl Plan {
                 &mut |_| {},
             );
             for body in functions {
-                walk(body, &mut |e| _ = unseen.join(&self.assigned_by(p, e)), &mut |_| {});
+                walk(
+                    body,
+                    &mut |e| {
+                        unseen.join(&self.assigned_by(p, e));
+                        resized.extend(exchanged(f, e));
+                        if let ExprKind::Op(name, args) = &e.kind
+                            && resizes(name)
+                        {
+                            resized.extend(
+                                args.first().and_then(|a| f.exprs[a.id as usize]).map(|t| f.root(t.node)),
+                            );
+                        }
+                    },
+                    &mut |_| {},
+                );
+                let called = crate::touches::calls(p, body);
+                called.iter().filter_map(|k| self.does.get(k)).for_each(|d| _ = resized.join(&d.resizes));
             }
         }
         self.unseen_assigns = unseen;
+        self.unseen_resizes = resized;
     }
 
     /// Finds the methods that some call finds by the class of its object.
@@ -1040,7 +1064,9 @@ impl Plan {
 
     /// Whether the method, or what it calls, changes how much is in the container.
     pub fn resizes(&self, method: &MethodKey, container: u32) -> bool {
-        self.does.get(method).is_some_and(|d| d.resizes.contains(&container))
+        self.does.get(method).is_some_and(|d| {
+            d.resizes.contains(&container) || d.opaque && self.unseen_resizes.contains(&container)
+        })
     }
 
     /// Whether the method, or what it calls, looks at what is in the container.

@@ -57,6 +57,15 @@ pub struct Seen {
     pub class: String,
 }
 
+/// Whether an operation that can fail by a number is given one that is fine.
+fn is_fine(op: &str, args: &[Expr]) -> bool {
+    match op {
+        "str.repeat" | "stream.limit" | "stream.skip" => counts(&args[1]),
+        "list.copies" => counts(&args[0]),
+        _ => false,
+    }
+}
+
 /// Core's name of the failure that an operation raises when it cannot do its work.
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
@@ -118,6 +127,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.copy_range" if args.len() > 3 => out.push("ArrayIndex"),
             "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")
@@ -398,6 +408,12 @@ pub fn find(it: &Program) -> Failures {
             seen.push(Seen { method: s.method.clone(), expr, line, class: s.class.clone() });
         }
     }
+    // What makes a failure gives that one, whatever else goes wrong in it.
+    let rigid = |k: &MethodKey| {
+        rigid(k)
+            || p.methods.get(k).is_some_and(|m| m.kind == MethodKind::Ctor)
+                && p.classes.get(&k.0).is_some_and(|c| c.kind == ClassKind::Exception)
+    };
     let mut work: Vec<(bool, usize, &str)> = Vec::new();
     for (i, s) in sites.iter().enumerate() {
         let from = &names[at[i]];
@@ -1097,7 +1113,7 @@ impl<'a> Visit<'a> {
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
                 let raised = if frozen { Some("Unsupported") } else { raised_by(name) };
-                if let Some(f) = raised.filter(|_| !self.counted(name, args)) {
+                if let Some(f) = raised.filter(|_| !is_fine(name, args) && !self.counted(name, args)) {
                     // A program can say of one operation what it raises.
                     self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, By::Program);
                 }

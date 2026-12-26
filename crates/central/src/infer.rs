@@ -73,6 +73,8 @@ pub enum Made {
     Hash,
     Linked,
     Tree,
+    /// Its keys are found by where they are, whatever their equals says.
+    Identity,
     Heap,
 }
 
@@ -229,6 +231,8 @@ struct Infer<'a> {
     sought: Vec<Q>,
     /// What the program tests for being there, or shows.
     asked: Vec<Q>,
+    /// The elements that a loop reads through each time, with its name for them.
+    walked: HashSet<(Q, Q)>,
     /// The changes of containers: what is changed, and its node.
     writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
@@ -291,6 +295,7 @@ pub fn infer(p: &Closed) -> Facts {
         kept: Vec::new(),
         sought: Vec::new(),
         asked: Vec::new(),
+        walked: HashSet::new(),
         writes: Vec::new(),
         there: crate::there::find(p),
         lent: crate::lent::find(p),
@@ -627,8 +632,8 @@ impl Facts {
     }
 
     pub fn of(&self, e: &Expr) -> Ty {
-        self.exprs[e.id as usize]
-            .unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+        let known = self.exprs.get(e.id as usize).copied().flatten();
+        known.unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
     }
 }
 
@@ -653,6 +658,14 @@ impl Infer<'_> {
             if let Some(why) = &mut self.why {
                 why.leads(from, to, &self.method, self.line);
             }
+        }
+    }
+
+    /// The program tests whether it is there, or shows it.
+    fn ask(&mut self, q: Q) {
+        self.asked.push(q);
+        if let Some(why) = &mut self.why {
+            why.asks(q, &self.method, self.line);
         }
     }
 
@@ -854,6 +867,8 @@ impl Infer<'_> {
             }
             (_, Shape::Unknown) => {}
             (Shape::List, Shape::Deque) => into.shape = Shape::Deque,
+            // An array that the program looks at as a list.
+            (Shape::Array, Shape::List) => into.shape = Shape::List,
             // The wider of the two, where one extends the other.
             (Shape::Class(x), Shape::Class(y)) if x != y && self.p.extends(x, y) => {
                 into.shape = from.shape.clone();
@@ -884,6 +899,7 @@ impl Infer<'_> {
         match (&self.f.nodes[a as usize].shape, &self.f.nodes[b as usize].shape) {
             (Shape::Unknown, _) | (_, Shape::Unknown) => false,
             (Shape::List | Shape::Deque, Shape::List | Shape::Deque) => false,
+            (Shape::Array, Shape::List) | (Shape::List, Shape::Array) => !self.p.listed,
             (Shape::Class(x), Shape::Class(y)) => {
                 let related = |x: &str, y: &str| {
                     self.p.classes.keys().any(|c| self.p.extends(c, x) && self.p.extends(c, y))
@@ -942,6 +958,15 @@ impl Infer<'_> {
 
     /// Values that are compared: of the same type, but not the same containers.
     fn alike(&mut self, a: Ty, b: Ty) {
+        self.alike_within(a, b, &mut Vec::new());
+    }
+
+    /// `around`: the containers that the two are parts of. One can hold others of its own type.
+    fn alike_within(&mut self, a: Ty, b: Ty, around: &mut Vec<(u32, u32)>) {
+        let pair = (self.root(a.node), self.root(b.node));
+        if pair.0 == pair.1 || around.contains(&pair) {
+            return;
+        }
         let (x, y) = (self.node(a).clone(), self.node(b).clone());
         if x.shape != y.shape
             || x.args.is_empty()
@@ -951,12 +976,14 @@ impl Infer<'_> {
             self.unify(a.node, b.node);
             return;
         }
+        around.push(pair);
         for (x, y) in x.args.iter().zip(&y.args) {
             // What can be missing in one is an `Option` in the other as well.
             self.edge(x.null, y.null);
             self.edge(y.null, x.null);
-            self.alike(*x, *y);
+            self.alike_within(*x, *y, around);
         }
+        around.pop();
     }
 
     /// A set that is looked for among others is one of their kind.
@@ -1015,6 +1042,9 @@ impl Infer<'_> {
     fn keep(&mut self, from: Ty, to: Ty) {
         self.flow(Ty { null: 0, ..from }, to);
         self.kept.push((from.null, to.null));
+        if let Some(why) = &mut self.why {
+            why.leads(from.null, to.null, &self.method, self.line);
+        }
     }
 
     /// What was looked up and found missing would only be noticed once something takes it out of the
@@ -1030,7 +1060,9 @@ impl Infer<'_> {
             back[*to as usize].push(*from);
         }
         for (from, all) in self.f.edges.iter().enumerate() {
-            all.iter().for_each(|to| back[*to as usize].push(from as Q));
+            // Whatever the program asks then, a loop has read through it before.
+            let handed = all.iter().filter(|to| !self.walked.contains(&(from as Q, **to)));
+            handed.for_each(|to| back[*to as usize].push(from as Q));
         }
         let reached = |start: Vec<Q>, next: &dyn Fn(Q) -> Vec<Q>| {
             let mut seen = vec![false; count];
@@ -1046,6 +1078,11 @@ impl Infer<'_> {
         let given: Vec<Q> = (0..count as Q).filter(|q| self.f.on[*q as usize]).collect();
         let given = reached(given, &|q| [&edges[q as usize][..], &on[q as usize]].concat());
         let asked = reached(std::mem::take(&mut self.asked), &|q| back[q as usize].clone());
+        if let Some(why) = &mut self.why {
+            let next = |q: Q| [&edges[q as usize][..], &on[q as usize]].concat();
+            let only_asked = |q: &Q| !given[*q as usize] && asked[*q as usize];
+            why.keeps(kept.iter().map(|k| k.1).filter(only_asked), &next);
+        }
         for (from, to) in kept {
             if given[to as usize] || asked[to as usize] {
                 self.edge(from, to);
@@ -1236,6 +1273,9 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 let from = self.arg(list, 0);
                 self.flow(from, to);
+                if self.there.walked.contains(&(self.method.clone(), name.clone())) {
+                    self.walked.insert((from.null, to.null));
+                }
                 match self.order_free(body) {
                     Some(into) => {
                         for n in into {
@@ -1452,7 +1492,8 @@ impl Infer<'_> {
                 let (a, b) = (self.expr(l), self.expr(r));
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) {
-                        self.asked.extend([a.null, b.null]);
+                        self.ask(a.null);
+                        self.ask(b.null);
                         self.unify(a.node, b.node);
                     } else {
                         for t in [a, b] {
@@ -1652,13 +1693,13 @@ impl Infer<'_> {
                 if looks
                     && !matches!(name.as_str(), "len" | "is_empty" | "has" | "stream" | "iter" | "add_all")
                 {
-                    self.asked.extend(tys.iter().map(|t| t.null));
+                    tys.iter().for_each(|t| self.ask(t.null));
                 }
                 let out = self.operation(e, name, args, &tys);
                 if matches!(name.as_str(), "is_null" | "non_null_test")
                     && let Some(tested) = self.node(out).args.first().copied()
                 {
-                    self.asked.push(tested.null);
+                    self.ask(tested.null);
                 }
                 for s in sources {
                     // A number or a truth has no order to give away.
@@ -1684,6 +1725,13 @@ impl Infer<'_> {
                     let to = tys[0];
                     for t in &tys[1..] {
                         self.widen(*t, to);
+                    }
+                }
+                // A text of numbers that stand for characters.
+                if name == "str.from_range" {
+                    let of = self.arg(tys[0], 0);
+                    if *self.f.shape(of) != Shape::Prim(Type::Char) {
+                        self.mark(out.wide);
                     }
                 }
                 if name.starts_with("input.next") {
@@ -1768,7 +1816,7 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
-            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+            ExprKind::Op(name, args) if name == crate::guards::LOCK || name == crate::guards::READ => {
                 let of = self.expr(&args[0]);
                 self.arg(of, 0)
             }
@@ -1819,7 +1867,7 @@ impl Infer<'_> {
     }
 
     fn show(&mut self, t: Ty, depth: u32) {
-        self.asked.push(t.null);
+        self.ask(t.null);
         let n = self.node(t);
         n.ordered = true;
         if depth < 6 {
@@ -1874,6 +1922,7 @@ impl Infer<'_> {
         let kind = |n: &str| match n.rsplit('_').next() {
             Some("hash" | "concurrent") => Made::Hash,
             Some("linked") => Made::Linked,
+            Some("identity") => Made::Identity,
             _ => Made::Tree,
         };
         match name {
@@ -1912,7 +1961,7 @@ impl Infer<'_> {
                 self.flow(t[0], to);
                 r
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
             }
@@ -2011,6 +2060,7 @@ impl Infer<'_> {
                 }
                 r
             }
+            crate::spent::MOVED => t[0],
             "list.view" => {
                 let from = t[0];
                 let never = self.q();
@@ -2192,6 +2242,14 @@ impl Infer<'_> {
             | "set.new_linked" | "set.new_tree" => {
                 let r = out(self);
                 self.made(r, kind(name))
+            }
+            "map.new_identity" | "set.new_identity" => {
+                let r = out(self);
+                let key = self.arg(r, 0);
+                if let Shape::Class(c) = self.f.shape(key).clone() {
+                    self.f.identity.insert(c);
+                }
+                self.made(r, Made::Identity)
             }
             "map.new_tree_by" | "set.new_tree_by" => {
                 let r = out(self);
@@ -2724,6 +2782,11 @@ impl Infer<'_> {
                 let r = out(self);
                 self.mark(r.dynamic);
                 r
+            }
+            "sys.property" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                self.missing(r)
             }
             "found.text" | "match.text" | "match.maybe" => {
                 let r = out(self);

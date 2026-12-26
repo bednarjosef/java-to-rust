@@ -7,6 +7,8 @@ use hashbrown::{HashMap, HashSet};
 
 pub struct Gives<'a> {
     p: &'a Closed,
+    /// The values that are known to be there where they are used.
+    known: &'a HashSet<ExprId>,
     methods: HashSet<&'a MethodKey>,
 }
 
@@ -17,15 +19,23 @@ struct Returns<'a> {
 }
 
 impl<'a> Gives<'a> {
-    pub fn find(p: &'a Closed) -> Gives<'a> {
+    pub fn find(p: &'a Closed, known: &'a HashSet<ExprId>) -> Gives<'a> {
         let mut returns: HashMap<&MethodKey, Returns> = HashMap::new();
         for (k, m) in p.methods.iter().filter(|(_, m)| !m.ret.is_prim() && m.ret != Type::Void) {
             let Some(body) = m.body.as_deref() else { continue };
             let mut of = Returns { values: Vec::new(), locals: HashMap::new() };
-            walk(body, &mut |_| {}, &mut |s| {
-                if let StmtKind::Return(Some(e)) = &s.kind {
-                    of.values.push(e);
+            // What the functions in it give is something else.
+            let mut inner: HashSet<*const Expr> = HashSet::new();
+            let mut functions = |e: &Expr| {
+                if let ExprKind::Lambda { body, .. } = &e.kind {
+                    walk(body, &mut |_| {}, &mut |s| {
+                        inner.extend(returned(s).map(std::ptr::from_ref));
+                    });
                 }
+            };
+            walk(body, &mut functions, &mut |_| {});
+            walk(body, &mut |_| {}, &mut |s| {
+                of.values.extend(returned(s).filter(|e| !inner.contains(&std::ptr::from_ref(*e))));
             });
             let named: HashSet<&str> = of.values.iter().filter_map(|e| local(e)).collect();
             if !named.is_empty() {
@@ -40,7 +50,7 @@ impl<'a> Gives<'a> {
             }
             returns.insert(k, of);
         }
-        let mut out = Gives { p, methods: returns.keys().copied().collect() };
+        let mut out = Gives { p, known, methods: returns.keys().copied().collect() };
         loop {
             let fails = |k: &&&MethodKey| {
                 let of = &returns[**k];
@@ -57,9 +67,15 @@ impl<'a> Gives<'a> {
         }
     }
 
+    /// How many methods there are of that kind.
+    pub fn count(&self) -> usize {
+        self.methods.len()
+    }
+
     /// Whether the value is one that is there.
     pub fn something(&self, e: &Expr) -> bool {
         match &e.kind {
+            _ if self.known.contains(&e.id) => true,
             ExprKind::New { .. }
             | ExprKind::Str(_)
             | ExprKind::Concat(_)
@@ -117,6 +133,10 @@ fn makes(op: &str) -> bool {
         "rand" => matches!(does, "new" | "seeded"),
         _ => false,
     }
+}
+
+fn returned(s: &Stmt) -> Option<&Expr> {
+    if let StmtKind::Return(Some(e)) = &s.kind { Some(e) } else { None }
 }
 
 fn local(e: &Expr) -> Option<&str> {

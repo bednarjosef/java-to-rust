@@ -115,7 +115,8 @@ impl<'a> Visit<'a> for Locks<'a> {
         if is_lock(e) {
             self.0.push(e);
         }
-        if !matches!(e, Expr::MethodCall(m) if m.method == "spawn" || m.method == "scope") {
+        if !matches!(e, Expr::MethodCall(m) if m.method == "spawn" || m.method == "spawn_scoped" || m.method == "scope")
+        {
             visit::visit_expr(self, e);
         }
     }

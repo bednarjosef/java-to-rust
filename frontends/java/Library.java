@@ -121,9 +121,14 @@ final class Library {
         return name.startsWith(PREFIX) ? name.substring(PREFIX.length()) : name;
     }
 
-    /** Whether the program has one of the classes of {@code java.io} here. */
+    /** Whether the program has one of the classes of {@code java.io} here, or a buffer. */
     boolean flows() {
-        return flowing.stream().anyMatch(name -> name.startsWith(IO));
+        return flowing.stream().anyMatch(Library::isFlowing);
+    }
+
+    /** Whether it is one of the classes that methods of the library take and give, too. */
+    private static boolean isFlowing(String name) {
+        return name.startsWith(IO) || name.startsWith("java.nio.");
     }
 
     private static String simple(String name) {
@@ -193,7 +198,7 @@ final class Library {
         Deque<Path> work = new ArrayDeque<>();
         for (var e : files.entrySet()) {
             String name = simple(e.getKey());
-            if (found.contains(name) && (!e.getKey().startsWith(IO) || streams && (reads || !SOURCES.contains(name)))) {
+            if (found.contains(name) && (!isFlowing(e.getKey()) || streams && (reads || !SOURCES.contains(name)))) {
                 work.add(e.getValue());
                 flowing.add(e.getKey());
             }
@@ -259,7 +264,7 @@ final class Library {
                         // Those that only others here name are not the program's.
                         here.addAll(flowing.contains(name) ? List.of(name) : List.of());
                     } else if (own.startsWith(PREFIX)) {
-                        ((c.mods.flags & Flags.ABSTRACT) != 0 ? bases : here).add(name);
+                        ((c.mods.flags & Flags.ABSTRACT) != 0 && name.startsWith("java.util.") ? bases : here).add(name);
                     }
                 }
             }
@@ -421,7 +426,7 @@ final class Library {
                     return;
                 }
                 if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
-                        && m.args.size() == 1 && here.contains("java.io.FileInputStream") && name.equals("newInputStream")) {
+                        && !m.args.isEmpty() && here.contains("java.io.FileInputStream") && name.equals("newInputStream")) {
                     result = make(m.pos, IO + "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
                     return;
                 }
@@ -434,6 +439,10 @@ final class Library {
                 if (m.meth instanceof JCFieldAccess of && m.args.isEmpty() && here.contains("java.nio.charset.CharsetDecoder")
                         && (name.equals("newDecoder") || name.equals("newEncoder"))) {
                     result = make(m.pos, "java.nio.charset.Charset" + name.substring(3), of.selected);
+                    return;
+                }
+                if (name.equals("getResourceAsStream") && m.args.size() == 1 && here.contains("java.io.InputStream")) {
+                    result = apply(m.pos, qualified(tree, PREFIX + IO + "Resource.open", m.pos), m);
                     return;
                 }
                 if (!here.contains("java.util.Summaries")) {
@@ -471,6 +480,11 @@ final class Library {
             public void visitNewClass(JCNewClass n) {
                 if (n.def != null) {
                     n.clazz = base(n.clazz);
+                }
+                if (simple("." + n.clazz).equals("Scanner") && !n.args.isEmpty() && n.args.head.toString().equals("System.in")) {
+                    // It reads the numbers and lines that the program is given, whoever reads bytes elsewhere.
+                    result = n;
+                    return;
                 }
                 super.visitNewClass(n);
                 if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
