@@ -669,6 +669,9 @@ final class Lowering {
                 }
             }
         }.scan(tree.defs);
+        if (c.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above)) {
+            captures(above).stream().filter(v -> !own.contains(v) && !found.contains(v)).toList().forEach(found::add);
+        }
         return found;
     }
 
@@ -712,9 +715,50 @@ final class Lowering {
                     uses[0] = true;
                 }
             }
-        }.scan(tree.defs);
+
+            /** The class above may need the object around it. */
+            private void above(ClassSymbol k) {
+                if (k.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above) && !qualified().contains(k)
+                        && usesOuter(above) && enclosing(c, (ClassSymbol) enclosingClass(above))) {
+                    uses[0] = true;
+                }
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl k) {
+                above(k.sym);
+                super.visitClassDef(k);
+            }
+        }.visitClassDef(tree);
         outer.put(c, uses[0]);
         return uses[0];
+    }
+
+    private Set<ClassSymbol> qualified;
+
+    /** The classes that say which object is around that of the class above: {@code shop.new Rule() { ... }}, {@code shop.super()}. */
+    Set<ClassSymbol> qualified() {
+        if (qualified == null) {
+            qualified = new HashSet<>();
+            classes.forEach((c, tree) -> tree.accept(new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitNewClass(JCNewClass n) {
+                    if (n.encl != null && n.def != null) {
+                        qualified.add(n.def.sym);
+                    }
+                    super.visitNewClass(n);
+                }
+
+                @Override
+                public void visitApply(JCMethodInvocation m) {
+                    if (m.meth instanceof JCFieldAccess f && f.name.contentEquals("super")) {
+                        qualified.add(c);
+                    }
+                    super.visitApply(m);
+                }
+            }));
+        }
+        return qualified;
     }
 
     static Symbol enclosingClass(ClassSymbol c) {

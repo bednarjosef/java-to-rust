@@ -276,6 +276,13 @@ impl Touches {
         deeds.shows_in(&of)
     }
 
+    /// Whether one of the two changes a field, or what is in it, that the other asks for.
+    pub fn clash(&self, p: &Closed, one: &[Stmt], other: &[Stmt]) -> bool {
+        let (a, b) = (self.deeds(p, one), self.deeds(p, other));
+        let shows = |a: &Deeds, b: &Deeds| a.given.meets(&b.places) || a.changed.meets(&b.places);
+        shows(&a, &b) || shows(&b, &a)
+    }
+
     /// Whether running `body` can change something that it did not make itself.
     pub fn alters(&self, p: &Closed, body: &[Stmt]) -> bool {
         let deeds = self.deeds(p, body);

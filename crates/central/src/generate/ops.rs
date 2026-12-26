@@ -7,6 +7,10 @@ use super::text::Piece;
 use super::*;
 use crate::positions::Numbers;
 
+/// The characters that are left out where text is shown or compared.
+const UNSEEN: &str = "'\\0'..='\\x08' | '\\x0e'..='\\x1b' | '\\x7f'..='\\u{9f}' | '\\u{ad}' | '\\u{200b}'..='\\u{200f}' \
+    | '\\u{202a}'..='\\u{202e}' | '\\u{2060}'..='\\u{206f}' | '\\u{feff}'";
+
 /// What a loop can walk over.
 pub struct Items {
     pub code: String,
@@ -5486,6 +5490,22 @@ impl Gen<'_> {
                 out!("{b}.replace_range({range}, {with})")
             }
             // ---- characters
+            // The number need not be one of a character: -1, say, where a text is at its end.
+            _ if let Some(test) = self.test_of_code(name, args) => out!("{test}"),
+            "char.starts_name" | "char.is_in_name" => {
+                let test = if name == "char.starts_name" { "alphabetic" } else { "alphanumeric" };
+                let c = number!(0);
+                if c.chars().all(|c| c.is_alphanumeric() || "_.".contains(c)) {
+                    let code = format!("{c}.is_{test}() || {c} == '_' || {c} == '$'");
+                    return self.own_val(code, 30, ty);
+                }
+                out!("matches!({c}, c if c.is_{test}() || c == '_' || c == '$')")
+            }
+            "char.is_unseen" => out!("matches!({}, {UNSEEN})", self.prim(&args[0]).0),
+            "char.is_basic" => {
+                let c = number!(0);
+                self.own_val(format!("{c}.len_utf16() == 1"), 50, ty)
+            }
             "char.is_digit" | "char.in_digits" | "char.in_lower" | "char.in_upper" => {
                 let kind = match name {
                     "char.in_lower" => "lowercase",

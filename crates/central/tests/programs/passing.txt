@@ -76,6 +76,7 @@ features/ClassNumberTests
 features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
+features/CodePointReader
 features/ComparableImpl
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
@@ -150,6 +151,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsOfOneName
 features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
@@ -231,6 +233,7 @@ features/LocalMemberClasses
 features/LocalNullPointerMessages
 features/LocalTypesInBlocks
 features/LocalsDeclaredInsideTry
+features/LocalsHandedUp
 features/LocalsSharedByCases
 features/LongArithmetic
 features/LoopBoundGrowsInBody
@@ -249,6 +252,7 @@ features/Methods
 features/MinCursorLeft
 features/MixedImplementors
 features/NamedPlaces
+features/NamesInText
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
 features/NarrowingCasts
@@ -509,6 +513,7 @@ whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FoundOrNoUse
 whole-program/FunctionsInPlace
+whole-program/FunctionsOfFields
 whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
@@ -572,6 +577,7 @@ whole-program/MissingElements
 whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MovedEntries
+whole-program/NamedAtTheirStart
 whole-program/NamedInTests
 whole-program/NamesInSets
 whole-program/Narrowed
@@ -606,6 +612,7 @@ whole-program/OwnLists
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
+whole-program/PartsOfOthers
 whole-program/PassedAlong
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal

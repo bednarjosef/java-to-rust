@@ -65,6 +65,10 @@ pub fn groups(p: &Closed) -> BTreeMap<MethodKey, MethodKey> {
     }
     for key in &named {
         let (class, method) = key;
+        if p.methods.get(key).is_some_and(|m| m.kind == MethodKind::Ctor) {
+            // A constructor runs for its own class only, also where the one above looks the same.
+            continue;
+        }
         for (_, owner) in p.targets(class, method).into_iter().chain(own_body(p, class, method)) {
             let (a, b) = (root(&parent, key), root(&parent, &(owner, method.clone())));
             if a != b {
