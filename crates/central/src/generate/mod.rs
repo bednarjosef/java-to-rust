@@ -26,6 +26,7 @@ mod ends;
 mod exceptions;
 mod expr;
 pub mod fields;
+pub mod filled;
 pub mod first;
 pub mod flat;
 pub mod function_names;

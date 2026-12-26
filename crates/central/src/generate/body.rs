@@ -3449,11 +3449,13 @@ impl Gen<'_> {
         }
         let base = tight(&m.code, m.prec, ATOM);
         let [kt, vt] = [self.f.arg(m.ty, 0), self.f.arg(m.ty, 1)];
+        // A map that nothing else has gives its keys and values away.
+        let own = m.mode == Mode::Own;
         let part = |g: &mut Self, i: usize, t: Ty, base: &str| -> Local {
             let word = names[i].clone().unwrap_or_else(|| base.to_string());
             let rust = g.free_name(&word);
             let copy = g.is_copy(t);
-            let mode = if copy {
+            let mode = if copy || own {
                 Mode::Own
             } else if i == 1 && write {
                 Mode::Mut
@@ -3481,10 +3483,12 @@ impl Gen<'_> {
                 l.rust.clone()
             }
         };
-        let own = m.mode == Mode::Own;
         let pattern_k = shown(used[0], &k, k.mode == Mode::Own && !own);
-        let pattern_v = shown(used[1], &v, v.mode == Mode::Own && !write && !own);
-        if v.mode == Mode::Own && write {
+        let mut pattern_v = shown(used[1], &v, v.mode == Mode::Own && !write && !own);
+        if own && write && used[1] {
+            pattern_v.insert_str(0, "mut ");
+        }
+        if v.mode == Mode::Own && write && !own {
             v.rust = format!("*{}", v.rust);
         }
         let (kn, vn) = (k.rust.clone(), v.rust.trim_start_matches('*').to_string());

@@ -71,6 +71,7 @@ features/BoxedArrays
 features/BoxedIncrements
 features/Boxing
 features/BuilderChainsCaught
+features/BuildersGivenBack
 features/CallsThroughManyLambdas
 features/CapturedLocals
 features/CastMessages

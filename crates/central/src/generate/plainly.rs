@@ -66,14 +66,12 @@ pub fn plainly(text: &str) -> Option<String> {
     }
     silent.retain(|name| !giving.contains(name));
     let own: HashSet<String> = all_functions(&file).map(|f| f.2.ident.to_string()).collect();
-    let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
     each_function(text, &[(); ROUNDS], &mut |f, ()| {
         let locals = Locals::new(f.of, f.sig, f.block);
         let (types, numbers) = (&types, &numbers);
         let found = Vec::new();
         let (silent, own) = (&silent, &own);
-        let mut look =
-            Look { text: f.text, types, locals: &locals, numbers, own, whole_clones, silent, found };
+        let mut look = Look { text: f.text, types, locals: &locals, numbers, own, silent, found };
         look.visit_block(f.block);
         look.last(f.sig, f.block);
         let mut edits = Edits::new(f.text);
@@ -151,8 +149,6 @@ struct Look<'t> {
     numbers: &'t HashMap<String, i128>,
     /// The names of the program's own functions.
     own: &'t HashSet<String>,
-    /// The program has no `clone` of its own, which could leave something out.
-    whole_clones: bool,
     /// The functions that give nothing, by their names.
     silent: &'t HashSet<String>,
     found: Vec<(At, String)>,

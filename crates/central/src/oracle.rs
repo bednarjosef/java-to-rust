@@ -15,10 +15,10 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups,
-    maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly,
-    repeated, root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied,
-    unfolded, unlocked, unused, usual, walked, which, whole,
+    filled, first, flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked,
+    lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces,
+    plainly, repeated, root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins,
+    uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -612,6 +612,19 @@ impl Oracle<'_> {
             if checked.errors.len() < fewest.0 {
                 fewest = (checked.errors.len(), round);
             }
+            // Where only loans are in the way, what is worked out while something is lent can go before it.
+            if !moved
+                && checked.errors.iter().all(|e| e.borrows)
+                && let Some(main) = self.settled(draft.written.main.clone(), &draft.support)?
+            {
+                let mut draft = draft;
+                draft.written.main = main;
+                let checked = self.checker.check(&[&draft], Of::Build)?.pop().expect("one for the draft");
+                if checked.errors.is_empty() {
+                    return Ok(Repaired::Fine(draft, checked));
+                }
+                return Ok(Repaired::Refused(draft, checked.errors));
+            }
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
             if !moved || stuck || round + 1 == rounds {
@@ -864,6 +877,7 @@ impl Oracle<'_> {
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let added: Step = &|main, support| Some((added::added(main)?, support));
         let spared: Step = &|main, support| Some((spared::spared(main)?, support));
+        let filled: Step = &|main, support| Some((filled::filled(main)?, support));
         let fields: Step = &|main, support| Some((fields::named(main)?, support));
         let kept: Step = &|main, support| Some((fields::kept(main)?, support));
         let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
@@ -909,8 +923,8 @@ impl Oracle<'_> {
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name, asides,
-            lone,
+            pieces, names, filled, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name,
+            asides, lone,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
