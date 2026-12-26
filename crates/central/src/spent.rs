@@ -37,13 +37,14 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     if classes.is_empty() {
         return None;
     }
+    let own = Own { fluent: crate::built::fluent(p), makers: makers(p) };
     let mut all = Vec::new();
     for (k, m) in &p.methods {
-        let mut w = Walk::new(p, &classes, Some((k, m)));
+        let mut w = Walk::new(p, &classes, &own, Some((k, m)));
         w.stmts(m.body.as_deref().unwrap_or_default());
         all.push(w);
     }
-    let mut w = Walk::new(p, &classes, None);
+    let mut w = Walk::new(p, &classes, &own, None);
     p.statics.iter().filter_map(|s| s.init.as_ref()).for_each(|e| w.expr(e, &How::Kept));
     p.classes.values().flat_map(|c| &c.constants).flat_map(|k| &k.args).for_each(|e| w.expr(e, &How::Kept));
     all.push(w);
@@ -119,9 +120,80 @@ fn holds(t: &Type) -> bool {
     matches!(t, Type::Array(_) | Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
 }
 
-/// Whether the value was made here, so that nothing else has it.
-fn made(e: &Expr) -> bool {
-    fresh(e) || matches!(e.kind, ExprKind::New { .. })
+/// What the methods of the program do with objects that they give.
+struct Own {
+    /// They give back the object that they are asked of.
+    fluent: HashSet<MethodKey>,
+    /// They make a new one, which nothing else has.
+    makers: HashSet<MethodKey>,
+}
+
+impl Own {
+    /// Whether the value was made here, so that nothing else has it.
+    fn made(&self, p: &Closed, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::New { .. } => true,
+            ExprKind::Cast(e) if !e.ty.is_prim() => self.made(p, e),
+            ExprKind::Call { .. } => all_in(p, e, &self.makers),
+            _ => fresh(e),
+        }
+    }
+
+    /// The object that the methods which give it back are asked of.
+    fn root<'e>(&self, p: &Closed, e: &'e Expr) -> &'e Expr {
+        match &e.kind {
+            ExprKind::Call { recv: Some(recv), .. } if all_in(p, e, &self.fluent) => self.root(p, recv),
+            _ => e,
+        }
+    }
+}
+
+/// Whether the call can only run methods of these.
+fn all_in(p: &Closed, call: &Expr, some: &HashSet<MethodKey>) -> bool {
+    let to = targets(p, call);
+    !to.is_empty() && to.iter().all(|k| some.contains(k))
+}
+
+/// The methods that give an object which they have just made and given to nothing else:
+/// `BitSet copy = new BitSet(); copy.words = words.clone(); return copy;`.
+fn makers(p: &Closed) -> HashSet<MethodKey> {
+    let makes = |m: &Method| {
+        let body = m.body.as_deref().unwrap_or_default();
+        let mut lets: HashMap<&str, Vec<Option<&Expr>>> = HashMap::new();
+        // How often a local is used, but for its fields.
+        let mut uses: HashMap<&str, i32> = HashMap::new();
+        let mut given: Vec<&Expr> = Vec::new();
+        let mut late = false;
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Local(n) => *uses.entry(n).or_default() += 1,
+                ExprKind::Field { obj, .. } => {
+                    if let ExprKind::Local(n) = &obj.kind {
+                        *uses.entry(n).or_default() -= 1;
+                    }
+                }
+                ExprKind::Lambda { .. } => late = true,
+                _ => {}
+            },
+            &mut |s| match &s.kind {
+                StmtKind::Let { name, init, .. } => lets.entry(name).or_default().push(init.as_ref()),
+                StmtKind::Return(Some(e)) => given.push(e),
+                _ => {}
+            },
+        );
+        let returned = |name: &str| given.iter().filter(|e| Walk::name(e) == Some(name)).count();
+        let new = |e: &Expr| matches!(e.kind, ExprKind::New { .. });
+        let fits = |e: &&Expr| match &e.kind {
+            ExprKind::Local(n) => {
+                matches!(lets.get(n.as_str()).map(Vec::as_slice), Some([Some(init)]) if new(init))
+                    && uses.get(n.as_str()).copied() == i32::try_from(returned(n)).ok()
+            }
+            _ => new(e),
+        };
+        !late && !given.is_empty() && given.iter().all(fits)
+    };
+    p.methods.iter().filter(|(_, m)| makes(m)).map(|(k, _)| k.clone()).collect()
 }
 
 /// A container, or an object that can have only one holder.
@@ -226,6 +298,7 @@ enum How<'a> {
 
 struct Walk<'a> {
     p: &'a Closed,
+    own: &'a Own,
     classes: &'a HashSet<&'a str>,
     method: Option<(&'a MethodKey, &'a Method)>,
     now: When,
@@ -259,10 +332,12 @@ impl<'a> Walk<'a> {
     fn new(
         p: &'a Closed,
         classes: &'a HashSet<&'a str>,
+        own: &'a Own,
         method: Option<(&'a MethodKey, &'a Method)>,
     ) -> Self {
         let mut out = Walk {
             p,
+            own,
             classes,
             method,
             now: When::default(),
@@ -283,8 +358,8 @@ impl<'a> Walk<'a> {
             yields: Vec::new(),
         };
         if let Some((k, m)) = method {
-            let own = m.params.iter().filter(|q| out.class(&q.ty).is_some());
-            out.names = own.map(|q| (q.name.as_str(), When::default())).collect();
+            let theirs = m.params.iter().filter(|q| out.class(&q.ty).is_some());
+            out.names = theirs.map(|q| (q.name.as_str(), When::default())).collect();
             if classes.contains(k.0.as_str()) {
                 out.names.insert("this", When::default());
             }
@@ -341,12 +416,9 @@ impl<'a> Walk<'a> {
 
     /// Whether an object of such a class can be there and still have one holder.
     fn is_fine(&self, class: &str, e: &Expr, how: &How) -> bool {
-        let new = matches!(e.kind, ExprKind::New { .. } | ExprKind::Call { .. });
-        let name = match &e.kind {
-            ExprKind::Local(n) => Some(n.as_str()),
-            ExprKind::This => Some("this"),
-            _ => None,
-        };
+        let of = self.own.root(self.p, e);
+        let new = matches!(of.kind, ExprKind::New { .. } | ExprKind::Call { .. });
+        let name = Walk::name(of);
         if name.is_some_and(|n| self.names.get(n).is_none_or(|w| w.late != self.now.late))
             || !new && name.is_none()
         {
@@ -359,11 +431,13 @@ impl<'a> Walk<'a> {
         match how {
             How::To(to) => !to.is_empty() && to.iter().all(takes),
             How::Asked(_) => true,
-            How::Alone => new,
+            How::Alone => new || !std::ptr::eq(of, e),
             How::Named(ty) => new && **ty == e.ty,
             How::Returned => {
                 let here = self.now.late == 0 && self.method.is_some_and(|(_, m)| m.ret == e.ty);
-                here && (new || name.is_some_and(|n| self.param(n).is_none()))
+                let itself =
+                    || name == Some("this") && self.method.is_some_and(|(k, _)| self.own.fluent.contains(k));
+                here && (new || name.is_some_and(|n| self.param(n).is_none()) || itself())
             }
             How::Here | How::Kept | How::Lost => false,
         }
@@ -392,14 +466,15 @@ impl<'a> Walk<'a> {
                         How::Kept | How::Returned => None,
                         How::To(to) => Some(to.clone()),
                     };
-                    self.sites.push(Site { id: e.id, field: (c, name), of: Self::name(obj), to, when });
+                    let of = Self::name(self.own.root(self.p, obj));
+                    self.sites.push(Site { id: e.id, field: (c, name), of, to, when });
                 }
             }
             ExprKind::Assign { target, value } => {
                 if let ExprKind::Field { obj, name, .. } = &target.kind
                     && let Some(c) = self.class(&obj.ty)
                     && is_part(self.p, &target.ty)
-                    && !(made(value) || fresh(value) || matches!(value.kind, ExprKind::Null))
+                    && !(self.own.made(self.p, value) || matches!(value.kind, ExprKind::Null))
                 {
                     let once = self.now.late == 0 && self.now.loops == When::default().loops;
                     match Self::name(value).and_then(|n| Some((n, self.param(n).filter(|_| once)?))) {
@@ -508,11 +583,11 @@ impl<'a> Walk<'a> {
                 continue;
             }
             self.expr(a, &How::To(to.clone()));
-            if is_part(self.p, &a.ty) && !made(a) {
+            if is_part(self.p, &a.ty) && !self.own.made(self.p, a) {
                 self.old.extend(to.iter().cloned());
             }
             if self.class(&a.ty).is_some() {
-                given.push((a, to));
+                given.push((self.own.root(self.p, a), to));
             }
         }
         let when = self.then();

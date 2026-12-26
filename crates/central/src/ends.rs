@@ -20,12 +20,20 @@ pub fn end_of(e: &Expr) -> Option<(&Expr, bool)> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
     let front = match name.as_str() {
         "list.first" | "deque.first" | "set.first" | "deque.peek_front" => true,
-        "list.last" | "deque.last" | "set.last" | "deque.peek_back" => false,
-        "list.get" if matches!(args[1].kind, ExprKind::Int(0)) => true,
+        "list.last" | "deque.last" | "set.last" | "deque.peek_back" | "str.last" => false,
+        "list.get" | "str.char_at" if matches!(args[1].kind, ExprKind::Int(0)) => true,
         "list.get" if is_last(&args[1], &args[0]) => false,
         _ => return None,
     };
-    Some((&args[0], front))
+    Some((there(&args[0]), front))
+}
+
+/// What the program only asks to be there, as Java's `peek()` does with the stack.
+pub fn there(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Op(name, args) if name == "needed" => there(&args[0]),
+        _ => e,
+    }
 }
 
 /// Whether the index is that of the last element: `list.size() - 1`.
@@ -39,21 +47,30 @@ pub fn is_last(index: &Expr, of: &Expr) -> bool {
 pub fn tested(e: &Expr) -> Option<(&Expr, bool)> {
     match &e.kind {
         ExprKind::Unary { op: UnOp::Not, e } => tested(e).map(|(of, holds)| (of, !holds)),
-        ExprKind::Op(name, args) if name == "is_empty" => Some((&args[0], false)),
+        ExprKind::Op(name, args) if name == "is_empty" || name == "str.is_empty" => {
+            Some((there(&args[0]), false))
+        }
         ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, op) {
-            (ExprKind::Op(name, args), ExprKind::Int(0), BinOp::Gt | BinOp::Ne) if name == "len" => {
-                Some((&args[0], true))
+            (ExprKind::Op(name, args), ExprKind::Int(0), BinOp::Gt | BinOp::Ne)
+                if name == "len" || name == "str.len" =>
+            {
+                Some((there(&args[0]), true))
             }
-            (ExprKind::Op(name, args), ExprKind::Int(0), BinOp::Eq) if name == "len" => {
-                Some((&args[0], false))
+            (ExprKind::Op(name, args), ExprKind::Int(0), BinOp::Eq) if name == "len" || name == "str.len" => {
+                Some((there(&args[0]), false))
             }
-            (ExprKind::Op(name, args), ExprKind::Int(1), BinOp::Ge) if name == "len" => {
-                Some((&args[0], true))
+            (ExprKind::Op(name, args), ExprKind::Int(1), BinOp::Ge) if name == "len" || name == "str.len" => {
+                Some((there(&args[0]), true))
             }
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Whether the expression is the place itself, and not the question whether that is there.
+fn is_name(e: &Expr, place: &Expr) -> bool {
+    std::ptr::eq(there(e), e) && same_spot(e, place)
 }
 
 /// The kinds of queues that something is put in front of, by their nodes.
@@ -91,15 +108,19 @@ pub fn asked(p: &Closed, f: &Facts) -> Option<Closed> {
                 continue;
             }
             let of_type = f.of(of);
-            if !matches!(f.shape(of_type), Shape::List | Shape::Deque | Shape::Set)
-                || f.null(f.arg(of_type, 0))
-            {
+            let fits = match f.shape(of_type) {
+                Shape::List | Shape::Deque | Shape::Set => !f.null(f.arg(of_type, 0)),
+                Shape::Str => !f.null(of_type),
+                _ => false,
+            };
+            if !fits {
                 continue;
             }
             // What comes next to look at it.
-            let next = (i + 1..all.len()).filter(|k| same_spot(all[*k], of)).find_map(|k| {
-                let around = all[k - 1];
-                let counts = matches!(&around.kind, ExprKind::Op(n, _) if n == "is_empty" || n == "len");
+            let next = (i + 1..all.len()).filter(|k| is_name(all[*k], of)).find_map(|k| {
+                let around = (0..k).rev().map(|i| all[i]).find(|e| !std::ptr::eq(there(e), all[k]))?;
+                let counts = matches!(&around.kind, ExprKind::Op(n, _)
+                    if matches!(n.as_str(), "is_empty" | "len" | "str.is_empty" | "str.len"));
                 (!counts).then_some(around)
             });
             if let Some(end) = next.filter(|e| end_of(e).is_some_and(|(at, _)| same_spot(at, of))) {

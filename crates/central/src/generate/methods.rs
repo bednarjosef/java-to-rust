@@ -57,6 +57,8 @@ struct Function {
     made: Option<String>,
     /// The names in it.
     words: HashSet<String>,
+    /// How often the program says its name.
+    asked: usize,
     /// What it is called as a method, and what the object and its id are called in it.
     method: String,
     id: String,
@@ -89,11 +91,16 @@ pub fn of_world(
     }
     let file = parsed(text)?;
     let mut stay = stay.clone();
+    let mut asked: HashMap<&str, usize> = HashMap::new();
+    for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        *asked.entry(word).or_default() += 1;
+    }
     loop {
         let mut functions = found(&file, pools, &stay);
         if functions.is_empty() {
             return None;
         }
+        functions.iter_mut().for_each(|f| f.asked = asked.get(&*f.name).copied().unwrap_or(0));
         named(&mut functions, pools, root.map_or_else(HashSet::new, |r| methods_of(&file, r)));
         let mut walk = Walk::new(text, &file, &functions, pools);
         walk.file(&file);
@@ -151,6 +158,7 @@ fn found(file: &syn::File, pools: &[Pool], stay: &HashSet<String>) -> Vec<Functi
             receiver,
             gives: sig.output.to_token_stream().to_string(),
             words,
+            asked: 0,
             made: None,
             method: String::new(),
             id: String::new(),
@@ -231,15 +239,28 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
         }
     };
     let bases: Vec<String> = functions.iter().map(base).collect();
+    // What works on all that is shared needs no word for that.
+    let noun = |f: &Function| match f.pool() {
+        Some(i) => nouns[i].clone(),
+        None if f.of.is_empty() => String::new(),
+        None => snake(&f.of),
+    };
+    let words: Vec<String> = functions.iter().map(noun).collect();
+    // Of several with one name, one can have it as it is: the one that most others ask for.
+    let mut plain: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (i, f) in functions.iter().enumerate() {
+        let as_it_is = words[i].is_empty() || bases[i].ends_with(&words[i]);
+        let times = if as_it_is { usize::MAX } else { f.asked };
+        let best = plain.entry(&bases[i]).or_insert((times, i));
+        if times > best.0 {
+            *best = (times, i);
+        }
+    }
+    let plain: HashSet<usize> =
+        plain.into_iter().filter(|(base, _)| !taken.contains(*base)).map(|(_, (_, i))| i).collect();
     for (i, f) in functions.iter_mut().enumerate() {
-        // What works on all that is shared needs no word for that.
-        let noun = match f.pool() {
-            Some(i) => nouns[i].clone(),
-            None if f.of.is_empty() => String::new(),
-            None => snake(&f.of),
-        };
-        let several = bases.iter().filter(|b| **b == bases[i]).count() > 1 || taken.contains(&bases[i]);
-        let whole = if several && !noun.is_empty() && !bases[i].ends_with(&noun) {
+        let noun = words[i].clone();
+        let whole = if !plain.contains(&i) && !noun.is_empty() && !bases[i].ends_with(&noun) {
             format!("{}_{noun}", bases[i].trim_end_matches('_'))
         } else {
             bases[i].clone()
@@ -273,6 +294,20 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_one_that_is_asked_for_most_has_the_plain_name() {
+        let pool = |name: &str, of: &str| Pool { name: name.into(), of: of.into(), id: format!("{of}Id") };
+        let text = "struct World {\nunits: Vec<Unit>,\ntools: Vec<Tool>,\n}\n\n\
+                    impl ToolId {\nfn holdMToolId(self, world: &mut World) {\nworld.tools[self.0].hits += 1;\n}\n}\n\n\
+                    impl UnitId {\nfn holdMUnitId(self, world: &mut World) {\nworld.units[self.0].hits += 1;\n}\n\n\
+                    fn step(self, world: &mut World) {\nself.holdMUnitId(world);\n}\n}\n";
+        let text = text.replace("dM", &format!("d{MARK}"));
+        let pools = [pool("units", "Unit"), pool("tools", "Tool")];
+        let (new, _) = of_world(&text, &pools, &HashSet::new(), None).expect("there are methods");
+        assert!(new.contains("fn hold(&mut self, unit: UnitId)"), "{new}");
+        assert!(new.contains("fn hold_tool(&mut self, tool: ToolId)"), "{new}");
+    }
 
     #[test]
     fn what_a_call_is_given_outlives_what_is_worked_out_before_it() {

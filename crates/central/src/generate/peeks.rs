@@ -6,6 +6,7 @@ use super::syntax::{all_functions, arguments, bare, goes_first, is_name, names_i
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
+use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, Local, Pat, Stmt};
 
 pub fn peeks(text: &str) -> Option<String> {
@@ -31,6 +32,22 @@ fn peekable(s: &Stmt) -> Option<(&syn::Ident, At, Option<At>)> {
     let Expr::MethodCall(m) = &*init.expr else { return None };
     let ends = m.method == "peekable" && p.by_ref.is_none();
     ends.then(|| (&p.ident, at(&*m.receiver).end..at(m).end, p.mutability.as_ref().map(at)))
+}
+
+/// The name of what an iterator goes over: `lines` for `self.lines.iter().peekable()`.
+fn source(s: &Stmt) -> Option<String> {
+    let Stmt::Local(Local { init: Some(init), .. }) = s else { return None };
+    let mut e = &*init.expr;
+    loop {
+        e = match e {
+            Expr::MethodCall(m) => &m.receiver,
+            Expr::Reference(r) => &r.expr,
+            Expr::Index(i) => &i.expr,
+            Expr::Field(syn::ExprField { member: syn::Member::Named(n), .. }) => return Some(n.to_string()),
+            Expr::Path(p) => return p.path.get_ident().map(|n| n.to_string()),
+            _ => return None,
+        };
+    }
 }
 
 /// The call of `method` on the name.
@@ -106,6 +123,8 @@ struct Look<'e, 't> {
 struct Uses<'e, 'l, 't> {
     of: &'l mut Look<'e, 't>,
     name: &'l str,
+    /// What the things that it gives are in.
+    over: &'l str,
     /// Where it is asked whether there is more, and which of that is left out.
     asked: Vec<At>,
     done: Vec<At>,
@@ -131,6 +150,42 @@ impl Uses<'_, '_, '_> {
             return true;
         }
         let Some(name) = ["first", "next", "item"].into_iter().find(|n| !self.of.names.contains(*n)) else {
+            return false;
+        };
+        self.of.edits.put(cond, format!("let Some({name}) = {}.next()", self.name));
+        self.of.edits.put(next.clone(), name);
+        true
+    }
+
+    /// `while it.peek().is_some() { let x = it.next().unwrap(); .. }`, where the rest can ask for more.
+    fn each(&mut self, w: &syn::ExprWhile) -> bool {
+        if peeked(&w.cond, true).is_none_or(|n| n != self.name) {
+            return false;
+        }
+        let named = |s: &&Stmt| times(s.to_token_stream(), &syn::Ident::new(self.name, w.span())) > 0;
+        let Some(i) = w.body.stmts.iter().position(|s| named(&s)) else { return false };
+        let first = &w.body.stmts[i];
+        let mut takes = Takes(self.name, Vec::new());
+        takes.visit_stmt(first);
+        let Some(next) = takes.1.first().filter(|next| goes_first(first, next)) else { return false };
+        let mut before = HashSet::new();
+        w.body.stmts[..i].iter().for_each(|s| names_in(s.to_token_stream(), &mut before));
+        if before.contains("continue") || before.contains("break") {
+            return false;
+        }
+        let cond = at(&*w.cond);
+        if let Stmt::Local(Local { pat: pat @ (Pat::Ident(_) | Pat::Tuple(_)), init: Some(init), .. }) = first
+            && at(&*init.expr) == *next
+        {
+            let pat = self.of.edits.text(&at(pat)).to_string();
+            self.of.edits.put(cond, format!("let Some({pat}) = {}.next()", self.name));
+            self.of.edits.without(at(first));
+            return true;
+        }
+        let one = crate::unions::one_of(self.over);
+        let Some(name) =
+            one.iter().map(String::as_str).chain(["item", "next"]).find(|n| !self.of.names.contains(*n))
+        else {
             return false;
         };
         self.of.edits.put(cond, format!("let Some({name}) = {}.next()", self.name));
@@ -177,6 +232,7 @@ impl<'ast> Visit<'ast> for Uses<'_, '_, '_> {
         match e {
             Expr::MethodCall(m) if asks(e, "peek", self.name) => self.asked.push(at(&m.method)),
             Expr::If(i) if self.there(i) => self.done.push(at(&*i.cond)),
+            Expr::While(w) if self.each(w) => self.done.push(at(&*w.cond)),
             Expr::Binary(b) if self.compared(b) => self.done.push(at(b)),
             _ => {}
         }
@@ -257,7 +313,8 @@ impl<'ast> Visit<'ast> for Look<'_, '_> {
                 continue;
             }
             let rest = &b.stmts[i + 1..];
-            let mut uses = Uses { of: self, name: &name, asked: Vec::new(), done: Vec::new() };
+            let over = source(s).unwrap_or_default();
+            let mut uses = Uses { of: self, name: &name, over: &over, asked: Vec::new(), done: Vec::new() };
             rest.iter().for_each(|s| uses.visit_stmt(s));
             let (mut asked, done) = (uses.asked, uses.done);
             self.any |= !done.is_empty();
@@ -313,6 +370,30 @@ mod tests {
             "let mut it = all.iter();
              for s in more { if s.odd() || it.next() != Some(s) { return false; } }
              it.next().is_none()",
+        );
+    }
+
+    #[test]
+    fn what_a_loop_takes_first_is_what_it_is_for() {
+        check(
+            "let mut it = self.lines.iter().peekable();
+             while it.peek().is_some() {
+                 out.push('-');
+                 out.push_str(it.next().unwrap());
+                 if it.peek().is_some() { out.push(','); }
+             }",
+            "let mut it = self.lines.iter().peekable();
+             while let Some(line) = it.next() {
+                 out.push('-');
+                 out.push_str(line);
+                 if it.peek().is_some() { out.push(','); }
+             }",
+        );
+        check(
+            "let mut it = all.iter().peekable();
+             while it.peek().is_some() { let key = it.next().unwrap(); more(key, it.next().unwrap()); }",
+            "let mut it = all.iter();
+             while let Some(key) = it.next() { more(key, it.next().unwrap()); }",
         );
     }
 

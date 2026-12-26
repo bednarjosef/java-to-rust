@@ -15,10 +15,11 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups,
-    maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly,
-    repeated, root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied,
-    unfolded, unlocked, unused, usual, walked, which, whole,
+    first, flat, function_names, gathered, goes_last, guards, hashes, holders, iterated, itself, locks, lone,
+    looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, owned, parted,
+    passes_on, peeks, pieces, placed, plainly, repeated, root, shorter, spared, spelled, stacks, steady,
+    stripped, sure, syntax, tails, through, twins, unbraced, uncopied, unfolded, unlocked, unused, usual,
+    walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -612,6 +613,19 @@ impl Oracle<'_> {
             if checked.errors.len() < fewest.0 {
                 fewest = (checked.errors.len(), round);
             }
+            // Where only loans are in the way, what is worked out while something is lent can go before it.
+            if !moved
+                && checked.errors.iter().all(|e| e.borrows)
+                && let Some(main) = self.settled(draft.written.main.clone(), &draft.support)?
+            {
+                let mut draft = draft;
+                draft.written.main = main;
+                let checked = self.checker.check(&[&draft], Of::Build)?.pop().expect("one for the draft");
+                if checked.errors.is_empty() {
+                    return Ok(Repaired::Fine(draft, checked));
+                }
+                return Ok(Repaired::Refused(draft, checked.errors));
+            }
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
             if !moved || stuck || round + 1 == rounds {
@@ -747,13 +761,16 @@ impl Oracle<'_> {
     fn once_more(&self, texts: Texts) -> Result<Texts, Refusal> {
         let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
+        let sure: Step = &|main, support| Some((sure::sure(main)?, support));
         let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
         let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
-        let again = [certain, assured, repeated, plain, maybe, one_name];
+        let again = [certain, assured, sure, repeated, plain, maybe, one_name];
         let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
         let main = self.used(main, &support)?;
+        let uncalled: Step = &|main, support| Some((unused::uncalled(main)?, support));
+        let (main, support) = self.but_refused((main, support), uncalled)?;
         let new = Texts { main: format(&main), support: support.map(|s| format(&s)) };
         let holds = new.main == texts.main || !self.spares(&new.main) || self.holds(&new)?;
         Ok(if holds { new } else { texts })
@@ -822,12 +839,14 @@ impl Oracle<'_> {
         let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
         let chained: Step = &|main, support| Some((chained::chained(main)?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
+        let sure: Step = &|main, support| Some((sure::sure(main)?, support));
         let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
         let made: Step = &|main, support| Some((maker::made(main, true)?, support));
         let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
         let usual: Step = &|main, support| Some((usual::usual(main)?, support));
         let whole: Step = &|main, support| Some((whole::whole(main)?, support));
         let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+        let shown: Step = &|main, support| Some((steady::parts(main, &HashSet::new())?, support));
         let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
         let shared_lent: Step =
             &|main, support| Some((steady::shared(main, true, &HashSet::new())?, support));
@@ -864,12 +883,20 @@ impl Oracle<'_> {
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let added: Step = &|main, support| Some((added::added(main)?, support));
         let spared: Step = &|main, support| Some((spared::spared(main)?, support));
+        let passed_on: Step = &|main, support| Some((passes_on::passed_on(main)?, support));
+        let unbraced: Step = &|main, support| Some((unbraced::unbraced(main)?, support));
+        let goes_last: Step = &|main, support| Some((goes_last::goes_last(main)?, support));
+        let spelled: Step = &|main, support| Some((spelled::spelled(main)?, support));
+        let placed: Step = &|main, support| Some((placed::placed(main)?, support));
         let fields: Step = &|main, support| Some((fields::named(main)?, support));
         let kept: Step = &|main, support| Some((fields::kept(main)?, support));
         let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+        let owned: Step = &|main, support| Some((owned::owned(main)?, support));
         let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
         let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
         let steps = [
+            passed_on,
+            goes_last,
             spared,
             added,
             certain,
@@ -879,6 +906,7 @@ impl Oracle<'_> {
             made_by_steps,
             usual,
             whole,
+            shown,
             steady,
             unlocked,
             guards,
@@ -903,17 +931,19 @@ impl Oracle<'_> {
             lookups,
             looked,
             stripped,
+            sure,
             repeated,
             plain,
         ];
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name, asides,
-            lone,
+            pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, owned, plain, released,
+            one_name, asides, lone, spelled, unbraced,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+        let main = self.where_fine(main, &support, &itself::itself)?;
         let main = self.used(main, &support)?;
         let main = self.apart(main, &support)?;
         let main = named::plain(&main).unwrap_or(main);
@@ -1366,7 +1396,7 @@ fn place(written: &Written, e: &Complaint) -> Place {
     let at = e.spans.first().map_or(0, |s| s.0);
     let methods = innermost(&places, at).map_or_else(Vec::new, |(_, methods)| methods.to_vec());
     let first = e.message.lines().next().unwrap_or_default();
-    Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, line: 0 }
+    Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, ..Place::default() }
 }
 
 /// What became of some methods: from where to where it goes in the text, and the methods.
@@ -2002,7 +2032,13 @@ fn operation<'a>(
         let starts = |m: &&Mark| near(m.1, start);
         let ends = |n: usize| marks.iter().any(|m| m.2 == n && near(end, m.0));
         let mut found = marks.iter().filter(starts).filter(|m| ends(m.2));
-        found.find_map(|m| new(m.2).filter(|r| matches!(r, Repair::Wrap(_))))
+        let wraps = |m: &Mark| new(m.2).filter(|r| matches!(r, Repair::Wrap(_)));
+        // `state[0] = FIRST + SECOND;`: of what goes to an element, the whole assignment is named. The
+        // first mark within is that of the last operation.
+        found.find_map(wraps).or_else(|| {
+            let assigned = text[start..end].split_once(" = ")?.0.len() + start;
+            marks.iter().filter(|m| m.0 >= assigned && m.1 <= end).find_map(wraps)
+        })
     })
 }
 
@@ -2113,7 +2149,6 @@ pub fn without_marks(text: &str) -> String {
     out
 }
 
-/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 /// What constants are called where another one has the name, and that name.
 fn longer(p: &Closed) -> Vec<(String, String)> {
     let names = p.statics.iter().filter_map(|s| {
@@ -2124,6 +2159,7 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
     names.collect()
 }
 
+/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 pub fn format(text: &str) -> String {
     let mut text = formatted(text);
     // What stood in a line that is too long can have others in it that are.
@@ -2131,7 +2167,52 @@ pub fn format(text: &str) -> String {
         let Some(open) = opened(&text).or_else(|| lifted(&text)) else { break };
         text = formatted(&open);
     }
+    if let Some((short, long)) = shortened(&text) {
+        text = with_long(&formatted(&short), &long).unwrap_or(text);
+    }
     crate::tightened(&text)
+}
+
+/// The text with a shorter one in place of each text in quotes that is too long for any line, and
+/// these: rustfmt leaves the statements that have one as they are.
+fn shortened(text: &str) -> Option<(String, Vec<&str>)> {
+    let (mut out, mut long) = (String::new(), Vec::new());
+    for line in text.split_inclusive('\n') {
+        let mut left = line;
+        if line.trim_end().chars().count() > WIDTH && !line.trim_start().starts_with("//") {
+            while let Some((from, to)) = quoted(left) {
+                let said = &left[from..to];
+                out.push_str(&left[..from]);
+                if said.chars().count() > LONG {
+                    out.push_str(&stand_in(long.len()));
+                    long.push(said);
+                } else {
+                    out.push_str(said);
+                }
+                left = &left[to..];
+            }
+        }
+        out.push_str(left);
+    }
+    (!long.is_empty()).then_some((out, long))
+}
+
+/// What stands for a long text while rustfmt lays the code out. It wants a line of its own, too.
+fn stand_in(i: usize) -> String {
+    format!("\"{:_<LONG$}\"", format!("text_{i}_"))
+}
+
+fn with_long(text: &str, long: &[&str]) -> Option<String> {
+    let mut out = String::new();
+    let mut left = text;
+    for (i, said) in long.iter().enumerate() {
+        let (before, after) = left.split_once(&stand_in(i))?;
+        out.push_str(before);
+        out.push_str(said);
+        left = after;
+    }
+    out.push_str(left);
+    Some(out)
 }
 
 /// The text with each test for a pattern and more, `matches!(x, P if y)`, on several lines where it is
@@ -2209,6 +2290,10 @@ fn lifted(text: &str) -> Option<String> {
 
 /// The field of an object that the code ends in the value of.
 fn field_before(code: &str) -> Option<String> {
+    // What a macro is to write has to stand in it.
+    if code.ends_with("!(") {
+        return None;
+    }
     let (before, _) = code.rsplit_once(": ")?;
     let name: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
     let name: String = name.chars().rev().collect();
@@ -2219,6 +2304,8 @@ fn field_before(code: &str) -> Option<String> {
 /// How long a line can be, and how long a pattern and its test can be in one.
 const WIDTH: usize = 100;
 const SHORT: usize = 70;
+/// How long a text in quotes can be to fit in a line with something around it.
+const LONG: usize = 80;
 
 fn formatted(text: &str) -> String {
     use std::io::Write;
@@ -2301,6 +2388,23 @@ mod tests {
         );
         let good = format!(
             "fn words() -> Words {{\n    let number = {number};\n    Words {{ number: Regex::new(number).unwrap(), comment: Regex::new(r\"^#.*\").unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert_eq!(super::format(&text), good);
+        assert_eq!(super::format(&good), good);
+        let text = format!(
+            "fn words(x: &str) -> Words {{\n    Words {{ number: Regex::new(&format!({number}, x)).unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert!(!super::format(&text).contains("let number"));
+    }
+
+    #[test]
+    fn what_is_around_a_long_text_has_its_lines() {
+        let long = format!("r\"{}\\d\"", "word|".repeat(30));
+        let text = format!(
+            "fn words() -> Words {{\nWords {{ depth: 0,\nall: vec![[Some(Regex::new({long}).unwrap()), None], [None, None]], names: Vec::new() }}\n}}\n"
+        );
+        let good = format!(
+            "fn words() -> Words {{\n    Words {{\n        depth: 0,\n        all: vec![\n            [\n                Some(\n                    Regex::new(\n                        {long},\n                    )\n                    .unwrap(),\n                ),\n                None,\n            ],\n            [None, None],\n        ],\n        names: Vec::new(),\n    }}\n}}\n"
         );
         assert_eq!(super::format(&text), good);
         assert_eq!(super::format(&good), good);

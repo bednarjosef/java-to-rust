@@ -833,6 +833,9 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
         (a, b) if solid(a) && solid(b) && bare(a) != bare(b) => Some(false),
         (Type::Array(_), b) if solid(b) => Some(false),
         (a, Type::Array(_)) if solid(a) => Some(false),
+        // A list is no array, and neither is a number or a text.
+        (a, b) if holds(a) && (solid(b) || matches!(b, Type::Array(_))) => Some(false),
+        (a, b) if holds(b) && (solid(a) || matches!(a, Type::Array(_))) => Some(false),
         // A text, a number or an array is no function.
         (Type::Fn(..), b) if solid(b) || matches!(b, Type::Array(_)) => Some(false),
         (a, Type::Fn(..)) if solid(a) || matches!(a, Type::Array(_)) => Some(false),
@@ -868,6 +871,10 @@ fn bare(t: &Type) -> &Type {
     }
 }
 
+fn holds(t: &Type) -> bool {
+    matches!(t, Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
+}
+
 /// A type that has values of its own kind only.
 fn solid(t: &Type) -> bool {
     matches!(t, Type::Str | Type::Boxed(_) | Type::Builder) || t.is_prim()
@@ -875,7 +882,14 @@ fn solid(t: &Type) -> bool {
 
 pub fn pure(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Local(_) | ExprKind::This | ExprKind::Null | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+        ExprKind::Local(_)
+        | ExprKind::This
+        | ExprKind::Null
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::Char(_)
+        | ExprKind::Enum { .. } => true,
         ExprKind::Unary { op: UnOp::Not, e } => pure(e),
         ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => pure(l) && pure(r),
         ExprKind::Field { obj, .. } => pure(obj),
@@ -1102,6 +1116,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 _ => ExprKind::Cast(Box::new(make(held, e.line, ExprKind::Cast(Box::new(of))))),
             })
         }
+        // Half of a character outside of the first 65,536 is only ever a number.
+        ExprKind::Cast(of)
+            if matches!(e.ty, Type::I32 | Type::I64)
+                && matches!(of.kind, ExprKind::Char(c) if char::from_u32(c).is_none()) =>
+        {
+            let ExprKind::Char(c) = of.kind else { unreachable!("it was one") };
+            Some(ExprKind::Int(c.into()))
+        }
         // `(String) null` only says which method is called.
         ExprKind::Cast(of) if matches!(of.kind, ExprKind::Null) && !e.ty.is_prim() => {
             e.ty = Type::Null;
@@ -1159,6 +1181,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         {
             Some(take(&mut args[0]).kind)
         }
+        // `text.indexOf(part, 0)`
+        ExprKind::Op(name, args)
+            if name == "str.index_of_from" && matches!(args[2].kind, ExprKind::Int(..=0)) =>
+        {
+            args.truncate(2);
+            Some(ExprKind::Op("str.index_of".into(), std::mem::take(args)))
+        }
+        ExprKind::Op(name, _) if name == "sys.newline" => Some(ExprKind::Str("\n".into())),
         ExprKind::Op(name, args) if name == "sys.property" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(asked) = &args[0].kind else { unreachable!("checked") };
             match asked.as_str() {
@@ -1176,6 +1206,10 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         ExprKind::Op(name, args) if name == "str.len" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(text.chars().count() as i64))
+        }
+        ExprKind::Op(name, args) if name == "digest.size" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Int(crate::digests::named(text).map_or(0, |d| d.size)))
         }
         ExprKind::Op(name, args) if name == "str.is_empty" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
@@ -1236,6 +1270,19 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 _ => ExprKind::Str("[]".into()),
             })
         }
+        // What a new container has.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "len" | "is_empty") && args.len() == 1 && has_nothing(&args[0]) =>
+        {
+            Some(if name == "len" { ExprKind::Int(0) } else { ExprKind::Bool(true) })
+        }
+        // The smaller one of the same two.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "math.min" | "math.max")
+                && matches!(&args[..], [a, b] if a.ty == b.ty && pure(a) && crate::fill::same(a, b)) =>
+        {
+            Some(take(&mut args[0]).kind)
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"
@@ -1264,6 +1311,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 let l = Box::new(make(Type::Bool, e.line, there));
                 Some(ExprKind::Logic { and: true, l, r: Box::new(make(Type::Bool, e.line, no)) })
             }
+        }
+        // No class of these has an `equals` of its own: the objects are values, or only themselves.
+        ExprKind::Call { class, recv: Some(of), method, args, direct: false, .. }
+            if method == "equals/1"
+                && p.made(class).next().is_some()
+                && p.made(class).all(|c| p.implementation(c, method).is_none()) =>
+        {
+            Some(ExprKind::Op("equals".into(), vec![take(of), take(&mut args[0])]))
         }
         // `getClass() != other.getClass()`: `equals` is also given what is of another class.
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r }
@@ -1298,6 +1353,9 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 (ExprKind::Null, ExprKind::Null) => Some(true),
                 (ExprKind::Null, k) | (k, ExprKind::Null) if there(k) => Some(false),
                 (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
+                (ExprKind::Enum { class: a, name: x }, ExprKind::Enum { class: b, name: y }) => {
+                    Some(a == b && x == y)
+                }
                 (ExprKind::Null, _) if never(r) => Some(true),
                 (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
@@ -1340,7 +1398,7 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             };
             bits(&e.ty).filter(|b| n == n << (64 - b) >> (64 - b)).map(|_| ExprKind::Int(n))
         }
-        ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, op) {
+        ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, &*op) {
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Lt) => Some(ExprKind::Bool(a < b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Le) => Some(ExprKind::Bool(a <= b)),
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Gt) => Some(ExprKind::Bool(a > b)),
@@ -1366,6 +1424,13 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 if l.ty.is_int() && crate::infer::pure(l) && crate::fill::same(l, r) =>
             {
                 Some(ExprKind::Bool(false))
+            }
+            // `all & x`, where `all` is a constant.
+            (ExprKind::Bool(on), other, BinOp::And | BinOp::Or)
+            | (other, ExprKind::Bool(on), BinOp::And | BinOp::Or)
+                if *on == (*op == BinOp::And) =>
+            {
+                Some(other.clone())
             }
             (ExprKind::Int(0), other, BinOp::And) | (other, ExprKind::Int(0), BinOp::And)
                 if e.ty.is_int() && !matches!(other, ExprKind::Call { .. }) && pure(l) && pure(r) =>
@@ -1505,6 +1570,19 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             }
             _ => None,
         },
+        ExprKind::Op(name, args)
+            if matches!(
+                name.as_str(),
+                "text" | "sb.push" | "out.print" | "out.println" | "err.print" | "err.println"
+            ) =>
+        {
+            args.iter_mut().for_each(as_texts);
+            None
+        }
+        ExprKind::Concat(parts) if parts.iter().any(|x| x.ty == Type::Any) => {
+            parts.iter_mut().for_each(as_texts);
+            None
+        }
         // `"" + c`
         ExprKind::Concat(parts) if parts.len() == 2 => {
             let empty = |e: &Expr| matches!(&e.kind, ExprKind::Str(s) if s.is_empty());
@@ -1516,6 +1594,12 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             None
         }
         ExprKind::Match { subject, arms } => {
+            // One of them is what a method is always given: `match Rounding::Up { .. }`.
+            if let Some(i) = arms.iter().position(|a| fits(subject, a) != Some(false))
+                && fits(subject, &arms[i]) == Some(true)
+            {
+                *arms = vec![Arm { pats: vec![Pat::Default], ..arms.swap_remove(i) }];
+            }
             let on = &subject.ty;
             arms.retain(|a| {
                 let never = |x: &Pat| matches!(x, Pat::Type { class, .. } | Pat::Record { class, .. } if is(p, on, class) == Some(false));
@@ -1527,13 +1611,98 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 *arms = vec![Arm { pats: vec![Pat::Default], ..arms.swap_remove(i) }];
             }
             arms.iter_mut().for_each(|a| stmts(&mut a.body));
-            None
+            if let Some(i) = the_arm(subject, arms) {
+                let only = arms.swap_remove(i);
+                *arms = vec![Arm { pats: vec![Pat::Default], ..only }];
+            }
+            match &mut arms[..] {
+                [Arm { pats, guard: None, body }] if matches!(pats[..], [Pat::Default]) && pure(subject) => {
+                    match &mut body[..] {
+                        [Stmt { kind: StmtKind::Yield(value), .. }] if value.ty == e.ty => {
+                            Some(take(value).kind)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
         }
         _ => None,
     };
     if let Some(kind) = kind {
         e.kind = kind;
     }
+}
+
+/// The arm for the value, where that is written out.
+fn the_arm(subject: &Expr, arms: &[Arm]) -> Option<usize> {
+    let is = |x: &Expr| match (&subject.kind, &x.kind) {
+        (ExprKind::Enum { name: a, .. }, ExprKind::Enum { name: b, .. })
+        | (ExprKind::Str(a), ExprKind::Str(b)) => Some(a == b),
+        (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
+        (ExprKind::Char(a), ExprKind::Char(b)) => Some(a == b),
+        _ => None,
+    };
+    let mut rest = None;
+    for (i, arm) in arms.iter().enumerate() {
+        if arm.guard.is_some() {
+            return None;
+        }
+        for pat in &arm.pats {
+            match pat {
+                Pat::Default => rest = Some(i),
+                Pat::Null => {}
+                Pat::Const(x) if is(x)? => return Some(i),
+                Pat::Const(_) => {}
+                _ => return None,
+            }
+        }
+    }
+    rest.filter(|_| {
+        matches!(
+            subject.kind,
+            ExprKind::Enum { .. } | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Char(_)
+        )
+    })
+}
+
+/// Whether the arm is the one for the constant; `None` where that shows only when the program runs.
+fn fits(constant: &Expr, arm: &Arm) -> Option<bool> {
+    let ExprKind::Enum { class, name } = &constant.kind else { return None };
+    let is = |x: &Pat| match x {
+        Pat::Default => Some(true),
+        Pat::Null => Some(false),
+        Pat::Const(Expr { kind: ExprKind::Enum { class: c, name: n }, .. }) => Some(c == class && n == name),
+        _ => None,
+    };
+    let all: Option<Vec<bool>> = arm.pats.iter().map(is).collect();
+    match all?.contains(&true) {
+        true => arm.guard.is_none().then_some(true),
+        false => Some(false),
+    }
+}
+
+/// Makes a choice between two kinds of values, of which only the text is wanted, one between their
+/// texts: `sb.append(n > 1 ? n : "")`.
+fn as_texts(e: &mut Expr) {
+    let whole = |e: &Expr| {
+        let mut e = e;
+        while let ExprKind::Cast(inner) = &e.kind
+            && matches!(e.ty, Type::Any | Type::Boxed(_))
+        {
+            e = inner;
+        }
+        (e.ty.is_prim() || matches!(e.kind, ExprKind::Str(_))).then(|| e.clone())
+    };
+    let (Type::Any, ExprKind::Cond { t, e: other, .. }) = (&e.ty, &mut e.kind) else { return };
+    let (Some(a), Some(b)) = (whole(t), whole(other)) else { return };
+    for (place, value) in [(t, a), (other, b)] {
+        **place = match value.ty {
+            Type::Str => value,
+            _ => make(Type::Str, value.line, ExprKind::Op("text".into(), vec![value])),
+        };
+    }
+    e.ty = Type::Str;
 }
 
 /// The collection that `e` is the first of, if it is one that something has.
@@ -1666,6 +1835,18 @@ fn empty(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::NewArray(sizes) if matches!(sizes[0].kind, ExprKind::Int(0)) && sizes.iter().all(crate::infer::pure))
 }
 
+/// Whether the expression makes a container with nothing in it, and does nothing else.
+fn has_nothing(e: &Expr) -> bool {
+    let ExprKind::Op(op, args) = &e.kind else { return false };
+    let size = |a: &Expr| a.ty.is_int() && pure(a);
+    if args.is_empty() && matches!(op.as_str(), "set.of" | "map.of") {
+        return true;
+    }
+    crate::dissolve::made_empty(op)
+        && op != "sb.new"
+        && (args.is_empty() || op != "list.of" && args.iter().all(size))
+}
+
 /// What is known to be null where the test has said so is written as that: `if (x == null) return x;`.
 fn missing(test: &Expr, is: bool, body: &mut Vec<Stmt>) {
     match &test.kind {
@@ -1736,6 +1917,15 @@ pub fn stmts(body: &mut Vec<Stmt>) {
                     out.extend(e);
                     continue;
                 }
+                // `if (!all.isEmpty()) for (X x : all) ..`: over nothing, a loop does nothing.
+                if e.is_empty()
+                    && let [Stmt { kind: StmtKind::Each { over, .. }, .. }] = &t[..]
+                    && let Some(of) = has_some(c)
+                    && crate::fill::same(of, walked(over))
+                {
+                    out.append(t);
+                    continue;
+                }
             }
             StmtKind::Loop { cond, update, body, after, .. } => {
                 if let (Some(Expr { kind: ExprKind::Bool(false), .. }), false) = (&cond, *after) {
@@ -1744,15 +1934,40 @@ pub fn stmts(body: &mut Vec<Stmt>) {
                 stmts(update);
                 stmts(body);
             }
-            StmtKind::Each { body, .. } | StmtKind::Block(body) | StmtKind::Labeled { body, .. } => {
-                stmts(body)
+            StmtKind::Each { over, body, .. } => {
+                stmts(body);
+                // What the loop did is gone.
+                let container =
+                    matches!(over.ty, Type::Array(_) | Type::List(_) | Type::Set(_) | Type::Deque(_));
+                if container && body.is_empty() && pure(over) {
+                    continue;
+                }
             }
+            StmtKind::Block(body) | StmtKind::Labeled { body, .. } => stmts(body),
             StmtKind::Try { body, catches, last, .. } => {
                 stmts(body);
                 catches.iter_mut().for_each(|c| stmts(&mut c.body));
                 stmts(last);
             }
             StmtKind::Expr(Expr { kind: ExprKind::Bool(_), .. }) => continue,
+            // `all.addAll(new ArrayList<>());`: nothing comes to it.
+            StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. })
+                if matches!(name.as_str(), "add_all" | "list.push_all" | "map.put_all")
+                    && matches!(&args[..], [to, all] if pure(to) && has_nothing(all)) =>
+            {
+                continue;
+            }
+            // A choice that is made: what one arm does is what happens.
+            StmtKind::Expr(Expr { kind: ExprKind::Match { subject, arms }, .. })
+                if matches!(&arms[..], [Arm { pats, guard: None, .. }] if matches!(pats[..], [Pat::Default]))
+                    && pure(subject) =>
+            {
+                out.append(&mut arms[0].body);
+                if out.last().is_some_and(ends) {
+                    break;
+                }
+                continue;
+            }
             _ => {}
         }
         let end = ends(&s);
@@ -1775,7 +1990,65 @@ pub fn stmts(body: &mut Vec<Stmt>) {
         })
         .collect();
     out.retain(|s| !matches!(&s.kind, StmtKind::Let { name, init: None, .. } if unused.contains(name)));
+    declared(&mut out);
     *body = out;
+}
+
+/// What the condition says that there is something in.
+fn has_some(c: &Expr) -> Option<&Expr> {
+    fn count(e: &Expr) -> Option<&Expr> {
+        match &e.kind {
+            ExprKind::Op(op, args) if matches!(op.as_str(), "len" | "array.len") => args.first(),
+            _ => None,
+        }
+    }
+    match &c.kind {
+        ExprKind::Unary { op: UnOp::Not, e } => match &e.kind {
+            ExprKind::Op(op, args) if op == "is_empty" => args.first(),
+            _ => None,
+        },
+        ExprKind::Binary { op: BinOp::Gt | BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Int(0)) => {
+            count(l)
+        }
+        _ => None,
+    }
+}
+
+/// The container that a loop over the expression goes through.
+fn walked(over: &Expr) -> &Expr {
+    match &over.kind {
+        ExprKind::Op(op, args) if matches!(op.as_str(), "map.entries" | "map.keys" | "map.values") => {
+            &args[0]
+        }
+        _ => over,
+    }
+}
+
+/// `Parts copy; copy = made();` declares it where it gets its value, once nothing is between the two.
+fn declared(body: &mut Vec<Stmt>) {
+    let mut i = 0;
+    while i < body.len() {
+        i += 1;
+        let StmtKind::Let { name, ty, init: None } = &body[i - 1].kind else { continue };
+        let asks = |s: &Stmt| {
+            let mut found = false;
+            walk_stmt(s, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+            found
+        };
+        let Some(first) = body[i..].iter().position(asks).map(|at| at + i) else { continue };
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &body[first].kind else {
+            continue;
+        };
+        let mut again = false;
+        walk_expr(value, &mut |e| again |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+        if again || !matches!(&target.kind, ExprKind::Local(n) if n == name) {
+            continue;
+        }
+        body[first].kind =
+            StmtKind::Let { name: name.clone(), ty: ty.clone(), init: Some((**value).clone()) };
+        i -= 1;
+        body.remove(i);
+    }
 }
 
 /// Whether nothing after the statements runs.

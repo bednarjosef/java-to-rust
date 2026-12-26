@@ -116,11 +116,14 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let call = format!("{name}(");
         after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
     };
-    let mut first = String::new();
+    let local = |field: &str| field.replace('.', "_");
+    let mut first: Vec<Shared> = Vec::new();
     let mut left = String::new();
     // What gets its value later, and whether code has run that could change any.
     let mut late: Vec<&str> = Vec::new();
     let mut open = true;
+    // What the code that is left for later reads.
+    let mut wanted: Vec<&str> = Vec::new();
     for later in &after {
         let Some((name, code)) = &later.of else {
             open = false;
@@ -131,26 +134,71 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let mut own = parts.next().unwrap_or_default().to_string();
         let mut read: Vec<&str> = Vec::new();
         for part in parts {
-            let end = part.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(part.len());
+            let word =
+                |text: &str| text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+            let mut end = word(part);
+            // A field of a part: `clock.minute`.
+            let whole = |end: usize| fields.iter().any(|(f, ..)| *f == part[..end]);
+            if !whole(end) && part[end..].starts_with('.') {
+                end += 1 + word(&part[end + 1..]);
+            }
             read.push(&part[..end]);
-            own.push_str(part);
+            own.push_str(&local(&part[..end]));
+            own.push_str(&part[end..]);
         }
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
-        let whole = open && !mentions(&own, "world") && read.iter().chain([&name.as_str()]).all(known);
+        let whole = open
+            && !mentions(&own, "world")
+            && !wanted.contains(&name.as_str())
+            && read.iter().chain([&name.as_str()]).all(known);
         if !whole {
+            // What it calls can change any of them.
+            open &= !mentions(&own, "world") && read.iter().all(|n| fields.iter().any(|(f, ..)| f == n));
+            wanted.extend(&read);
             late.push(name);
             left.push_str(&later.code);
             continue;
         }
-        for (field, _, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str())) {
+        for (field, ty, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str()))
+        {
             let new = if field == name { &own } else { &*value };
-            if new != field {
-                first.push_str(&format!("let {field} = {new};\n"));
+            let named = local(field);
+            if *new != named {
+                first.push((named.clone(), ty.clone(), new.clone()));
             }
-            value.clone_from(field);
+            *value = named;
         }
     }
-    (first, fields, left)
+    // A number that a method is called on has to say of what type it is.
+    let asked = |name: &str| {
+        let method = format!("{name}.");
+        first.iter().any(|(_, _, code)| {
+            code.match_indices(&method).any(|(i, m)| {
+                !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+                    && code[i + m.len()..].starts_with(char::is_alphabetic)
+            })
+        })
+    };
+    // One that another one counts up on its way.
+    let whole: String = first.iter().map(|(.., code)| format!("{code};\n")).collect();
+    let lets = first.iter().map(|(name, ty, code)| {
+        let number = code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_' || c == '.');
+        let ty = if number && asked(name) { format!(": {ty}") } else { String::new() };
+        let changes = is_set(&whole, name) || whole.contains(&format!("&mut {name}"));
+        format!("let {}{name}{ty} = {code};\n", if changes { "mut " } else { "" })
+    });
+    (lets.collect(), fields, left)
+}
+
+/// Whether the code gives the variable another value: `next += 1`.
+fn is_set(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let after = code[at + name.len()..].trim_start();
+        let after = after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+        let before = &code[..at];
+        let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+        whole && !before.ends_with("let ") && after.starts_with("= ")
+    })
 }
 
 impl Gen<'_> {
@@ -215,6 +263,7 @@ impl Gen<'_> {
             Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
+                self.shown_unchanged(i);
                 let mut text = super::shown::straight(&text).unwrap_or(text);
                 let mut to = "f";
                 let fields = self.plan.families[i].classes.iter().flat_map(|c| &self.p.classes[c].fields);
@@ -234,8 +283,21 @@ impl Gen<'_> {
             }
             Wanted::Equal(i) => {
                 let name = self.names[&i].clone();
-                let ret = self.returned(i, "equals/1");
-                let text = self.of_objects(i, "equals/1", ret, "other", "*");
+                let class = self.plan.families[i].name.clone();
+                let (owners, _) = self.implementations(i, "equals/1");
+                let or_nothing = owners.iter().find(|(owner, _)| {
+                    let key = (owner.clone(), "equals/1".to_string());
+                    let param = self.p.methods[&key].params[0].name.clone();
+                    self.f.null(self.f.locals[&(key, param)])
+                });
+                let text = if let Some((owner, _)) = or_nothing.filter(|_| !self.pooled(&class)) {
+                    // The method can be asked about nothing, too.
+                    self.start(&(owner.clone(), "equals/1".to_string()));
+                    self.asks_equals(&class, "self", "other", false)
+                } else {
+                    let ret = self.returned(i, "equals/1");
+                    self.of_objects(i, "equals/1", ret, "other", "*")
+                };
                 self.put_impl(i, "equal", format!("impl PartialEq for {name} {{\nfn eq(&self, other: &{name}) -> bool {{\n{text}\n}}\n}}\n\nimpl Eq for {name} {{}}\n"));
             }
             Wanted::Hash(i) => {
@@ -378,6 +440,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.vacated.clear();
         self.given_up = None;
         self.pre.clear();
         self.top = false;
@@ -550,7 +613,7 @@ impl Gen<'_> {
     }
 
     /// The world, after the other parameters.
-    fn world_param(&self, list: &mut Vec<String>) {
+    pub fn world_param(&self, list: &mut Vec<String>) {
         match self.d.world.get(&self.group) {
             Some(2) => list.push("world: &mut World".into()),
             Some(1) => list.push("world: &World".into()),
@@ -1102,6 +1165,22 @@ impl Gen<'_> {
         found
     }
 
+    /// Has the objects in a pool if their text changes them, which Rust's `Display` cannot.
+    fn shown_unchanged(&mut self, i: usize) {
+        let family = self.plan.families[i].clone();
+        let changes = |m: &String| {
+            let owner = self.p.implementation(m, "toString/0");
+            owner
+                .is_some_and(|o| self.d.mutable_self.contains(&self.group_of(&(o, "toString/0".to_string()))))
+        };
+        if family.storage != Storage::Pooled
+            && family.form != Form::Constants
+            && family.members.iter().any(changes)
+        {
+            self.repair(Repair::Pool(family.name));
+        }
+    }
+
     /// Gives the fields that a pattern takes from the object names: those of an enum's variant, or
     /// those that the kind of the object holds. `loan`: how the match lends them.
     fn bind_fields(&mut self, class: &str, loan: &str) -> Vec<(String, String)> {
@@ -1311,6 +1390,10 @@ impl Gen<'_> {
     /// `other`: the name of its parameter, and what reads a copy through it.
     fn of_objects(&mut self, i: usize, method: &str, ret: Ret, other: &str, star: &str) -> String {
         let (owners, all) = self.implementations(i, method);
+        if !all && !owners.is_empty() && matches!(method, "equals/1" | "hashCode/0") {
+            let name = self.plan.families[i].name.clone();
+            self.error(format!("comparing objects of {name}, where not all say what is equal"));
+        }
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
@@ -1457,7 +1540,10 @@ impl Gen<'_> {
         let value = there(self);
         let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
         let patterns: Vec<String> = members.iter().map(|m| self.one_field(m, &self.head(m), &rust)).collect();
-        let what = self.p.classes[class].source.clone();
+        let what = self.p.classes[class].source.as_deref().map(|of| match of.split_once('<') {
+            Some((of, _)) => crate::simplify::simple(of).to_string(),
+            None => of.to_string(),
+        });
         let rest = match what {
             _ if members.len() == family.members.len() => String::new(),
             Some(what) => {
@@ -1594,7 +1680,12 @@ impl Gen<'_> {
             let n = g.f.node(t);
             if let Shape::Class(c) = &n.shape {
                 let family = g.family(c);
-                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                let records = || {
+                    family.members.iter().all(|m| {
+                        g.p.classes[m].kind == ClassKind::Record
+                            && g.p.implementation(m, "equals/1").is_none()
+                    })
+                };
                 // One that has an equality of its own has all of it.
                 return !g.is_exception(c)
                     && !family.members.is_empty()
@@ -1610,6 +1701,19 @@ impl Gen<'_> {
                 || n.args.iter().any(|a| within(g, *a, seen))
         }
         within(self, t, &mut HashSet::new())
+    }
+
+    /// Whether the type that such values are written with has `Clone`: an object that changes, and that
+    /// only one place has, is never copied.
+    fn can_be_copied(&self, t: Ty) -> bool {
+        let n = self.f.node(t);
+        match &n.shape {
+            Shape::Class(c) if !self.is_exception(c) && !self.is_shared(c) => {
+                let family = self.family(c);
+                family.storage != Storage::Owned || family.copy
+            }
+            _ => n.args.iter().all(|a| self.can_be_copied(*a)),
+        }
     }
 
     /// Whether a failure of the program holds an object of the family.
@@ -1868,8 +1972,17 @@ impl Gen<'_> {
                                 list.push_str(&format!("{},\n", self.braced(m, &self.variant(m), &held)));
                             }
                         }
-                        let copy = if copy { ", Copy" } else { "" };
-                        let derives = format!("#[derive(Clone{copy}{equal})]\n");
+                        let copied = family.members.iter().all(|m| {
+                            self.plan.held(self.p, m).iter().all(|x| self.can_be_copied(self.f.fields[x]))
+                        });
+                        let mut derives: Vec<&str> = Vec::new();
+                        derives.extend(copied.then_some("Clone"));
+                        derives.extend(copy.then_some("Copy"));
+                        derives.extend(equal.split(", ").filter(|x| !x.is_empty()));
+                        let derives = match &derives[..] {
+                            [] => String::new(),
+                            _ => format!("#[derive({})]\n", derives.join(", ")),
+                        };
                         out.push_str(&format!("{derives}enum {name}Kind {{\n{list}}}\n\n"));
                         for (part, held) in own_parts {
                             out.push_str(&struct_text(&derives, &part, &held));
@@ -2034,8 +2147,9 @@ impl Gen<'_> {
         let mut fields = Vec::new();
         let mut after = Vec::new();
         self.use_what_statics_need();
-        // The code that runs before the static at hand has its value.
+        // The code that runs before the static at hand has its value, and the classes that it is of.
         let mut earlier: Vec<Stmt> = Vec::new();
+        let mut begun: Vec<String> = Vec::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
             if !self.statics_used.contains(&key) && s.ty != Type::Void {
@@ -2049,14 +2163,18 @@ impl Gen<'_> {
                 let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
                 after.push(Later { of: None, code: self.stmts(std::slice::from_ref(&run), &Tail::None) });
                 earlier.push(run);
+                begun.push(s.class.clone());
                 continue;
             }
-            let touched = !earlier.is_empty() && self.plan.touches.touched(self.p, &earlier, &key);
+            // As soon as other code looks at a class, all of its statics get their values.
+            let own = begun.iter().any(|c| *c == s.class || self.p.extends(&s.class, c));
+            let touched = own && self.plan.touches.touched(self.p, &earlier, &key);
             let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 if touched && !s.is_final {
-                    self.error("a static that is read before it has its value");
+                    let of = self.p.classes.get(&s.class).map_or(s.class.as_str(), |c| c.short.as_str());
+                    self.error(format!("`{of}.{}`, which is read before it has its value", s.name));
                 }
                 let name = shout(&name);
                 if let ExprKind::Op(_, args) = &init.kind
@@ -2124,6 +2242,7 @@ impl Gen<'_> {
             } else {
                 if !plain {
                     earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
+                    begun.push(s.class.clone());
                 }
                 let of = pre.is_empty().then(|| (name.clone(), code.clone()));
                 after.push(Later { of, code: format!("{pre}world.{name} = {code};\n") });
@@ -2277,7 +2396,7 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
-        if code.contains("thread::scope") {
+        if code.contains("thread::scope") || code.contains("rayon::") {
             // Several threads can have it at once.
             code = super::ops::replace_word(&code, "Rc", "Arc");
         }
@@ -2409,13 +2528,21 @@ impl Gen<'_> {
         if code.contains(".mod_floor(") || code.contains("Integer::gcd(") {
             out = format!("use num_integer::Integer;\n{out}");
         }
+        if ["nfc", "nfd", "nfkc", "nfkd"].iter().any(|form| code.contains(&format!(".{form}()."))) {
+            out = format!("use unicode_normalization::UnicodeNormalization;\n{out}");
+        }
+        out = crate::digests::uses(|name| words.has(name), code) + &out;
+        if mentions(code, "Uuid") && self.f.uses_library("Uuid") {
+            out = format!("use uuid::Uuid;\n{out}");
+        }
         if words.has("BigInt") {
             out = format!("use num_bigint::BigInt;\n{out}");
         }
         let patterns: Vec<&str> =
             ["Captures", "Match", "Regex"].into_iter().filter(|w| words.has(w)).collect();
         if self.f.uses_library("Pattern") && !patterns.is_empty() {
-            out = format!("use regex::{};\n{out}", list(&patterns));
+            let of = if self.f.fancy { "fancy_regex" } else { "regex" };
+            out = format!("use {of}::{};\n{out}", list(&patterns));
         }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");

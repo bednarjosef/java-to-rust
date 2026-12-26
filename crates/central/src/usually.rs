@@ -106,7 +106,7 @@ impl Short {
             method: long.1.clone(),
             recv: (m.kind == MethodKind::Instance).then(|| Box::new(expr(of, ExprKind::This))),
             args: m.params.iter().enumerate().map(arg).collect(),
-            direct: false,
+            direct: m.kind != MethodKind::Instance,
             targs: Vec::new(),
         };
         let call = expr(m.ret.clone(), call);

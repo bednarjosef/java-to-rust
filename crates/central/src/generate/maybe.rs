@@ -55,6 +55,9 @@ pub fn maybe(text: &str) -> Option<String> {
 /// `!seen && first.is_some()` for `!(seen || first.is_none())`: what is said without the brackets, if
 /// that takes fewer negations. `beside` tells that it is one side of something.
 fn straight(u: &syn::ExprUnary, edits: &Edits, beside: bool) -> Option<String> {
+    if let (syn::UnOp::Not(_), Expr::MethodCall(c)) = (&u.op, &*u.expr) {
+        return there_and_not(c, edits);
+    }
     let (syn::UnOp::Not(_), Expr::Paren(inner)) = (&u.op, &*u.expr) else { return None };
     let e = bare(&inner.expr);
     let (new, either) = match e {
@@ -169,9 +172,18 @@ pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
             let other = if c.method == "is_some" { "is_none" } else { "is_some" };
             Some((format!("{}.{other}()", of(&c.receiver)), false))
         }
+        Expr::MethodCall(c) if c.method == "is_none_or" => Some((there_and_not(c, edits)?, false)),
         e if alone(e) => Some((format!("!{}", of(e)), false)),
         _ => None,
     }
+}
+
+/// `left.is_some_and(|n| n <= 0)` for `!left.is_none_or(|n| n > 0)`.
+fn there_and_not(c: &syn::ExprMethodCall, edits: &Edits) -> Option<String> {
+    let Some(Expr::Closure(f)) = c.args.first().filter(|_| c.method == "is_none_or") else { return None };
+    let (test, _) = opposite(&f.body, edits)?;
+    let given: Vec<&str> = f.inputs.iter().map(|p| edits.text(&at(p))).collect();
+    Some(format!("{}.is_some_and(|{}| {test})", edits.rendered(&at(&c.receiver)), given.join(", ")))
 }
 
 /// Whether there are numbers in the program that a comparison can be of which are none.
@@ -242,6 +254,9 @@ fn chosen(i: &syn::ExprIf, edits: &Edits, after: bool) -> Option<String> {
     if leaves(then) || after {
         return None;
     }
+    if let Some(new) = taken(&i.cond, then, other, edits) {
+        return Some(new);
+    }
     let none = is_name(other, "None");
     if let Some(new) = kept_if(i, then, edits).filter(|_| none) {
         return Some(new);
@@ -284,6 +299,66 @@ fn chosen(i: &syn::ExprIf, edits: &Edits, after: bool) -> Option<String> {
         None => return None,
     })
 }
+
+/// What a container gives if there is something in it, where that is asked first: `queue.pop()` for
+/// `if queue.is_empty() { None } else { Some(queue.pop().unwrap()) }`, and
+/// `queue.pop().map_or(-1, |it| it.id)` for the same with `-1` and `queue.pop().unwrap().id`.
+fn taken(test: &Expr, then: &Expr, other: &Expr, edits: &Edits) -> Option<String> {
+    let (test, given, other) = match bare(test) {
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => (bare(&u.expr), then, other),
+        test => (test, other, then),
+    };
+    let Expr::MethodCall(empty) = test else { return None };
+    let option = is_name(other, "None");
+    if empty.method != "is_empty" || leaves(given) || !option && !plain(other) {
+        return None;
+    }
+    let given = if option { there(given)? } else { given };
+    // What is taken is what everything else in it begins with.
+    let mut first = given;
+    let found = loop {
+        first = match first {
+            Expr::MethodCall(m) if m.method == "unwrap" => {
+                if let Expr::MethodCall(take) = &*m.receiver
+                    && TAKES.iter().any(|t| take.method == t)
+                    && take.args.is_empty()
+                    && edits.text(&at(&*take.receiver)) == edits.text(&at(&*empty.receiver))
+                {
+                    break at(&*m.receiver).start..at(m).end;
+                }
+                &m.receiver
+            }
+            Expr::MethodCall(m) => &m.receiver,
+            Expr::Field(f) => &f.base,
+            Expr::Cast(c) => &c.expr,
+            Expr::Unary(u) if !matches!(u.op, syn::UnOp::Not(_)) => &u.expr,
+            Expr::Paren(p) => &p.expr,
+            _ => return None,
+        };
+    };
+    let whole = edits.rendered(&at(given));
+    let one = edits.text(&found);
+    let of = one.strip_suffix(".unwrap()")?;
+    if whole.matches(one).count() != 1 || whole.contains('\n') || whole.len() > LONG {
+        return None;
+    }
+    let made = whole.replacen(one, "it", 1);
+    let other = edits.text(&at(other));
+    let words = whole.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "it");
+    Some(match (&made[..], option) {
+        ("it", true) => of.to_string(),
+        ("it", false) => format!("{of}.unwrap_or({other})"),
+        ("*it", true) => format!("{of}.copied()"),
+        ("*it", false) => format!("{of}.copied().unwrap_or({other})"),
+        _ if words => return None,
+        (made, true) => format!("{of}.map(|it| {made})"),
+        (made, false) => format!("{of}.map_or({other}, |it| {made})"),
+    })
+}
+
+/// What gives something of a container, or nothing if that is empty.
+const TAKES: [&str; 10] =
+    ["pop", "pop_front", "pop_back", "pop_first", "pop_last", "first", "last", "front", "back", "peek"];
 
 /// `x.as_deref().map(|v| v.to_vec())` of what a call has just made: that is there to be had.
 fn owned(c: &syn::ExprMethodCall, edits: &Edits) -> Option<String> {
@@ -524,9 +599,17 @@ mod tests {
                 "self.name.as_ref().map_or(0, |n| n.len())",
             ),
             ("Some(\"a\") == t.get(1)", "t.get(1) == Some(\"a\")"),
+            ("if q.is_empty() { None } else { Some(q.pop().unwrap()) }", "q.pop()"),
+            ("if !q.is_empty() { Some(q.pop().unwrap().0) } else { None }", "q.pop().map(|it| it.0)"),
+            ("if q.is_empty() { -1 } else { *q.first().unwrap() }", "q.first().copied().unwrap_or(-1)"),
+            (
+                "if q.is_empty() { 0 } else { q.peek().unwrap().size(n) as i32 }",
+                "q.peek().map_or(0, |it| it.size(n) as i32)",
+            ),
             ("!(!a && b.is_none())", "a || b.is_some()"),
             ("c && !(!a || n < 0)", "c && a && n >= 0"),
             ("!(n == 3)", "n != 3"),
+            ("!left.is_none_or(|n| n > 0)", "left.is_some_and(|n| n <= 0)"),
             ("!(matches!(a, 1 | 2))", "!matches!(a, 1 | 2)"),
             ("if a && b { Some(c / 2) } else { None }", "(a && b).then(|| c / 2)"),
             ("if a { Some(b) } else { None }", "a.then_some(b)"),

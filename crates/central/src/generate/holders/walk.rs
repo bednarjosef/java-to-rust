@@ -2,10 +2,11 @@
 
 use super::{Function, Plan, is_world};
 use crate::generate::edits::{Edits, at};
+use crate::generate::ids::Pool;
 use crate::generate::syntax::{Brackets, arguments, bare, is_name, type_name};
 use crate::generate::types::{Scope, has_name, inside};
 use crate::visit::{self, Visit};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
 
@@ -23,6 +24,12 @@ struct Walk<'p, 'a> {
     owner: Option<String>,
     /// The function makes the holder: there is none yet, and its lists are locals.
     makes: bool,
+    /// How many objects such a function adds on the way, and where.
+    objects: usize,
+    placed: Vec<usize>,
+    /// The functions that added these, and all that are still called.
+    added: HashSet<String>,
+    called: HashSet<String>,
     lost: bool,
 }
 
@@ -37,6 +44,10 @@ pub fn written(plan: &Plan) -> Option<String> {
         own: false,
         owner: None,
         makes: false,
+        objects: 0,
+        placed: Vec::new(),
+        added: HashSet::new(),
+        called: HashSet::new(),
         lost: false,
     };
     let mut functions: Vec<&Function> = plan.functions.values().collect();
@@ -96,6 +107,9 @@ impl<'p, 'a> Walk<'p, 'a> {
                     if of == "World" {
                         let mut stay = Vec::new();
                         for f in &i.items {
+                            if matches!(f, syn::ImplItem::Fn(f) if self.written_out(&f.sig.ident)) {
+                                continue;
+                            }
                             let moves = match f {
                                 syn::ImplItem::Fn(f) => {
                                     let key = (of.clone(), f.sig.ident.to_string());
@@ -183,6 +197,9 @@ impl<'p, 'a> Walk<'p, 'a> {
                 own = own.replacen('&', &format!("&{lifetime} "), 1);
             }
             left.insert(0, own);
+        }
+        if let Some(new) = plan.name(&(f.of.clone(), f.sig.ident.to_string())) {
+            self.edits.put(at(&f.sig.ident), new);
         }
         self.edits.instead(f.sig.paren_token.span.inside(), left.join(", "));
         self.visit_block(f.block);
@@ -289,7 +306,70 @@ impl<'p, 'a> Walk<'p, 'a> {
         }
     }
 
+    /// Puts the objects into their lists that a statement adds on its way, before it:
+    /// `Parser { state: Some(self.add_start()) }`.
+    fn first_objects(&mut self, s: &'a syn::Stmt) {
+        let mut all = Vec::new();
+        match s {
+            // The statement is about nothing else.
+            syn::Stmt::Local(l)
+                if l.init.as_ref().is_some_and(|i| self.plan.added(&i.expr, "self").is_some()) => {}
+            syn::Stmt::Local(l) => l.init.iter().for_each(|i| on_the_way(&i.expr, "self", &mut all)),
+            syn::Stmt::Expr(e, _) => on_the_way(e, "self", &mut all),
+            _ => {}
+        }
+        let mut first = String::new();
+        for e in all {
+            let Some((list, object)) = self.plan.added(e, "self") else { continue };
+            let Some(pool) = self.plan.lists.iter().find(|l| l.name == list) else { continue };
+            self.objects += 1;
+            let name = format!("{}{}", crate::generate::snake(&pool.of), self.objects);
+            first.push_str(&format!("let {name} = {}({list}.len());\n{list}.push({object});\n", pool.id));
+            self.edits.instead(at(e), name);
+            self.place(e);
+        }
+        let start = at(s).start;
+        self.edits.put(start..start, first);
+    }
+
+    /// Takes note of a call whose object is written out.
+    fn place(&mut self, e: &Expr) {
+        self.placed.push(at(e).start);
+        if let Expr::MethodCall(c) = e {
+            self.added.insert(c.method.to_string());
+        }
+    }
+
+    /// Whether the function of what is shared only adds an object, and does so nowhere any more: where
+    /// it did, the object is written out.
+    fn written_out(&self, name: &syn::Ident) -> bool {
+        self.added.contains(&name.to_string()) && !self.called.contains(&name.to_string())
+    }
+
+    /// The objects that the literal of a holder adds, by list: they are the first in there, so that
+    /// their ids are known. `Parser { state: Some(ProductionId(0)), productions: vec![Production::Start] }`
+    fn first_of(&mut self, s: &'a syn::ExprStruct) -> HashMap<String, Vec<String>> {
+        let mut all = Vec::new();
+        s.fields.iter().for_each(|f| on_the_way(&f.expr, self.world, &mut all));
+        let mut first: HashMap<String, Vec<String>> = HashMap::new();
+        for e in all {
+            let Some((list, object)) = self.plan.added(e, self.world) else { continue };
+            let Some(pool) = self.plan.lists.iter().find(|l| l.name == list) else { continue };
+            if let Expr::MethodCall(c) = e {
+                self.lost |= c.args.iter().any(|a| self.owner_of(a).is_some());
+            }
+            let objects = first.entry(list).or_default();
+            self.edits.instead(at(e), format!("{}({})", pool.id, objects.len()));
+            self.place(e);
+            objects.push(object);
+        }
+        first
+    }
+
     fn call(&mut self, e: &'a Expr) -> bool {
+        if self.placed.contains(&at(e).start) && self.plan.added(e, self.world).is_some() {
+            return true;
+        }
         let plan = self.plan;
         let (receiver, args, paren) = match e {
             Expr::MethodCall(c) => (Some(&*c.receiver), &c.args, &c.paren_token),
@@ -298,6 +378,9 @@ impl<'p, 'a> Walk<'p, 'a> {
         };
         let Some(key) = plan.called(e, self.world, &self.scope) else { return false };
         let f = &plan.functions[&key];
+        if f.of == "World" {
+            self.called.insert(key.1.clone());
+        }
         if self.makes && !plan.makes(f) {
             // Only what adds an object is written out, see `visit_local`.
             return self.lose();
@@ -334,6 +417,9 @@ impl<'p, 'a> Walk<'p, 'a> {
             };
             self.same(f, args, &owner);
             self.edits.put(at(receiver), owner);
+            if let (Some(new), Expr::MethodCall(c)) = (plan.name(&key), e) {
+                self.edits.put(at(&c.method), new);
+            }
         } else if f.of == plan.class && f.ids {
             let Some(receiver) = receiver else { return self.lose() };
             let own = self.is_self(receiver);
@@ -397,6 +483,18 @@ impl<'p, 'a> Walk<'p, 'a> {
     }
 }
 
+/// The calls that an expression makes in any case, one after the other.
+fn on_the_way<'e>(e: &'e Expr, world: &str, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::MethodCall(c) if is_name(&c.receiver, world) => out.push(e),
+        Expr::Struct(s) => s.fields.iter().for_each(|f| on_the_way(&f.expr, world, out)),
+        Expr::Call(c) => c.args.iter().for_each(|a| on_the_way(a, world, out)),
+        Expr::Paren(p) => on_the_way(&p.expr, world, out),
+        Expr::Tuple(t) => t.elems.iter().for_each(|a| on_the_way(a, world, out)),
+        _ => {}
+    }
+}
+
 fn is_none(e: &Expr) -> bool {
     matches!(e, Expr::Path(p) if p.path.is_ident("None"))
 }
@@ -428,6 +526,9 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 self.plan.types.bind(&l.pat, Some("World"), &mut self.scope);
                 continue;
             }
+            if self.makes {
+                self.first_objects(s);
+            }
             self.visit_stmt(s);
         }
         (self.scope, self.owners) = (scope, owners);
@@ -437,11 +538,12 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         if self.makes
             && let Some(init) = &l.init
             && let syn::Pat::Ident(name) = &l.pat
-            && let Some((list, object)) = self.plan.added(&init.expr)
+            && let Some((list, object)) = self.plan.added(&init.expr, "self")
         {
             let id = self.plan.lists.iter().find(|l| l.name == list).map_or("", |l| &l.id);
             let line = format!("let {} = {id}({list}.len());\n{list}.push({object});", name.ident);
             self.edits.instead(at(l), line);
+            self.place(&init.expr);
             self.bind(&l.pat, Some(&init.expr), None);
             return;
         }
@@ -616,12 +718,13 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             }
             let end = s.brace_token.span.inside().end;
             let comma = if s.fields.empty_or_trailing() { "" } else { ", " };
-            let lists: Vec<String> = self
-                .plan
-                .lists
-                .iter()
-                .map(|l| if self.makes { l.name.clone() } else { format!("{}: Vec::new()", l.name) })
-                .collect();
+            let mut first = if self.makes { HashMap::new() } else { self.first_of(s) };
+            let filled = |l: &&Pool| match first.remove(&l.name) {
+                _ if self.makes => l.name.clone(),
+                Some(objects) => format!("{}: vec![{}]", l.name, objects.join(", ")),
+                None => format!("{}: Vec::new()", l.name),
+            };
+            let lists: Vec<String> = self.plan.lists.iter().map(filled).collect();
             self.edits.put(end..end, format!("{comma}{} ", lists.join(", ")));
         }
         visit::visit_expr_struct(self, s);

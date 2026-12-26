@@ -6,6 +6,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.NoSuchElementException;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -44,6 +45,16 @@ public final class ListWalk<T> implements Iterator<T> {
     public static <T> Iterator<T> walk(Iterable<T> items) {
         return items.iterator();
     }
+
+    /** What {@code items.forEachRemaining(use)} does. */
+    public static <T> void rest(Iterator<T> items, Consumer<? super T> use) {
+        while (items.hasNext()) {
+            use.accept(items.next());
+        }
+    }
+
+    /** The same with an iterator from {@code walk}: the front end's own. */
+    public static native <T> void rest(ListIterator<T> items, Consumer<? super T> use);
 
     @Override
     public boolean hasNext() {
