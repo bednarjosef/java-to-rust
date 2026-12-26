@@ -322,6 +322,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NestedSwitchKinds
+features/NeverNothing
 features/NodesInArrays
 features/NothingThere
 features/NothingToTell
@@ -461,6 +462,7 @@ features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextReadBeforeItChanges
+features/TextStillGrowing
 features/TextsOfOneCharacter
 features/ThenGoesOn
 features/ThreeLevelConstructors
@@ -545,6 +547,7 @@ whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
 whole-program/ArrayCopyAfterRequireNonNull
+whole-program/ArrayFromOwn
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
@@ -630,6 +633,7 @@ whole-program/FilledInTurn
 whole-program/FilledThenGiven
 whole-program/FilledWhereTheyAreMade
 whole-program/FilterMadeInPlace
+whole-program/FirstOfSome
 whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
@@ -667,18 +671,21 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeysWithOwnEquals
+whole-program/KindsAsked
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
+whole-program/LastFew
 whole-program/LentFunctions
 whole-program/LentIfThere
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
 whole-program/ListenersOfUnits
+whole-program/ListsAndSets
 whole-program/ListsFromMaps
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
@@ -704,6 +711,7 @@ whole-program/MadeEntries
 whole-program/MadeOfRows
 whole-program/MadeWhereMissing
 whole-program/MadeWhole
+whole-program/MakersAndMade
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyVariables
 whole-program/Merges
@@ -756,6 +764,7 @@ whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnLists
+whole-program/OwnTable
 whole-program/ParameterNullMessages
 whole-program/PartsAndOwners
 whole-program/PartsCopied
@@ -772,6 +781,7 @@ whole-program/PickedOnce
 whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
+whole-program/PlacesToLook
 whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
@@ -872,6 +882,7 @@ whole-program/WaitingLines
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj
+whole-program/WidenedOnTheWay
 whole-program/WorldAsked
 whole-program/WrittenAndRead
 whole-program/WrittenInto

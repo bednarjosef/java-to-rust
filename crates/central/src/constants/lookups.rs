@@ -248,6 +248,7 @@ fn function(p: &Closed, s: &Static, other: Option<&Expr>, asked: &[String], numb
         ret: (**value).clone(),
         body: Some(vec![Stmt { line, kind: StmtKind::Return(Some(body)) }]),
         tparams: Vec::new(),
+        tests: Vec::new(),
         line,
     }
 }

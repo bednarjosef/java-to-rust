@@ -104,6 +104,7 @@ fn constants(p: &mut Closed, found: BTreeMap<Constant, Expr>, numbers: &mut Numb
             ret: Type::I32,
             body: Some(compared),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line,
         };
         p.methods.insert(key.clone(), method);
@@ -264,6 +265,7 @@ fn own_orders(p: &mut Closed, numbers: &mut Numbers) {
             ret: Type::I32,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line,
         };
         p.methods.insert((class.clone(), "compareTo/1".into()), method);

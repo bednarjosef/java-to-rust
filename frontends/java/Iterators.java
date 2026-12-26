@@ -89,15 +89,15 @@ final class Iterators {
         @Override
         public void visitVarDef(JCVariableDecl v) {
             JCExpression items = calls(v.init, "iterator");
-            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super")) && v.vartype != null
-                    && isIterator(v.vartype) && !around.isEmpty() && (v.mods.flags & Flags.PARAMETER) == 0 && onlyAsked(around.peek(), v)) {
+            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))
+                    && (v.vartype == null || isIterator(v.vartype)) && !around.isEmpty() && (v.mods.flags & Flags.PARAMETER) == 0 && onlyAsked(around.peek(), v)) {
                 items = translate(items);
                 infer(v);
                 v.init = walk("walk", items);
                 result = v;
                 return;
             }
-            if (items != null && !isIterator(v.vartype) && v.vartype != null) {
+            if (items != null && v.vartype != null && !isIterator(v.vartype)) {
                 // One of a class of the program's own.
                 exact.add(TreeInfo.skipParens(v.init));
             }
@@ -121,6 +121,11 @@ final class Iterators {
 
         @Override
         public void visitApply(JCMethodInvocation m) {
+            JCExpression asked = calls(m, "next") != null ? calls(m, "next") : calls(m, "hasNext");
+            if (calls(asked, "iterator") != null) {
+                // `things.iterator().next()`: nothing is left of the iterator.
+                exact.add(TreeInfo.skipParens(asked));
+            }
             super.visitApply(m);
             JCExpression items = exact.contains(m) ? null : calls(m, "iterator");
             if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))) {

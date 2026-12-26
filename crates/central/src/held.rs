@@ -54,6 +54,7 @@ pub fn improve(p: &mut Program) {
                     ret: function.ret.clone(),
                     body: Some(std::mem::take(body)),
                     tparams: Vec::new(),
+                    tests: Vec::new(),
                     line: *line,
                 });
             }

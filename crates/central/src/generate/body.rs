@@ -2967,6 +2967,7 @@ impl Gen<'_> {
                 boxed,
                 declared: true,
                 item,
+                lent: null && !copy && mode != Mode::Own && !owned,
                 string: (mode == Mode::Ref && !owned && !lent).then_some(!items.strs),
                 ..Local::new(
                     "",

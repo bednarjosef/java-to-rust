@@ -362,8 +362,10 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.asked(e);
-                let place = v.mode == Mode::Place && self.is_value(v.ty) && !is_name(&v.code);
-                let null = v.null;
+                let (named, null) = (is_name(&v.code), v.null);
+                let place = v.mode == Mode::Place && !named && self.is_value(v.ty);
+                let text = matches!(self.f.shape(v.ty), Shape::Str | Shape::Builder);
+                let lent = v.mode == Mode::Ref && !named && !null && text;
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
                     let code = self.optional_text(&e.ty, v);
                     out.push(Piece::Code(code, String::new()));
@@ -377,7 +379,7 @@ impl Gen<'_> {
                 let mut piece = self.piece(v);
                 // The parts are all borrowed at once, also while a later one changes the object.
                 if let Piece::Code(code, _) = &mut piece
-                    && place
+                    && (place || lent)
                     && !code.contains("to_string()")
                 {
                     let copy = Repair::Clone(e.id);
@@ -386,6 +388,8 @@ impl Gen<'_> {
                             format!("{code}.to_string()")
                         } else if self.is_copy(self.f.of(e)) {
                             format!("{{ {code} }}")
+                        } else if lent {
+                            format!("{code}.to_string()")
                         } else {
                             format!("{code}.clone()")
                         };
@@ -516,6 +520,8 @@ impl Gen<'_> {
                 let parts = self.parts_of(&v);
                 plain(self.code_of("format!", "", &parts))
             }
+            // Java shows where it is, which says nothing.
+            Shape::Fn => Piece::Text("function".into()),
             s => plain(self.error(format!("the text of a {s:?}"))),
         }
     }

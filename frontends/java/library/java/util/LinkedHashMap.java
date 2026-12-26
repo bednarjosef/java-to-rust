@@ -31,6 +31,11 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
         this.byUse = byUse;
     }
 
+    /** What is in it now, in the library's own map. */
+    public final Map<K, V> all() {
+        return new java.util.LinkedHashMap<>(entries);
+    }
+
     protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
         return false;
     }
@@ -45,10 +50,9 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
 
     private void insert(K key, V value) {
         entries.put(key, value);
-        Map.Entry<K, V> eldest = entries.entrySet().iterator().next();
-        K first = eldest.getKey();
+        Map.Entry<K, V> eldest = entries.firstEntry();
         if (removeEldestEntry(eldest)) {
-            entries.remove(first);
+            entries.remove(eldest.getKey());
         }
     }
 

@@ -237,6 +237,7 @@ fn dispatch(p: &Closed, v: &Visit, name: &str, numbers: &mut Numbers) -> Method 
         ret: first.ret.clone(),
         body: Some(vec![Stmt { line, kind: StmtKind::Expr(whole) }]),
         tparams: Vec::new(),
+        tests: Vec::new(),
         line,
     }
 }

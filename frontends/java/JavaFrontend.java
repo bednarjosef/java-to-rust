@@ -530,7 +530,10 @@ final class Lowering {
         MethodSymbol root = root(m);
         String name = root.name + "/" + root.type.getParameterTypes().size();
         if (!ours((ClassSymbol) root.owner) && root != m) {
-            return name;
+            // `toArray` takes an array, or what makes one.
+            boolean several = StreamSupport.stream(root.owner.members().getSymbolsByName(root.name).spliterator(), false)
+                    .filter(s -> s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()).count() > 1;
+            return several ? name + ":" + parameters(root, false) : name;
         }
         if (listed(m) != null) {
             // One that gives a collection of the program stands beside the one that gives one of the library, or the other way round.
@@ -586,6 +589,111 @@ final class Lowering {
     boolean asCollection(Type from, Type to) {
         return to.tsym != null && !ours(to.tsym) && collected(from) != null
                 && List.of("List", "Set", "Deque").contains(String.valueOf(JavaOps.type(to.tsym.getQualifiedName().toString())));
+    }
+
+    /** The map that a map of the program is, as a type, or null if it is none. */
+    Type mapped(Type t) {
+        ClassSymbol base = JavaFrontend.elements.getTypeElement(ClassLowering.MAP) instanceof ClassSymbol c ? c : null;
+        return base == null || t.tsym == null || !ours(t.tsym) ? null : JavaFrontend.types.asSuper(t, base);
+    }
+
+    /** Whether a map of the program is wanted as one of the library's. */
+    boolean asMap(Type from, Type to) {
+        return to.tsym != null && !ours(to.tsym) && mapped(from) != null
+                && "Map".equals(JavaOps.type(to.tsym.getQualifiedName().toString()));
+    }
+
+    /** Whether a map of the program, whose type is given, does with its entries what the library's does. */
+    boolean plainMap(Type t) {
+        for (ClassSymbol c = (ClassSymbol) t.tsym; !c.getQualifiedName().contentEquals(ClassLowering.MAP); c = (ClassSymbol) c.getSuperclass().tsym) {
+            for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor())) {
+                if (root((MethodSymbol) s) != s) {
+                    return false;
+                }
+            }
+            boolean[] byUse = {false};
+            new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitApply(JCMethodInvocation call) {
+                    // With a third value it keeps the entries in the order of their use.
+                    byUse[0] |= call.meth instanceof JCIdent i && i.name.contentEquals("super") && call.args.size() == 3;
+                    super.visitApply(call);
+                }
+            }.scan(classes.get(c));
+            if (byUse[0]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** What methods give back that they made themselves and that nothing else has. */
+    private Set<JCTree> leaving;
+
+    /** Whether the object that the expression has goes to whoever called the method, and is nowhere else. */
+    boolean leaves(JCTree e) {
+        if (leaving == null) {
+            leaving = Collections.newSetFromMap(new IdentityHashMap<>());
+            classes.values().stream().flatMap(c -> c.defs.stream()).forEach(d -> {
+                if (d instanceof JCMethodDecl m && m.body != null) {
+                    leaving(m.body);
+                }
+            });
+        }
+        return leaving.contains(e);
+    }
+
+    private void leaving(JCBlock body) {
+        Set<Symbol> made = new HashSet<>();
+        Set<Symbol> others = new HashSet<>();
+        List<JCIdent> given = new ArrayList<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private int inside;
+
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                super.visitVarDef(v);
+                if (v.init instanceof JCNewClass) {
+                    made.add(v.sym);
+                }
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess f) {
+                if (!(f.selected instanceof JCIdent) || inside > 0) {
+                    super.visitSelect(f);
+                }
+            }
+
+            @Override
+            public void visitReturn(JCReturn r) {
+                if (r.expr instanceof JCIdent i && inside == 0) {
+                    given.add(i);
+                } else {
+                    super.visitReturn(r);
+                }
+            }
+
+            @Override
+            public void visitIdent(JCIdent i) {
+                others.add(i.sym);
+            }
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                inside++;
+                super.visitLambda(l);
+                inside--;
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl c) {
+                inside++;
+                super.visitClassDef(c);
+                inside--;
+            }
+        }.scan(body);
+        given.stream().filter(i -> made.contains(i.sym) && !others.contains(i.sym)).forEach(leaving::add);
     }
 
     /** The method that {@code m} overrides, where one of them gives a collection of the library and the other one of the program; or null. */

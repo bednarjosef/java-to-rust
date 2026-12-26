@@ -2100,7 +2100,10 @@ impl Gen<'_> {
                 let v = self.val_there(e, false);
                 if !v.null {
                     let known = if not { "true" } else { "false" };
-                    if matches!(e.kind, ExprKind::Assign { .. }) {
+                    // What makes the value still runs, or stands open.
+                    if !crate::infer::pure(e)
+                        && (!self.plan.touches.quiet(self.p, e, &[]) || crate::left::has_open(e))
+                    {
                         let code = format!("{{ {}; {known} }}", self.effect(e));
                         return self.own_val(code, BLOCK, ty);
                     }
@@ -2823,6 +2826,9 @@ impl Gen<'_> {
             // A function that is called there has the name.
             Some(own) if self.called.contains(&own) => format!("{}_{own}", snake(&self.type_name(class))),
             Some(own) => own,
+            None if name == VALUE => {
+                self.p.called.get(&(self.method.clone(), class.to_string())).map_or(snake(name), |n| snake(n))
+            }
             None => snake(name),
         }
     }

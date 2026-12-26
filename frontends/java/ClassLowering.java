@@ -358,6 +358,9 @@ final class ClassLowering {
         if (asList(from, to)) {
             return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
         }
+        if (all.asMap(from, to)) {
+            return all.leaves(at) && all.plainMap(from) ? all(e, from, to, at) : unsupported(at, to, "a map of the program's own that is kept as one of the library's");
+        }
         if (all.asCollection(from, to)) {
             return frozen(from) ? all(e, from, to, at) : unsupported(at, to, "a collection of the program's own that is kept as one of the library's");
         }
@@ -403,6 +406,8 @@ final class ClassLowering {
 
     static final String COLLECTION = Library.PREFIX + "java.util.AbstractCollection";
 
+    static final String MAP = Library.PREFIX + "java.util.LinkedHashMap";
+
     /** Whether a collection says of itself that it cannot be changed: a copy is as good, then. */
     private boolean frozen(Type t) {
         return all.classes.entrySet().stream().filter(c -> c.getKey().isSubClass(t.tsym, JavaFrontend.types)
@@ -435,9 +440,9 @@ final class ClassLowering {
         return false;
     }
 
-    /** What is in a collection of the program, as one of the library's. */
+    /** What is in a collection or a map of the program, as one of the library's. */
     private String all(String e, Type from, Type to, JCTree at) {
-        Type base = all.collected(from);
+        Type base = this.all.collected(from) != null ? this.all.collected(from) : this.all.mapped(from);
         MethodSymbol all = member(base.tsym, "all");
         Type list = JavaFrontend.types.memberType(base, all).getReturnType();
         String items = invoke(at, all, all.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null,
@@ -661,6 +666,8 @@ final class ClassLowering {
 
     /** The locals with what a field held when a statement began. */
     private final Map<VarSymbol, String> kept = new HashMap<>();
+    /** What the method calls values of the types that it tests for, where they have no name of their own in the core. */
+    private final List<String> tests = new ArrayList<>();
 
     /** {@code value}, that of {@code e}, for a function that is made here: worked out now, and not at each call. */
     String once(String value, JCExpression e, Type type) {
@@ -1248,6 +1255,7 @@ final class ClassLowering {
             if (TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v)
                     && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0) {
                 locals.put(p.var.sym, locals.get(v));
+                tests.add(param(p.var.name.toString(), type(p.var.type)));
             } else {
                 String name = declare(p.var.sym);
                 before.add(stmt(i, Json.node("Let", "name", Json.string(name), "ty", type(p.var.type), "init", "null")));
@@ -1483,8 +1491,13 @@ final class ClassLowering {
             return op(Json.tuple("List", type(part)), m, "list.reversed", List.of(things));
         }
         boolean isSuper = site != null && TreeInfo.name(site) != null && TreeInfo.name(site).contentEquals("super");
-        if (sym.name.contentEquals("next") && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
+        boolean first = sym.name.contentEquals("next");
+        if ((first || sym.name.contentEquals("hasNext")) && m.args.isEmpty() && site instanceof JCMethodInvocation walk && walk.args.isEmpty()
                 && walk.meth instanceof JCFieldAccess of && "iter".equals(JavaOps.operation((MethodSymbol) of.sym))) {
+            if (!first) {
+                String none = op("\"Bool\"", m, "is_empty", List.of(needed(value(of.selected), of.selected)));
+                return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", none));
+            }
             // `things.iterator().next()`: the first, which has to be there.
             String things = op(Json.tuple("Stream", type(m.type)), m, "stream", List.of(needed(value(of.selected), of.selected)));
             return op(m.type, m, "opt.need", List.of(op(Json.tuple("Opt", type(m.type)), m, "stream.first", List.of(things))));
@@ -3150,12 +3163,15 @@ final class ClassLowering {
     }
 
     String method(String name, String shortName, String kind, List<String> params, String ret, List<String> body, List<String> tparams, int line) {
-        return Json.object("name", Json.string(name), "short", Json.string(shortName), "kind", Json.string(kind), "params",
+        String method = Json.object("name", Json.string(name), "short", Json.string(shortName), "kind", Json.string(kind), "params",
                 Json.list(params), "ret", ret, "body", body == null ? "null" : Json.list(body), "tparams", Json.strings(tparams),
-                "line", Integer.toString(line));
+                "tests", Json.list(tests), "line", Integer.toString(line));
+        tests.clear();
+        return method;
     }
 
     void reset() {
+        tests.clear();
         kept.clear();
         locals.clear();
         used.clear();

@@ -638,12 +638,16 @@ impl Infer<'_> {
                 else {
                     continue;
                 };
+                self.method = other.clone();
+                let known = self.f.errors.len();
                 self.same(a, b);
                 for (x, y) in p.methods[&first].params.iter().zip(&p.methods[&other].params) {
                     let a = self.f.locals[&(first.clone(), x.name.clone())];
                     let b = self.f.locals[&(other.clone(), y.name.clone())];
                     self.same(a, b);
                 }
+                // One of the two is refused, and is called as the other is from then on.
+                self.f.errors[known..].iter_mut().for_each(|e| e.methods.push(first.clone()));
             }
         }
     }
@@ -727,8 +731,16 @@ impl Infer<'_> {
         &mut self.f.nodes[r as usize]
     }
 
+    /// The types that the type is made of. Among values of many kinds, one that was cast has those
+    /// that its own type names.
+    fn args(&mut self, t: Ty) -> &[Ty] {
+        let root = self.root(t.node);
+        let own = !self.f.nodes[t.node as usize].args.is_empty() && self.f.nodes[root as usize].mixed;
+        &self.f.nodes[if own { t.node } else { root } as usize].args
+    }
+
     fn arg(&mut self, t: Ty, i: usize) -> Ty {
-        match self.node(t).args.get(i) {
+        match self.args(t).get(i) {
             Some(a) => *a,
             None => self.new(Shape::Unknown, vec![]),
         }
@@ -1020,7 +1032,7 @@ impl Infer<'_> {
     }
 
     fn call(&mut self, function: Ty, args: &[Ty]) -> Ty {
-        let n = self.node(function).args.len();
+        let n = self.args(function).len();
         if n == 0 {
             return self.new(Shape::Unknown, vec![]);
         }
@@ -1240,7 +1252,15 @@ impl Infer<'_> {
         if e.line > 0 {
             self.line = e.line;
         }
-        let t = self.typed(e);
+        let mut t = self.typed(e);
+        let parts = !matches!(e.ty, Type::Class(..) | Type::Boxed(_)) && !e.ty.parts().is_empty();
+        let place = matches!(e.kind, ExprKind::Local(_) | ExprKind::Field { .. });
+        if parts && place && self.f.nodes[t.node as usize].args.is_empty() {
+            // A place for values of any kind, where a test has said that this one has parts.
+            let own = self.fresh(&e.ty);
+            self.unify(t.node, own.node);
+            t.node = own.node;
+        }
         self.f.exprs[e.id as usize] = Some(t);
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
@@ -2469,7 +2489,7 @@ impl Infer<'_> {
                 let key = t.get(usize::from(name.starts_with("cmp.then"))).copied();
                 if let Some(key) = key {
                     // `then` takes a key or another order.
-                    if self.node(key).args.len() == 3 {
+                    if self.args(key).len() == 3 {
                         self.call(key, &[a, a]);
                     } else {
                         let k = self.call(key, &[a]);
