@@ -2629,8 +2629,9 @@ impl Gen<'_> {
                     let is_final =
                         self.p.statics.iter().any(|s| s.class == *class && s.name == *name && s.is_final);
                     ok &= is_final
-                        || !self.calls_with(body, &|k| self.plan.assigns(k, &key))
-                            && !assigns_static(body, &key);
+                        || !self.calls_with(body, self.plan.unseen_assigns.contains(&key), &|k| {
+                            self.plan.assigns(k, &key)
+                        }) && !assigns_static(body, &key);
                 }
                 ExprKind::Op(name, args) if matches!(name.as_str(), "len" | "is_empty" | "str.len") => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
@@ -2728,10 +2729,13 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        found || self.calls_with(body, &|k| self.plan.resizes(k, node))
+        let unseen = self.plan.unseen_resizes.contains(&node);
+        found || self.calls_with(body, unseen, &|k| self.plan.resizes(k, node))
     }
 
-    fn calls_with(&self, body: &[Stmt], test: &dyn Fn(&MethodKey) -> bool) -> bool {
+    /// Whether something in `body` calls a method that passes the test, or a function value, where
+    /// one of these does it.
+    fn calls_with(&self, body: &[Stmt], unseen: bool, test: &dyn Fn(&MethodKey) -> bool) -> bool {
         let mut found = false;
         walk(
             body,
@@ -2752,8 +2756,7 @@ impl Gen<'_> {
                         found |= test(&(c.clone(), ctor.clone()));
                     }
                 }
-                // What a function value does is not known here.
-                ExprKind::Op(name, _) if name == "call" => found = true,
+                ExprKind::Op(name, _) if name == "call" => found |= unseen,
                 _ => {}
             },
             &mut |_| {},
