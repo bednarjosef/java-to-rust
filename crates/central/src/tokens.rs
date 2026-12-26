@@ -91,7 +91,7 @@ fn is_token(p: &Closed, class: &str) -> bool {
         };
         walk(body, &mut taken, &mut |_| {});
         if is(&m.ret) {
-            crate::collections::returned(m, &mut |e| {
+            crate::copies::returned(m, &mut |e| {
                 known += one(e);
                 fine &= is(&e.ty);
             });

@@ -577,9 +577,21 @@ impl Gen<'_> {
         let x = self.insisted(a);
         let y = self.val(b, false);
         let missing = crate::failures::absent(self.p, self.f, a);
+        let (x, y) = match x.null && y.null {
+            true => (self.whole_option(x), self.whole_option(y)),
+            false => (x, y),
+        };
         let (x, y) = self.equal_vals(x, y);
         // Java looks for the first one after it has the second one.
         if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
+    }
+
+    /// The `Option` that the name in a loop lends, as a place.
+    fn whole_option(&self, v: Val) -> Val {
+        match self.locals.values().any(|l| l.lent && l.rust == v.code) {
+            true => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
+            false => v,
+        }
     }
 
     /// The value of an expression, or a failure if the program needs it and it is missing. For an
@@ -750,6 +762,14 @@ impl Gen<'_> {
             return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;
+        if [&x, &y].iter().all(|v| *self.f.shape(v.ty) == Shape::Fn) {
+            if null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty)) {
+                self.error("whether two functions are the same");
+            }
+            let [a, b] = [&x, &y].map(|v| self.adapt_ref(v, false));
+            let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+            return (format!("{not}Rc::ptr_eq({a}, {b})"), prec);
+        }
         if matches!(self.f.shape(x.ty), Shape::Class(c) if self.is_exception(c)) {
             // What an exception was caused by is one of those there are.
             let caused = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == "exc.cause");
@@ -915,6 +935,13 @@ impl Gen<'_> {
                         self.need(t, what, depth + 1);
                     }
                 }
+            }
+            return;
+        }
+        if n.shape == Shape::Fn && what == "PartialEq" {
+            // By where they are, which says nothing of a plain `fn`.
+            if self.f.is_pointer(t) {
+                self.error("whether two functions are the same");
             }
             return;
         }
@@ -3513,7 +3540,17 @@ impl Gen<'_> {
                         return out!("{b}.extend({items})");
                     }
                 }
-                let from = self.stream_of(&args[1]);
+                // What a stream gives needs no list of its own on the way.
+                let from = match &args[1].kind {
+                    ExprKind::Op(n, of) if n == "stream.to_frozen_list" => self.stream_of(&of[0]),
+                    ExprKind::Op(n, of)
+                        if n == "stream.collect"
+                            && matches!(&of[1].kind, ExprKind::Op(n, _) if n == "into.list") =>
+                    {
+                        self.stream_of(&of[0])
+                    }
+                    _ => self.stream_of(&args[1]),
+                };
                 let (b, t) = base!(&args[0], true);
                 if *self.f.shape(t) == Shape::Set {
                     self.need_key(t);
@@ -4771,13 +4808,23 @@ impl Gen<'_> {
             "map.first_entry" | "map.last_entry" | "map.poll_first" | "map.poll_last" => {
                 let m = self.container(&args[0], name.starts_with("map.poll"));
                 let b = tight(&m.code, m.prec, ATOM);
+                let linked = self.container_ty(m.ty).starts_with("IndexMap");
                 if let Some(end) = name.strip_prefix("map.poll_") {
-                    return Val { null: true, ..out!("{b}.pop_{end}()") };
+                    let poll = match (linked, end) {
+                        (true, "first") => "shift_remove_index(0)".to_string(),
+                        (true, _) => "pop()".to_string(),
+                        _ => format!("pop_{end}()"),
+                    };
+                    return Val { null: true, ..out!("{b}.{poll}") };
                 }
                 let (k, v) = (self.cloned("k", self.f.arg(m.ty, 0)), self.cloned("v", self.f.arg(m.ty, 1)));
                 Val {
                     null: true,
-                    ..out!("{b}.{}_key_value().map(|(k, v)| ({k}, {v}))", &name[4..name.len() - 6])
+                    ..out!(
+                        "{b}.{}{}().map(|(k, v)| ({k}, {v}))",
+                        &name[4..name.len() - 6],
+                        if linked { "" } else { "_key_value" }
+                    )
                 }
             }
             "entry.key" | "entry.value" => {

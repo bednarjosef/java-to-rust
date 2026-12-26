@@ -123,7 +123,7 @@ fn appended(body: &[Stmt], method: &MethodKey, out: &mut BTreeSet<Pair>) {
 }
 
 /// The lists of statements directly in a statement.
-fn blocks(s: &Stmt) -> Vec<&[Stmt]> {
+pub fn blocks(s: &Stmt) -> Vec<&[Stmt]> {
     match &s.kind {
         StmtKind::If { t, e, .. } => vec![t, e],
         StmtKind::Loop { body, .. }

@@ -1,12 +1,18 @@
 //! Methods that say what they give more exactly than what they override: `String make()` for `Object
 //! make()`. Who asks by the class above gets a value of any kind, and who knows the class gets a text.
 //! Where what overrides a method gives unlike things, these are two methods, and the wide one calls the
-//! other; so it is with what they take, where the class above says less of it.
+//! other; so it is with what they take, where the class above says less of it. `Set<String> names()`
+//! for `Collection<String> names()` is such a method too, if another one gives a list.
 
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Whether the type is one of a list, or of a collection or text that is not known better.
+fn loose(t: &Type) -> bool {
+    matches!(t, Type::List(_) | Type::Str)
+}
 
 /// Gives such methods a wide one beside them; says whether there are any. What methods without code say
 /// is only there for this.
@@ -30,7 +36,8 @@ fn beside(p: &mut Closed) -> bool {
     for (name, classes) in said {
         let of = |c: &str| &p.methods[&(c.to_string(), name.to_string())];
         let any = |t: &Type| *t == Type::Any;
-        let is_wide = |c: &&str| any(&of(c).ret) || of(c).params.iter().any(|q| any(&q.ty));
+        let is_wide =
+            |c: &&str| any(&of(c).ret) || loose(&of(c).ret) || of(c).params.iter().any(|q| any(&q.ty));
         if classes.len() < 2 || !classes.iter().any(is_wide) {
             continue;
         }
@@ -40,6 +47,15 @@ fn beside(p: &mut Closed) -> bool {
                 p.targets(above, name).into_iter().map(|(_, owner)| owner).collect();
             let alike = |i: usize, t: &Type| {
                 let types: BTreeSet<Type> = owners.iter().map(|o| bare(&part(of(o), i))).collect();
+                if *t == Type::Str {
+                    // What builds a text here and a text there.
+                    return !types.contains(&Type::Builder);
+                }
+                if loose(t) {
+                    // Sets here and lists there.
+                    let sets = types.iter().filter(|t| matches!(t, Type::Set(_))).count();
+                    return sets == 0 || sets == types.len();
+                }
                 !any(t) || types.len() < 2
             };
             if (0..=m.params.len()).all(|i| alike(i, &part(m, i))) {

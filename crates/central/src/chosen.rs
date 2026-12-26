@@ -105,6 +105,7 @@ pub fn choose(p: &mut Closed) -> bool {
             ret: *ret,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line,
         };
         p.declared.insert(key.clone());

@@ -4,7 +4,7 @@
 //! the statement that it is in, and for the whole body of its function where that does not do.
 
 use crate::Refusal;
-use crate::ir::{Expr, ExprKind, Program, Stmt, StmtKind, Type, children_mut, walk, walk_expr};
+use crate::ir::{Expr, ExprKind, Method, Program, Stmt, StmtKind, Type, children_mut, walk, walk_expr};
 use crate::specialize::{Closed, MethodKey};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +43,13 @@ pub fn at(method: &MethodKey) {
 /// Whether the place is one that the port leaves open.
 pub fn is_open(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Op(name, _) if name == "todo")
+}
+
+/// Whether a part of the expression is one.
+pub fn has_open(e: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |e| found |= is_open(e), &mut |_| {});
+    found
 }
 
 /// Runs a part of the translation, or gives what the panic in it says.
@@ -162,6 +169,16 @@ pub fn leave(p: &mut Closed, refused: &[Place]) -> bool {
     // A line that several complaints are about gets one marker.
     let mut done: BTreeSet<(&MethodKey, u32)> = BTreeSet::new();
     for r in refused {
+        if let ([key, other], 0) = (&r.methods[..], r.line)
+            && let Some(like) = p.methods.get(other).cloned()
+            && let Some(m) = p.methods.get_mut(key)
+            && key.1 == other.1
+            && !alike(m, &like)
+        {
+            changed |= done.insert((key, 0));
+            called_like(m, &like, &r.what, &mut p.exprs);
+            continue;
+        }
         for key in &r.methods {
             if !done.insert((key, r.line)) {
                 continue;
@@ -190,6 +207,24 @@ pub fn leave(p: &mut Closed, refused: &[Place]) -> bool {
         }
     }
     changed
+}
+
+/// Whether the two methods are called in the same way.
+fn alike(a: &Method, b: &Method) -> bool {
+    a.ret == b.ret
+        && a.params.len() == b.params.len()
+        && a.params.iter().zip(&b.params).all(|(a, b)| a.ty == b.ty)
+}
+
+/// Leaves a method open that something else calls in another way than it can be called.
+fn called_like(m: &mut Method, like: &Method, what: &str, exprs: &mut u32) {
+    m.ret = like.ret.clone();
+    m.params.iter_mut().zip(&like.params).for_each(|(a, b)| a.ty = b.ty.clone());
+    let mut marks = Marks { next: *exprs, what: brief(what), line: m.line };
+    let mark = Expr { id: marks.id(), ty: Type::Void, line: m.line, kind: ExprKind::Null };
+    let mark = marks.marked(mark);
+    m.body = Some(vec![Stmt { line: m.line, kind: StmtKind::Expr(mark) }]);
+    *exprs = marks.next;
 }
 
 /// The marker that stands for the whole method, if the body has one: `if todo("..") { what it does }`.
@@ -391,6 +426,7 @@ mod tests {
             ret: Type::Void,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: 2,
         };
         let mut p = Closed::default();
@@ -432,5 +468,27 @@ mod tests {
         super::begin();
         assert_eq!(super::tried("clearing", || 1), Some(1));
         super::begin();
+    }
+
+    #[test]
+    fn overriding_method_is_called_like_the_other() {
+        let method = |ret: Type| Method {
+            name: "all/0".into(),
+            short: "all".into(),
+            kind: MethodKind::Instance,
+            params: Vec::new(),
+            ret,
+            body: Some(Vec::new()),
+            tparams: Vec::new(),
+            tests: Vec::new(),
+            line: 3,
+        };
+        let list = method(Type::List(Box::new(Type::Str)));
+        let mut set = method(Type::Set(Box::new(Type::Str)));
+        let mut exprs = 7;
+        super::called_like(&mut set, &list, "one variable holds both list and set", &mut exprs);
+        assert!(super::alike(&set, &list) && exprs > 7);
+        assert!(super::whole(set.body.as_deref().unwrap_or_default()).is_none());
+        assert!(!set.body.unwrap_or_default().is_empty());
     }
 }

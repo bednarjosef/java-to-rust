@@ -48,6 +48,8 @@ pub struct Closed {
     pub tied: BTreeSet<(MethodKey, usize)>,
     /// Whether the two questions that iterators are asked have been made one.
     pub asked: bool,
+    /// What a method calls a value of a kind that it tests for: `instanceof Integer count`.
+    pub called: HashMap<(MethodKey, String), String>,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
@@ -316,6 +318,7 @@ fn close_with(
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
     pass("locks", p, crate::locks::without);
+    pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
     pass("matchers", p, crate::matchers::matchers);
@@ -324,6 +327,8 @@ fn close_with(
     pass("chosen", p, crate::chosen::choose);
     pass("formats", p, crate::formats::formats);
     pass("views", p, crate::views::views);
+    pass("texts", p, crate::texts::texts);
+    pass("widened", p, crate::widened::widened);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     pass("opened", p, crate::opened::open);
@@ -338,6 +343,7 @@ fn close_with(
     if pass("common", p, crate::common::common) {
         pass("dissolved", p, dissolved);
     }
+    pass("later", p, crate::later::begin_empty);
     Ok(s.out)
 }
 
@@ -364,7 +370,7 @@ fn dissolved_once(p: &mut Closed) -> Option<()> {
         crate::passed_step(&format!("    dissolved, round {round}"));
         simplify(p)?;
         crate::passed_step("    simplified");
-        if round == 1 {
+        if round <= 3 {
             step("outset", p, crate::outset::give)?;
         }
     }
@@ -638,6 +644,7 @@ impl<'a> Specializer<'a> {
             ret: ty,
             body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(value)) }]),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: 0,
         };
         self.out.methods.insert((owner, method.name.clone()), method);
@@ -659,7 +666,8 @@ impl<'a> Specializer<'a> {
                 let mut m = Method { name: key(&name, &targs), tparams: Vec::new(), ..m.clone() };
                 m.ret = self.ty(&m.ret, &subst);
                 m.params.iter_mut().for_each(|q| q.ty = self.ty(&q.ty, &subst));
-                let wide = m.ret == Type::Any || m.params.iter().any(|q| q.ty == Type::Any);
+                let wide = matches!(m.ret, Type::Any | Type::List(_) | Type::Str)
+                    || m.params.iter().any(|q| q.ty == Type::Any);
                 if wide && m.kind == MethodKind::Instance {
                     self.out.methods.entry((class.clone(), m.name.clone())).or_insert(m);
                 }
@@ -675,6 +683,7 @@ impl<'a> Specializer<'a> {
                     ret: Type::Any,
                     body: None,
                     tparams: Vec::new(),
+                    tests: Vec::new(),
                     line: 0,
                 };
                 self.out.methods.insert((class, name), read);
@@ -709,6 +718,7 @@ impl<'a> Specializer<'a> {
                 ret: Type::Str,
                 body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(text)) }]),
                 tparams: Vec::new(),
+                tests: Vec::new(),
                 line: 0,
             };
             self.out.methods.insert((c, made.name.clone()), made);
@@ -931,6 +941,8 @@ impl<'a> Specializer<'a> {
             (None, _) => None,
         };
         self.statics_of(class);
+        let tests = m.tests.iter();
+        let tests = tests.map(|q| Param { ty: self.ty(&q.ty, &subst), ..q.clone() }).collect();
         let closed = Method {
             name,
             short: m.short.clone(),
@@ -939,6 +951,7 @@ impl<'a> Specializer<'a> {
             ret,
             body,
             tparams: Vec::new(),
+            tests,
             line: m.line,
         };
         self.out.methods.insert(at, closed);
@@ -1623,6 +1636,7 @@ impl<'a> Specializer<'a> {
             ret,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: e.line,
         };
         let short = method.split('/').next().unwrap_or(method);

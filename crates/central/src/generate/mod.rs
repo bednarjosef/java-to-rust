@@ -1,6 +1,7 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+pub mod added;
 pub mod alike;
 mod arguments;
 pub mod arms;
@@ -178,6 +179,8 @@ pub struct Local {
     pub part: bool,
     /// It is a closure that is only called here and lent to others: nobody keeps it.
     pub closure: bool,
+    /// Its name is a loan of the whole `Option`.
+    pub lent: bool,
 }
 
 impl Local {
@@ -204,6 +207,7 @@ impl Local {
             object: false,
             part: false,
             closure: false,
+            lent: false,
         }
     }
 }
@@ -819,7 +823,24 @@ impl<'a> Gen<'a> {
 
     /// A name for a local that hides nothing.
     pub fn local_name(&mut self, core: &str) -> String {
-        snake(core.split('#').next().unwrap_or(core))
+        let name = snake(core.split('#').next().unwrap_or(core));
+        if name == "it" && self.is_sought(core) { "x".to_string() } else { name }
+    }
+
+    /// Whether something looks for what the local has: Rust's `|it| *it == x` has an `it` of its own.
+    fn is_sought(&self, core: &str) -> bool {
+        const LOOKS: [&str; 7] = ["has", "index_of", "position", "remove", "retain", "frequency", "map.get"];
+        let Some(body) = self.p.methods.get(&self.method).and_then(|m| m.body.as_ref()) else { return false };
+        let mut found = false;
+        let mut see = |e: &Expr| {
+            if let ExprKind::Op(name, args) = &e.kind
+                && LOOKS.iter().any(|l| name.contains(l))
+            {
+                found |= args.iter().skip(1).any(|a| body::mentions_local(a, core));
+            }
+        };
+        walk(body, &mut see, &mut |_| {});
+        found
     }
 
     pub fn is_copy(&self, t: Ty) -> bool {

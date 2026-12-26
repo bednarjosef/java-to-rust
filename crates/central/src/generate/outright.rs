@@ -425,9 +425,9 @@ struct Step<'a, 't> {
     found: bool,
 }
 
-/// How often something is taken out before it gets a name.
-fn often(way: Way) -> usize {
-    if way == Way::Out { 3 } else { 2 }
+/// How often something is taken out before it gets a name, which a local has already.
+fn often(way: Way, place: &Place) -> usize {
+    if way == Way::Out && !place.is_local() { 3 } else { 2 }
 }
 
 impl Step<'_, '_> {
@@ -523,7 +523,7 @@ impl Step<'_, '_> {
             let Some((j, (times, changes))) = ends.into_iter().find_map(fits) else { continue };
             // A local that is asked for as it is later on keeps its name.
             let later = || code[j + 1..].iter().any(|f| f.mentions(place));
-            if times < often(u.of.1) || place.is_local() && later() {
+            if times < often(u.of.1, place) || place.is_local() && later() {
                 continue;
             }
             let Some(name) = self.name(place, &u.of) else { continue };
@@ -661,7 +661,7 @@ fn conditions<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 /// Whether the code never goes on after the block.
-fn leaves(b: &Block) -> bool {
+pub fn leaves(b: &Block) -> bool {
     match b.stmts.last() {
         Some(Stmt::Expr(Expr::Return(_) | Expr::Break(_) | Expr::Continue(_), _)) => true,
         Some(Stmt::Macro(m)) => ["panic", "unreachable", "todo"].iter().any(|n| m.mac.path.is_ident(n)),

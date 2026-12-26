@@ -450,6 +450,7 @@ fn without(p: &Closed, class: &str) -> Option<Closed> {
         ret: Type::Void,
         body: Some(Vec::new()),
         tparams: Vec::new(),
+        tests: Vec::new(),
         line: 0,
     };
     out.methods.insert((class.to_string(), NOTHING.to_string()), empty);

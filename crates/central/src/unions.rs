@@ -189,22 +189,25 @@ impl<'a> Unions<'a> {
             }
         }
         let mut tests = Tests { u: self, first: Vec::new(), fresh: 0, caught, fields };
+        let mut called = std::mem::take(&mut out.called);
         for (k, m) in &mut out.methods {
             tests.u.method = k.clone();
+            for Param { name, ty } in &m.tests {
+                for u in 0..tests.u.all.len() {
+                    if let [(class, ..)] = &tests.matching(u, ty)[..] {
+                        called.entry((k.clone(), class.clone())).or_insert_with(|| name.clone());
+                    }
+                }
+            }
             if let Some(body) = &mut m.body {
-                tests.names(body);
+                for (class, name) in tests.names(body) {
+                    called.entry((k.clone(), class)).or_insert(name);
+                }
                 tests.stmts(body);
             }
         }
-        let mut u = tests.u;
-        for (i, places) in u.compared.clone() {
-            if u.all[i].members.iter().any(|m| matches!(m.of, Type::Fn(..))) {
-                for (method, line) in places {
-                    u.method = method;
-                    u.error(line, "whether two values of any kind are the same object".into());
-                }
-            }
-        }
+        out.called = called;
+        let u = tests.u;
         if u.errors.is_empty() { Ok((u, out)) } else { Err(u.errors) }
     }
 
@@ -726,7 +729,7 @@ impl<'a> Unions<'a> {
                 };
                 self.p.classes.contains_key(c) && !below.any(says)
             }
-            t => !object(t) && !matches!(t, Type::Fn(..)),
+            t => !object(t),
         }
     }
 
@@ -735,19 +738,33 @@ impl<'a> Unions<'a> {
         let line = e.line;
         let ExprKind::Binary { op, l, r } = &e.kind else { return };
         let (op, l, r) = (*op, (**l).clone(), (**r).clone());
-        let (any, one, u) = match (self.union(&l.ty), self.union(&r.ty)) {
+        let (any, one, u, after) = match (self.union(&l.ty), self.union(&r.ty)) {
             (Some(a), Some(b)) if a != b => {
                 let message = format!("{} compared with {}", self.all[a].class, self.all[b].class);
                 return self.error(line, message);
             }
-            (Some(u), _) => (l, r, u),
-            (_, Some(u)) => (r, l, u),
+            (Some(u), Some(_)) if looks(&l) && !looks(&r) => (r, l, u, false),
+            (Some(u), _) => (l, r, u, true),
+            (_, Some(u)) => (r, l, u, false),
             _ => return,
         };
-        if !looks(&any) || !looks(&one) {
+        // Which of the two is evaluated once, before the other one is looked at: `get(key) == first`.
+        let once = !looks(&any) && looks(&one);
+        if !looks(&any) && !once || !looks(&one) || once && !after && !plain(&one) {
             return self.error(line, "whether an object that has no name is the same as another".into());
         }
         let test = |kind| expr(Type::Bool, line, kind);
+        // The only constant of its enum is known by its kind.
+        if let ExprKind::Enum { class, .. } = &one.kind
+            && self.p.classes[class].constants.len() == 1
+        {
+            let is = test(ExprKind::Is { e: Box::new(any), class: one.ty.clone() });
+            *e = match op {
+                BinOp::Eq => is,
+                _ => test(ExprKind::Unary { op: UnOp::Not, e: Box::new(is) }),
+            };
+            return;
+        }
         let ty = Type::Class(self.all[u].class.clone(), Vec::new());
         if !self.not_equals.contains(&u) {
             self.by_equals.insert(u);
@@ -777,6 +794,9 @@ impl<'a> Unions<'a> {
         };
         let (gone, other) = (missing(&any), missing(&one));
         let (class, on) = (self.all[u].class.clone(), Some(ty.clone()));
+        let subject = once.then(|| any.clone());
+        let name = format!("{}#once", hint(&any));
+        let any = if once { expr(ty.clone(), line, ExprKind::Local(name.clone())) } else { any };
         let (absent, absent_too) = (absent(&any), other.then(|| absent(&one)));
         let not = crate::tidy::opposite;
         let both = |l: Expr, r: Expr| test(ExprKind::Logic { and: true, l: Box::new(l), r: Box::new(r) });
@@ -793,7 +813,19 @@ impl<'a> Unions<'a> {
         });
         // Something that is there is never the same as nothing.
         let same = absent_too.as_ref().map_or(same.clone(), |t| both(not(t), same));
+        let once = subject.map(|subject| {
+            let arm = |pat, value| {
+                let body = vec![Stmt { line, kind: StmtKind::Yield(value) }];
+                Arm { pats: vec![pat], guard: None, body }
+            };
+            let none = absent_too.clone().unwrap_or_else(|| test(ExprKind::Bool(false)));
+            let none = gone.then(|| arm(Pat::Null, none));
+            let there = arm(Pat::Type { class: ty, bind: Some(name) }, same.clone());
+            let arms = none.into_iter().chain([there]).collect();
+            test(ExprKind::Match { subject: Box::new(subject), arms })
+        });
         let found = match (gone, absent_too) {
+            _ if once.is_some() => once.expect("asked for"),
             (true, Some(too)) => {
                 test(ExprKind::Cond { c: Box::new(absent), t: Box::new(too), e: Box::new(same) })
             }
@@ -903,6 +935,33 @@ impl<'a> Unions<'a> {
         class
     }
 
+    /// Whether values of a member's type are what a test for `wanted` is after, which says nothing of
+    /// what a function takes and gives and what an array holds that can be of any kind.
+    fn like(&self, of: &Type, wanted: &Type) -> bool {
+        let part = |of: &Type, wanted: &Type| *wanted == Type::Any && !of.is_prim() || self.like(of, wanted);
+        match (of, wanted) {
+            (Type::Fn(a, r), Type::Fn(b, s)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| part(a, b)) && part(r, s)
+            }
+            (Type::Array(a), Type::Array(b)) => part(a, b),
+            (Type::Class(a, _), Type::Class(b, _)) => self.p.extends(a, b),
+            (a, b) => a == b,
+        }
+    }
+
+    /// Whether something of type `of` can have been made as one of the narrower type `wanted`.
+    fn narrows(&self, of: &Type, wanted: &Type) -> bool {
+        match (of, wanted) {
+            (Type::Any, w) => !w.is_prim(),
+            (Type::Array(a), Type::Array(b)) => self.narrows(a, b),
+            (Type::Class(a, _), Type::Class(b, _)) => {
+                self.p.extends(b, a)
+                    || self.p.created.iter().any(|c| self.p.extends(c, a) && self.p.extends(c, b))
+            }
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b) && !a.is_prim(),
+        }
+    }
+
     /// Whether every value of type `t` is one of type `of`.
     fn covers(&self, of: &Type, t: &Type) -> bool {
         match (of, t) {
@@ -958,6 +1017,7 @@ impl<'a> Unions<'a> {
                 ret,
                 body,
                 tparams: Vec::new(),
+                tests: Vec::new(),
                 line: 0,
             };
             let text = "toString/0";
@@ -986,7 +1046,6 @@ impl<'a> Unions<'a> {
                     let (l, r) = (Box::new(field.clone()), Box::new(expr(m.of.clone(), 0, kind)));
                     let same = test(ExprKind::Binary { op: BinOp::Eq, l, r });
                     let both = ExprKind::Logic { and: true, l: Box::new(is), r: Box::new(same) };
-                    let both = if matches!(m.of, Type::Fn(..)) { ExprKind::Bool(false) } else { both };
                     let body = Some(vec![stmt(StmtKind::Return(Some(test(both))))]);
                     let is = method(SAME, MethodKind::Instance, other(), Type::Bool, body);
                     out.methods.insert((m.class.clone(), SAME.to_string()), is);
@@ -1063,8 +1122,9 @@ struct Tests<'a> {
 
 impl Tests<'_> {
     /// `o instanceof Double d` gives the value a name of the kind it is found to be. The name goes,
-    /// and what reads it reads the value in `o`, where nothing changes `o`.
-    fn names(&mut self, body: &mut Vec<Stmt>) {
+    /// and what reads it reads the value in `o`, where nothing changes `o`. Gives the names that went,
+    /// each with the class of the family for the kind.
+    fn names(&mut self, body: &mut Vec<Stmt>) -> Vec<(String, String)> {
         let mut names: HashMap<String, (Expr, Type)> = HashMap::new();
         let mut others: Vec<String> = Vec::new();
         let u = &self.u;
@@ -1091,7 +1151,7 @@ impl Tests<'_> {
         );
         names.retain(|n, _| !others.contains(n));
         if names.is_empty() {
-            return;
+            return Vec::new();
         }
         rewrite_stmts(body, &mut |e| match &mut e.kind {
             ExprKind::Is { e: of, .. } => {
@@ -1131,6 +1191,13 @@ impl Tests<'_> {
             }
         }
         unnamed(body, &names);
+        let mut gone: Vec<_> = names.into_iter().collect();
+        gone.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let class = |(name, (of, class)): (String, (Expr, Type))| {
+            let family = self.u.union(&of.ty)?;
+            Some((self.u.member(family, &class), name.split('#').next()?.to_string()))
+        };
+        gone.into_iter().filter_map(class).collect()
     }
 
     fn stmts(&mut self, body: &mut Vec<Stmt>) {
@@ -1357,7 +1424,7 @@ impl Tests<'_> {
                             return None;
                         }
                     }
-                    (a, b) if a == b => true,
+                    (a, b) if self.u.like(a, b) => true,
                     (Type::List(_), Type::List(_))
                     | (Type::Deque(_), Type::Deque(_))
                     | (Type::Set(_), Type::Set(_))
@@ -1374,6 +1441,15 @@ impl Tests<'_> {
             self.u.error(line, "a test for a class that has values of many kinds".into());
         }
         let found = self.matching(u, class);
+        let narrows = |m: &Member| {
+            matches!((&m.of, class), (Type::Array(_), Type::Array(_)))
+                && !found.iter().any(|(class, ..)| *class == m.class)
+                && self.u.narrows(&m.of, class)
+        };
+        if self.u.all[u].members.iter().any(narrows) {
+            let what = "whether an array was made for elements of a narrower kind";
+            self.u.error(line, what.into());
+        }
         if !plain(&of) && !matches!(&found[..], [(_, _, true)]) {
             let answer = |pats, is| {
                 let value = expr(Type::Bool, line, ExprKind::Bool(is));
@@ -1417,7 +1493,7 @@ impl Tests<'_> {
     /// A new local for a value that is needed twice.
     fn local(&mut self, of: &Expr) -> Expr {
         self.fresh += 1;
-        let name = format!("{}#cast{}", self.hint(of), self.fresh);
+        let name = format!("{}#cast{}", hint(of), self.fresh);
         expr(of.ty.clone(), of.line, ExprKind::Local(name))
     }
 
@@ -1445,7 +1521,7 @@ impl Tests<'_> {
                 arms.push(Arm { pats: vec![Pat::Null], guard: None, body: yields(null) });
             }
             for (i, (member, inner, whole)) in found.into_iter().enumerate() {
-                let name = format!("{}#kind{i}", self.hint(&of));
+                let name = format!("{}#kind{i}", hint(&of));
                 let class = Type::Class(member.clone(), Vec::new());
                 let one = expr(class.clone(), line, ExprKind::Local(name.clone()));
                 let kind = ExprKind::Field { obj: Box::new(one), class: member, name: VALUE.into() };
@@ -1487,14 +1563,6 @@ impl Tests<'_> {
         };
     }
 
-    /// A name for a value that has none.
-    fn hint(&self, e: &Expr) -> &'static str {
-        match &e.kind {
-            ExprKind::Op(name, _) if name.starts_with("map.") => "found",
-            _ => "it",
-        }
-    }
-
     fn pattern(&mut self, p: &mut Pat, u: Option<usize>, line: u32) {
         if let Pat::Record { class: Type::Class(c, _), fields, subs } = p {
             for (f, sub) in fields.iter().zip(subs) {
@@ -1523,6 +1591,14 @@ impl Tests<'_> {
         let member = Type::Class(member.clone(), Vec::new());
         let inner = std::mem::replace(p, Pat::Null);
         *p = Pat::Record { class: member, fields: vec![VALUE.into()], subs: vec![inner] };
+    }
+}
+
+/// A name for a value that has none.
+fn hint(e: &Expr) -> &'static str {
+    match &e.kind {
+        ExprKind::Op(name, _) if name.starts_with("map.") => "found",
+        _ => "it",
     }
 }
 

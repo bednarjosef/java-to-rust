@@ -761,6 +761,9 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
         (a, b) if solid(a) && solid(b) && bare(a) != bare(b) => Some(false),
         (Type::Array(_), b) if solid(b) => Some(false),
         (a, Type::Array(_)) if solid(a) => Some(false),
+        // A text, a number or an array is no function.
+        (Type::Fn(..), b) if solid(b) || matches!(b, Type::Array(_)) => Some(false),
+        (a, Type::Fn(..)) if solid(a) || matches!(a, Type::Array(_)) => Some(false),
         // Arrays of plain values are of one kind.
         (Type::Array(a), Type::Array(b)) if (a.is_prim() || b.is_prim()) && a != b => Some(false),
         _ => None,
@@ -986,6 +989,12 @@ fn rest_of<'a>(a: &Expr, r: &'a Expr) -> Option<&'a Expr> {
 }
 
 pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
+    if let ExprKind::Logic { and, l, r } = &mut e.kind
+        && !matches!(l.kind, ExprKind::Bool(_))
+    {
+        // `x == null || x != null && f(x)`: the second test asks what the first has said.
+        asked_again(r, l, *and);
+    }
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, .. } if matches!(of.kind, ExprKind::Null) => Some(ExprKind::Bool(false)),
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -1038,6 +1047,20 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         ExprKind::Op(name, args) if name == "stream.filter" && tests_there(&args[1]) => {
             args.truncate(1);
             Some(ExprKind::Op("stream.there".into(), std::mem::take(args)))
+        }
+        // The list of a set that has one thing.
+        ExprKind::Op(name, args)
+            if name == "list.copy"
+                && matches!(&args[0].kind, ExprKind::Op(of, things) if of == "set.of" && things.len() == 1) =>
+        {
+            let ExprKind::Op(_, things) = &mut args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Op("list.of".into(), std::mem::take(things)))
+        }
+        // `things.iterator().next()`, where the things are there already.
+        ExprKind::Op(name, args) if name == "opt.need" && first_of(&args[0]).is_some() => {
+            let things = first_of(&args[0]).expect("checked").clone();
+            let op = if matches!(things.ty, Type::Set(_)) { "set.first" } else { "list.first" };
+            Some(ExprKind::Op(op.into(), vec![things]))
         }
         // `new int[][] {null}[0]`
         ExprKind::Index { array, index }
@@ -1337,15 +1360,6 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             _ => None,
         },
         ExprKind::Logic { l, r, .. } if pure(l) && crate::cached::same_test(l, r) => Some(take(l).kind),
-        // `x == null || x != null && f(x)`: the second test asks what the first has said.
-        ExprKind::Logic { and, l, r }
-            if matches!(&r.kind, ExprKind::Logic { and: inner, l: again, .. }
-                    if inner != and && crate::cached::same_test(&crate::tidy::opposite(l), again)) =>
-        {
-            let ExprKind::Logic { r: rest, .. } = &mut r.kind else { unreachable!("checked") };
-            let rest = Box::new(take(rest));
-            Some(ExprKind::Logic { and: *and, l: Box::new(take(l)), r: rest })
-        }
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
@@ -1403,6 +1417,52 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
     };
     if let Some(kind) = kind {
         e.kind = kind;
+    }
+}
+
+/// The collection that `e` is the first of, if it is one that something has.
+fn first_of(e: &Expr) -> Option<&Expr> {
+    fn of<'a>(e: &'a Expr, op: &str) -> Option<&'a Expr> {
+        match &e.kind {
+            ExprKind::Op(name, args) if name == op => args.first(),
+            _ => None,
+        }
+    }
+    let things = of(of(e, "stream.first")?, "stream")?;
+    let whole = matches!(things.ty, Type::List(_) | Type::Set(_)) && !matches!(things.kind, ExprKind::Op(..));
+    whole.then_some(things)
+}
+
+/// Takes the test away that `e` asks first, if it is `test`, which has given `holds` right before;
+/// says whether it was.
+fn asked_again(e: &mut Expr, test: &Expr, holds: bool) -> bool {
+    use crate::cached::same_test;
+    let said = |e: &Expr| match &e.kind {
+        ExprKind::Bool(b) => Some(*b),
+        _ => None,
+    };
+    if same_test(e, test) || same_test(e, &crate::tidy::opposite(test)) {
+        e.kind = ExprKind::Bool(same_test(e, test) == holds);
+        return true;
+    }
+    match &mut e.kind {
+        ExprKind::Unary { op: UnOp::Not, e: inner } => {
+            let again = asked_again(inner, test, holds);
+            if let Some(b) = said(inner).filter(|_| again) {
+                e.kind = ExprKind::Bool(!b);
+            }
+            again
+        }
+        ExprKind::Logic { and, l, r } => {
+            let again = asked_again(l, test, holds);
+            match said(l).filter(|_| again) {
+                Some(b) if b == *and => *e = take(r),
+                Some(b) => e.kind = ExprKind::Bool(b),
+                None => {}
+            }
+            again
+        }
+        _ => false,
     }
 }
 

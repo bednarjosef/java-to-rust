@@ -352,6 +352,11 @@ impl Touches {
         self.deeds(p, body).changes_elements()
     }
 
+    /// Whether running `body` can change what is in a container like those of the type.
+    pub fn changes_like(&self, p: &Closed, body: &[Stmt], like: &Type) -> bool {
+        self.deeds(p, body).changes & within(like) != 0
+    }
+
     /// Whether working out `value` gives another container to the field that `at` says.
     pub fn replaces(&self, p: &Closed, value: &Expr, at: &Expr) -> bool {
         let deeds = self.deeds(p, &[Stmt { line: value.line, kind: StmtKind::Expr(value.clone()) }]);
@@ -761,6 +766,7 @@ fn change(e: &Expr, own: &HashSet<&str>, deeds: &mut Deeds) {
 
 /// The same for one of these kinds that is in `e`, if not `e` itself.
 fn change_of(e: &Expr, of: Kinds, own: &HashSet<&str>, deeds: &mut Deeds) {
+    let e = built_on(e);
     match &e.kind {
         ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
             deeds.changed.insert((class.clone(), name.clone()));
@@ -769,6 +775,7 @@ fn change_of(e: &Expr, of: Kinds, own: &HashSet<&str>, deeds: &mut Deeds) {
         }
         ExprKind::Index { array, .. } => change_of(array, of, own, deeds),
         ExprKind::Local(n) if own.contains(n.as_str()) => {}
+        _ if e.ty == Type::Builder && fresh(e) => {}
         _ => {
             deeds.loose |= of;
             deeds.changes |= of;
@@ -777,9 +784,19 @@ fn change_of(e: &Expr, of: Kinds, own: &HashSet<&str>, deeds: &mut Deeds) {
     }
 }
 
+/// The builder that `text.append(one).append(more)` gives: the one that it adds to.
+fn built_on(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Op(op, args) if op.starts_with("sb.") && e.ty == Type::Builder => {
+            args.first().filter(|on| on.ty == Type::Builder).map_or(e, built_on)
+        }
+        _ => e,
+    }
+}
+
 /// Whether it makes a container that nothing else has.
 pub fn fresh(e: &Expr) -> bool {
-    match &e.kind {
+    match &built_on(e).kind {
         ExprKind::Op(name, _) => {
             name.contains(".new")
                 || name.contains(".copy")
