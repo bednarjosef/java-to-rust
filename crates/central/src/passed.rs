@@ -194,6 +194,10 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             continue;
         }
         let args = 0..sites[0].args.len();
+        // The library's own constructors share a name, whatever they are given.
+        if sites.iter().any(|s| s.args.len() != args.len()) {
+            continue;
+        }
         // Most methods get nothing at all that a field of another argument has.
         if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i).is_empty())) {
             continue;

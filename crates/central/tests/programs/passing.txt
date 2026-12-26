@@ -558,6 +558,7 @@ whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
 whole-program/AskedByInterface
+whole-program/AskedForNothing
 whole-program/AskedLater
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines

@@ -1583,7 +1583,13 @@ impl Gen<'_> {
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
             ExprKind::Logic { and, l, r } => {
-                let c = if *and { (**l).clone() } else { crate::tidy::not(l) };
+                let mut c = if *and { (**l).clone() } else { crate::tidy::not(l) };
+                // What is new in it is a condition, as the whole is.
+                crate::ir::rewrite(&mut c, &mut |part| {
+                    if part.id == 0 {
+                        part.id = e.id;
+                    }
+                });
                 let c = self.cond(&c, r);
                 let then = self.effect(r);
                 self.leave(c.1);
