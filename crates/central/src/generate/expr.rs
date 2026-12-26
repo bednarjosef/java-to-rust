@@ -289,6 +289,13 @@ impl Gen<'_> {
                 self.local(n, write)
             }
             ExprKind::This => self.this_val(ty, write),
+            ExprKind::Field { obj, class, .. }
+                if !matches!(obj.kind, ExprKind::This)
+                    && self.p.classes.get(class).is_some_and(|c| !c.absent)
+                    && !self.p.created.iter().any(|c| self.p.extends(c, class)) =>
+            {
+                self.of_nobody(Some(obj), ty)
+            }
             ExprKind::Field { obj, class, name } => {
                 let v = self.field(e, obj, class, name, write);
                 match first_apart(&v.code).filter(|_| top) {
@@ -2974,6 +2981,31 @@ impl Gen<'_> {
             || self.aliases.iter().any(|(_, l)| is(l, n))
     }
 
+    /// What asks an object of a class for something that nobody ever makes one of: it fails, since
+    /// the object is missing.
+    fn of_nobody(&mut self, object: Option<&Expr>, ty: Ty) -> Val {
+        self.panics = true;
+        let Some(object) = object.filter(|r| self.f.null(self.f.of(r))) else {
+            return self.own_val("unreachable!()", ATOM, ty);
+        };
+        let v = self.val(object, false);
+        if is_none(&v.code) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let v = self.needed(v, object, false);
+        let v = self.solid(v, false);
+        // The handle of an object is a value, even where no object is.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+            return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+        }
+        // There are such objects, but none of this class.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let star = if v.mode == Mode::Own { "" } else { "*" };
+        self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn call(
         &mut self,
@@ -3017,32 +3049,12 @@ impl Gen<'_> {
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
-            // No object of the class is ever made: what the call fails with is that it is missing.
-            self.panics = true;
-            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
-                return self.own_val("unreachable!()", ATOM, ty);
-            };
-            if !args.iter().all(crate::infer::pure) {
+            if recv.is_some_and(|r| self.f.null(self.f.of(r))) && !args.iter().all(crate::infer::pure) {
                 let code = self
                     .error("a call on an object that is always missing, with arguments that do something");
                 return self.own_val(code, ATOM, ty);
             }
-            let v = self.val(recv, false);
-            if is_none(&v.code) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let v = self.needed(v, recv, false);
-            let v = self.solid(v, false);
-            // The handle of an object is a value, even where no object is.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
-                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
-            }
-            // There are such objects, but none of this class.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let star = if v.mode == Mode::Own { "" } else { "*" };
-            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
+            return self.of_nobody(recv, ty);
         };
         // The object is of the only class that has the method, whatever interface asks for it.
         let known = recv.is_some_and(|r| {

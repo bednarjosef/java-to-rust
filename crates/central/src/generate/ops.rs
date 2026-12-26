@@ -6007,6 +6007,7 @@ impl Gen<'_> {
                     {
                         f.to_string()
                     }
+                    _ if !super::mentions(&made.code, &p) => format!("|_| {}", made.code),
                     _ => format!("|{p}| {}", made.code),
                 };
                 Val { mode: made.mode, ty, null: true, ..out!("{code}.{how}({f})") }

@@ -8,7 +8,7 @@ use crate::ir::*;
 use crate::left::Place;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::HashMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of a member that holds its value.
 pub const VALUE: &str = "value";
@@ -44,6 +44,10 @@ struct Unions<'a> {
     own: HashMap<String, usize>,
     /// The families of which two values are asked whether they are the same, each with a place that does.
     compared: BTreeMap<usize, (MethodKey, u32)>,
+    /// Those whose values are asked whether they are an object of a known class.
+    met: BTreeSet<usize>,
+    /// The classes for kinds of values that something is cast to, but that none of the family has.
+    unmade: Vec<String>,
 }
 
 /// The program with families for the places that hold unlike values, or `None` where there are none.
@@ -137,6 +141,8 @@ impl<'a> Unions<'a> {
             locals: HashMap::new(),
             own: HashMap::new(),
             compared: BTreeMap::new(),
+            met: BTreeSet::new(),
+            unmade: Vec::new(),
         }
     }
 
@@ -163,10 +169,7 @@ impl<'a> Unions<'a> {
         }
         let mut u = tests.u;
         for (i, (method, line)) in u.compared.clone() {
-            // Numbers and texts are not objects here.
-            let object =
-                |m: &Member| !m.of.is_prim() && !matches!(m.of, Type::Str | Type::Boxed(_) | Type::Fn(..));
-            if !u.all[i].members.iter().all(object) {
+            if !u.all[i].members.iter().all(|m| object(&m.of)) {
                 u.method = method;
                 u.error(line, "whether two values of any kind are the same object".into());
             }
@@ -697,7 +700,12 @@ impl<'a> Unions<'a> {
         if !looks(&any) || !looks(&one) {
             return self.error(line, "whether an object that has no name is the same as another".into());
         }
-        self.compared.entry(u).or_insert((self.method.clone(), line));
+        // An object of a known class can only be one of its own kind.
+        if object(&one.ty) && self.union(&one.ty).is_none() && one.ty != Type::Any {
+            self.met.insert(u);
+        } else {
+            self.compared.entry(u).or_insert((self.method.clone(), line));
+        }
         let test = |kind| expr(Type::Bool, line, kind);
         let missing = |e: &Expr| {
             !self.f.narrowed.contains(&e.id)
@@ -890,7 +898,7 @@ impl<'a> Unions<'a> {
             let text = "toString/0";
             let above = method(text, MethodKind::Instance, Vec::new(), Type::Str, None);
             out.methods.insert((u.class.clone(), text.to_string()), above);
-            let compared = self.compared.keys().any(|c| std::ptr::eq(&self.all[*c], u));
+            let compared = self.compared.keys().chain(&self.met).any(|c| std::ptr::eq(&self.all[*c], u));
             let whole = Type::Class(u.class.clone(), Vec::new());
             let other = || vec![Param { name: "other".into(), ty: whole.clone() }];
             if compared {
@@ -913,6 +921,7 @@ impl<'a> Unions<'a> {
                     let (l, r) = (Box::new(field.clone()), Box::new(expr(m.of.clone(), 0, kind)));
                     let same = test(ExprKind::Binary { op: BinOp::Eq, l, r });
                     let both = ExprKind::Logic { and: true, l: Box::new(is), r: Box::new(same) };
+                    let both = if object(&m.of) { both } else { ExprKind::Bool(false) };
                     let body = Some(vec![stmt(StmtKind::Return(Some(test(both))))]);
                     let is = method(SAME, MethodKind::Instance, other(), Type::Bool, body);
                     out.methods.insert((m.class.clone(), SAME.to_string()), is);
@@ -928,7 +937,9 @@ impl<'a> Unions<'a> {
                 let params = vec![Param { name: VALUE.into(), ty: m.of.clone() }];
                 let ctor = method("<init>/1", MethodKind::Ctor, params, own, body);
                 out.methods.insert((m.class.clone(), "<init>/1".to_string()), ctor);
-                out.created.insert(m.class.clone());
+                if !self.unmade.contains(&m.class) {
+                    out.created.insert(m.class.clone());
+                }
             }
         }
         out.settle();
@@ -941,6 +952,11 @@ impl<'a> Unions<'a> {
             t => self.p.names.get(&format!("{t:?}")).cloned().unwrap_or_default(),
         }
     }
+}
+
+/// Whether the values of the type are objects of their own: numbers and texts are none here.
+fn object(t: &Type) -> bool {
+    !t.is_prim() && !matches!(t, Type::Str | Type::Boxed(_) | Type::Fn(..))
 }
 
 /// The types directly in `t`, as [`Facts`] has them.
@@ -1156,18 +1172,40 @@ impl Tests<'_> {
                 }
                 let Some(u) = self.u.union(&of.ty) else { return };
                 let class = class.clone();
-                let of = std::mem::replace(&mut **of, nothing());
+                let mut of = std::mem::replace(&mut **of, nothing());
+                let mut found = None;
+                if named.is_some() && !plain(&of) {
+                    // What is tested and then named is looked for once.
+                    let local = self.local(&of);
+                    let ExprKind::Local(name) = &local.kind else { return };
+                    let (name, ty) = (name.clone(), of.ty.clone());
+                    let value = std::mem::replace(&mut of, local.clone());
+                    let mut init = Some(value);
+                    if !first {
+                        let set = ExprKind::Assign {
+                            target: Box::new(local),
+                            value: Box::new(init.take().unwrap_or_else(nothing)),
+                        };
+                        let set = vec![expr(ty.clone(), line, set)];
+                        found = Some(expr(Type::Bool, line, ExprKind::Op("done".into(), set)));
+                    }
+                    self.first.push(Stmt { line, kind: StmtKind::Let { name, ty, init } });
+                }
                 let value = named.is_some().then(|| of.clone());
                 e.kind = self.is(of, u, &class, line);
                 if let (Some(target), Some(value)) = (named, value) {
                     let ty = target.ty.clone();
                     let mut there = expr(ty.clone(), line, ExprKind::Null);
-                    self.cast(&mut there, value, u, false);
+                    self.cast(&mut there, value, u, None);
                     let set = ExprKind::Assign { target: Box::new(target), value: Box::new(there) };
                     let done = ExprKind::Op("done".into(), vec![expr(ty, line, set)]);
                     let test = expr(Type::Bool, line, std::mem::replace(&mut e.kind, ExprKind::Null));
                     let done = expr(Type::Bool, line, done);
                     e.kind = ExprKind::Logic { and: true, l: Box::new(test), r: Box::new(done) };
+                }
+                if let Some(found) = found {
+                    let test = expr(Type::Bool, line, std::mem::replace(&mut e.kind, ExprKind::Null));
+                    e.kind = ExprKind::Logic { and: true, l: Box::new(found), r: Box::new(test) };
                 }
             }
             // `(int) value`: what is missing fails here.
@@ -1199,7 +1237,7 @@ impl Tests<'_> {
                     return;
                 }
                 let of = std::mem::replace(&mut **of, nothing());
-                self.cast(e, of, u, first);
+                self.cast(e, of, u, Some(first));
             }
             _ => {}
         }
@@ -1271,8 +1309,26 @@ impl Tests<'_> {
             self.u.error(line, "a test for a class that has values of many kinds".into());
         }
         let found = self.matching(u, class);
-        if !plain(&of) && found.len() != 1 || !plain(&of) && !found[0].2 {
-            self.u.error(line, "a test of a value of any kind that is not in a variable".into());
+        if !plain(&of) && !matches!(&found[..], [(_, _, true)]) {
+            let answer = |pats, is| {
+                let value = expr(Type::Bool, line, ExprKind::Bool(is));
+                Arm { pats, guard: None, body: vec![Stmt { line, kind: StmtKind::Yield(value) }] }
+            };
+            let kinds = found.into_iter().map(|(member, _, whole)| {
+                let ty = Type::Class(member, Vec::new());
+                if whole {
+                    return Pat::Type { class: ty, bind: None };
+                }
+                let inside = Pat::Type { class: class.clone(), bind: None };
+                Pat::Record { class: ty, fields: vec![VALUE.into()], subs: vec![inside] }
+            });
+            let kinds: Vec<Pat> = kinds.collect();
+            let mut arms = Vec::new();
+            if !kinds.is_empty() {
+                arms.push(answer(kinds, true));
+            }
+            arms.push(answer(vec![Pat::Null, Pat::Default], false));
+            return ExprKind::Match { subject: Box::new(of), arms };
         }
         let one = |of: Expr, (member, inner, whole): (String, Type, bool)| {
             let ty = Type::Class(member.clone(), Vec::new());
@@ -1293,26 +1349,59 @@ impl Tests<'_> {
         any.map_or(ExprKind::Bool(false), |e| e.kind)
     }
 
-    fn cast(&mut self, e: &mut Expr, mut of: Expr, u: usize, first: bool) {
+    /// A new local for a value that is needed twice.
+    fn local(&mut self, of: &Expr) -> Expr {
+        self.fresh += 1;
+        let name = format!("{}#cast{}", self.hint(of), self.fresh);
+        expr(of.ty.clone(), of.line, ExprKind::Local(name))
+    }
+
+    /// Makes `e` the value in `of` as one of the type that `e` has. `first` says whether nothing with an
+    /// effect runs before it in its statement; it is `None` for a value that was tested to be one.
+    fn cast(&mut self, e: &mut Expr, mut of: Expr, u: usize, first: Option<bool>) {
         let line = e.line;
-        let found = self.matching(u, &e.ty);
-        let [(member, inner, whole)] = &found[..] else {
-            return self.u.error(line, format!("a cast to {:?} of a value of any kind", e.ty));
-        };
-        let missing = !self.u.f.narrowed.contains(&of.id)
+        let mut found = self.matching(u, &e.ty);
+        if found.is_empty() {
+            // No value of the family is one: it is missing, or the cast fails.
+            let class = self.u.member(u, &e.ty.clone());
+            self.u.unmade.push(class);
+            found = self.matching(u, &e.ty);
+        }
+        let missing = first.is_some()
+            && !self.u.f.narrowed.contains(&of.id)
             && self.u.f.exprs.get(of.id as usize).copied().flatten().is_none_or(|t| self.u.f.null(t));
-        if self.caught && !plain(&of) {
-            if !first {
-                return self.u.error(line, "a cast of a value of any kind inside an expression".into());
+        let twice = self.caught && missing && !e.ty.is_prim() && !plain(&of);
+        if found.len() != 1 || twice && first != Some(true) {
+            let to = e.ty.clone();
+            let yields = |e: Expr| vec![Stmt { line, kind: StmtKind::Yield(e) }];
+            let mut arms = Vec::new();
+            if missing && !to.is_prim() {
+                let null = expr(to.clone(), line, ExprKind::Null);
+                arms.push(Arm { pats: vec![Pat::Null], guard: None, body: yields(null) });
             }
-            self.fresh += 1;
-            let name = format!("{}#cast{}", self.hint(&of), self.fresh);
-            let ty = of.ty.clone();
-            let local = expr(ty.clone(), line, ExprKind::Local(name.clone()));
+            for (i, (member, inner, whole)) in found.into_iter().enumerate() {
+                let name = format!("{}#kind{i}", self.hint(&of));
+                let class = Type::Class(member.clone(), Vec::new());
+                let one = expr(class.clone(), line, ExprKind::Local(name.clone()));
+                let kind = ExprKind::Field { obj: Box::new(one), class: member, name: VALUE.into() };
+                let value = expr(inner, line, kind);
+                let value =
+                    if whole { value } else { expr(to.clone(), line, ExprKind::Cast(Box::new(value))) };
+                let pats = vec![Pat::Type { class, bind: Some(name) }];
+                arms.push(Arm { pats, guard: None, body: yields(value) });
+            }
+            *e = expr(to, line, ExprKind::Match { subject: Box::new(of), arms });
+            return;
+        }
+        if twice {
+            let local = self.local(&of);
+            let ExprKind::Local(name) = &local.kind else { return };
+            let (name, ty) = (name.clone(), of.ty.clone());
             let init = std::mem::replace(&mut of, local);
             self.first.push(Stmt { line, kind: StmtKind::Let { name, ty, init: Some(init) } });
         }
-        let (member, inner, whole, to) = (member.clone(), inner.clone(), *whole, e.ty.clone());
+        let Some((member, inner, whole)) = found.pop() else { return };
+        let to = e.ty.clone();
         let boxed = !to.is_prim();
         let value = |of: Expr| {
             let cast = expr(Type::Class(member.clone(), Vec::new()), line, ExprKind::Cast(Box::new(of)));

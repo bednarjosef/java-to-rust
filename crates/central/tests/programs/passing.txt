@@ -460,6 +460,7 @@ whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CastsInside
 whole-program/CausesAndMessages
 whole-program/ChainsInTables
 whole-program/CharacterSteps
@@ -604,6 +605,7 @@ whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
 whole-program/OneOrTheOther
+whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OptionalTexts
 whole-program/OrderInTexts
