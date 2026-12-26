@@ -848,7 +848,9 @@ impl Gen<'_> {
                         text.push_str(&format!("{{{name}{spec}}}"));
                     } else {
                         text.push_str(&format!("{{{spec}}}"));
-                        let whole = code.starts_with('(') && super::closing(code) == Some(code.len() - 1);
+                        let whole = code.starts_with('(')
+                            && super::closing(code) == Some(code.len() - 1)
+                            && matches!(syn::parse_str(code), Ok(syn::Expr::Paren(_)));
                         args.push(if whole { &code[1..code.len() - 1] } else { code }.to_string());
                     }
                 }
