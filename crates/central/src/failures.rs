@@ -116,6 +116,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.copy_range" if args.len() > 3 => out.push("ArrayIndex"),
             "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")

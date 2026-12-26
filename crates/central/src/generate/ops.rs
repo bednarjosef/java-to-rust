@@ -2772,6 +2772,10 @@ impl Gen<'_> {
                         vec![
                             backwards(),
                             (any(vec![low, Some(format!("{start} > {length}"))]), index, message),
+                    "array.copy_range" if args.len() > 3 => {
+                        let test = any(vec![low, Some(wrong), Some(format!("{end} > {length}"))]);
+                        vec![(test, index, message)]
+                    }
                         ]
                     }
                     "array.fill_range" | "array.sort_range" => {
