@@ -851,6 +851,7 @@ whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SinkOfChars
 whole-program/SkipListValues
+whole-program/SmallArraysByName
 whole-program/SmallCollectionMethods
 whole-program/SmallObjectsFilledFirst
 whole-program/SmallResultsAcrossCrates

@@ -11,6 +11,8 @@ pub struct Types {
     fields: HashMap<String, HashMap<String, Type>>,
     /// What the functions give, by the type whose `impl` they are in and their name.
     returns: HashMap<(String, String), Type>,
+    /// The constants and statics.
+    constants: HashMap<String, Type>,
 }
 
 /// Where a local gets its value from.
@@ -38,6 +40,8 @@ struct Local<'a> {
 pub struct Locals<'a> {
     of: String,
     all: Vec<Local<'a>>,
+    /// What is put into the locals that hold a list, each with its place.
+    put: Vec<(String, &'a Expr)>,
 }
 
 impl Types {
@@ -56,7 +60,12 @@ impl Types {
                 returns.insert((of, sig.ident.to_string()), (**ty).clone());
             }
         }
-        Types { fields, returns }
+        let constants = file.items.iter().filter_map(|item| match item {
+            syn::Item::Const(c) => Some((c.ident.to_string(), (*c.ty).clone())),
+            syn::Item::Static(s) => Some((s.ident.to_string(), (*s.ty).clone())),
+            _ => None,
+        });
+        Types { fields, returns, constants: constants.collect() }
     }
 
     pub fn field(&self, of: &str, name: &str) -> Option<&Type> {
@@ -86,10 +95,23 @@ impl Types {
                     return named(&locals.of);
                 }
                 let here = at(e).start;
-                let known = locals.all.iter().rfind(|l| l.name == name && l.from <= here && here < l.to)?;
+                let known = locals.all.iter().rfind(|l| l.name == name && l.from <= here && here < l.to);
+                let Some(known) = known else {
+                    return self.constants.get(&name).cloned().map(plain);
+                };
                 match &known.source {
                     Source::Typed(ty) => (*ty).clone(),
-                    Source::Value(e) => self.look(e, locals, deep)?,
+                    Source::Value(e) => match self.look(e, locals, deep) {
+                        Some(ty) => ty,
+                        None if is_made_empty(e) => {
+                            let within = |at: usize| known.from <= at && at < known.to;
+                            let first =
+                                locals.put.iter().find(|(n, e)| *n == name && within(at(*e).start))?;
+                            let inside = self.look(first.1, locals, deep)?;
+                            syn::parse_quote!(Vec<#inside>)
+                        }
+                        None => return None,
+                    },
                     Source::Element(e) => element(&self.look(e, locals, deep)?)?,
                     Source::Inside(e) => part(&self.look(e, locals, deep)?, 0)?,
                     Source::Field(of, name) => self.field(of, name)?.clone(),
@@ -103,11 +125,20 @@ impl Types {
             }
             Expr::Index(i) => element(&self.look(&i.expr, locals, deep)?)?,
             Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
+            Expr::Array(a) => {
+                let (n, inside) = (a.elems.len(), a.elems.first().and_then(|e| self.look(e, locals, deep)));
+                let inside = inside.unwrap_or(syn::parse_quote!(_));
+                syn::parse_quote!([#inside; #n])
+            }
+            Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+                let inside = self.look(arguments(&m.mac)?.first()?, locals, deep)?;
+                syn::parse_quote!(Vec<#inside>)
+            }
             Expr::Call(c) => {
                 let Expr::Path(p) = &*c.func else { return None };
                 let mut names = p.path.segments.iter().rev().map(|s| s.ident.to_string());
                 let (name, of) = (names.next()?, names.next().unwrap_or_default());
-                if of == "mem" {
+                if of == "mem" || name == "from" && matches!(of.as_str(), "VecDeque" | "BinaryHeap") {
                     return self.look(c.args.first()?, locals, deep);
                 }
                 let of = if of == "Self" { locals.of.clone() } else { of };
@@ -145,6 +176,15 @@ impl Types {
         };
         Some(plain(found))
     }
+}
+
+/// Whether it is a list with nothing in it yet.
+fn is_made_empty(e: &Expr) -> bool {
+    let Expr::Call(c) = e else { return false };
+    let Expr::Path(p) = &*c.func else { return false };
+    let names: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let [of, name] = &names[..] else { return false };
+    matches!(of.as_str(), "Vec" | "VecDeque" | "BinaryHeap") && (name == "new" || name == "with_capacity")
 }
 
 /// The type behind references and boxes.
@@ -198,7 +238,7 @@ impl<'a> Locals<'a> {
     }
 
     pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {
-        let mut locals = Locals { of: of.to_string(), all: Vec::new() };
+        let mut locals = Locals { of: of.to_string(), all: Vec::new(), put: Vec::new() };
         for input in &sig.inputs {
             if let syn::FnArg::Typed(p) = input
                 && let Pat::Ident(name) = &*p.pat
@@ -361,7 +401,15 @@ impl<'a> Visit<'a> for Locals<'a> {
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         self.visit_expr(&m.receiver);
-        let each = EACH.contains(&m.method.to_string().as_str());
+        let method = m.method.to_string();
+        if let Expr::Path(p) = &*m.receiver
+            && let Some(name) = p.path.get_ident()
+            && let Some(put) = m.args.first().filter(|_| m.args.len() == 1)
+            && matches!(method.as_str(), "push" | "push_back" | "push_front")
+        {
+            self.put.push((name.to_string(), put));
+        }
+        let each = EACH.contains(&method.as_str());
         for a in &m.args {
             match a {
                 Expr::Closure(c) => self.given(c, each.then_some(&*m.receiver)),
