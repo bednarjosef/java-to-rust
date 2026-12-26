@@ -1517,6 +1517,19 @@ impl Gen<'_> {
             self.top = true;
             return self.own(value, ty);
         }
+        // A copy that takes the place of what it is a copy of is the same to everybody.
+        if let ExprKind::Assign { target, value } = &e.kind
+            && let ExprKind::Op(copy, of) = &value.kind
+            && copy == "array.clone"
+            && super::expr::same_place(&of[0], target)
+            && !self.pooled_node(self.f.of(target))
+            && match &target.kind {
+                ExprKind::Local(n) => self.locals.get(n).is_some_and(|l| l.mode == Mode::Own && l.declared),
+                kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Static { .. }),
+            }
+        {
+            return String::new();
+        }
         self.top = true;
         let code = found_first(self.effect(e));
         self.top = false;

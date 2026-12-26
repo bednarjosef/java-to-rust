@@ -558,6 +558,7 @@ whole-program/ArrayVariants
 whole-program/ArraysFromTheirNumbers
 whole-program/ArraysInStretches
 whole-program/ArraysOfNullFields
+whole-program/ArraysThatGrowByOne
 whole-program/AskedAnyway
 whole-program/AskedByInterface
 whole-program/AskedLater

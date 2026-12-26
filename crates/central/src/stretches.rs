@@ -3,7 +3,7 @@
 //! copy of `a` and gets `x` pushed to it, it needs no zeros first, and nothing in it is ever missing.
 //! What is known of the lengths says that the stretches are all of the array.
 
-use crate::fill::{same_size, skips, stays};
+use crate::fill::{same, same_size, skips, stays};
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, assigns};
@@ -12,6 +12,66 @@ use hashbrown::{HashMap, HashSet};
 /// The round of a loop, in what is reckoned with the positions in it.
 const ROUND: &str = "#round";
 
+/// Whether the statements put something else in the place: a loop goes on with the old array.
+fn replaces(body: &[Stmt], place: &Expr) -> bool {
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| found |= matches!(&e.kind, ExprKind::Assign { target, .. } if same(target, place)),
+        &mut |_| {},
+    );
+    found
+}
+
+/// Notes what the expression only asks an array for, or gives a new one to.
+fn asks(e: &Expr, fine: &mut HashSet<*const Expr>) {
+    match &e.kind {
+        ExprKind::Index { array, .. } => _ = fine.insert(&raw const **array),
+        ExprKind::Assign { target, value } => {
+            let new = match &value.kind {
+                ExprKind::NewArray(_) | ExprKind::Items(_) => true,
+                ExprKind::Op(op, _) => {
+                    matches!(
+                        op.as_str(),
+                        "array.copy_of" | "array.copy_range" | "array.clone" | "stream.to_array"
+                    )
+                }
+                _ => false,
+            };
+            if new {
+                fine.insert(&raw const **target);
+            }
+        }
+        ExprKind::Op(op, args) => {
+            let asks = matches!(
+                op.as_str(),
+                "array.len"
+                    | "array.copy_of"
+                    | "array.copy_range"
+                    | "array.clone"
+                    | "array.text"
+                    | "array.stream"
+                    | "array.sort"
+                    | "array.fill"
+                    | "array.copy"
+            );
+            if asks {
+                fine.extend(args.iter().map(std::ptr::from_ref));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `x` in `names = Arrays.copyOf(names, names.length + x)`.
+fn longer<'a>(target: &Expr, value: &'a Expr) -> Option<&'a Expr> {
+    let ExprKind::Op(op, args) = &value.kind else { return None };
+    let ExprKind::Binary { op: BinOp::Add, l, r } = &args.get(1)?.kind else { return None };
+    let ExprKind::Op(len, of) = &l.kind else { return None };
+    (op == "array.copy_of" && same(&args[0], target) && len == "array.len" && same(&of[0], target))
+        .then_some(&**r)
+}
+
 /// Whether somebody waits for a failure in the middle of an array.
 pub fn waits(p: &Closed) -> bool {
     ["ArrayIndex", "Size"].iter().any(|f| crate::simplify::caught(p, f))
@@ -19,6 +79,7 @@ pub fn waits(p: &Closed) -> bool {
 
 /// Rewrites the arrays in the body of a method that are filled stretch by stretch.
 pub fn stretches(body: &mut Vec<Stmt>) {
+    by_one(body);
     let mut made = false;
     walk(
         body,
@@ -47,6 +108,96 @@ pub fn stretches(body: &mut Vec<Stmt>) {
     look.stmts(body);
     for name in look.done {
         forget(body, &name);
+    }
+}
+
+/// `names.push(name);` for `names = Arrays.copyOf(names, names.length + 1); names[names.length - 1] = name;`.
+/// Where somebody else can have the old array, it is a copy that gets the name.
+fn by_one(body: &mut Vec<Stmt>) {
+    let mut fine = HashSet::new();
+    let whole: &[Stmt] = body;
+    let (mut locals, mut walked) = (HashSet::new(), Vec::new());
+    walk(whole, &mut |e| asks(e, &mut fine), &mut |s| match &s.kind {
+        StmtKind::Each { over, body, .. } if !replaces(body, over) => walked.push(std::ptr::from_ref(over)),
+        StmtKind::Return(Some(given)) => walked.push(std::ptr::from_ref(given)),
+        StmtKind::Let { name, init: Some(new), .. }
+            if matches!(new.kind, ExprKind::NewArray(_) | ExprKind::Items(_)) =>
+        {
+            locals.insert(name.clone());
+        }
+        _ => {}
+    });
+    fine.extend(walked);
+    let mut later = 0;
+    walk(
+        whole,
+        &mut |e| {
+            if let ExprKind::Local(n) = &e.kind
+                && !fine.contains(&std::ptr::from_ref(e))
+            {
+                locals.remove(n);
+            }
+            later += usize::from(
+                matches!(&e.kind, ExprKind::Assign { target, value } if longer(target, value).is_some()),
+            );
+        },
+        &mut |_| {},
+    );
+    if later == 0 {
+        return;
+    }
+    each_list(body, &mut |list| {
+        let mut i = 0;
+        while i + 1 < list.len() {
+            if let Some((place, value)) = more(&list[i], &list[i + 1]) {
+                let push = ExprKind::Op("array.push".into(), vec![place.clone(), value]);
+                let line = list[i + 1].line;
+                list[i + 1].kind = StmtKind::Expr(Expr { id: 0, ty: Type::Void, line, kind: push });
+                if matches!(&place.kind, ExprKind::Local(n) if locals.contains(n)) {
+                    list.remove(i);
+                    continue;
+                }
+                let copy = ExprKind::Op("array.clone".into(), vec![place.clone()]);
+                if let StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) = &mut list[i].kind {
+                    value.kind = copy;
+                }
+            }
+            i += 1;
+        }
+    });
+}
+
+/// The array that the two statements make one longer, and what comes in the last place.
+fn more(first: &Stmt, second: &Stmt) -> Option<(Expr, Expr)> {
+    let StmtKind::Expr(Expr { kind: ExprKind::Assign { target: place, value: copy }, .. }) = &first.kind
+    else {
+        return None;
+    };
+    let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &second.kind else {
+        return None;
+    };
+    let ExprKind::Index { array, index } = &target.kind else { return None };
+    let ExprKind::Binary { op: BinOp::Sub, l, r } = &index.kind else { return None };
+    let ExprKind::Op(len, of) = &l.kind else { return None };
+    let one = |e: &Expr| matches!(e.kind, ExprKind::Int(1));
+    let whole = one(longer(place, copy)?) && one(r) && len == "array.len";
+    let mut seen = false;
+    walk_expr(value, &mut |e| seen |= same(e, place) || !calm(e), &mut |_| {});
+    (whole && !seen && same(array, place) && same(&of[0], place))
+        .then(|| ((**place).clone(), (**value).clone()))
+}
+
+/// Whether nothing of the program runs for it.
+fn calm(e: &Expr) -> bool {
+    !matches!(e.kind, ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::Lambda { .. })
+}
+
+/// Calls `f` on every list of statements.
+fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    f(body);
+    for s in body {
+        own_bodies(s, &mut |b| each_list(b, f));
+        inner_bodies(s, &mut |b| each_list(b, f));
     }
 }
 
