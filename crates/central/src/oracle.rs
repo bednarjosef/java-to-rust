@@ -42,6 +42,8 @@ const WORKERS: usize = 4;
 const TRIES: usize = 16;
 /// The same for a large program.
 const FEW: usize = 1;
+/// How many rounds it takes at the most to write a large program again.
+const AGAIN: usize = 12;
 
 /// Writes the program, and its support library, another way.
 type Step<'a> = &'a dyn Fn(&str, Option<String>) -> Option<(String, Option<String>)>;
@@ -594,11 +596,30 @@ impl Oracle<'_> {
         Err(Refusal::mistake("the decisions about the program do not settle"))
     }
 
+    /// The program written again by someone who knows from the start what is shared: what the places
+    /// around it needed before that was known may be needless.
+    fn known_better(&self, best: &Draft) -> Option<(Draft, Checked)> {
+        let stays = |r: &&Repair| {
+            cost(r) >= POOL || matches!(r, Repair::Wrap(_) | Repair::Parts(_) | Repair::Level(..))
+        };
+        let kept: HashSet<Repair> = best.repairs.iter().filter(stays).cloned().collect();
+        self.last.take();
+        let again = self.repaired(kept, &HashSet::new(), AGAIN, &mut |_| Answer::No);
+        let Ok(Repaired::Fine(draft, checked)) = again else { return None };
+        self.say(|| format!("known from the start, it costs {} for {}", draft.cost(), best.cost()));
+        (draft.cost() < best.cost()).then_some((draft, checked))
+    }
+
     /// Takes back the repairs that the program does without: those that a later one made needless,
     /// and those that never were the remedy.
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
         let most = if self.large { FEW } else { TRIES };
+        if self.large
+            && let Some(better) = self.known_better(&best)
+        {
+            return Ok(better);
+        }
         // What wraps around has to stay: only a build can tell.
         let mut open: Vec<Repair> =
             best.repairs.iter().filter(|r| !matches!(r, Repair::Wrap(_))).cloned().collect();
