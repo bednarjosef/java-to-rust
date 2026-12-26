@@ -460,6 +460,9 @@ impl Patterns {
             for ctor in ctors {
                 let key = (class.clone(), ctor);
                 let Some(m) = p.methods.get_mut(&key) else { continue };
+                if m.params.iter().any(|q| assigns(m.body.as_deref().unwrap_or_default(), &q.name)) {
+                    continue;
+                }
                 let params = m.params.clone();
                 let names = crate::tidy::names(&m.params, m.body.as_deref().unwrap_or_default());
                 for s in m.body.iter_mut().flatten() {

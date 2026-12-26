@@ -744,7 +744,9 @@ impl Gen<'_> {
             e,
             &mut |e| {
                 let changed = match &e.kind {
-                    ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
+                    ExprKind::Op(name, args) if crate::touches::changes(name) => {
+                        crate::touches::changed(name, args)
+                    }
                     ExprKind::Call { class, method, recv: Some(recv), .. }
                         if self.d.mutable_self.contains(&self.group_of(&(class.clone(), method.clone()))) =>
                     {

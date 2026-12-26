@@ -43,7 +43,7 @@ fn kinds(t: &Type) -> Kinds {
 }
 
 /// A number below 8 for a type that is not an object.
-fn prim(t: &Type) -> u32 {
+pub fn prim(t: &Type) -> u32 {
     match t {
         Type::Bool => 0,
         Type::I8 => 1,
@@ -622,12 +622,27 @@ fn handed<'a>(e: &'a Expr, given: &HashSet<&str>, f: &mut dyn FnMut(&'a Type)) {
     }
 }
 
-fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, statics: &mut Vec<Place>) {
+fn look_at<'a>(
+    p: &Closed,
+    body: &'a [Stmt],
+    given: &HashSet<&str>,
+    out: &mut Found,
+    statics: &mut Vec<Place>,
+) {
     // The containers that it makes itself: nobody else sees what it does to them.
     let mut own: HashSet<&str> = HashSet::new();
+    let mut others: HashSet<&str> = HashSet::new();
     let mut under: Vec<MethodKey> = Vec::new();
     let mut fails = false;
-    walk(body, &mut |_| {}, &mut |s| match &s.kind {
+    let mut assigns = |e: &'a Expr| {
+        if let ExprKind::Assign { target, value } = &e.kind
+            && let ExprKind::Local(n) = &target.kind
+            && !fresh(value)
+        {
+            others.insert(n);
+        }
+    };
+    walk(body, &mut assigns, &mut |s| match &s.kind {
         StmtKind::Construct { on: Type::Class(c, _), ctor, args } => {
             under.push((c.clone(), ctor.clone()));
             args.iter().for_each(|a| handed(a, given, &mut |t| _ = out.kept.insert(functions(t))));
@@ -638,6 +653,7 @@ fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, st
         StmtKind::Throw(_) => fails = true,
         _ => {}
     });
+    own.retain(|n| !others.contains(n));
     out.calls.extend(under);
     // What it makes texts of, and what the library compares for it.
     let (mut told, mut compared): (HashSet<&Type>, HashSet<&Type>) = (HashSet::new(), HashSet::new());
@@ -703,7 +719,7 @@ fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, st
                 } else if name == crate::made::MADE {
                     deeds.acts = true;
                 } else if !reads(name) && !prints {
-                    match args.first() {
+                    match changed(name, args) {
                         // Taking something away through an iterator changes what it goes through.
                         Some(a) if matches!(name.as_str(), "iter.remove" | "iter.set") => {
                             change_of(a, Kinds::MAX, &HashSet::new(), deeds);
@@ -789,12 +805,22 @@ fn assigns_local_of(one: &Expr, other: &Expr) -> bool {
     read
 }
 
-/// Whether the operation changes the container, text or source that it is given first.
+/// What an operation that changes something changes: the container, text or source that it is given
+/// first, but for a copy from one array to another.
+pub fn changed<'a>(op: &str, args: &'a [Expr]) -> Option<&'a Expr> {
+    if op == "array.copy" { args.get(2) } else { args.first() }
+}
+
+/// Whether the operation changes a container, text or source that it is given: [`changed`] says which.
 pub fn changes(op: &str) -> bool {
-    const HOW: [&str; 21] = [
-        "add", "clear", "compute", "delete", "fill", "insert", "merge", "next", "offer", "poll", "pop",
-        "push", "put", "remove", "replace", "retain", "rotate", "set", "shuffle", "sort", "swap",
+    const HOW: [&str; 24] = [
+        "add", "append", "clear", "compute", "delete", "fill", "heap_", "insert", "merge", "next", "offer",
+        "poll", "pop", "push", "put", "remove", "replace", "retain", "rotate", "set", "shuffle", "sort",
+        "swap", "take",
     ];
+    if op == "array.copy" {
+        return true;
+    }
     match op.split_once('.') {
         None => HOW.iter().any(|h| op.starts_with(h)),
         Some((of, does)) => {
@@ -802,6 +828,41 @@ pub fn changes(op: &str) -> bool {
                 && (HOW.iter().any(|h| does.starts_with(h)) || does == "reverse")
         }
     }
+}
+
+/// Whether a function that can still run after the statements has such an expression in it.
+pub fn in_later(body: &[Stmt], is: &dyn Fn(&Expr) -> bool) -> bool {
+    const AT_ONCE: [&str; 15] = [
+        "array.sort",
+        "for_each",
+        "into.",
+        "list.max",
+        "list.min",
+        "list.re",
+        "list.sort",
+        "map.compute",
+        "map.for_each",
+        "map.merge",
+        "map.re",
+        "opt.",
+        "remove_if",
+        "sort",
+        "stream.",
+    ];
+    let mut now: Vec<&Expr> = Vec::new();
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Op(op, args) if AT_ONCE.iter().any(|a| op.starts_with(a)) => now.extend(args),
+            ExprKind::Lambda { body, .. } if !now.iter().any(|a| std::ptr::eq(*a, e)) => {
+                walk(body, &mut |e| found |= is(e), &mut |_| {});
+            }
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found
 }
 
 /// The locals that working out `e` gives other values.
@@ -872,7 +933,7 @@ pub fn fresh(e: &Expr) -> bool {
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
     const READERS: [&str; 76] = [
-        "array.copy",
+        "array.copy_",
         "array.empty",
         "array.len",
         "array.text",

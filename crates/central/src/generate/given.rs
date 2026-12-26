@@ -147,11 +147,14 @@ fn put(code: &str, made: &Made, first: bool) -> Option<String> {
 }
 
 /// Puts what the statements after the one that makes a container put into it where it is made.
-/// Each statement is what comes before it, and itself.
-pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
+/// Each statement is what comes before it, and itself. `alike`: whether two elements of the container that
+/// the statement makes can count as one and still be told apart. A sorted one keeps the first of them where
+/// they are put into it one by one, and the last where it is made from all.
+pub fn given<T>(parts: &mut Vec<(String, String, T)>, alike: &dyn Fn(&str, &T) -> bool) {
     let mut at = 0;
     while at < parts.len() {
         if let Some(this) = made(&parts[at].1) {
+            let alone = EMPTY[this.kind].0.starts_with("BTree") && alike(&parts[at].1, &parts[at].2);
             let (mut items, mut taken) = (Vec::new(), Vec::new());
             let mut passed: Vec<String> = Vec::new();
             for (i, (pre, code, _)) in parts.iter().enumerate().skip(at + 1) {
@@ -163,6 +166,9 @@ pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
                 {
                     items.push(item);
                     taken.push(i);
+                    if alone {
+                        break;
+                    }
                 } else if let Some(other) = made(code) {
                     passed.push(other.name.to_string());
                 } else {
@@ -184,7 +190,9 @@ pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
 /// The same for statements that are text already, one to a line.
 pub fn given_in(code: &str) -> String {
     let mut parts: Vec<_> = code.lines().map(|l| (String::new(), l.to_string(), ())).collect();
-    given(&mut parts);
+    // What is in it is only known by its type, if that is there.
+    let plain = ["<String", "<&", "<char", "<i", "<u", "<bool"];
+    given(&mut parts, &|code, ()| !plain.iter().any(|of| code.contains(of)));
     parts.into_iter().map(|(_, line, ())| line + "\n").collect()
 }
 
@@ -194,8 +202,18 @@ mod tests {
 
     fn after(code: &[&str]) -> Vec<String> {
         let mut parts: Vec<_> = code.iter().map(|c| (String::new(), c.to_string(), ())).collect();
-        given(&mut parts);
+        given(&mut parts, &|code, ()| code.contains("Card"));
         parts.into_iter().map(|p| p.1).collect()
+    }
+
+    #[test]
+    fn a_sorted_set() {
+        let code = |of: &str| {
+            let made = format!("let mut s: BTreeSet<{of}> = BTreeSet::new();");
+            after(&[&made, "s.insert(a);", "s.insert(b);"])
+        };
+        assert_eq!(code("i32"), ["let mut s: BTreeSet<i32> = BTreeSet::from([a, b]);"]);
+        assert_eq!(code("Card"), ["let mut s: BTreeSet<Card> = BTreeSet::from([a]);", "s.insert(b);"]);
     }
 
     #[test]

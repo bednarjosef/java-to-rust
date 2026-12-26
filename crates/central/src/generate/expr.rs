@@ -375,7 +375,7 @@ impl Gen<'_> {
                 self.element(array, index, fate, "at", write)
             }
             ExprKind::Assign { target, value } => {
-                if let Some((target, at)) = self.found_once(target, value) {
+                if let Some((target, at)) = self.found_once(target, value, e) {
                     let code = self.assign(&target, value);
                     let v = self.val(&target, false);
                     let code_ = if self.is_copy(v.ty) { v.code.clone() } else { self.adapt_ref(&v, v.null) };
@@ -387,14 +387,18 @@ impl Gen<'_> {
                 }
             }
             ExprKind::Update { target, op, value, at, post } => {
-                let code = self.update(target, *op, value, at);
-                let v = self.val(target, false);
+                let Some((target, first)) = self.found_once(target, value, e) else {
+                    let code = self.error("a change whose value is used, of a place found by calls");
+                    return self.own_val(code, ATOM, ty);
+                };
+                let code = self.update(&target, *op, value, at);
+                let v = self.val(&target, false);
                 let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
-                    format!("{{ let {name} = {}; {code}; {name} }}", v.code)
+                    format!("{{ {first}let {name} = {}; {code}; {name} }}", v.code)
                 } else {
-                    format!("{{ {code}; {} }}", v.code)
+                    format!("{{ {first}{code}; {} }}", v.code)
                 };
                 Val { mode: Mode::Own, ..self.own_val(text, BLOCK, v.ty) }
             }
@@ -3011,8 +3015,8 @@ impl Gen<'_> {
     }
 
     /// The place with what works out its index done before, in a local, where the place is asked for
-    /// twice and finding it again would do something or find another one.
-    fn found_once(&mut self, target: &Expr, value: &Expr) -> Option<(Expr, String)> {
+    /// twice and finding it again would do something or find another one. `whole` gives it its value.
+    fn found_once(&mut self, target: &Expr, value: &Expr, whole: &Expr) -> Option<(Expr, String)> {
         let still = |e: &Expr| {
             let mut moves = false;
             let read = |e: &Expr, by: &Expr| {
@@ -3038,12 +3042,18 @@ impl Gen<'_> {
             );
             crate::infer::pure(e) && !moves
         };
-        let ExprKind::Index { array, index } = &target.kind else {
-            return crate::infer::pure(target).then(|| (target.clone(), String::new()));
+        let again = |e: &Expr| crate::infer::pure(e) || !self.plan.touches.ordered(self.p, e, whole);
+        let array = match &target.kind {
+            ExprKind::Index { array, .. } => array,
+            ExprKind::Field { obj, .. } => obj,
+            _ => target,
         };
-        if !crate::infer::pure(array) {
+        if !again(array) {
             return None;
         }
+        let ExprKind::Index { index, .. } = &target.kind else {
+            return Some((target.clone(), String::new()));
+        };
         if still(index) {
             return Some((target.clone(), String::new()));
         }
@@ -3054,7 +3064,7 @@ impl Gen<'_> {
         let local = Local { size: true, declared: true, ..Local::new(&name, Mode::Own, ty) };
         self.locals.insert(name.clone(), local);
         let index = Expr { kind: ExprKind::Local(name.clone()), ..(**index).clone() };
-        let kind = ExprKind::Index { array: array.clone(), index: Box::new(index) };
+        let kind = ExprKind::Index { array: Box::new(array.clone()), index: Box::new(index) };
         Some((Expr { kind, ..target.clone() }, format!("let {name} = {at}; ")))
     }
 
@@ -3120,7 +3130,7 @@ impl Gen<'_> {
                 }
                 // `m.put(k, m.remove(old))`
                 changing |= matches!(&e.kind, ExprKind::Op(name, of) if crate::touches::changes(name)
-                    && of.first().is_some_and(|of| crate::fill::same(of, at)));
+                    && crate::touches::changed(name, of).is_some_and(|of| crate::fill::same(of, at)));
             };
             walk_expr(part, call, &mut |_| {});
         }
@@ -4242,6 +4252,7 @@ impl Gen<'_> {
         if let ExprKind::Concat(parts) = &value.kind
             && same_place(&parts[0], target)
             && !self.f.null(to)
+            && !self.changed_in_parts(&parts[1..], target)
         {
             let place = self.val(target, true);
             return self.append(&place.code, &parts[1..].iter().collect::<Vec<_>>());
@@ -4342,6 +4353,12 @@ impl Gen<'_> {
         format!("{place}[{i}] = {code}")
     }
 
+    /// Whether working out one of the parts gives the text another value, which the program does not add
+    /// them to: `s += s += "b"`.
+    fn changed_in_parts(&self, parts: &[Expr], text: &Expr) -> bool {
+        parts.iter().any(|p| !crate::infer::pure(p) && self.changes(&super::body::Then::Expr(p), text))
+    }
+
     fn assign_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
         let code = self.assigned_local(n, value, to);
         // The value can still read what the local held; what follows cannot.
@@ -4357,6 +4374,7 @@ impl Gen<'_> {
             && matches!(&parts[0].kind, ExprKind::Local(m) if m == n)
             && l.mode == Mode::Own
             && !l.null
+            && !self.changed_in_parts(&parts[1..], &parts[0])
         {
             self.touch_local(n);
             return self.append(&l.rust, &parts[1..].iter().collect::<Vec<_>>());

@@ -58,6 +58,7 @@ mod fill;
 mod filled;
 mod flags;
 mod formats;
+mod found;
 mod functional;
 mod gathered;
 mod generate;

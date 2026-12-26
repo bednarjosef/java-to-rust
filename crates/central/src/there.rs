@@ -738,7 +738,12 @@ impl Walker<'_> {
             }
             ExprKind::Is { e, .. } if truth => self.learn(place(e)),
             ExprKind::Logic { and, l, r } if *and == truth => {
+                let known = std::mem::take(&mut self.known);
                 self.learn_from(l, truth);
+                // What the second part changes is not what the first has looked at.
+                walk_expr(r, &mut |e| self.forget_after(e), &mut |_| {});
+                let learnt = std::mem::replace(&mut self.known, known);
+                self.known.extend(learnt);
                 self.learn_from(r, truth);
             }
             ExprKind::Unary { op: UnOp::Not, e } => self.learn_from(e, !truth),

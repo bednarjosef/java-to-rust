@@ -263,15 +263,7 @@ impl Follower<'_> {
             if !homes.iter().any(|(x, _)| mentions(&others, x) || mentions(rest, x)) {
                 continue;
             }
-            let short = called.1.params[j].name.clone();
-            let mut name = short.clone();
-            for n in 2.. {
-                if !self.names.contains(&name) {
-                    break;
-                }
-                name = format!("{short}{n}");
-            }
-            self.names.insert(name.clone());
+            let name = self.free(called.1.params[j].name.clone());
             let named = self.new(ExprKind::Local(name.clone()), ty.clone(), s.line);
             let made = std::mem::replace(&mut args[j], named);
             return Some((Stmt { line: s.line, kind: StmtKind::Let { name, ty, init: Some(made) } }, then));
@@ -393,6 +385,15 @@ impl Follower<'_> {
             return Some(lets);
         }
         None
+    }
+
+    /// `name`, or that with a number where the method has it already.
+    fn free(&mut self, name: String) -> String {
+        let others = (2..).map(|n| format!("{name}{n}"));
+        let free = std::iter::once(name.clone()).chain(others).find(|n| !self.names.contains(n));
+        let free = free.expect("there is no end of them");
+        self.names.insert(free.clone());
+        free
     }
 
     fn number(&mut self, e: &mut Expr) {
@@ -726,7 +727,7 @@ impl Follower<'_> {
             let index = self.new(ExprKind::Int(n), Type::I32, line);
             return Some((element(&list, index, &elem), None));
         }
-        let name = format!("{x}Index");
+        let name = self.free(format!("{x}Index"));
         let mut again = list.clone();
         rewrite(&mut again, &mut |e| self.number(e));
         let length = self.new(ExprKind::Op("len".into(), vec![again]), Type::I32, line);

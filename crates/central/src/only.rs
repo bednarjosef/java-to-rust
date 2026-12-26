@@ -6,7 +6,7 @@ use crate::dissolve::{each_list, made_empty};
 use crate::generate::root::class_of;
 use crate::infer::{Facts, infer, pure};
 use crate::ir::*;
-use crate::specialize::{Closed, MethodKey, Static, dissolved};
+use crate::specialize::{Closed, MethodKey, Static, assigns, dissolved};
 use crate::touches::{Touches, UNSAID};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -320,6 +320,17 @@ fn without(p: &Closed, class: &str) -> Option<Closed> {
     if let Some(body) = &mut out.methods.get_mut(&maker).expect("asked above").body {
         let times = |place: &(String, String)| given.iter().filter(|(p, _)| p == place).count();
         let params = &p.methods[&maker].params;
+        // What a parameter is given, unless it gets something else on the way, or is named again as what
+        // is made for it only once.
+        let argument = |n: &str| {
+            let value = params.iter().position(|q| q.name == n).map(|i| &args[i])?;
+            let whole = p.methods[&maker].body.as_deref().unwrap_or_default();
+            let mut named = 0;
+            let mut see = |e: &Expr| named += usize::from(matches!(&e.kind, ExprKind::Local(m) if m == n));
+            walk(whole, &mut see, &mut |_| {});
+            let literal = is_literal(value) || matches!(value.kind, ExprKind::Enum { .. });
+            (!assigns(whole, n) && (literal || named == 1)).then_some(value)
+        };
         let mut at = 0;
         body.retain(|s| {
             at += 1;
@@ -330,7 +341,7 @@ fn without(p: &Closed, class: &str) -> Option<Closed> {
             let place = (class.clone(), name.clone());
             // It is made once, with these arguments.
             let value = match &value.kind {
-                ExprKind::Local(n) => params.iter().position(|q| q.name == *n).map_or(&**value, |i| &args[i]),
+                ExprKind::Local(n) => argument(n).unwrap_or(value),
                 _ => value,
             };
             if !given.contains(&(place.clone(), at - 1)) || times(&place) > 1 || !fixed(value) {

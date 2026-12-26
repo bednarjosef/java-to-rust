@@ -34,7 +34,7 @@ pub fn entries(p: &mut Closed) {
     }
 }
 
-/// The classes whose objects are made without anything that fails or calls something.
+/// The classes whose objects are made without anything that fails, calls something or changes another one.
 fn quiet(p: &Closed) -> HashSet<(String, String)> {
     let mut out = HashSet::new();
     for (key, m) in &p.methods {
@@ -44,10 +44,18 @@ fn quiet(p: &Closed) -> HashSet<(String, String)> {
         let loud = std::cell::Cell::new(false);
         walk(
             m.body.as_deref().unwrap_or_default(),
-            &mut |e| {
-                if matches!(e.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) {
-                    loud.set(true);
+            &mut |e| match &e.kind {
+                ExprKind::Call { .. } | ExprKind::Match { .. } => loud.set(true),
+                // `made++` tells how many there are.
+                ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                    let own = match &target.kind {
+                        ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::This),
+                        ExprKind::Local(_) => true,
+                        _ => false,
+                    };
+                    loud.set(loud.get() || !own);
                 }
+                _ => {}
             },
             &mut |s| {
                 if matches!(
@@ -854,6 +862,10 @@ impl LookUps<'_> {
 
     /// The first read of what is there, if all of the statements read what the test has seen.
     fn get(&self, at: &Seen, body: &[Stmt]) -> Option<Expr> {
+        // A function that runs later can find something else there.
+        if crate::touches::in_later(body, &|e| at.reads(e)) {
+            return None;
+        }
         if let Seen::Key(at) = at
             && !self.full(&at.0)
         {

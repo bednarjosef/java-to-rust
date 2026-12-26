@@ -7,11 +7,13 @@
 use crate::ir::*;
 use crate::left;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
+use hashbrown::HashSet;
 use std::collections::BTreeSet;
 
 /// Makes the streams that are kept lists.
 pub fn improve(p: &mut Closed) {
-    let mut drain = Drain { next: p.exprs, goes_on: goes_on(p) };
+    let mut drain = Drain { next: p.exprs, goes_on: goes_on(p), late: late(p) };
     for (k, m) in p.methods.iter_mut() {
         let goes_on = drain.goes_on.contains(k);
         match &mut m.ret {
@@ -72,6 +74,41 @@ pub fn goes_on(p: &Closed) -> BTreeSet<MethodKey> {
 struct Drain {
     next: ExprId,
     goes_on: BTreeSet<MethodKey>,
+    late: HashSet<ExprId>,
+}
+
+/// The streams in variables that do not give what they would if they ran where they are made: what they
+/// ask for changes before their last use, or they do something while others do, too.
+fn late(p: &Closed) -> HashSet<ExprId> {
+    let kept = |s: &Stmt| matches!(&s.kind, StmtKind::Let { ty: Type::Stream(_), init: Some(_), .. });
+    let mut some = Vec::new();
+    for m in p.methods.values().filter_map(|m| m.body.as_deref()) {
+        let mut found = false;
+        walk(m, &mut |_| {}, &mut |s| found |= kept(s));
+        some.extend(found.then_some(m));
+    }
+    let mut out = HashSet::new();
+    if some.is_empty() {
+        return out;
+    }
+    let touches = Touches::find(p);
+    let acts = |body: &[Stmt]| touches.alters(p, body) || touches.tells(p, body);
+    for body in some {
+        crate::dissolve::each_list(&mut body.to_vec(), &mut |list| {
+            for (i, s) in list.iter().enumerate() {
+                let StmtKind::Let { name, ty: Type::Stream(_), init: Some(init) } = &s.kind else { continue };
+                let uses = |s: &Stmt| crate::still::mentions(std::slice::from_ref(s), name);
+                let Some(last) = list.iter().rposition(uses).filter(|last| *last > i) else { continue };
+                let between = &list[i + 1..last];
+                let shows = touches.changes(p, between, init)
+                    || acts(between) && acts(&[Stmt { line: s.line, kind: StmtKind::Expr(init.clone()) }]);
+                if shows {
+                    out.insert(init.id);
+                }
+            }
+        });
+    }
+    out
 }
 
 /// Whether the operation takes the elements of its first operand one after the other.
@@ -189,7 +226,7 @@ impl Drain {
                 if !matches!(op.as_str(), "call" | "same_value" | "todo")
                     && (op == "opt.stream" || !op.starts_with("opt.")) =>
             {
-                let stays = !wanted && stays_with(e, &self.goes_on);
+                let stays = !wanted && (stays_with(e, &self.goes_on) || self.late.contains(&e.id));
                 self.within(e);
                 e.ty = Type::Stream(Box::new(of.clone()));
                 if wanted {
@@ -218,7 +255,7 @@ impl Drain {
     }
 
     fn refuse(&mut self, e: &mut Expr, of: Type) {
-        let what = "a stream without an end, or with steps that show, that is kept in a variable";
+        let what = "a stream without an end, or whose steps show when they run, that is kept in a variable";
         self.next += 1;
         let text = Expr { id: self.next, ty: Type::Str, line: e.line, kind: ExprKind::Str(what.into()) };
         *e = Expr { ty: Type::List(Box::new(of)), kind: ExprKind::Op("todo".into(), vec![text]), ..*e };
