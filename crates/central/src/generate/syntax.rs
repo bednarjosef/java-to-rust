@@ -3,9 +3,32 @@
 use super::edits::{At, Edits, at};
 use hashbrown::HashSet;
 use proc_macro2::{TokenStream, TokenTree};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Token};
+
+/// How many programs [`parsed`] remembers.
+const REMEMBERED: usize = 2;
+
+/// The program as a tree. Many steps look at the same text, one after the other: it is read once.
+pub fn parsed(text: &str) -> Option<Rc<syn::File>> {
+    thread_local! {
+        static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
+    }
+    let known = LAST.with_borrow(|last| last.iter().find(|(t, _)| t == text).map(|(_, file)| file.clone()));
+    if known.is_some() {
+        return known;
+    }
+    let file = Rc::new(syn::parse_file(text).ok()?);
+    LAST.with_borrow_mut(|last| {
+        last.truncate(REMEMBERED - 1);
+        last.push_front((text.to_string(), file.clone()));
+    });
+    Some(file)
+}
 
 /// The expressions that a macro is given. They stay in memory, as the program does.
 pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
@@ -320,7 +343,7 @@ pub fn joined(text: &str) -> Option<String> {
         Text(String),
         Block(String, Vec<&'a str>),
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut parts: Vec<Part> = Vec::new();
     let mut from = 0;
     for item in &file.items {

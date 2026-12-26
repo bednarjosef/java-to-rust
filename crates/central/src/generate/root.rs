@@ -5,7 +5,8 @@ use super::edits::{At, Edits, at};
 use super::ids::Pool;
 use super::snake;
 use super::syntax::{
-    Brackets, all_fields, all_functions, arguments, bare, is_name, names_in, takes_world, times, type_name,
+    Brackets, all_fields, all_functions, arguments, bare, is_name, names_in, parsed, takes_world, times,
+    type_name,
 };
 use crate::ir::{ExprKind, MethodKind, walk};
 use crate::specialize::Closed;
@@ -45,7 +46,7 @@ pub fn class_of(p: &Closed) -> Option<String> {
 
 /// The program with what it shares in its one object of `root`'s, if it is made for that.
 pub fn flattened(text: &str, root: &Pool, pools: &[Pool]) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let whole = snake(&root.of);
     let noun = whole.rsplit('_').next().unwrap_or(&whole).to_string();
     let ways = [(noun.clone(), true), (noun, false), ("world".to_string(), false)];

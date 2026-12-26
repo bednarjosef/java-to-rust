@@ -3,7 +3,7 @@
 //! `let mut names = Vec::new(); for p in &people { names.push(p.name); }`.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_name, times, type_name};
+use super::syntax::{all_functions, arguments, bare, is_name, parsed, times, type_name};
 use super::typed::{Locals, Types};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -22,7 +22,7 @@ pub fn gathered(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let ordered = file
         .items
@@ -168,7 +168,7 @@ fn is_still(e: &Expr) -> bool {
 }
 
 impl Look<'_, '_> {
-    fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
+    fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
 

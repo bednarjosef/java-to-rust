@@ -6,7 +6,7 @@
 use crate::Refusal;
 use crate::ir::{Expr, ExprKind, Method, Program, Stmt, StmtKind, Type, children_mut, walk, walk_expr};
 use crate::specialize::{Closed, MethodKey};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ thread_local! {
     static AT: RefCell<Option<MethodKey>> = const { RefCell::new(None) };
     /// The passes that failed on the program.
     static SKIPPED: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
+    /// Whether the passes that run now all start again if one of them fails.
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
     /// How long each pass has taken so far, those that it runs included.
     static TOOK: RefCell<BTreeMap<&'static str, Duration>> = const { RefCell::new(BTreeMap::new()) };
 }
@@ -55,6 +57,10 @@ pub fn has_open(e: &Expr) -> bool {
 /// Runs a part of the translation, or gives what the panic in it says.
 fn caught<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|fault| {
+        // Not for the pass around the one that failed.
+        if fault.is::<Again>() {
+            std::panic::resume_unwind(fault);
+        }
         let text = fault.downcast_ref::<String>().cloned();
         text.or_else(|| fault.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
     })
@@ -83,11 +89,42 @@ pub fn pass<T: Clone, R: Default>(name: &'static str, p: &mut T, run: impl FnOnc
     if is_skipped(name) {
         return R::default();
     }
+    if AGAIN.get() {
+        return tried(name, || run(p)).unwrap_or_else(|| again());
+    }
     let before = p.clone();
     tried(name, || run(p)).unwrap_or_else(|| {
         *p = before;
         R::default()
     })
+}
+
+/// What a pass that fails throws, for all of them to start again.
+struct Again;
+
+/// Runs several passes on the program. If one of them panics, all start again without it: that is rare,
+/// and a copy of the program for each of them would take longer than most.
+pub fn passes<T: Clone>(p: &mut T, run: impl Fn(&mut T)) {
+    let before = p.clone();
+    let outer = AGAIN.replace(true);
+    let done = loop {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(p))) {
+            Err(fault) if fault.is::<Again>() => p.clone_from(&before),
+            done => break done,
+        }
+    };
+    AGAIN.set(outer);
+    done.unwrap_or_else(|fault| std::panic::resume_unwind(fault));
+}
+
+/// Whether the passes that run now start again by themselves if one of them fails.
+pub fn starts_again() -> bool {
+    AGAIN.get()
+}
+
+/// Lets them do that.
+pub fn again() -> ! {
+    std::panic::resume_unwind(Box::new(Again))
 }
 
 /// Runs a pass as [`pass`] does, for someone who has the program as it was before: `None` if it
@@ -459,6 +496,12 @@ mod tests {
         };
         assert!(!super::pass("clearing", &mut program, fails) && program == [1, 2]);
         assert!(super::is_skipped("clearing") && !super::is_skipped("adding"));
+        super::passes(&mut program, |p| {
+            super::pass("adding first", p, |p| p.push(3));
+            super::pass("around", p, |p| super::pass("failing", p, fails));
+        });
+        assert!(super::is_skipped("failing") && !super::is_skipped("around") && program == [1, 2, 3]);
+        program.pop();
         assert!(super::pass("adding", &mut program, |p| {
             p.push(3);
             true

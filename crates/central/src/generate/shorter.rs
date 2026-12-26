@@ -4,7 +4,7 @@
 
 use super::edits::{At, Edits, at};
 use super::gathered::calm;
-use super::syntax::{all_functions, arguments, bare, goes_first, is_name, still, times, times_alone};
+use super::syntax::{all_functions, arguments, bare, goes_first, is_name, parsed, still, times, times_alone};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -24,7 +24,7 @@ pub fn shorter(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut look = Look { text, lent: HashSet::new(), found: Vec::new() };
     for (_, _, sig, block) in all_functions(&file) {
         look.lent = sig.inputs.iter().filter_map(lent).collect();
@@ -165,7 +165,7 @@ fn is_text(e: &Expr) -> bool {
 }
 
 impl Look<'_> {
-    fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
+    fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
 

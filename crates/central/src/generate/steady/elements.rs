@@ -5,6 +5,7 @@
 //! That holds for as long as nothing else needs the list, or all that it is in: a loan ends there.
 
 use super::*;
+use crate::generate::syntax::parsed;
 use proc_macro2::{TokenStream, TokenTree};
 
 /// How often an element is needed before it gets a name.
@@ -26,7 +27,7 @@ const MORE: [&str; 10] = [
 
 /// The program with such names, but in the functions that are `refused`.
 pub fn elements(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let known = Known::new(&file);
     if known.ids.is_empty() {
         return None;

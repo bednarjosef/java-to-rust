@@ -10,7 +10,7 @@ mod walk;
 
 use super::edits::at;
 use super::ids::Pool;
-use super::syntax::{all_fields, all_functions, arguments, is_name, takes_world, type_name};
+use super::syntax::{all_fields, all_functions, arguments, is_name, parsed, takes_world, type_name};
 use super::types::{Scope, Types, bare_type, has_name};
 use hashbrown::{HashMap, HashSet};
 use syn::Expr;
@@ -18,7 +18,7 @@ use syn::visit::{self, Visit};
 
 /// The program with one of its types holding what only it knows of, and the type's name.
 pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(String, String)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(text, &file);
     // Those that are held already are gone from what is shared.
     let shared = |p: &&Pool| types.field("World", &p.name).is_some();

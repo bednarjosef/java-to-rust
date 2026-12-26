@@ -3,7 +3,7 @@
 
 use super::edits::{At, Edits, at};
 use super::plainly::is_quiet;
-use super::syntax::{all_functions, arguments, is_name, renamed, times_alone};
+use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
 use hashbrown::HashMap;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -24,7 +24,7 @@ pub fn repeated(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut found = false;
     for (_, _, sig, block) in all_functions(&file) {

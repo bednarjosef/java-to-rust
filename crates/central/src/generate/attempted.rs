@@ -3,14 +3,14 @@
 //! closure at all in a function that gives nothing where something fails.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, goes_first, is_name, still, times, times_alone};
+use super::syntax::{all_functions, arguments, goes_first, is_name, parsed, still, times, times_alone};
 use super::typed::{Locals, Types};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
 
 pub fn attempted(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let mut edits = Edits::new(text);
     let mut found = false;
@@ -246,7 +246,7 @@ impl Look<'_, '_> {
         true
     }
 
-    fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
+    fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
 

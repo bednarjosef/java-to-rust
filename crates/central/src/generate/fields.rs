@@ -2,7 +2,7 @@
 //! long row that only the constructor can tell apart; and what is empty at first is said once.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, first_in, goes_first, still, times, type_name};
+use super::syntax::{all_functions, first_in, goes_first, parsed, still, times, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -45,7 +45,7 @@ struct Site<'a> {
 /// The program with the names of the fields where a constructor took more values than anybody can tell
 /// apart.
 pub fn named(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut fillers: HashMap<(String, String), Filler> = HashMap::new();
     for item in &file.items {
         let syn::Item::Impl(i) = item else { continue };
@@ -449,7 +449,7 @@ impl Reads {
 
 /// The program where an object with many empty values says so once: `..Default::default()`.
 pub fn defaults(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let structs = Structs::of(&file);
     let mut long = Long { structs: &structs, within: String::new(), found: Vec::new() };
     long.visit_file(&file);
@@ -482,7 +482,7 @@ pub fn defaults(text: &str) -> Option<String> {
 /// The program where an object that has most of what another of its kind has says only what differs:
 /// `Self { width, ..self.clone() }`.
 pub fn kept(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let structs = Structs::of(&file);
     let mut like = Like {
         text,
@@ -513,7 +513,7 @@ pub fn kept(text: &str) -> Option<String> {
         let path = edits.text(&at(&made.path));
         let plain = structs.derives(of, "Copy");
         if let Some(Some(shared)) = only {
-            let part = at(shared);
+            let part = at(*shared);
             edits.put(part.start..at(&shared.args[0]).start, "");
             edits.put(at(&shared.args[0]).end..part.end, "");
         }
@@ -543,7 +543,7 @@ pub fn kept(text: &str) -> Option<String> {
 
 /// The program where a struct derives `Clone` that has a `clone` which copies each of its fields.
 pub fn cloned(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let structs = Structs::of(&file);
     let mut edits = Edits::new(text);
     let mut found = false;

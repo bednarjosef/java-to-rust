@@ -2,7 +2,7 @@
 //! has the `None`s that a new node begins with.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_name, times, times_alone};
+use super::syntax::{all_functions, arguments, is_name, parsed, times, times_alone};
 use hashbrown::HashMap;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -10,7 +10,7 @@ use syn::{Expr, Pat};
 
 /// The program without the parameters that are fields of a new object and always the same.
 pub fn spared(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut calls = Calls(HashMap::new());
     calls.visit_file(&file);
     let mut count: HashMap<String, usize> = HashMap::new();

@@ -4,9 +4,7 @@ use std::ops::Range;
 
 pub type At = Range<usize>;
 
-pub fn at(node: &impl syn::spanned::Spanned) -> At {
-    node.span().byte_range()
-}
+pub use super::ends::at;
 
 struct Edit {
     at: At,

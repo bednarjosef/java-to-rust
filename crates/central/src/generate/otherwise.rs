@@ -3,7 +3,7 @@
 
 use super::edits::{Edits, at};
 use super::maybe::opposite;
-use super::syntax::{all_functions, arguments};
+use super::syntax::{all_functions, arguments, parsed};
 use super::tails::tails;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Lifetime, Stmt};
@@ -25,7 +25,7 @@ pub fn otherwise(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut blocks = Blocks { edits: Edits::new(text), found: false };
     all_functions(&file).for_each(|f| blocks.visit_block(f.3));
     blocks.found.then(|| blocks.edits.rendered(&(0..text.len())))

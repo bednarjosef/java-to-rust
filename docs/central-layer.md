@@ -156,6 +156,8 @@ tell, takes a value that is there, and so does one that looks something up by it
 without. What was looked up to be kept in a list has to be found, unless the program ever asks whether
 something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
 later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
+The value that a round of a loop leaves for the next one in a variable has a name of its own until then
+([`latest.rs`](../crates/central/src/latest.rs)): `let row = read(line, last); .. last = Some(row);`.
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
@@ -165,7 +167,8 @@ subclasses is an `enum`, and what all kinds of a thing have stands beside the ki
 ([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
-are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
+are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
+change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
@@ -238,8 +241,9 @@ choice within a test is one more test, and a turn or a block that ends by itself
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
 `level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
-at once. Only the functions that it does not take like that go through the steps one by one, without
-those that it refuses there. rustfmt and clippy's own suggestions come last, if they are installed. A
+at once. For the functions that it does not take like that, all of them together, a search finds the step
+that each fails after, and they go through the others without it
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
 suggestion that the program does not build with is found by the function that the error is in, all such
 functions at once.
 

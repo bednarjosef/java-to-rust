@@ -14,7 +14,7 @@
 //! ```
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_assignment, names_in, times};
+use super::syntax::{all_functions, arguments, bare, is_assignment, names_in, parsed, times};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -37,7 +37,7 @@ pub fn stripped(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for (_, _, _, block) in all_functions(&file) {
@@ -101,7 +101,7 @@ fn all<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 impl<'t> Look<'t> {
-    fn at(&self, e: &impl syn::spanned::Spanned) -> &'t str {
+    fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &'t str {
         &self.text[at(e)]
     }
 

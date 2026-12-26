@@ -4,7 +4,7 @@
 
 use super::arms::Functions;
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_name, names_in, times};
+use super::syntax::{all_functions, arguments, is_name, names_in, parsed, times};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -14,7 +14,7 @@ const CHANGING: &str = "_mut";
 
 /// The program with such names, but in the functions that are `refused`.
 pub fn cases(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let kinds: HashSet<String> =
         all_functions(&file).filter(|f| gives_case(f.3)).map(|f| f.2.ident.to_string()).collect();
     if kinds.is_empty() {

@@ -3,6 +3,8 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+mod stepped;
+
 use crate::afresh::Links;
 use crate::generate::Wanted;
 use crate::generate::closing;
@@ -223,7 +225,7 @@ pub fn settle(
     let (main, support) = oracle.indexed(main, support, &pools)?;
     passed_step("objects found by their ids");
     let taken: Step = &|main, support| Some((locks::taken(main)?, support));
-    let main = oracle.but_refused((main, support.clone()), taken)?.0.0;
+    let main = oracle.but_refused((main, support.clone()), taken)?.0;
     let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
     passed_step("statements of their own");
     let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
@@ -447,7 +449,14 @@ impl Oracle<'_> {
             if ask && written.is_ok() {
                 ask = false;
                 let (looked_at, asked) = self.asked(&decisions);
-                if instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes {
+                let mut other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+                // What is in a pool now is so in the last text as well.
+                for r in &decisions.repairs {
+                    if let Repair::PoolNode(node) = r {
+                        other |= instead(Ask::Arrays(*node)) == Answer::Yes;
+                    }
+                }
+                if other {
                     return Ok(Drafted::Instead(decisions.repairs));
                 }
             }
@@ -485,6 +494,12 @@ impl Oracle<'_> {
             if self.large {
                 self.say(|| format!("the draft moved others: {}", decisions.others(&old).join(", ")));
                 settled = false;
+                if pools(&decisions.repairs) != before {
+                    // What the methods need of what is shared is found with that known.
+                    before = pools(&decisions.repairs);
+                    decisions = again(decisions);
+                    continue;
+                }
                 some = links.get_or_insert_with(|| self.links(&decisions)).affected(&old, &decisions);
             }
         }
@@ -764,64 +779,6 @@ impl Oracle<'_> {
         Ok((best, accepted))
     }
 
-    /// The program after several steps. Rustc looks at what comes of all of them; functions that it does
-    /// not accept then go through one step after the other, and stay without those that they cannot take.
-    fn stepped(
-        &self,
-        main: String,
-        support: Option<String>,
-        steps: &[Step],
-    ) -> Result<(String, Option<String>), Refusal> {
-        let all: Step = &|main, support| {
-            let mut now = (main.to_string(), support);
-            for step in steps {
-                now = step(&now.0, now.1.clone()).unwrap_or(now);
-            }
-            Some(now)
-        };
-        let (mut now, whole) = self.but_refused((main, support), all)?;
-        if !whole {
-            for step in steps {
-                now = self.but_refused(now, step)?.0;
-            }
-        }
-        Ok(now)
-    }
-
-    /// The program after a step, with the functions as they were where rustc has something against what
-    /// becomes of them. Whether there are none of those.
-    fn but_refused(
-        &self,
-        now: (String, Option<String>),
-        step: Step,
-    ) -> Result<((String, Option<String>), bool), Refusal> {
-        let Some((new, with)) = step(&now.0, now.1.clone()) else { return Ok((now, true)) };
-        let mut refused: HashSet<String> = HashSet::new();
-        for _ in 0..8 {
-            let text = arms::Functions::kept(&now.0, &new, &refused);
-            if text == now.0 && with == now.1 {
-                break;
-            }
-            let written = Written { main: text, ..Written::default() };
-            let draft = Draft { written, support: with.clone(), ..Draft::default() };
-            let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
-            if checked.errors.is_empty() {
-                return Ok(((draft.written.main, draft.support), refused.is_empty()));
-            }
-            let functions = arms::Functions::of(&draft.written.main);
-            let known = refused.len();
-            for e in &checked.errors {
-                self.say(|| format!("not in this function: {}", e.rendered));
-                refused.extend(e.about.iter().chain(&e.spans).filter_map(|p| functions.at(p.0)));
-            }
-            if refused.len() == known {
-                break;
-            }
-        }
-        let same = new == now.0;
-        Ok((now, same))
-    }
-
     /// The program with names for what is there, but where rustc has something against one.
     fn outright(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
@@ -906,7 +863,7 @@ impl Oracle<'_> {
     /// with what was taken out of its place for the others left there.
     fn narrowed(&self, main: String, support: &Option<String>, pools: &[Pool]) -> Result<String, Refusal> {
         let mut worlds: HashSet<String> = HashSet::from(["World".to_string()]);
-        if let Ok(file) = syn::parse_file(&main) {
+        if let Some(file) = syntax::parsed(&main) {
             let types =
                 |f: &syn::Fields, p: &Pool| f.iter().any(|f| f.ident.as_ref().is_some_and(|i| *i == p.name));
             for (of, fields) in syntax::all_fields(&file) {
@@ -1324,6 +1281,7 @@ impl Checker {
     fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
+        passed_step("  a text for rustc");
         let mut runs = Vec::new();
         for (i, draft) in drafts.iter().enumerate() {
             let kept = kept.as_ref().map(|d| d.join(key(draft, built)));

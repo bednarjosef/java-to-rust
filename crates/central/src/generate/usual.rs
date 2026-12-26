@@ -3,7 +3,7 @@
 //! for one that differs.
 
 use super::edits::{Edits, at};
-use super::syntax::still;
+use super::syntax::{parsed, still};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeMap;
 use syn::visit::{self, Visit};
@@ -17,7 +17,7 @@ const GIVEN: usize = 5;
 
 /// The program with such functions, if there is a struct for one.
 pub fn usual(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut structs: HashMap<String, &syn::FieldsNamed> = HashMap::new();
     for i in &file.items {
         if let Item::Struct(s) = i

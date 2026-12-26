@@ -4,7 +4,7 @@
 
 use super::arms::Functions;
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, arguments, type_name};
+use super::syntax::{all_functions, arguments, parsed, type_name};
 use super::typed::{Locals, Types};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -23,7 +23,7 @@ type Of = (String, String);
 
 /// The program with such methods, used everywhere but in the functions that are `refused`.
 pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let copied = copied(&file);
     // What is in such a field if it is there.
     let mut inner: HashMap<Of, &Type> = HashMap::new();

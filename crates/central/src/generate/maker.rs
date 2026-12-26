@@ -3,7 +3,7 @@
 
 use super::edits::{At, at};
 use super::snake;
-use super::syntax::{is_name, names_in};
+use super::syntax::{is_name, names_in, parsed};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -25,7 +25,7 @@ struct Filled<'a> {
 /// The program with a function that makes what it shares. `fold`: what the function begins with goes
 /// into the new object right away.
 pub fn made(text: &str, fold: bool) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let main = file.items.iter().find_map(|i| match i {
         syn::Item::Fn(f) if f.sig.ident == "main" => Some(f),
         _ => None,

@@ -4,7 +4,7 @@
 //! it for the whole of the body.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_name, names_in, times_alone};
+use super::syntax::{all_functions, arguments, is_name, names_in, parsed, times_alone};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, UnOp};
@@ -21,7 +21,7 @@ pub fn taken(text: &str) -> Option<String> {
 /// The program with each lock that the head of a loop or a branch takes given back before the body.
 pub fn released(text: &str) -> Option<String> {
     again_and_again(text, |text| {
-        let file = syn::parse_file(text).ok()?;
+        let file = parsed(text)?;
         let mut edits = Edits::new(text);
         let mut heads = Heads { edits: &mut edits, text, done: false };
         all_functions(&file).for_each(|(_, _, _, block)| heads.visit_block(block));
@@ -42,7 +42,7 @@ pub fn again_and_again(text: &str, step: impl Fn(&str) -> Option<String>) -> Opt
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut look = Look { edits: &mut edits, text, done: false };
     all_functions(&file).for_each(|(_, _, _, block)| look.visit_block(block));
@@ -53,7 +53,7 @@ fn once(text: &str) -> Option<String> {
 /// The program without one statement that takes a lock twice, and would wait for itself: `{ let n =
 /// n.lock().unwrap(); *n + *n }` for `*n.lock().unwrap() + *n.lock().unwrap()`.
 fn doubled(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut look = Doubled { edits: &mut edits, text, done: false };
     all_functions(&file).for_each(|(_, _, _, block)| look.visit_block(block));

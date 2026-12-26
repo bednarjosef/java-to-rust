@@ -641,7 +641,7 @@ pub fn children<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr), s: &mut dyn FnMut(
     });
 }
 
-fn parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
+pub fn parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
     match &e.kind {
         ExprKind::Field { obj, .. } => f(Part::Expr(obj)),
         ExprKind::Index { array: a, index: b }

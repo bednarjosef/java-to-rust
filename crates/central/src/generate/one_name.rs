@@ -3,7 +3,7 @@
 //! gives `next` the value after it. And a name begins where it has its value.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, arguments, is_name, times_alone};
+use super::syntax::{all_functions, arguments, is_name, parsed, times_alone};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, PatIdent, Stmt};
@@ -15,7 +15,7 @@ pub fn one_name(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut names = Names { edits: Edits::new(text), found: false };
     all_functions(&file).for_each(|(_, _, _, block)| names.visit_block(block));
     names.found.then(|| names.edits.rendered(&(0..text.len())))

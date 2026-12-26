@@ -2,14 +2,14 @@
 //! `let x = m[0]; let y = m[1];` in it, where nothing else asks for the array.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, bare, is_name, times};
+use super::syntax::{all_functions, bare, is_name, parsed, times};
 use super::typed::{Locals, Types};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, Stmt};
 
 pub fn pieces(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let mut edits = Edits::new(text);
     let mut any = false;

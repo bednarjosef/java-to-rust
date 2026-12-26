@@ -2,7 +2,7 @@
 //! `Err(e @ Error::Parse { .. }) => ..` that then asks for `e.pos()` and `e.message()`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_name, times_alone};
+use super::syntax::{all_functions, arguments, is_name, parsed, times_alone};
 use hashbrown::HashMap;
 use quote::ToTokens;
 use std::collections::BTreeSet;
@@ -18,7 +18,7 @@ enum Part {
 
 /// The program with its failures taken apart.
 pub fn caught(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let errors = Errors::find(&file)?;
     let mut look = Look { errors: &errors, edits: Edits::new(text), found: false };
     all_functions(&file).for_each(|f| look.visit_block(f.3));

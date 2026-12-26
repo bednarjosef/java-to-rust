@@ -212,7 +212,7 @@ pub fn close(program: &Program) -> Result<Closed, String> {
         same.insert(key(class, &args), one);
     }
     let mut out = if same.is_empty() && wide.is_empty() { first } else { close_with(program, same, wide)? };
-    made_simple(&mut out);
+    crate::left::passes(&mut out, made_simple);
     Ok(out)
 }
 
@@ -360,10 +360,13 @@ fn made_simple(p: &mut Closed) {
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
 pub fn dissolved(p: &mut Closed) {
-    let before = p.clone();
     // What fails does not run again: the others start again from what is known to be whole.
+    let before = (!crate::left::starts_again()).then(|| p.clone());
     while dissolved_once(p).is_none() {
-        p.clone_from(&before);
+        match &before {
+            Some(before) => p.clone_from(before),
+            None => crate::left::again(),
+        }
     }
 }
 

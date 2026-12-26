@@ -3,7 +3,7 @@
 //! a function of its own that did both.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, times, type_name};
+use super::syntax::{all_functions, arguments, parsed, times, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::collections::BTreeMap;
@@ -29,7 +29,7 @@ struct Maker {
 }
 
 pub fn added(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let lists = lists(&file);
     let mut count: HashMap<String, usize> = HashMap::new();
     for (_, _, sig, _) in all_functions(&file) {

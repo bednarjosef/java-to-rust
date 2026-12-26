@@ -2,7 +2,7 @@
 //! `stack.pop()` for `stack.push_front(x)` and `stack.pop_front()`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_fields, all_functions, arguments, bare, is_name, times, type_name};
+use super::syntax::{all_fields, all_functions, arguments, bare, is_name, parsed, times, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -103,7 +103,7 @@ pub fn stacked(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet
     if !text.contains("push_front") {
         return None;
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut changed = HashSet::new();
     let called =

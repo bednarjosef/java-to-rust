@@ -7,7 +7,7 @@ pub mod unpacked;
 mod walk;
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, bare, is_name, names_in, type_name};
+use super::syntax::{all_functions, bare, is_name, names_in, parsed, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::ops::Range;
@@ -55,7 +55,7 @@ pub enum Less {
 /// The program with patterns for its tests, and the functions that are new, with less for those of
 /// `refused`.
 pub fn armed(text: &str, refused: &HashMap<String, Less>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let kinds = Kinds::new(text, &file);
     let mut edits = Edits::new(text);
     let mut changed = HashSet::new();
@@ -92,7 +92,7 @@ pub struct Functions(Vec<(Range<usize>, String)>);
 
 impl Functions {
     pub fn of(text: &str) -> Functions {
-        let Ok(file) = syn::parse_file(text) else { return Functions(Vec::new()) };
+        let Some(file) = parsed(text) else { return Functions(Vec::new()) };
         let all = all_functions(&file);
         let all =
             all.map(|(of, _, sig, block)| (at(sig).start..at(block).end, format!("{of}::{}", sig.ident)));
@@ -104,18 +104,28 @@ impl Functions {
         if names.is_empty() {
             return new.to_string();
         }
-        let (from, to) = (Functions::of(old), Functions::of(new));
-        let named = |all: &Functions, name: &str| -> Vec<At> {
-            all.0.iter().filter(|(_, n)| n == name).map(|(at, _)| at.clone()).collect()
-        };
-        let mut edits = Edits::new(new);
-        for name in names {
-            let (from, to) = (named(&from, name), named(&to, name));
-            if from.len() == to.len() {
-                from.into_iter().zip(to).for_each(|(from, to)| edits.put(to, &old[from]));
+        let from = Functions::of(old);
+        let each: Vec<(&String, Vec<&str>)> =
+            names.iter().map(|name| (name, from.named(name).map(|at| &old[at]).collect())).collect();
+        Functions::with(new, &each.iter().map(|(name, texts)| (name.as_str(), &texts[..])).collect())
+    }
+
+    /// The program with other texts for some functions, where there are as many as it has of the name.
+    pub fn with(text: &str, others: &HashMap<&str, &[&str]>) -> String {
+        let all = Functions::of(text);
+        let mut edits = Edits::new(text);
+        for (name, others) in others {
+            let here: Vec<At> = all.named(name).collect();
+            if here.len() == others.len() {
+                here.into_iter().zip(*others).for_each(|(at, other)| edits.put(at, *other));
             }
         }
-        edits.rendered(&(0..new.len()))
+        edits.rendered(&(0..text.len()))
+    }
+
+    /// Where the functions with the name are.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = At> {
+        self.0.iter().filter(move |(_, n)| n == name).map(|(at, _)| at.clone())
     }
 
     /// The function that has the place in it.
@@ -573,7 +583,7 @@ impl Function<'_> {
             .or_else(|| self.plainer(item).filter(|_| self.more))
     }
 
-    fn at<'t>(&'t self, node: &impl syn::spanned::Spanned) -> &'t str {
+    fn at<'t>(&'t self, node: &(impl syn::spanned::Spanned + 'static)) -> &'t str {
         &self.text[at(node)]
     }
 

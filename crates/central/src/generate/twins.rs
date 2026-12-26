@@ -2,7 +2,7 @@
 //! or to ask for it, and what told them apart is gone. One of them does for all.
 
 use super::edits::{At, Edits, at};
-use super::syntax::type_name;
+use super::syntax::{parsed, type_name};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -19,7 +19,7 @@ pub fn merged(text: &str) -> Option<String> {
 /// A function that gives values to the parameters of another one, and then does what that does, calls
 /// it: `Self::with_size(DEFAULT_SIZE)`.
 fn handed_on(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for item in &file.items {
@@ -79,7 +79,7 @@ fn hands_on(text: &str, f: &syn::ImplItemFn, g: &syn::ImplItemFn) -> Option<Stri
 
 /// The program with one of the functions that do the same.
 fn alike(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     // The functions by the type they are of, and by all that they are but for their names.
     let mut alike: HashMap<(String, String), Vec<(String, At)>> = HashMap::new();
     let mut named: HashMap<String, usize> = HashMap::new();
