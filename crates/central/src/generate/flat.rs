@@ -276,9 +276,19 @@ fn moved(sig: &syn::Signature, all: &Block, s: &Stmt, b: &Block, edits: &mut Edi
         }
     }
     let (Some(first), Some(Stmt::Expr(value, None))) = (b.stmts.first(), b.stmts.last()) else { return None };
+    let atom = matches!(
+        value,
+        Expr::Path(_) | Expr::Lit(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Field(_) | Expr::Index(_)
+    );
     let (first, value) = (at(first).start, at(value));
     let lines = edits.rendered(&(first..value.start));
-    let value = format!("({})", edits.rendered(&value));
+    // Between commas, or alone in brackets, nothing else can take a part of it.
+    let text = edits.text(&at(s));
+    let (left, right) = text.split_at(place.start - start);
+    let right = &right[place.len()..];
+    let alone = left.trim_end().ends_with(['(', ',', '=']) && right.trim_start().starts_with([')', ',', ';']);
+    let value = edits.rendered(&value);
+    let value = if atom || alone { value } else { format!("({value})") };
     edits.instead(place, value);
     edits.put(start..start, format!("{}\n", lines.trim_end()));
     Some(())
@@ -361,7 +371,7 @@ mod tests {
     fn statements_come_before_the_statement_that_they_are_in() {
         let text = "fn f(a: &mut A) {\nprintln!(\"{}{}\", ({\nlet x = a.next();\n&a.all[x]\n}).text(), a.len());\n}\n";
         let new =
-            "fn f(a: &mut A) {\nlet x = a.next();\nprintln!(\"{}{}\", ((&a.all[x])).text(), a.len());\n}\n";
+            "fn f(a: &mut A) {\nlet x = a.next();\nprintln!(\"{}{}\", (&a.all[x]).text(), a.len());\n}\n";
         assert_eq!(flat(text).as_deref(), Some(new));
     }
 
@@ -369,7 +379,7 @@ mod tests {
     fn what_is_worked_out_first_stays_first() {
         let text =
             "fn f(a: &mut A) {\nlet x = 1;\nshow!(a.len(), {\nlet x = a.next();\na.all[x]\n}, x);\n}\n";
-        let new = "fn f(a: &mut A) {\nlet x = 1;\nlet part = a.len();\nlet x2 = a.next();\nshow!(part, (a.all[x2]), x);\n}\n";
+        let new = "fn f(a: &mut A) {\nlet x = 1;\nlet part = a.len();\nlet x2 = a.next();\nshow!(part, a.all[x2], x);\n}\n";
         assert_eq!(flat(text).as_deref(), Some(new));
     }
 
@@ -386,7 +396,7 @@ mod tests {
         assert_eq!(flat("fn f(mut x: i32) {\nx = x + {\nlet b = x;\nx += 1;\nb\n};\n}\n"), None);
         assert_eq!(flat("fn f(c: &mut C) {\nc.n = c.n + {\nlet b = c.next();\nb\n};\n}\n"), None);
         let text = "fn f(c: &mut C) {\nshow!(c.n, {\nlet b = c.next();\nc.all[b]\n});\n}\n";
-        let new = "fn f(c: &mut C) {\nlet part = c.n;\nlet b = c.next();\nshow!(part, (c.all[b]));\n}\n";
+        let new = "fn f(c: &mut C) {\nlet part = c.n;\nlet b = c.next();\nshow!(part, c.all[b]);\n}\n";
         assert_eq!(flat(text).as_deref(), Some(new));
     }
 
