@@ -11,7 +11,56 @@ use crate::touches::UNSAID;
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Kinds = BTreeSet<usize>;
+/// A set of classes by their numbers, one bit for each: a large program has many places, and most of
+/// the work is to give one what another one has.
+#[derive(Clone, Default, PartialEq)]
+struct Kinds(Vec<u64>);
+
+impl Kinds {
+    fn insert(&mut self, c: usize) {
+        if self.0.len() <= c / 64 {
+            self.0.resize(c / 64 + 1, 0);
+        }
+        self.0[c / 64] |= 1 << (c % 64);
+    }
+
+    /// Adds what is in the other one, and in the third if there is one; says whether that is more.
+    fn add(&mut self, other: &Kinds, only: Option<&Kinds>) -> bool {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        let mut more = false;
+        for (i, (own, bits)) in self.0.iter_mut().zip(&other.0).enumerate() {
+            let bits = bits & only.map_or(u64::MAX, |o| o.0.get(i).copied().unwrap_or(0));
+            more |= bits & !*own != 0;
+            *own |= bits;
+        }
+        more
+    }
+
+    /// What is not in the other one.
+    fn without(&self, other: &Kinds) -> Kinds {
+        let bits = self.0.iter().enumerate();
+        Kinds(bits.map(|(i, b)| b & !other.0.get(i).copied().unwrap_or(0)).collect())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|b| *b == 0)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> {
+        let one = |i: usize, bits: u64| (0..64).filter(move |b| bits >> b & 1 == 1).map(move |b| i * 64 + b);
+        self.0.iter().enumerate().filter(|(_, bits)| **bits != 0).flat_map(move |(i, bits)| one(i, *bits))
+    }
+}
+
+impl FromIterator<usize> for Kinds {
+    fn from_iter<I: IntoIterator<Item = usize>>(all: I) -> Kinds {
+        let mut out = Kinds::default();
+        all.into_iter().for_each(|c| out.insert(c));
+        out
+    }
+}
 
 /// What holds objects.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -118,7 +167,7 @@ impl<'a> Flow<'a> {
     }
 
     fn fresh(&mut self) -> usize {
-        self.kinds.push(Kinds::new());
+        self.kinds.push(Kinds::default());
         self.owners.push(self.method.clone());
         self.ways.push(Vec::new());
         self.called.push(Vec::new());
@@ -564,18 +613,27 @@ impl<'a> Flow<'a> {
         let mut past: Vec<(Kinds, usize, usize)> = Vec::new();
         // The methods that the calls are known to run.
         let mut runs: HashSet<(usize, MethodKey)> = HashSet::new();
+        // The objects that are of a class, and whose method an object of a class has.
+        let mut below: HashMap<String, Kinds> = HashMap::new();
+        let mut owners: HashMap<(String, String), Option<String>> = HashMap::new();
         while let Some(n) = open.pop() {
             past.resize_with(self.kinds.len().max(past.len()), Default::default);
+            let (known, calls, ways) = &past[n];
+            if *known == self.kinds[n] && *calls == self.called[n].len() && *ways == self.ways[n].len() {
+                continue;
+            }
             let (known, calls, ways) = std::mem::take(&mut past[n]);
             let all = self.kinds[n].clone();
-            let new: Vec<usize> = all.difference(&known).copied().collect();
+            let new = all.without(&known);
             for i in 0..self.called[n].len() {
                 let call = self.called[n][i];
-                let kinds = if i < calls { new.clone() } else { all.iter().copied().collect() };
-                for c in kinds {
+                for c in if i < calls { &new } else { &all }.iter() {
                     let Call { class, method, direct, args, gives } = &self.calls[call];
                     let of = if *direct { class.as_str() } else { self.classes[c] };
-                    let Some(owner) = self.p.implementation(of, method) else { continue };
+                    let owner = owners
+                        .entry((of.to_string(), method.clone()))
+                        .or_insert_with(|| self.p.implementation(of, method));
+                    let Some(owner) = owner.clone() else { continue };
                     let (k, args, gives) = ((owner, method.clone()), args.clone(), *gives);
                     let before = self.kinds.len();
                     if runs.insert((call, k.clone())) {
@@ -592,16 +650,13 @@ impl<'a> Flow<'a> {
             }
             let others = std::mem::take(&mut self.ways[n]);
             for (i, (to, class)) in others.iter().enumerate() {
-                let more = |c: &usize| {
-                    !self.kinds[*to].contains(c)
-                        && class.as_ref().is_none_or(|of| self.p.extends(self.classes[*c], of))
-                };
-                let more: Vec<usize> = match i < ways {
-                    true => new.iter().copied().filter(more).collect(),
-                    false => all.iter().copied().filter(more).collect(),
-                };
-                if !more.is_empty() {
-                    self.kinds[*to].extend(more);
+                if let Some(of) = class
+                    && !below.contains_key(of)
+                {
+                    below.insert(of.clone(), self.below(of).into_iter().collect());
+                }
+                let only = class.as_ref().map(|of| &below[of]);
+                if self.kinds[*to].add(if i < ways { &new } else { &all }, only) {
                     open.push(*to);
                 }
             }
@@ -633,15 +688,26 @@ fn types_of(p: &Closed) -> Vec<&Type> {
     out.into_inner()
 }
 
-/// Which classes go together.
-struct Kin(Vec<usize>);
+/// Which classes go together: each leads to the first of those it goes with, which has their number.
+struct Kin {
+    to: Vec<usize>,
+    size: Vec<usize>,
+}
 
 impl Kin {
+    fn new(classes: usize) -> Kin {
+        Kin { to: (0..classes).collect(), size: vec![1; classes] }
+    }
+
     fn of(&self, mut c: usize) -> usize {
-        while self.0[c] != c {
-            c = self.0[c];
+        while self.to[c] != c {
+            c = self.to[c];
         }
         c
+    }
+
+    fn is_alone(&self, c: usize) -> bool {
+        self.size[self.of(c)] == 1
     }
 
     /// Whether that says more than was known.
@@ -652,7 +718,8 @@ impl Kin {
         for c in all {
             let (a, b) = (self.of(first), self.of(c));
             if a != b {
-                self.0[a.max(b)] = a.min(b);
+                self.to[a.max(b)] = a.min(b);
+                self.size[a.min(b)] += self.size[a.max(b)];
                 more = true;
             }
         }
@@ -687,24 +754,27 @@ impl Flow<'_> {
         self.classes.iter().enumerate().filter(|(_, c)| self.p.extends(c, class)).map(|(i, _)| i).collect()
     }
 
-    /// The methods that objects of the class have from one above it.
-    fn inherits(&self, class: &str, from: &str) -> Vec<MethodKey> {
-        let name = |k: &&MethodKey| k.0 == from && self.p.methods[*k].kind == MethodKind::Instance;
-        let runs = |k: &&MethodKey| self.p.implementation(class, &k.1).as_deref() == Some(from);
-        self.p.methods.keys().filter(name).filter(runs).cloned().collect()
+    /// The methods that objects of the class have from one above it, of which `own` are the methods.
+    fn inherits(&self, class: &str, from: &str, own: &[&MethodKey]) -> Vec<MethodKey> {
+        let runs = |k: &MethodKey| self.p.implementation(class, &k.1).as_deref() == Some(from);
+        own.iter()
+            .filter(|k| self.p.methods[**k].kind == MethodKind::Instance && runs(k))
+            .copied()
+            .cloned()
+            .collect()
     }
 
-    /// Whether objects can do without the class `from` above theirs.
-    fn leaves(&self, from: &str) -> bool {
+    /// Whether objects can do without the class `from` above theirs, of which `own` are the methods.
+    fn leaves(&self, from: &str, own: &[&MethodKey]) -> bool {
         let c = &self.p.classes[from];
         let empty = |m: &Method| {
             m.body.iter().flatten().all(|s| matches!(s.kind, StmtKind::Fields | StmtKind::Return(None)))
         };
-        let mut ctors = self.p.methods.iter().filter(|(k, m)| k.0 == from && m.kind == MethodKind::Ctor);
+        let mut ctors = own.iter().map(|k| &self.p.methods[*k]).filter(|m| m.kind == MethodKind::Ctor);
         matches!(c.kind, ClassKind::Interface | ClassKind::Class)
             && !c.absent
             && c.fields.iter().all(|f| f.is_static)
-            && ctors.all(|(_, m)| empty(m))
+            && ctors.all(empty)
             && !self.direct.contains(from)
     }
 
@@ -718,9 +788,8 @@ impl Flow<'_> {
         let mut open: Vec<usize> = (0..self.kinds.len()).filter(|n| !self.kinds[*n].is_empty()).collect();
         while let Some(n) = open.pop() {
             for from in std::mem::take(&mut back[n]) {
-                let more = self.kinds[n].difference(&self.kinds[from]).copied().collect::<Vec<_>>();
-                if !more.is_empty() {
-                    self.kinds[from].extend(more);
+                let more = self.kinds[n].clone();
+                if self.kinds[from].add(&more, None) {
                     open.push(from);
                 }
             }
@@ -733,38 +802,46 @@ impl Flow<'_> {
             .map(|(n, _)| n)
             .collect();
         let below: HashMap<&str, Vec<usize>> = linked.iter().map(|c| (c.as_str(), self.below(c))).collect();
-        let mut kin = Kin((0..self.classes.len()).collect());
+        let supers: Vec<Vec<&str>> = self
+            .classes
+            .iter()
+            .map(|own| linked.iter().map(|a| a.as_str()).filter(|a| a != own && p.extends(own, a)).collect())
+            .collect();
+        let mut methods: HashMap<&str, Vec<&MethodKey>> = HashMap::new();
+        for k in p.methods.keys() {
+            methods.entry(&k.0).or_default().push(k);
+        }
+        let methods = |class: &str| methods.get(class).map_or(&[][..], |own| &own[..]);
+        let mut kin = Kin::new(self.classes.len());
         let this: HashSet<usize> =
             self.places.iter().filter(|(k, _)| matches!(k, Place::This(_))).map(|(_, n)| *n).collect();
         for (n, kinds) in self.kinds.iter().enumerate() {
             if !this.contains(&n) && !self.open.contains(&n) {
-                kin.join(kinds.iter().copied());
+                kin.join(kinds.iter());
             }
         }
         for (a, b) in &self.same {
-            kin.join(self.kinds[*a].union(&self.kinds[*b]).copied());
+            kin.join(self.kinds[*a].iter().chain(self.kinds[*b].iter()));
         }
         for c in &self.tested {
             kin.join(self.below(c));
         }
         for (from, to, class) in &self.casts {
-            if !self.kinds[*from].is_subset(&self.kinds[*to]) {
-                kin.join(self.kinds[*from].iter().copied().chain(self.below(class)));
+            if !self.kinds[*from].without(&self.kinds[*to]).is_empty() {
+                kin.join(self.kinds[*from].iter().chain(self.below(class)));
             }
         }
         let shared = |kin: &Kin, class: &str| {
-            let all: HashSet<usize> = below[class].iter().map(|c| kin.of(*c)).collect();
-            all.len() > 1
+            let mut all = below[class].iter().map(|c| kin.of(*c));
+            all.next().is_some_and(|first| all.any(|c| c != first))
         };
         // Those above a class that have others below them which it does not go with, and the interfaces
         // between it and them.
         let above = |kin: &Kin, c: usize| -> Vec<&str> {
-            let own = self.classes[c];
-            let all: Vec<&str> =
-                linked.iter().map(|a| a.as_str()).filter(|a| *a != own && p.extends(own, a)).collect();
+            let all = &supers[c];
             let from: Vec<&str> = all.iter().copied().filter(|a| shared(kin, a)).collect();
             let stays = |a: &str| p.classes[a].kind == ClassKind::Class && !shared(kin, a);
-            all.into_iter().filter(|a| !stays(a) && from.iter().any(|f| p.extends(a, f))).collect()
+            all.iter().copied().filter(|a| !stays(a) && from.iter().any(|f| p.extends(a, f))).collect()
         };
         // The class itself, and those above it that have nothing else below them.
         let stay = |kin: &Kin, c: usize| -> Vec<&str> {
@@ -774,13 +851,13 @@ impl Flow<'_> {
         };
         let alone = |kin: &Kin, c: usize| {
             let own = &p.classes[self.classes[c]];
+            if !matches!(own.kind, ClassKind::Class | ClassKind::Record) || own.absent || !kin.is_alone(c) {
+                return false;
+            }
             let all = above(kin, c);
-            let own_code = all.iter().flat_map(|a| self.inherits(self.classes[c], a));
-            matches!(own.kind, ClassKind::Class | ClassKind::Record)
-                && !own.absent
-                && (all.is_empty() || stay(kin, c).iter().all(|a| !p.classes[*a].absent))
-                && (0..self.classes.len()).all(|o| o == c || kin.of(o) != kin.of(c))
-                && all.iter().all(|a| self.leaves(a))
+            let own_code = all.iter().flat_map(|a| self.inherits(self.classes[c], a, methods(a)));
+            (all.is_empty() || stay(kin, c).iter().all(|a| !p.classes[*a].absent))
+                && all.iter().all(|a| self.leaves(a, methods(a)))
                 // What stands in for a class of the library is code of each that extends it.
                 && own_code
                     .filter(|k| !k.0.starts_with("java."))
@@ -812,7 +889,7 @@ impl Flow<'_> {
             for a in &all {
                 // The last of its own classes that is below the other has the code from now on.
                 let last = own.iter().rfind(|b| p.extends(b, a)).expect("the class itself is");
-                copies.extend(self.inherits(last, a).into_iter().map(|k| (k, last.to_string())));
+                copies.extend(self.inherits(last, a, methods(a)).into_iter().map(|k| (k, last.to_string())));
             }
             for b in own {
                 let not: BTreeSet<String> =
@@ -823,7 +900,7 @@ impl Flow<'_> {
             }
         }
         let one = |n: usize| match self.kinds[n].iter().collect::<Vec<_>>()[..] {
-            [c] => from.contains_key(self.classes[*c]).then(|| self.classes[*c].to_string()),
+            [c] => from.contains_key(self.classes[c]).then(|| self.classes[c].to_string()),
             _ => None,
         };
         let places = self
