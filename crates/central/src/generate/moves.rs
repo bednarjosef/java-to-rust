@@ -56,7 +56,7 @@ impl Gen<'_> {
             return;
         }
         if let Some(r) = self.sharing(elem) {
-            self.d.repair(r);
+            self.repair(r);
         }
     }
 

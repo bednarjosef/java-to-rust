@@ -50,6 +50,11 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     let kept = kept(&all);
     let spent = spent(&all);
     let mut off: HashSet<Of> = all.iter().flat_map(|w| &w.off).copied().collect();
+    let old: HashSet<&Place> = all.iter().flat_map(|w| &w.old).collect();
+    for w in &all {
+        let taken = w.taken.iter().filter(|(_, name, q)| w.seen.get(name) != Some(&1) || old.contains(q));
+        off.extend(taken.map(|(of, ..)| *of));
+    }
     let mut found: Vec<(Of, ExprId)> = Vec::new();
     for w in &all {
         for s in &w.sites {
@@ -219,6 +224,12 @@ struct Walk<'a> {
     bad: HashSet<&'a str>,
     /// The fields whose containers can have a holder that is not known.
     off: HashSet<Of<'a>>,
+    /// The fields that are given what a parameter is, with its name.
+    taken: Vec<(Of<'a>, &'a str, Place)>,
+    /// The parameters that get something that may have another holder.
+    old: Vec<Place>,
+    /// How often the method names each container.
+    seen: HashMap<&'a str, usize>,
     kept: Vec<Place>,
     onto: Vec<(Place, Rc<Vec<Place>>)>,
     /// What is done with what a `match` gives.
@@ -245,6 +256,9 @@ impl<'a> Walk<'a> {
             sites: Vec::new(),
             bad: HashSet::new(),
             off: HashSet::new(),
+            taken: Vec::new(),
+            old: Vec::new(),
+            seen: HashMap::new(),
             kept: Vec::new(),
             onto: Vec::new(),
             yields: Vec::new(),
@@ -368,7 +382,11 @@ impl<'a> Walk<'a> {
                     && holds(&target.ty)
                     && !(fresh(value) || matches!(value.kind, ExprKind::Null))
                 {
-                    self.off.insert((c, name));
+                    let once = self.now.late == 0 && self.now.loops == When::default().loops;
+                    match Self::name(value).and_then(|n| Some((n, self.param(n).filter(|_| once)?))) {
+                        Some((n, q)) => self.taken.push(((c, name), n, q)),
+                        None => drop(self.off.insert((c, name))),
+                    }
                 }
                 self.expr(target, &How::Here);
                 self.expr(value, if matches!(how, How::Alone) { &How::Kept } else { &How::Lost });
@@ -425,6 +443,9 @@ impl<'a> Walk<'a> {
             let field = if let How::Asked(f) = how { Some(*f) } else { None };
             self.uses.entry(name).or_default().push(Use { when: self.now.clone(), field });
         }
+        if holds(&e.ty) {
+            *self.seen.entry(name).or_default() += 1;
+        }
         if holds(&e.ty)
             && let Some(q) = self.param(name)
         {
@@ -469,6 +490,9 @@ impl<'a> Walk<'a> {
                 continue;
             }
             self.expr(a, &How::To(to.clone()));
+            if holds(&a.ty) && !fresh(a) {
+                self.old.extend(to.iter().cloned());
+            }
             if self.class(&a.ty).is_some() {
                 given.push((a, to));
             }

@@ -664,7 +664,7 @@ impl Gen<'_> {
                 for core in &exits.first {
                     let l = self.locals[core].clone();
                     if l.mode != Mode::Own && !self.is_copy(l.ty) {
-                        self.d.repair(Repair::Own(self.method.clone(), core.clone()));
+                        self.repair(Repair::Own(self.method.clone(), core.clone()));
                     }
                     // The code knows by now that it is there.
                     now.push(match self.narrow.get(core) {

@@ -108,7 +108,8 @@ impl Copies<'_> {
             }
         }
         let receiver = sig.receiver().filter(|r| r.reference.is_some() && r.colon_token.is_none())?;
-        let last = end(block).filter(|e| moved(e).is_none())?;
+        // `fn name(&self) -> String { self.name.clone() }` is asked for it again and again.
+        let last = end(block).filter(|e| receiver.mutability.is_some() || moved(e).is_none())?;
         let key = at(receiver).start;
         let mut parts = Parts(false);
         parts.visit_expr(last);
@@ -322,6 +323,10 @@ mod tests {
         assert!(plain.contains("fn build(mut self)"), "{plain}");
         assert!(plain.contains("stops: self.stops, fares: self.fares })"), "{plain}");
         assert!(plain.contains("fn name(&self) -> String {\nself.name.clone()"), "{plain}");
+        let scan =
+            "impl Scanner {\nfn scan(&mut self) -> Vec<Token> {\nself.all();\nself.tokens.clone()\n}\n}\n";
+        let new_scan = unmarked(&uncopied(scan, &HashSet::new()).unwrap());
+        assert!(new_scan.contains("fn scan(mut self)") && new_scan.contains("\nself.tokens\n"), "{new_scan}");
         // Rustc has something against the call.
         let call = new.find("b.build()").unwrap();
         let refused = refuses(&new, &[(call, call + 1)], &Functions::of(&new), false);

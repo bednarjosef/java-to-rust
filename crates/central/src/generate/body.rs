@@ -1755,7 +1755,7 @@ impl Gen<'_> {
                 }));
                 let bare = self.is_counted(ty) && self.is_bare_loan(e);
                 if v.mode == Mode::Own && !literal || local || bare {
-                    self.d.repair(Repair::Return(self.group.clone()));
+                    self.repair(Repair::Return(self.group.clone()));
                 }
                 let mark = self.mark(Repair::Return(self.group.clone()));
                 let code =
@@ -3201,7 +3201,7 @@ impl Gen<'_> {
     pub fn not_apart(&mut self, t: Ty) {
         if !self.is_copy(t) && !self.is_value(t) {
             match self.sharing(t) {
-                Some(r) => self.d.repair(r),
+                Some(r) => self.repair(r),
                 None => {
                     self.error("a copy of something that changes".to_string());
                 }

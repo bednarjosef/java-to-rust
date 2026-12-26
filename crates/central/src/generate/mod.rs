@@ -804,6 +804,23 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Takes the decision, and says to someone who wants the explanations what gets several holders here.
+    pub fn repair(&mut self, r: Repair) {
+        let pools = matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Several(_));
+        if pools && !self.d.has(&r) {
+            let what = match &r {
+                Repair::PoolNode(node) | Repair::Several(node) => self.f.places_of(*node),
+                r => format!("{r:?}"),
+            };
+            let place = self.p.place_in(&self.method, self.line);
+            crate::explained(&format!(
+                "several holders: {what}, {place}, in {}.{}",
+                self.method.0, self.method.1
+            ));
+        }
+        self.d.repair(r);
+    }
+
     pub fn error(&mut self, what: impl Into<String>) -> String {
         self.error_in(what, vec![self.method.clone()])
     }

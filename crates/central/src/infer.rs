@@ -471,6 +471,20 @@ impl Facts {
         self.lent.iter().filter(move |(_, to, _)| self.first_alike(*to) == first).map(|(p, ..)| p)
     }
 
+    /// Some of the places that have values of the kind, for messages.
+    pub fn places_of(&self, node: u32) -> String {
+        let is = |t: &Ty| self.root(t.node) == self.root(node);
+        let fields = self.fields.iter().filter(|(_, t)| is(t)).map(|((c, x), _)| format!("{c}.{x}"));
+        let locals = self.locals.iter().filter(|(_, t)| is(t));
+        let mut all: Vec<String> = fields.collect();
+        if all.is_empty() {
+            all.extend(locals.map(|(((c, m), n), _)| format!("{n} of {c}.{m}")));
+        }
+        all.sort();
+        all.truncate(4);
+        all.join(", ")
+    }
+
     pub fn root(&self, mut n: u32) -> u32 {
         while self.nodes[n as usize].parent != n {
             n = self.nodes[n as usize].parent;

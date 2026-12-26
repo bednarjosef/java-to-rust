@@ -1082,7 +1082,7 @@ impl Gen<'_> {
             }
             if equal.is_none() && !record {
                 // Objects that are only ever equal to themselves.
-                self.d.repair(Repair::Pool(family.name.clone()));
+                self.repair(Repair::Pool(family.name.clone()));
                 return;
             }
             if equal.is_some() && !record {
@@ -1807,7 +1807,7 @@ impl Gen<'_> {
                             lets.push_str("let this = self.clone();\n");
                             self.this = This::Built;
                         } else {
-                            self.d.repair(Repair::Pool(family.name.clone()));
+                            self.repair(Repair::Pool(family.name.clone()));
                         }
                     }
                 }
@@ -3207,7 +3207,7 @@ impl Gen<'_> {
         {
             let family = self.family(&c).clone();
             if family.storage != Storage::Pooled {
-                self.d.repair(Repair::Pool(family.name.clone()));
+                self.repair(Repair::Pool(family.name.clone()));
             }
             if family.shared || self.f.node(t).made.len() > 1 {
                 self.error(format!("a map or a set of {} that finds them by where they are", family.name));
@@ -4029,7 +4029,7 @@ impl Gen<'_> {
                         if !self.is_value(elem)
                             && let Some(r) = self.sharing(elem)
                         {
-                            self.d.repair(r);
+                            self.repair(r);
                         }
                         let v = self.container(&args[0], false);
                         let code = if v.mode == Mode::Own {
@@ -5340,7 +5340,7 @@ impl Gen<'_> {
         if !self.is_value(t)
             && let Some(r) = self.sharing(t)
         {
-            self.d.repair(r);
+            self.repair(r);
         }
         format!("{name}.clone()")
     }
@@ -6863,7 +6863,7 @@ impl Gen<'_> {
                 let family = self.family(&class).name.clone();
                 self.d.changed |= self.d.placed.insert(family.clone());
                 if !self.pooled(&class) {
-                    self.d.repair(Repair::Pool(family));
+                    self.repair(Repair::Pool(family));
                 }
                 self.world(1);
                 let name = self.type_name(&class);
