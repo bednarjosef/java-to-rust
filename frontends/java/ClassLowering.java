@@ -367,6 +367,14 @@ final class ClassLowering {
         if (isThread(to) && all.ours(from.tsym)) {
             return op(type(to), at, "thread.of", List.of(e, running(from, at)));
         }
+        ClassSymbol elements = all.elements(from, to);
+        if (elements != null) {
+            // A list beside things of the program's own that one can go over.
+            MethodSymbol of = member(elements, "of");
+            Type element = JavaFrontend.types.boxedTypeOrType(JavaFrontend.types.asSuper(from, to.tsym).getTypeArguments().head);
+            Type method = JavaFrontend.types.subst(((Type.ForAll) of.type).qtype, of.type.getTypeArguments(), com.sun.tools.javac.util.List.of(element));
+            return invoke(at, of, method, null, elements.type, null, List.of(e), null, to, false);
+        }
         if (JavaOps.functional(to) != null && !all.ours(to.tsym) && all.ours(from.tsym)
                 && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
             return asFunction(e, from, to, at);
@@ -1319,6 +1327,10 @@ final class ClassLowering {
             }
             if (all.asCollection(a.type, params.get(i)) && (own ? onlyAsks((MethodSymbol) called, i, Set.of()) : !name(called).startsWith("unmodifiable"))) {
                 out.add(all(value(a), a.type, params.get(i), a));
+                continue;
+            }
+            if (own && all.elements(a.type, params.get(i)) != null && all.reached.goesOver(called, i)) {
+                out.add(value(a));
                 continue;
             }
             if (!own && called instanceof MethodSymbol m && i < m.params().size() && ClassValues.is(m.params().get(i).type)) {

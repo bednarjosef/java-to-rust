@@ -39,6 +39,16 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     /** Of which classes the program's values are. */
     private final Kinds kinds = new Kinds(this);
     /** What the values go to that `return` gives, in the code that is being scanned. */
+    /** What stands for those collections of the library that go where the program's own things to go over can be. */
+    private final Set<ClassSymbol> besides = new LinkedHashSet<>();
+    /** Whether something of the program's own can be gone over. */
+    private boolean iterable;
+    /** How many methods have a name and a number of parameters. */
+    private final Map<String, Integer> alone = new HashMap<>();
+    /** The parameters that are known to be only gone over, or not. */
+    private final Map<VarSymbol, Boolean> over = new HashMap<>();
+    /** The type of what the method at hand gives. */
+    private Type given;
     private Kinds.Node returns;
     /** The tests for a class in reached code, and what runs only if one of them holds. */
     private final Set<JCInstanceOf> tests = new LinkedHashSet<>();
@@ -310,17 +320,124 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         classes.values().forEach(c -> settled.translate((JCTree) c));
     }
 
+    /** Notes a list or a set of the library that goes where something of the program's own that one can go over can be as well. */
+    private void goes(JCExpression e, Type to) {
+        if (e == null || to == null || to.tsym == null || !to.tsym.getQualifiedName().contentEquals("java.lang.Iterable")) {
+            return;
+        }
+        switch (TreeInfo.skipParens(e)) {
+            case JCConditional c -> {
+                goes(c.truepart, to);
+                goes(c.falsepart, to);
+            }
+            case JCExpression x -> goes(x.type, to);
+        }
+    }
+
+    private void goes(Type from, Type to) {
+        if (from != null && from.tsym instanceof ClassSymbol c && !classes.containsKey(c)
+                && to.tsym != null && to.tsym.getQualifiedName().contentEquals("java.lang.Iterable")
+                && JavaFrontend.elements.getTypeElement(Library.elements(c)) instanceof ClassSymbol e && classes.containsKey(e)
+                && besides.add(e) && iterable) {
+            call(ClassLowering.member(e, "of"), false);
+        }
+    }
+
+    private void goes(List<JCExpression> args, Symbol called, Type method) {
+        if (method == null) {
+            return;
+        }
+        List<Type> params = method.getParameterTypes();
+        for (int i = 0; i < Math.min(args.size(), params.size()); i++) {
+            if (!goesOver(called, i)) {
+                goes(args.get(i), params.get(i));
+            }
+        }
+    }
+
+    /** Whether the method does nothing with what it is given there but to go over it: it has a version for each kind of thing then. */
+    boolean goesOver(Symbol called, int at) {
+        if (!(called instanceof MethodSymbol m) || !(m.baseSymbol() instanceof MethodSymbol own) || !declarations.containsKey(own) || own.isConstructor()) {
+            return false;
+        }
+        if (alone.isEmpty()) {
+            declarations.keySet().forEach(d -> alone.merge(d.name + "/" + d.params().size(), 1, Integer::sum));
+        }
+        JCMethodDecl d = declarations.get(own);
+        if (at >= d.params.size() || d.body == null || !own.isStatic() && alone.get(own.name + "/" + own.params().size()) > 1) {
+            return false;
+        }
+        VarSymbol given = d.params.get(at).sym;
+        Boolean known = over.putIfAbsent(given, true);
+        if (known != null) {
+            return known;
+        }
+        boolean[] fine = {true};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            boolean is(JCExpression e) {
+                return TreeInfo.skipParens(e) instanceof JCIdent id && id.sym == given;
+            }
+
+            @Override
+            public void visitApply(JCMethodInvocation call) {
+                if (!(call.meth instanceof JCFieldAccess f && is(f.selected))) {
+                    scan(call.meth);
+                }
+                for (int i = 0; i < call.args.size(); i++) {
+                    if (!is(call.args.get(i)) || !goesOver(TreeInfo.symbol(call.meth), i)) {
+                        scan(call.args.get(i));
+                    }
+                }
+            }
+
+            @Override
+            public void visitForeachLoop(JCEnhancedForLoop f) {
+                if (!is(f.expr)) {
+                    scan(f.expr);
+                }
+                scan(f.body);
+            }
+
+            @Override
+            public void visitBinary(JCBinary b) {
+                if (!is(b.lhs) || !b.rhs.type.hasTag(TypeTag.BOT)) {
+                    super.visitBinary(b);
+                }
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                fine[0] &= id.sym != given;
+            }
+        }.scan(d.body);
+        over.put(given, fine[0]);
+        return fine[0];
+    }
+
     @Override
     public void visitMethodDef(JCMethodDecl tree) {
         Kinds.Node around = returns;
+        Type gives = given;
         returns = kinds.result(tree.sym);
+        given = tree.sym.getReturnType();
+        JavaFrontend.types.closure(tree.sym.owner.type).forEach(t -> t.tsym.members().getSymbolsByName(tree.sym.name).forEach(o -> {
+            if (o instanceof MethodSymbol above && o != tree.sym && tree.sym.overrides(o, (ClassSymbol) tree.sym.owner, JavaFrontend.types, false)) {
+                goes(given, above.getReturnType());
+            }
+        }));
         scan(tree.body);
         returns = around;
+        given = gives;
     }
 
     @Override
     public void visitLambda(JCLambda tree) {
         Kinds.Node around = returns;
+        Type gives = given;
+        given = JavaFrontend.types.findDescriptorType(tree.type).getReturnType();
+        if (tree.body instanceof JCExpression e) {
+            goes(e, given);
+        }
         returns = kinds.node(tree.params);
         kinds.implement(tree.type, tree.params.stream().map(v -> v.sym).toList(), returns);
         if (tree.body instanceof JCExpression e) {
@@ -328,23 +445,27 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
         super.visitLambda(tree);
         returns = around;
+        given = gives;
     }
 
     @Override
     public void visitReturn(JCReturn tree) {
         kinds.flow(tree.expr, returns);
+        goes(tree.expr, given);
         super.visitReturn(tree);
     }
 
     @Override
     public void visitYield(JCYield tree) {
         kinds.flow(tree.value, kinds.node(tree.target));
+        goes(tree.value, tree.target instanceof JCSwitchExpression s ? s.type : null);
         super.visitYield(tree);
     }
 
     @Override
     public void visitVarDef(JCVariableDecl tree) {
         kinds.flow(tree.init, kinds.node(tree.sym));
+        goes(tree.init, tree.sym.type);
         super.visitVarDef(tree);
     }
 
@@ -352,6 +473,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     public void visitAssign(JCAssign tree) {
         Symbol to = TreeInfo.symbol(tree.lhs);
         kinds.flow(tree.rhs, to instanceof VarSymbol v ? kinds.node(v.baseSymbol()) : kinds.held);
+        goes(tree.rhs, tree.lhs.type);
         super.visitAssign(tree);
     }
 
@@ -359,6 +481,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     public void visitNewArray(JCNewArray tree) {
         if (tree.elems != null) {
             tree.elems.forEach(e -> kinds.flow(e, kinds.held));
+            tree.elems.forEach(e -> goes(e, JavaFrontend.types.elemtype(tree.type)));
         }
         super.visitNewArray(tree);
     }
@@ -499,6 +622,10 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 construct(s);
                 continue;
             }
+            if (list == null && !iterable && s.getQualifiedName().contentEquals("java.lang.Iterable")) {
+                iterable = true;
+                Set.copyOf(besides).forEach(e -> call(ClassLowering.member(e, "of"), false));
+            }
             if (list != null && s.isInterface() && list.isSubClass(s, JavaFrontend.types)) {
                 // The library gets what is in the list, and not the list.
                 continue;
@@ -587,6 +714,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             boolean isSuper = TreeInfo.skipParens(tree.meth) instanceof JCFieldAccess s && TreeInfo.name(s.selected) != null
                     && TreeInfo.name(s.selected).contentEquals("super");
             kinds.arguments((MethodSymbol) m.baseSymbol(), tree.args, tree.varargsElement != null);
+            goes(tree.args, m, tree.meth.type);
             call((MethodSymbol) m.baseSymbol(), isSuper);
             if (m.name.contentEquals("toCollection") && JavaFrontend.elements.getTypeElement(ClassLowering.LIST) instanceof ClassSymbol list) {
                 // What collects into a list of the program fills it.
@@ -600,6 +728,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         super.visitNewClass(tree);
         if (tree.constructor instanceof MethodSymbol m) {
             kinds.arguments((MethodSymbol) m.baseSymbol(), tree.args, tree.varargsElement != null);
+            goes(tree.args, m, tree.constructorType);
             call((MethodSymbol) m.baseSymbol(), true);
         }
         if (keeps(tree.type.tsym.getQualifiedName().toString()) && !tree.type.getTypeArguments().isEmpty()) {

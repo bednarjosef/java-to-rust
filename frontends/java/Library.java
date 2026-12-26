@@ -1,3 +1,4 @@
+import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
@@ -30,6 +31,9 @@ final class Library {
     private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<"
             // One that is given back or handed on.
             + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\b)\\w+\\s*[(,)]");
+    /** What stands for lists and sets beside things of the program's own that one can go over. Nothing names them either. */
+    private static final List<String> ELEMENTS = List.of("java.util.ListElements", "java.util.SetElements");
+    private static final Pattern GOES_OVER = Pattern.compile("implements\\s[^{]*\\bIterable\\s*<|new\\s+(java\\.lang\\.)?Iterable\\s*<");
     /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
     private static final String PLAIN = "java.lang.Object";
 
@@ -39,6 +43,7 @@ final class Library {
     final Methods methods = new Methods();
     private final Path plain;
     private final Path walk;
+    private final List<Path> elements;
     private final Pattern names;
     /** Whether the program starts threads. */
     static boolean threads;
@@ -73,6 +78,11 @@ final class Library {
     private static final Pattern READS = Pattern.compile("\\bDataInputStream\\b|\\.read\\(|\\.readAllBytes\\(\\)|extends (Reader|InputStream)\\b");
     private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
 
+    /** The class that stands for the library's collections of the class beside the program's own things to go over. */
+    static String elements(ClassSymbol c) {
+        return PREFIX + "java.util." + JavaOps.type(c.getQualifiedName().toString()) + "Elements";
+    }
+
     Library(Path directory) {
         if (directory != null) {
             try (Stream<Path> walk = Files.walk(directory)) {
@@ -90,6 +100,7 @@ final class Library {
         }
         plain = files.remove(PLAIN);
         walk = files.remove(WALK);
+        elements = ELEMENTS.stream().map(files::remove).filter(Objects::nonNull).toList();
         names = Pattern.compile("\\b(" + files.keySet().stream().map(Library::simple).collect(Collectors.joining("|")) + ")\\b");
     }
 
@@ -166,6 +177,10 @@ final class Library {
             }
             if (walk != null && ITERATES.matcher(text).find()) {
                 needed.add(walk);
+            }
+            if (walk != null && GOES_OVER.matcher(text).find()) {
+                needed.add(walk);
+                needed.addAll(elements);
             }
         }
         while (!work.isEmpty()) {

@@ -181,6 +181,8 @@ pub struct Found {
     pub touches: Option<Arc<Touches>>,
     /// The containers that something changes after the start, by their nodes.
     pub changed: Option<Arc<HashSet<u32>>>,
+    /// The parameters that lend words of the program.
+    pub said: Option<Arc<HashSet<(MethodKey, usize)>>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
@@ -382,10 +384,19 @@ pub struct Plan {
     pub touches: Arc<Touches>,
     /// The containers that something changes after the start, by their nodes.
     pub changed: Arc<HashSet<u32>>,
+    /// The parameters that lend words of the program, by their places.
+    pub said: Arc<HashSet<(MethodKey, usize)>>,
+}
+
+/// The classes of every variable, method and field that the program really uses, and those with code
+/// for their objects.
+pub fn used_types(p: &Closed) -> HashSet<String> {
+    let own = p.methods.iter().filter(|(_, m)| m.kind != MethodKind::Static && m.body.is_some());
+    own.map(|(k, _)| k.0.clone()).chain(held_types(p)).collect()
 }
 
 /// The classes of every variable, method and field that the program really uses.
-pub fn used_types(p: &Closed) -> HashSet<String> {
+pub fn held_types(p: &Closed) -> HashSet<String> {
     fn add(t: &Type, out: &mut HashSet<String>) {
         if let Type::Class(n, _) = t {
             out.insert(n.clone());
@@ -397,8 +408,9 @@ pub fn used_types(p: &Closed) -> HashSet<String> {
     }
     let mut out = HashSet::new();
     let mut found = Vec::new();
-    for (k, m) in &p.methods {
-        found.push(&m.ret);
+    for m in p.methods.values() {
+        // What a constructor makes is known by where it is called.
+        found.extend((m.kind != MethodKind::Ctor).then_some(&m.ret));
         found.extend(m.params.iter().map(|p| &p.ty));
         let mut more = Vec::new();
         walk(
@@ -415,9 +427,6 @@ pub fn used_types(p: &Closed) -> HashSet<String> {
             },
         );
         found.extend(more);
-        if m.kind == MethodKind::Instance && m.body.is_some() {
-            out.insert(k.0.clone());
-        }
     }
     for c in &p.created {
         found.extend(p.classes[c].fields.iter().map(|f| &f.ty));
@@ -453,7 +462,7 @@ impl Plan {
                 let Some((s, sup)) = p.classes.get_key_value(s) else { continue };
                 let linked = c.kind == ClassKind::Exception
                     || sup.kind != ClassKind::Interface
-                    || used.contains(s.as_str());
+                    || p.all_supers(s).iter().any(|above| used.contains(*above));
                 if linked {
                     let (a, b) = (find(&group, n), find(&group, s));
                     group.insert(a, b);
@@ -464,10 +473,12 @@ impl Plan {
         for n in &names {
             groups.entry(find(&group, n)).or_default().push(n.to_string());
         }
-        let (touches, changed) = {
+        let (touches, changed, said) = {
             let mut known = d.known();
             let touches = known.touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone();
-            (touches, known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone())
+            let changed = known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone();
+            let said = known.said.get_or_insert_with(|| Arc::new(crate::said::said(p))).clone();
+            (touches, changed, said)
         };
         let mut plan = Plan {
             families: Vec::new(),
@@ -482,6 +493,7 @@ impl Plan {
             dispatched: HashSet::new(),
             touches,
             changed,
+            said,
         };
         plan.effects(p, f);
         for classes in groups.into_values() {

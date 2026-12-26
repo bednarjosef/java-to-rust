@@ -16,10 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 20] = [
+    let steps: [Step; 21] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
+        ("wrappers", crate::wrappers::without),
         ("thrown", crate::thrown::thrown),
         ("applied", applied),
         ("inline", inline),
@@ -364,6 +365,8 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            // What an iterator is asked is known as long as it is a call.
+            || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
             || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
@@ -591,7 +594,7 @@ fn walks(value: &Expr) -> bool {
         && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
         || crate::iterators::walked(value).is_some_and(|list| match &list.kind {
             ExprKind::Op(op, args) => op == "list.copy" && pure(&args[0]),
-            _ => false,
+            kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Local(_)) && pure(list),
         })
 }
 
@@ -1605,11 +1608,12 @@ fn parameters(p: &mut Closed) -> bool {
     let wanted = wanted(p);
     let targets = Targets::new(p);
     // What each parameter is given, everywhere.
-    let mut given: HashMap<MethodKey, Vec<Vec<Expr>>> = HashMap::new();
-    let mut add = |k: MethodKey, args: &[Expr]| {
+    let mut given: HashMap<MethodKey, Vec<Vec<&Expr>>> = HashMap::new();
+    let mut add = |k: MethodKey, args| {
+        let args: &[Expr] = args;
         let list = given.entry(k).or_default();
         list.resize_with(args.len().max(list.len()), Vec::new);
-        list.iter_mut().zip(args).for_each(|(to, a)| to.push(a.clone()));
+        list.iter_mut().zip(args).for_each(|(to, a)| to.push(a));
     };
     let mut fixed: HashSet<MethodKey> = HashSet::new();
     each_expr(p, &mut |e| {
@@ -1633,9 +1637,23 @@ fn parameters(p: &mut Closed) -> bool {
     let mut gone: HashMap<MethodKey, BTreeSet<usize>> = HashMap::new();
     let mut constants: Vec<(MethodKey, String, Expr)> = Vec::new();
     let several = |k: &MethodKey| {
-        let ctor = |(q, m): &(&MethodKey, &Method)| q.0 == k.0 && m.kind == MethodKind::Ctor;
-        p.methods[k].kind == MethodKind::Ctor && p.methods.iter().filter(ctor).count() > 1
+        let own = p.methods.range((k.0.clone(), String::new())..).take_while(|(q, _)| q.0 == k.0);
+        p.methods[k].kind == MethodKind::Ctor && own.filter(|(_, m)| m.kind == MethodKind::Ctor).count() > 1
     };
+    // How often each method names each of its locals.
+    let mut named: HashMap<&MethodKey, HashMap<&str, usize>> = HashMap::new();
+    for (k, m) in p.methods.iter().filter(|(_, m)| !m.params.is_empty()) {
+        let times = named.entry(k).or_default();
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                if let ExprKind::Local(n) = &e.kind {
+                    *times.entry(n).or_default() += 1;
+                }
+            },
+            &mut |_| {},
+        );
+    }
     for g in groups(p, &targets) {
         if g.iter().any(|k| {
             is_fixed(p, k) || fixed.contains(k) || p.methods[k].body.is_none() || !given.contains_key(k)
@@ -1644,39 +1662,41 @@ fn parameters(p: &mut Closed) -> bool {
         }
         let first = g.first().expect("a group has a method");
         for i in 0..p.methods[first].params.len() {
-            let args: Vec<&Expr> = g.iter().flat_map(|k| &given[k][i]).collect();
-            let uses: usize = g
-                .iter()
-                .map(|k| {
-                    uses_local(p.methods[k].body.as_deref().unwrap_or_default(), &p.methods[k].params[i].name)
-                })
-                .sum();
-            let moved = g.iter().any(|k| {
-                let m = &p.methods[k];
-                assigns(m.body.as_deref().unwrap_or_default(), &m.params[i].name)
-            });
-            let zero = args.iter().any(|a| matches!(a.kind, ExprKind::Int(0)))
-                && g.iter().any(|k| {
-                    let mut found = false;
-                    walk(
-                        p.methods[k].body.as_deref().unwrap_or_default(),
-                        &mut |e| found |= divides(e),
-                        &mut |_| {},
-                    );
-                    found
-                });
-            // Nor does a function go on with what is never there.
-            let never = args.iter().any(|a| matches!(a.kind, ExprKind::Null))
-                && g.iter().any(|k| {
+            let args: Vec<&Expr> = g.iter().flat_map(|k| given[k][i].iter().copied()).collect();
+            let times = |k| named[k].get(p.methods[k].params[i].name.as_str());
+            let uses: usize = g.iter().filter_map(times).sum();
+            let moved = || {
+                g.iter().any(|k| {
                     let m = &p.methods[k];
-                    let mut found = false;
-                    walk(
-                        m.body.as_deref().unwrap_or_default(),
-                        &mut |e| found |= needs(e, &m.params[i].name, &wanted),
-                        &mut |_| {},
-                    );
-                    found
-                });
+                    assigns(m.body.as_deref().unwrap_or_default(), &m.params[i].name)
+                })
+            };
+            let zero = || {
+                args.iter().any(|a| matches!(a.kind, ExprKind::Int(0)))
+                    && g.iter().any(|k| {
+                        let mut found = false;
+                        walk(
+                            p.methods[k].body.as_deref().unwrap_or_default(),
+                            &mut |e| found |= divides(e),
+                            &mut |_| {},
+                        );
+                        found
+                    })
+            };
+            // Nor does a function go on with what is never there.
+            let never = || {
+                args.iter().any(|a| matches!(a.kind, ExprKind::Null))
+                    && g.iter().any(|k| {
+                        let m = &p.methods[k];
+                        let mut found = false;
+                        walk(
+                            m.body.as_deref().unwrap_or_default(),
+                            &mut |e| found |= needs(e, &m.params[i].name, &wanted),
+                            &mut |_| {},
+                        );
+                        found
+                    })
+            };
             // A function that does nothing need not be run.
             let nothing = |a: &&Expr| matches!(&a.kind, ExprKind::Lambda { body, .. } if body.is_empty());
             let idle_function = args.iter().all(nothing)
@@ -1696,12 +1716,12 @@ fn parameters(p: &mut Closed) -> bool {
             });
             // One that takes all fields names them where the object is made.
             let constant = same
-                && !g.iter().any(record)
-                && !moved
-                && !takes_fields(&first.1)
-                && !zero
-                && !never
                 && setting
+                && !g.iter().any(record)
+                && !moved()
+                && !takes_fields(&first.1)
+                && !zero()
+                && !never()
                 && (matches!(args[0].kind, ExprKind::Null | ExprKind::Lambda { .. })
                     || g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty));
             if constant || uses == 0 && args.iter().all(|a| idle(a, &wanted)) {
@@ -1714,6 +1734,7 @@ fn parameters(p: &mut Closed) -> bool {
             }
         }
     }
+    drop((given, named));
     if gone.is_empty() {
         return false;
     }

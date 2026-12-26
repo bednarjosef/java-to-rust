@@ -51,7 +51,7 @@ struct Look<'t> {
 }
 
 /// The only expression in a block that does nothing else.
-fn only(b: &Block) -> Option<&Expr> {
+pub fn only(b: &Block) -> Option<&Expr> {
     match &b.stmts[..] {
         [Stmt::Expr(e, None)] => Some(e),
         _ => None,
@@ -118,8 +118,19 @@ fn maker(e: &Expr) -> Option<&Expr> {
 
 /// Whether it is one of the library's containers or texts with nothing in it.
 pub fn is_empty(e: &Expr) -> bool {
-    const OF: [&str; 9] =
-        ["Vec", "String", "VecDeque", "BTreeMap", "BTreeSet", "FxHashMap", "FxHashSet", "HashMap", "HashSet"];
+    const OF: [&str; 11] = [
+        "Vec",
+        "String",
+        "VecDeque",
+        "BTreeMap",
+        "BTreeSet",
+        "FxHashMap",
+        "FxHashSet",
+        "HashMap",
+        "HashSet",
+        "IndexMap",
+        "IndexSet",
+    ];
     let Some(Expr::Path(p)) = maker(e) else { return false };
     p.path.segments.first().is_some_and(|s| OF.iter().any(|o| s.ident == o))
 }
@@ -158,6 +169,19 @@ impl Look<'_> {
         let Expr::Let(l) = &*i.cond else { return None };
         let name = some_name(&l.pat)?;
         self.or(&l.expr, &name, only(&i.then_branch)?, only_other(i)?)
+    }
+
+    /// `if x.is_none() { None } else { x }`: `x`.
+    fn same(&self, i: &syn::ExprIf) -> Option<String> {
+        let Expr::MethodCall(test) = &*i.cond else { return None };
+        let place = self.at(&*test.receiver);
+        let (nothing, there) = match test.method.to_string().as_str() {
+            "is_none" => (only(&i.then_branch)?, only_other(i)?),
+            "is_some" => (only_other(i)?, only(&i.then_branch)?),
+            _ => return None,
+        };
+        let is = is_steady(&test.receiver) && is_name(nothing, "None") && self.at(there) == place;
+        is.then(|| place.to_string())
     }
 
     /// `match x { Some(n) => n, None => 0 }`
@@ -347,8 +371,18 @@ fn fits_closure(e: &Expr) -> bool {
     !leaves.0
 }
 
+/// Whether the pattern is for numbers from 0 on, whatever their type.
+fn is_count(p: &Pat) -> bool {
+    match p {
+        Pat::Wild(_) => true,
+        Pat::Lit(l) => matches!(l.lit, syn::Lit::Int(_)),
+        Pat::Or(o) => o.cases.iter().all(is_count),
+        _ => false,
+    }
+}
+
 /// Whether the expression is a place that is the same each time.
-fn is_steady(e: &Expr) -> bool {
+pub fn is_steady(e: &Expr) -> bool {
     match e {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(f) => is_steady(&f.base),
@@ -387,13 +421,21 @@ impl<'a> Visit<'a> for Taken<'_> {
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
-            Expr::If(i) => self.or_else(i),
+            Expr::If(i) => self.or_else(i).or_else(|| self.same(i)),
             Expr::Match(m) => self.or_arm(m),
             _ => None,
         };
         if let Some(new) = new {
             self.found.push((at(e), new));
             return;
+        }
+        // `match text.len() as i32 { 0 => .. }`
+        if let Expr::Match(m) = e
+            && let Expr::Cast(c) = &*m.expr
+            && matches!(&*c.expr, Expr::MethodCall(m) if m.method == "len" && m.args.is_empty())
+            && m.arms.iter().all(|a| is_count(&a.pat))
+        {
+            self.found.push((at(c), self.at(&*c.expr).to_string()));
         }
         // `for x in all.get(k).unwrap_or(&Vec::new())`
         let (all, whole) = match e {
@@ -429,10 +471,27 @@ impl<'a> Visit<'a> for Look<'_> {
     }
 
     fn visit_local(&mut self, l: &'a syn::Local) {
+        // `let mut sorted: Vec<_> = words.clone();`
+        if let Pat::Type(t) = &l.pat
+            && self.at(&*t.ty) == "Vec<_>"
+            && let Some(init) = &l.init
+            && let Expr::MethodCall(m) = &*init.expr
+            && (m.method == "clone" || m.method == "to_vec")
+        {
+            self.found.push((at(t), self.at(&*t.pat).to_string()));
+        }
         match self.expected(l) {
             Some(new) => self.found.extend(new),
             None => visit::visit_local(self, l),
         }
+    }
+
+    fn visit_field_value(&mut self, f: &'a syn::FieldValue) {
+        // `last: (all.len() - 1)`
+        if let Expr::Paren(p) = &f.expr {
+            self.found.push((at(p), self.at(&*p.expr).to_string()));
+        }
+        visit::visit_field_value(self, f);
     }
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {

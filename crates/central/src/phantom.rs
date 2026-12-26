@@ -105,7 +105,7 @@ fn stmt_types(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Type)) {
     }
 }
 
-fn expr_types(e: &mut Expr, f: &mut dyn FnMut(&mut Type)) {
+pub fn expr_types(e: &mut Expr, f: &mut dyn FnMut(&mut Type)) {
     f(&mut e.ty);
     match &mut e.kind {
         ExprKind::Is { class, .. } => f(class),

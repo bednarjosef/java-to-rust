@@ -31,7 +31,10 @@ fn once(list: &mut [Stmt]) {
     if !pure(c) {
         return;
     }
-    if let [Stmt { kind: StmtKind::Block(inner), .. }] = &mut t[..] {
+    // What counts is a block of its own: its first statement is the counter.
+    if let [Stmt { kind: StmtKind::Block(inner), .. }] = &mut t[..]
+        && !matches!(inner.last(), Some(Stmt { kind: StmtKind::Loop { .. }, .. }))
+    {
         *t = std::mem::take(inner);
     }
     if let Some((name, place)) = known

@@ -251,7 +251,8 @@ impl Gen<'_> {
                     return format!("{place_}.push({c})");
                 }
             }
-            if self.is_text(t) && !self.f.null(t) && !matches!(one.kind, ExprKind::Concat(_)) {
+            let there = !self.f.null(t) || !self.val(one, false).null;
+            if self.is_text(t) && there && !matches!(one.kind, ExprKind::Concat(_)) {
                 if let ExprKind::Op(name, args) = &one.kind
                     && name == "str.format"
                     && let Some(code) = self.format_call("write!", args, &format!("{place_}, "))

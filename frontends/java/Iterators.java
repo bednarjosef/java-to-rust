@@ -76,6 +76,8 @@ final class Iterators {
     private static final class Walks extends com.sun.tools.javac.tree.TreeTranslator {
         /** The bodies around, the innermost first. */
         private final Deque<JCTree> around = new ArrayDeque<>();
+        /** What gives something that is more than an {@code Iterator}. */
+        private final Set<JCTree> exact = Collections.newSetFromMap(new IdentityHashMap<>());
 
         @Override
         public void visitMethodDef(JCMethodDecl m) {
@@ -95,13 +97,32 @@ final class Iterators {
                 result = v;
                 return;
             }
+            if (items != null && !isIterator(v.vartype) && v.vartype != null) {
+                // One of a class of the program's own.
+                exact.add(TreeInfo.skipParens(v.init));
+            }
             super.visitVarDef(v);
+        }
+
+        @Override
+        public void visitReturn(JCReturn r) {
+            if (r.expr != null && around.peek() instanceof JCMethodDecl m && m.restype != null && !isIterator(m.restype)) {
+                exact.add(TreeInfo.skipParens(r.expr));
+            }
+            super.visitReturn(r);
+        }
+
+        @Override
+        public void visitLambda(JCLambda l) {
+            around.push(l);
+            super.visitLambda(l);
+            around.pop();
         }
 
         @Override
         public void visitApply(JCMethodInvocation m) {
             super.visitApply(m);
-            JCExpression items = calls(m, "iterator");
+            JCExpression items = exact.contains(m) ? null : calls(m, "iterator");
             if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))) {
                 result = walk("of", items);
             } else if (m.args.isEmpty() && m.meth instanceof JCFieldAccess of && of.name.contentEquals("emptyIterator")
