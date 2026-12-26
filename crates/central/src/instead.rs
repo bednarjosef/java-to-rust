@@ -393,10 +393,11 @@ fn replace(
         takes.get(key).into_iter().flatten().for_each(|(i, k)| part(&mut args[*i], k));
     };
     let change = |e: &mut Expr, key: Option<&MethodKey>| {
-        // What was asked for something is what was asked for.
-        if let Some((obj, _)) = field_of(e)
+        // What was asked for something is what was asked for. The new field can have the name of the old
+        // one, so what is asked of that in turn is still to be told from it.
+        if let Some((obj, asked)) = field_of(e)
             && let Some((_, place)) = field_of(unwrapped(obj))
-            && let Some(k) = kept.get(&place)
+            && let Some(k) = kept.get(&place).filter(|k| k.asked == asked)
         {
             let ExprKind::Field { obj, .. } = std::mem::replace(&mut e.kind, ExprKind::Null) else { return };
             let ExprKind::Field { obj: on, .. } = unwrapped(&obj).kind.clone() else { return };
