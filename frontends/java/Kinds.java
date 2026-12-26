@@ -38,6 +38,8 @@ final class Kinds {
     private final Map<Object, Node> nodes = new HashMap<>();
     /** What containers, arrays and the library's own code hold. */
     final Node held = new Node();
+    /** What records compare by themselves: their parts, by the {@code equals} of these. */
+    private final Node compared = new Node();
     private final Node unknown = new Node();
     /** The objects that a method of the class can run on. */
     private final Map<ClassSymbol, Node> selves = new HashMap<>();
@@ -334,6 +336,7 @@ final class Kinds {
             Symbol field = m.owner.members().findFirst(p.name, s -> s instanceof VarSymbol);
             if (field != null) {
                 flow(node(p), node(field), null);
+                flow(node(field), compared, null);
             }
         }
     }
@@ -356,6 +359,9 @@ final class Kinds {
             flow(held, node(v), v.type);
             give(library.params().get(i).type, node(v));
             give(v.type, node(v));
+            if (library.name.contentEquals("equals")) {
+                flow(compared, node(v), null);
+            }
         }
         flow(result(version), held, null);
     }

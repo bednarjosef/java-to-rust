@@ -655,6 +655,7 @@ whole-program/EnumsThatCheck
 whole-program/EqualByWhatIsIn
 whole-program/EqualOrMissing
 whole-program/EqualWhereSaid
+whole-program/EqualsAskedByRecords
 whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney
