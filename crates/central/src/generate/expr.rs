@@ -3164,6 +3164,13 @@ impl Gen<'_> {
         if is_none(&v.code) {
             return self.own_val("unreachable!()", ATOM, ty);
         }
+        let class = self.failure_class("Null");
+        let fate = self.fate(&class, true);
+        if matches!(fate, Fate::Value | Fate::Carried) && crate::infer::pure(object) {
+            let error = self.library_error(&class, Some("\"a missing value\".to_string()".into()));
+            let code = self.raise(error, None, fate, false);
+            return self.own_val(code.trim_end_matches(';'), BLOCK, ty);
+        }
         let v = self.needed(v, object, false);
         let v = self.solid(v, false);
         // The handle of an object is a value, even where no object is.
@@ -3295,12 +3302,23 @@ impl Gen<'_> {
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
+            let mut first = String::new();
             if recv.is_some_and(|r| self.f.null(self.f.of(r))) && !args.iter().all(crate::infer::pure) {
-                let code = self
-                    .error("a call on an object that is always missing, with arguments that do something");
-                return self.own_val(code, ATOM, ty);
+                if !recv.is_some_and(crate::infer::pure) {
+                    let what = "a call on an object that is always missing, with arguments that do something";
+                    let code = self.error(what);
+                    return self.own_val(code, ATOM, ty);
+                }
+                // What is given is worked out before the object turns out to be missing.
+                for a in args.iter().filter(|a| !crate::infer::pure(a)) {
+                    first.push_str(&format!("{};\n", self.effect(a)));
+                }
             }
-            return self.of_nobody(recv, ty);
+            let v = self.of_nobody(recv, ty);
+            if first.is_empty() {
+                return v;
+            }
+            return self.own_val(format!("{{\n{first}{}\n}}", v.code), BLOCK, ty);
         };
         // The object is of the only class that has the method, whatever interface asks for it.
         let known = recv.is_some_and(|r| {

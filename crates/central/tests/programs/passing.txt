@@ -746,6 +746,7 @@ whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
 whole-program/NestedNamesThatJoin
+whole-program/NeverMade
 whole-program/NextAtTheEnd
 whole-program/NobodyListens
 whole-program/NotesCopied

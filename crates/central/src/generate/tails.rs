@@ -15,13 +15,60 @@ use syn::{Block, Expr, Label, Lifetime, Pat, Stmt};
 const LOOKS: [&str; 5] = ["is_some", "is_none", "is_empty", "len", "is_ok"];
 
 pub fn tails(text: &str) -> Option<String> {
-    let mut out: Option<String> = None;
+    let mut out: Option<String> = ended(text);
     // What is gone can leave the end to what was before it.
     for _ in 0..4 {
         let Some(next) = once(out.as_deref().unwrap_or(text)) else { break };
         out = Some(next);
     }
     out
+}
+
+/// The program without what comes after something that never goes on: `let copy = return Err(..);`.
+fn ended(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let mut over = Over { edits: Edits::new(text), found: false };
+    all_functions(&file).for_each(|f| over.visit_block(f.3));
+    over.found.then(|| over.edits.rendered(&(0..text.len())))
+}
+
+struct Over<'t> {
+    edits: Edits<'t>,
+    found: bool,
+}
+
+/// What never goes on in the statement, and all of it is.
+fn over(s: &Stmt) -> Option<At> {
+    let fails = |m: &syn::Macro| ["panic", "unreachable", "todo"].iter().any(|n| m.path.is_ident(n));
+    let never = |e: &Expr| match e {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(m) => fails(&m.mac),
+        _ => false,
+    };
+    match s {
+        Stmt::Local(l) => l.init.as_ref().map(|i| &*i.expr).filter(|e| never(e)).map(at),
+        Stmt::Expr(e, _) => Some(e).filter(|e| never(e)).map(at),
+        Stmt::Macro(m) => fails(&m.mac).then(|| at(&m.mac)),
+        Stmt::Item(_) => None,
+    }
+}
+
+impl<'a> Visit<'a> for Over<'_> {
+    fn visit_block(&mut self, b: &'a Block) {
+        let found = b.stmts.iter().enumerate().find_map(|(i, s)| over(s).map(|e| (i, e)));
+        if let Some((i, e)) = found
+            && let (Some(last), [first, ..]) = (b.stmts.last(), &b.stmts[i..])
+            && i + 1 < b.stmts.len()
+            && !b.stmts[i..].iter().any(|s| matches!(s, Stmt::Item(_)))
+        {
+            let semi = if matches!(last, Stmt::Expr(_, None)) { "" } else { ";" };
+            let text = self.edits.text(&e).to_string();
+            self.edits.put(at(first).start..at(last).end, format!("{text}{semi}"));
+            self.found = true;
+            return;
+        }
+        visit::visit_block(self, b);
+    }
 }
 
 fn once(text: &str) -> Option<String> {
