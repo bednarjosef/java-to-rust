@@ -995,6 +995,7 @@ whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StaticsMadeOfStatics
 whole-program/StepsAndTables
+whole-program/StepsSometimes
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
 whole-program/StreamsOfWalks
