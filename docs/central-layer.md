@@ -235,7 +235,9 @@ and what an object is given right after that goes into it at once: `Self { side:
 functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
 until something else needs the list
-([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
+([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
+next statement uses, and once, has no name: `self.units[id].step()`
+([`lone.rs`](../crates/central/src/generate/lone.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
