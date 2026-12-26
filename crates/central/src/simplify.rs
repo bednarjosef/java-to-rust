@@ -41,8 +41,16 @@ pub fn simplify(p: &mut Closed) {
         stmts(body);
         let mut names = crate::tidy::names(&m.params, body);
         crate::sunk::sink(body, &mut names);
-        Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, names: &mut names }
-            .stmts(body);
+        Casts {
+            p,
+            changing: &changing,
+            known: Vec::new(),
+            there: None,
+            checks: Vec::new(),
+            caught,
+            names: &mut names,
+        }
+        .stmts(body);
         let mut types: HashMap<String, Type> =
             m.params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
         one_name(&p.needed, body, &mut types);
@@ -203,7 +211,9 @@ fn first_chain(e: &mut Expr, before: &mut Vec<Stmt>, whole: bool) {
 /// proves becomes the test that Java makes, before the statement it is in.
 struct Casts<'a> {
     p: &'a Closed,
-    /// The locals whose class is known here, and the class.
+    /// The fields that something other than a constructor gives values.
+    changing: &'a HashSet<(String, String)>,
+    /// The places whose class is known here, and the class: locals, and fields of what is known.
     known: Vec<(String, String)>,
     /// The local that is not missing here, by the test of the expression around.
     there: Option<String>,
@@ -225,7 +235,7 @@ impl Casts<'_> {
                 StmtKind::If { c, t, e } => {
                     self.lead(c, None);
                     self.expr(c, true);
-                    let (yes, no) = (proves(self.p, c, true), proves(self.p, c, false));
+                    let (yes, no) = (self.proves(c, true), self.proves(c, false));
                     self.under(yes.clone(), |s| s.stmts(t));
                     self.under(no.clone(), |s| s.stmts(e));
                     if t.last().is_some_and(ends) {
@@ -241,7 +251,7 @@ impl Casts<'_> {
                     if let Some(c) = cond {
                         self.expr(c, false);
                         if !*after {
-                            yes = proves(self.p, c, true);
+                            yes = self.proves(c, true);
                         }
                     }
                     self.under(yes, |s| s.stmts(body));
@@ -300,6 +310,47 @@ impl Casts<'_> {
                 k.1.clear();
             }
         }
+        walk(body, &mut |e| self.stirred(e), &mut |_| {});
+    }
+
+    /// Whether it is known that the object is of the class.
+    fn proved(&self, e: &Expr, class: &str) -> bool {
+        let is = |place: String| self.known.iter().any(|(k, c)| *k == place && self.p.extends(c, class));
+        place(self.p, e).is_some_and(is)
+    }
+
+    /// Forgets the fields that working out `e` can give another value, apart from its parts.
+    fn stirred(&mut self, e: &Expr) {
+        for k in &mut self.known {
+            if stirs(self.changing, e, &k.0) {
+                k.1.clear();
+            }
+        }
+    }
+
+    /// The classes that `c` being `is` proves, of places that are not missing then.
+    fn proves(&self, c: &Expr, is: bool) -> Vec<(String, String)> {
+        let p = self.p;
+        match &c.kind {
+            ExprKind::Is { e, class: Type::Class(c, _) } if is => {
+                let e = if let ExprKind::Assign { value, .. } = &e.kind { value } else { e };
+                place(p, e).map(|n| (n, c.clone())).into_iter().collect()
+            }
+            ExprKind::Logic { and, l, r } if *and == is => {
+                let mut all = self.proves(l, is);
+                walk_expr(r, &mut |e| all.retain(|(n, _)| !stirs(self.changing, e, n)), &mut |_| {});
+                all.extend(self.proves(r, is));
+                all
+            }
+            // After `if (o != null && !(o instanceof T)) throw ..`, a cast of `o` cannot fail.
+            ExprKind::Logic { and: true, l, r } => {
+                let ExprKind::Binary { op: BinOp::Ne, l: of, r: null } = &l.kind else { return Vec::new() };
+                let of = place(p, of).filter(|_| matches!(null.kind, ExprKind::Null));
+                self.proves(r, false).into_iter().filter(|(n, _)| Some(n) == of.as_ref()).collect()
+            }
+            ExprKind::Unary { op: UnOp::Not, e } => self.proves(e, !is),
+            _ => Vec::new(),
+        }
     }
 
     /// Gives the value of `e` a name before the statement it is in, among the tests there.
@@ -340,6 +391,7 @@ impl Casts<'_> {
                         && !matches!(inner.kind, ExprKind::Local(_) | ExprKind::Null)
                         && self.p.classes.get(to).is_some_and(|c| c.source.is_none())
                         && self.p.created.iter().any(|c| self.p.extends(c, from) && !self.p.extends(c, to))
+                        && !self.proved(inner, to)
                     {
                         self.lead(inner, None);
                         self.expr(inner, true);
@@ -374,12 +426,12 @@ impl Casts<'_> {
         match &mut e.kind {
             ExprKind::Logic { and, l, r } => {
                 self.expr(l, first);
-                let yes = proves(self.p, l, *and);
+                let yes = self.proves(l, *and);
                 return self.under(yes, |s| s.expr(r, false));
             }
             ExprKind::Cond { c, t, e } => {
                 self.expr(c, first);
-                let (yes, no) = (proves(self.p, c, true), proves(self.p, c, false));
+                let (yes, no) = (self.proves(c, true), self.proves(c, false));
                 self.under(yes, |s| s.expr(t, false));
                 let there = match (&c.kind, &t.kind) {
                     (ExprKind::Binary { op: BinOp::Eq, l, r }, ExprKind::Null) if first => {
@@ -403,7 +455,7 @@ impl Casts<'_> {
         children_mut(e, &mut |e| parts.push(std::ptr::from_mut(e)), &mut |b| {
             bodies.push(std::ptr::from_mut(b))
         });
-        let place = matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. });
+        let target = matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. });
         let mut first = first;
         for (i, x) in parts.iter().enumerate() {
             let before = self.checks.len();
@@ -414,7 +466,7 @@ impl Casts<'_> {
             if i == 1 && !through.is_empty() {
                 self.known.truncate(known);
             }
-            if place && i == 0 {
+            if target && i == 0 {
                 first &= crate::infer::pure(unsafe { &**x });
             }
             // What tests in a part of `e` come after stays before them.
@@ -424,24 +476,28 @@ impl Casts<'_> {
                 for (j, y) in parts[..i].iter().enumerate() {
                     // SAFETY: as above.
                     let y = unsafe { &mut **y };
-                    if !(place && j == 0) && acts(y) {
+                    if !(target && j == 0) && acts(y) {
                         self.name(y, at);
                         at += 1;
                     }
                 }
             }
         }
+        // What a function does, it does later.
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            self.stirred(e);
+        }
         for b in bodies {
             // SAFETY: as above.
             self.stmts(unsafe { &mut *b });
         }
+        self.stirred(e);
         let ExprKind::Cast(inner) = &mut e.kind else { return };
         let (Type::Class(from, _), Type::Class(to, _)) = (&inner.ty, &e.ty) else { return };
         let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, from)).collect();
         let sure = made.iter().all(|c| self.p.extends(c, to));
         let local = path(self.p, inner);
-        let proved =
-            local.as_ref().is_some_and(|n| self.known.iter().any(|(k, c)| k == n && self.p.extends(c, to)));
+        let proved = self.proved(inner, to);
         if !sure && !proved {
             if self.p.untested.contains(&e.id) {
                 return;
@@ -704,26 +760,6 @@ pub fn binary(name: &str) -> String {
     out
 }
 
-/// The classes that `c` being `is` proves, of locals and of the values that they hold, where those
-/// are not missing.
-fn proves(p: &Closed, c: &Expr, is: bool) -> Vec<(String, String)> {
-    match &c.kind {
-        ExprKind::Is { e, class: Type::Class(c, _) } if is => {
-            let e = if let ExprKind::Assign { value, .. } = &e.kind { value } else { e };
-            path(p, e).map(|n| (n, c.clone())).into_iter().collect()
-        }
-        ExprKind::Logic { and, l, r } if *and == is => [proves(p, l, is), proves(p, r, is)].concat(),
-        // After `if (o != null && !(o instanceof T)) throw ..`, a cast of `o` cannot fail.
-        ExprKind::Logic { and: true, l, r } => {
-            let ExprKind::Binary { op: BinOp::Ne, l: of, r: null } = &l.kind else { return Vec::new() };
-            let of = path(p, of).filter(|_| matches!(null.kind, ExprKind::Null));
-            proves(p, r, false).into_iter().filter(|(n, _)| Some(n) == of.as_ref()).collect()
-        }
-        ExprKind::Unary { op: UnOp::Not, e } => proves(p, e, !is),
-        _ => Vec::new(),
-    }
-}
-
 /// The local that `e` is, or whose value of some kind it is, which only a new value of the local
 /// changes.
 fn path(p: &Closed, e: &Expr) -> Option<String> {
@@ -734,6 +770,30 @@ fn path(p: &Closed, e: &Expr) -> Option<String> {
             path(p, obj).map(|n| format!("{n}.{VALUE}"))
         }
         _ => None,
+    }
+}
+
+/// The same with the fields of objects, which `stirs` finds the end of.
+fn place(p: &Closed, e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::This => Some("this".to_string()),
+        ExprKind::Cast(e) if !e.ty.is_prim() => place(p, e),
+        ExprKind::Field { obj, name, .. } => place(p, obj).map(|n| format!("{n}.{name}")),
+        _ => path(p, e),
+    }
+}
+
+/// Whether working out `e`, apart from its parts, can give a field in `place` another value.
+fn stirs(changing: &HashSet<(String, String)>, e: &Expr, place: &str) -> bool {
+    let through = |name: &str| place.split('.').skip(1).any(|n| n == name);
+    match &e.kind {
+        ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+            matches!(&target.kind, ExprKind::Field { name, .. } if through(name))
+        }
+        ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::Lambda { .. } => {
+            changing.iter().any(|(_, n)| through(n))
+        }
+        _ => false,
     }
 }
 

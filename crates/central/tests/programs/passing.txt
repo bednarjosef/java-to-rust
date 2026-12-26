@@ -187,6 +187,7 @@ features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
 features/FieldsNamedOuter
 features/FieldsOfOneName
+features/FieldsTested
 features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
