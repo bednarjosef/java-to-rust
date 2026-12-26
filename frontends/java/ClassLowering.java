@@ -1737,6 +1737,12 @@ final class ClassLowering {
             }
             return op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
         }
+        if (parts instanceof JCMethodInvocation m && m.meth instanceof JCIdent of && of.name.contentEquals("spliterator") && m.args.isEmpty()
+                && self.isSubClass(of.sym.owner, JavaFrontend.types)) {
+            MethodSymbol own = inherited(self.type, "iterator");
+            Type gives = JavaFrontend.types.memberType(self.type, own).getReturnType();
+            return taken(at, invoke(at, own, own.type, self(at), self.type, null, List.of(), null, gives, false), gives, result);
+        }
         if (parts instanceof JCMethodInvocation m && m.args.size() >= 2 && isIterator(m.args.head.type)
                 && TreeInfo.name(m.meth).toString().startsWith("spliterator")) {
             from = m.args.head;
@@ -3083,7 +3089,7 @@ final class ClassLowering {
         Type t = over.type;
         Type iterable = all.collected(t) != null ? all.collected(t)
                 : JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
-        Type element = iterable.getTypeArguments().head;
+        Type element = iterable.isRaw() ? JavaFrontend.symbols.objectType : iterable.getTypeArguments().head;
         Type iterator = JavaFrontend.types.memberType(iterable, member(iterable.tsym, "iterator")).getReturnType();
         String it = fresh("iterator");
         String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
