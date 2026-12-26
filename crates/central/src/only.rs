@@ -191,7 +191,7 @@ fn own(p: &Closed, class: &str) -> BTreeSet<String> {
 }
 
 /// The classes that the program makes one object of, if it makes any, and nothing else like it.
-fn only(p: &Closed) -> Vec<String> {
+pub fn only(p: &Closed) -> Vec<String> {
     let sites = Sites::find(p);
     let is = |class: &&String| {
         let Some([(site, ctor)]) = sites.made.get(*class).map(Vec::as_slice) else { return false };
