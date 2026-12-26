@@ -401,7 +401,9 @@ impl Written {
                         fields.push((p.declaring(class, name).unwrap_or(class).to_string(), name.clone()));
                     }
                 }
-                ExprKind::Op(name, args) if touches::changes(name) => found.extend(args.first()),
+                ExprKind::Op(name, args) if touches::changes(name) => {
+                    found.extend(touches::changed(name, args))
+                }
                 ExprKind::Call { class, method, recv, direct, .. } => {
                     let key = |c: String| (c, method.clone());
                     let changes = self.own.contains(&key(class.clone()))
@@ -477,9 +479,12 @@ fn kept(e: &Expr, out: &mut Vec<(String, BTreeSet<String>)>) {
             out.extend(origins(target).into_iter().map(|n| (n, origins(value))));
         }
         ExprKind::Op(name, args) => {
-            let given: BTreeSet<String> = args.iter().skip(1).flat_map(origins).collect();
-            if touches::changes(name) && !given.is_empty() {
-                out.extend(origins(&args[0]).into_iter().map(|n| (n, given.clone())));
+            if let Some(to) = touches::changed(name, args).filter(|_| touches::changes(name)) {
+                let others = args.iter().filter(|a| !std::ptr::eq(*a, to));
+                let given: BTreeSet<String> = others.flat_map(origins).collect();
+                if !given.is_empty() {
+                    out.extend(origins(to).into_iter().map(|n| (n, given.clone())));
+                }
             }
             let of: BTreeSet<String> = args.iter().flat_map(origins).collect();
             for a in args {

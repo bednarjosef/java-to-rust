@@ -5,7 +5,8 @@
 //!
 //! What `hasNext` would say is then asked in `next` itself. This is only done where an iterator never has
 //! a missing value among its own, and where most of what asks it for the next one has asked whether there
-//! is one right before.
+//! is one right before. What has not asked has to fail at the end: a reader that gives the same last token
+//! again and again there is no such iterator.
 
 use crate::dissolve::{Numbers, Targets, each_list, groups};
 use crate::infer::pure;
@@ -13,6 +14,7 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, declared};
 use crate::tidy::{alike, opposite};
 use hashbrown::{HashMap, HashSet};
+use std::cell::Cell;
 
 const NEXT: &str = "next/0";
 const MORE: &str = "hasNext/0";
@@ -100,7 +102,7 @@ pub fn improve(p: &mut Closed) -> bool {
             let given = |k: &MethodKey| facts.returns.get(k).is_some_and(|t| !facts.null(*t));
             !kept.contains(i)
                 && after * 2 > calls
-                && (after == calls || !caught)
+                && (after == calls || !caught && found[*i].iter().all(|k| fails_at_end(p, k)))
                 && found[*i].iter().all(given)
         })
         .collect();
@@ -385,11 +387,40 @@ fn after_what(body: &[Stmt], params: &[Param]) -> HashMap<String, String> {
     out
 }
 
-/// What the method does with the question before it, and nothing to give if the answer is no.
-fn next_or_nothing(p: &Closed, k: &MethodKey) -> Vec<Stmt> {
-    let m = &p.methods[k];
-    let mut body = m.body.clone().expect("asked by `improve`");
-    let line = m.line;
+/// Whether asking for one too many fails, as far as the method shows: it tests for that, or goes for the
+/// next one in any case.
+fn fails_at_end(p: &Closed, k: &MethodKey) -> bool {
+    let body = p.methods[k].body.as_deref().unwrap_or_default();
+    let chooses = Cell::new(false);
+    walk(
+        body,
+        &mut |e| {
+            let kinds = matches!(
+                e.kind,
+                ExprKind::Cond { .. } | ExprKind::Match { .. } | ExprKind::Binary { op: BinOp::Rem, .. }
+            );
+            chooses.set(chooses.get() || kinds);
+        },
+        &mut |s| {
+            let plain = matches!(s.kind, StmtKind::Let { .. } | StmtKind::Expr(_) | StmtKind::Return(_));
+            chooses.set(chooses.get() || !plain);
+        },
+    );
+    !chooses.get() || refuses(body, &none_left(p, k))
+}
+
+/// Whether the method begins with failing if nothing is left.
+fn refuses(body: &[Stmt], none: &[Expr; 2]) -> bool {
+    matches!(body.first().map(|s| &s.kind), Some(StmtKind::If { c, t, e })
+        if e.is_empty()
+            && matches!(&t[..], [Stmt { kind: StmtKind::Throw(t), .. }]
+                if matches!(&t.ty, Type::Class(c, _) if c == MISSING))
+            && none.iter().any(|n| like(c, n)))
+}
+
+/// That nothing is left: as `hasNext` works it out, if that is one expression, and as a call of it.
+fn none_left(p: &Closed, k: &MethodKey) -> [Expr; 2] {
+    let line = p.methods[k].line;
     let this = Expr { id: 0, ty: Type::Class(k.0.clone(), Vec::new()), line, kind: ExprKind::This };
     let answer = |own: bool| -> Expr {
         let owner = p.implementation(&k.0, MORE).expect("asked by `improve`");
@@ -418,14 +449,19 @@ fn next_or_nothing(p: &Closed, k: &MethodKey) -> Vec<Stmt> {
         rewrite(&mut value, &mut |e| e.id = 0);
         value
     };
-    let (whole, asks) = (opposite(&answer(true)), opposite(&answer(false)));
-    if let Some(StmtKind::If { c, t, e }) = body.first().map(|s| &s.kind)
-        && let ([Stmt { kind: StmtKind::Throw(t), .. }], []) = (&t[..], &e[..])
-        && matches!(&t.ty, Type::Class(c, _) if c == MISSING)
-        && (like(c, &whole) || like(c, &asks))
-    {
+    [opposite(&answer(true)), opposite(&answer(false))]
+}
+
+/// What the method does with the question before it, and nothing to give if the answer is no.
+fn next_or_nothing(p: &Closed, k: &MethodKey) -> Vec<Stmt> {
+    let m = &p.methods[k];
+    let mut body = m.body.clone().expect("asked by `improve`");
+    let line = m.line;
+    let none = none_left(p, k);
+    if refuses(&body, &none) {
         body.remove(0);
     }
+    let [whole, _] = none;
     let null = Expr { id: 0, ty: Type::Null, line, kind: ExprKind::Null };
     let nothing = vec![Stmt { line, kind: StmtKind::Return(Some(null)) }];
     body.insert(0, Stmt { line, kind: StmtKind::If { c: whole, t: nothing, e: Vec::new() } });

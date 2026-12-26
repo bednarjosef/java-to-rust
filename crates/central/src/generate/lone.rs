@@ -199,13 +199,23 @@ impl<'ast> Visit<'ast> for Uses<'_> {
 struct Changes<'t> {
     text: &'t str,
     by: HashSet<&'t str>,
+    /// The objects that the positions in the place are read from, `clock` for `units[clock.at]`: what the
+    /// loan leaves free, so that a call can change them.
+    objects: HashSet<&'t str>,
     found: bool,
 }
 
 impl<'t> Changes<'t> {
     fn finds(s: &Stmt, place: &Expr, text: &'t str) -> bool {
-        let mut look = Changes { text, by: HashSet::new(), found: false };
+        let mut look = Changes { text, by: HashSet::new(), objects: HashSet::new(), found: false };
         look.found_by(place);
+        let mut base = place;
+        while let Expr::Index(i) = base {
+            base = &i.expr;
+        }
+        let base = &text[at(base)];
+        look.objects
+            .retain(|o| !base.strip_prefix(o).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
         look.visit_stmt(s);
         look.found
     }
@@ -228,9 +238,35 @@ impl<'t> Changes<'t> {
             Expr::Index(i) => {
                 self.found_by(&i.expr);
                 self.found_by(&i.index);
+                self.read_from(&i.index);
             }
             _ => {}
         }
+    }
+
+    fn read_from(&mut self, e: &Expr) {
+        match e {
+            Expr::Field(f) => {
+                self.objects.insert(&self.text[at(&*f.base)]);
+                self.read_from(&f.base);
+            }
+            Expr::Paren(p) => self.read_from(&p.expr),
+            Expr::Cast(c) => self.read_from(&c.expr),
+            Expr::Binary(b) => {
+                self.read_from(&b.left);
+                self.read_from(&b.right);
+            }
+            Expr::Index(i) => {
+                self.read_from(&i.expr);
+                self.read_from(&i.index);
+            }
+            _ => {}
+        }
+    }
+
+    /// Something calls a function on it, or with it.
+    fn called(&mut self, e: &Expr) {
+        self.found |= self.objects.contains(&self.text[at(e)]);
     }
 
     fn changed(&mut self, e: &Expr) {
@@ -244,6 +280,8 @@ impl<'ast> Visit<'ast> for Changes<'_> {
             Expr::Assign(a) => self.changed(&a.left),
             Expr::Binary(b) if is_assignment(&b.op) => self.changed(&b.left),
             Expr::Reference(r) if r.mutability.is_some() => self.changed(&r.expr),
+            Expr::MethodCall(m) => std::iter::once(&*m.receiver).chain(&m.args).for_each(|e| self.called(e)),
+            Expr::Call(c) => c.args.iter().for_each(|e| self.called(e)),
             _ => {}
         }
         visit::visit_expr(self, e);
@@ -282,6 +320,10 @@ mod tests {
         assert_eq!(of("let unit = &self.units[id];\nunit.step(unit.x);"), None);
         assert_eq!(of("let unit = &self.units[id];\nif id > 0 {\nid += 1;\nunit.step();\n}"), None);
         assert_eq!(of("let unit = &self.units[id];\ngo();\nunit.step();"), None);
+        assert_eq!(of("let unit = &self.units[self.clock.at];\nshow(self.clock.tick(), unit);"), None);
+        assert_eq!(of("let unit = &units[clock.at];\nshow(tick(clock), unit);"), None);
+        let text = of("let unit = &self.units[self.at];\nunit.step(self.now());");
+        assert_eq!(text.unwrap(), "self.units[self.at].step(self.now());\n}");
         assert_eq!(of("let all = self.by_start.entry(1).or_default();\nshow(2, all);"), None);
         assert_eq!(of("let unit = &self.units[id];\nprintln!(\"{unit}\");"), None);
         assert_eq!(of("let unit = &self.units[id];\nlet all = Pair { unit };"), None);

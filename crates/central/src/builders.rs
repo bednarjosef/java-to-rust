@@ -513,7 +513,12 @@ fn handed(p: &Closed, class: &str, made: &Expr) -> Option<Handed> {
             Some((from, on)) => {
                 let has = p.classes[class].fields.iter().any(|f| f.name == from && f.ty == field.ty);
                 let same = by.get_or_insert_with(|| on.clone());
-                if !has || !same_value(same, on) || own.insert(from.to_string(), field).is_some() {
+                let is_copy = !std::ptr::eq(copied(&value), &value);
+                if !has
+                    || !same_value(same, on)
+                    || is_copy && !its_own(p, class, from)
+                    || own.insert(from.to_string(), field).is_some()
+                {
                     return None;
                 }
             }
@@ -529,6 +534,42 @@ fn handed(p: &Closed, class: &str, made: &Expr) -> Option<Handed> {
 /// What nothing was put into: a new list.
 fn is_empty(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Op(name, args) if made_empty(name) && args.is_empty())
+}
+
+/// Whether the container in the field is one that was made for the builder, wherever it gets one: it is not
+/// the list of somebody else, who goes on to change it.
+fn its_own(p: &Closed, class: &str, field: &str) -> bool {
+    let fresh = |e: &Expr| matches!(e.kind, ExprKind::Null) || crate::touches::fresh(e);
+    let mut own = true;
+    let mut given: HashMap<&str, usize> = HashMap::new();
+    for (k, m) in &p.methods {
+        let mut look = |e: &Expr| {
+            let ExprKind::Assign { target, value } = &e.kind else { return };
+            let ExprKind::Field { class: of, name, .. } = &target.kind else { return };
+            if of != class || name != field || fresh(value) {
+                return;
+            }
+            let param = m.params.iter().position(|q| is_local(value, &q.name));
+            match param.filter(|_| m.kind == MethodKind::Ctor && given.get(k.1.as_str()).is_none()) {
+                Some(i) => _ = given.insert(&k.1, i),
+                None => own = false,
+            }
+        };
+        let mut calls_other = false;
+        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |s| {
+            calls_other |= matches!(&s.kind, StmtKind::Construct { on: Type::Class(c, _), .. } if c == class);
+        });
+        own &= !calls_other;
+    }
+    crate::dissolve::each_expr(p, &mut |e| {
+        if let ExprKind::New { ctor, args } = &e.kind
+            && matches!(&e.ty, Type::Class(c, _) if c == class)
+            && let Some(i) = given.get(ctor.as_str())
+        {
+            own &= fresh(&args[*i]);
+        }
+    });
+    own
 }
 
 /// The container that the value is a copy of, or else the value. Nothing asks the builder for what it

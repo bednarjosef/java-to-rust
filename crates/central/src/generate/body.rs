@@ -270,7 +270,7 @@ impl Gen<'_> {
         }
         // It is for the loop itself, not for one in it.
         self.goal = None;
-        let mut parts: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+        let mut parts: Vec<(String, String, (BTreeSet<String>, bool))> = Vec::new();
         let mut i = 0;
         while i < body.len() {
             let rest = &body[i + 1..];
@@ -383,12 +383,16 @@ impl Gen<'_> {
             } else {
                 BTreeSet::new()
             };
-            parts.push((pre, code, around));
+            let alike = match &body[i].kind {
+                StmtKind::Let { init: Some(init), .. } => self.merges(self.f.of(init)),
+                _ => false,
+            };
+            parts.push((pre, code, (around, alike)));
             i += 1 + used;
         }
-        super::given::given(&mut parts);
+        super::given::given(&mut parts, &|_, (_, alike)| *alike);
         let mut out = String::new();
-        for (pre, code, around) in parts.into_iter().rev() {
+        for (pre, code, (around, _)) in parts.into_iter().rev() {
             let mut text = pre;
             text += &unwrapped(&code, &around, &out)
                 .or_else(|| super::opened::opened(&code, &around, &out))
@@ -892,7 +896,9 @@ impl Gen<'_> {
                     ExprKind::Index { array, .. } => Some(&**array),
                     _ => None,
                 },
-                ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
+                ExprKind::Op(name, args) if crate::touches::changes(name) => {
+                    crate::touches::changed(name, args)
+                }
                 ExprKind::Op(name, args) => {
                     found |= crate::plan::opaque(self.p, self.f, name, args);
                     None
@@ -4500,11 +4506,19 @@ fn emptied(s: &Stmt) -> Option<&str> {
 /// Whether the operation changes something that refuses to change.
 pub fn frozen(f: &Facts, e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Op(name, args)
-            if crate::plan::resizes(name)
-                || matches!(name.as_str(), "list.set" | "list.sort" | "list.sort_natural") =>
-        {
-            args.first().is_some_and(|a| f.exprs[a.id as usize].is_some_and(|t| f.frozen(t)))
+        ExprKind::Op(name, args) => {
+            let sets = matches!(
+                name.as_str(),
+                "list.set"
+                    | "list.sort"
+                    | "list.sort_by"
+                    | "list.sort_natural"
+                    | "list.shuffle"
+                    | "list.swap"
+            );
+            let refuses = |t| f.frozen(t) && !(sets && f.node(t).settable);
+            (sets || crate::plan::resizes(name))
+                && args.first().is_some_and(|a| f.exprs[a.id as usize].is_some_and(refuses))
         }
         _ => false,
     }

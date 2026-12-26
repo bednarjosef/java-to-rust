@@ -269,7 +269,7 @@ impl Targets {
             if own.contains(class) {
                 return Some(class);
             }
-            p.supers(class).find_map(|s| version(p, own, s))
+            p.nearest(p.classes.get(class)?, &|of| version(p, own, of))
         }
         let mut out = Targets { calls: HashMap::new(), made: HashMap::new() };
         each_expr(p, &mut |e| match &e.kind {
@@ -1114,6 +1114,7 @@ fn in_place(p: &mut Closed) -> bool {
     waiting.iter().for_each(|k| {
         few.remove(k);
     });
+    let left = leaving(p, &targets, &few);
     let mut numbers = Numbers::take(p);
     let mut changed = false;
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
@@ -1123,6 +1124,10 @@ fn in_place(p: &mut Closed) -> bool {
         each_list(&mut body, &mut |list| {
             let mut out = Vec::with_capacity(list.len());
             for s in std::mem::take(list) {
+                if call_in(&s).is_some_and(|(e, _)| on_leaving(&targets, &left, e)) {
+                    out.push(s);
+                    continue;
+                }
                 match run_here(p, &targets, &few, &mut numbers, &again, &s) {
                     Some(here) => {
                         changed = true;
@@ -1137,6 +1142,40 @@ fn in_place(p: &mut Closed) -> bool {
     }
     numbers.give_back(p);
     changed
+}
+
+/// The method that a call runs, with the static that has the object which it runs on.
+type OnStatic = (MethodKey, String, String);
+
+fn on_static(targets: &Targets, e: &Expr) -> Option<OnStatic> {
+    let ExprKind::Call { recv: Some(r), .. } = &e.kind else { return None };
+    let ExprKind::Static { class, name } = &r.kind else { return None };
+    let to = targets.all(e);
+    let [k] = &to[..] else { return None };
+    Some((k.clone(), class.clone(), name.clone()))
+}
+
+/// Those of the methods that give the static another object than the one that they run on: `current` in
+/// `void leave() { current = next; left++; }` is not the one that left.
+fn leaving(p: &Closed, targets: &Targets, few: &BTreeMap<MethodKey, Few>) -> HashSet<OnStatic> {
+    let mut asked: HashMap<OnStatic, &Expr> = HashMap::new();
+    each_expr(p, &mut |e| {
+        if let Some(on) = on_static(targets, e).filter(|on| few.contains_key(&on.0))
+            && let ExprKind::Call { recv: Some(r), .. } = &e.kind
+        {
+            asked.insert(on, r);
+        }
+    });
+    if asked.is_empty() {
+        return HashSet::new();
+    }
+    let touches = crate::touches::Touches::find(p);
+    asked.retain(|(k, ..), r| touches.changes(p, &few[k].body, r));
+    asked.into_keys().collect()
+}
+
+fn on_leaving(targets: &Targets, left: &HashSet<OnStatic>, e: &Expr) -> bool {
+    !left.is_empty() && on_static(targets, e).is_some_and(|on| left.contains(&on))
 }
 
 /// A method that is written out where it is called.
@@ -2361,8 +2400,20 @@ fn without_statics(p: &mut Closed) -> bool {
 pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     let mut out = p.clone();
     let unread: HashSet<(String, String)> = unread.iter().cloned().collect();
+    // What another method changes, a constructor can have it change.
+    let mut inside = unread.clone();
+    for m in p.methods.values().filter(|m| m.kind != MethodKind::Ctor) {
+        let mut see = |e: &Expr| {
+            if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                && let ExprKind::Field { class, name, .. } = &target.kind
+            {
+                inside.remove(&(class.clone(), name.clone()));
+            }
+        };
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    }
     let methods = out.methods.iter_mut().filter(|(_, m)| m.kind == MethodKind::Ctor);
-    methods.for_each(|(_, m)| from_arguments(m, &unread));
+    methods.for_each(|(_, m)| from_arguments(m, &inside));
     // Those that read such a field are not called, or rustc would know.
     without_unsaid(&mut out, &unread, &HashSet::new());
     without_fields(&mut out, unread).then(|| {
@@ -2372,7 +2423,8 @@ pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     })
 }
 
-/// Reads the arguments of a constructor where it reads those of the fields that it gives them to.
+/// Reads the arguments of a constructor where it reads those of the fields that it gives them to. One
+/// that gets another value there, while the argument is still asked for, is a local instead.
 fn from_arguments(m: &mut Method, fields: &HashSet<(String, String)>) {
     let own = |e: &Expr| match &e.kind {
         ExprKind::Field { obj, class, name } if matches!(obj.kind, ExprKind::This) => {
@@ -2380,35 +2432,62 @@ fn from_arguments(m: &mut Method, fields: &HashSet<(String, String)>) {
         }
         _ => None,
     };
+    let mut names = crate::tidy::names(&m.params, m.body.as_deref().unwrap_or_default());
     let body = m.body.get_or_insert_default();
+    let mut times: HashMap<(String, String), usize> = HashMap::new();
+    let mut see = |e: &Expr| {
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+            && let Some(field) = own(target)
+        {
+            *times.entry(field).or_default() += 1;
+        }
+    };
+    walk(body, &mut see, &mut |_| {});
     let mut given: HashMap<(String, String), Option<Expr>> = HashMap::new();
-    for s in &*body {
+    let mut kept: HashMap<usize, String> = HashMap::new();
+    for (i, s) in body.iter().enumerate() {
         if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
             && let Some(field) = own(target)
         {
-            let argument = matches!(&value.kind, ExprKind::Local(n)
-                if m.params.iter().any(|q| q.name == *n) && !crate::specialize::assigns(body, n));
-            let first = !given.contains_key(&field) && argument;
-            given.insert(field, first.then(|| (**value).clone()));
+            let argument = match &value.kind {
+                ExprKind::Local(n) if m.params.iter().any(|q| q.name == *n) && !assigns(body, n) => Some(n),
+                _ => None,
+            };
+            let first = argument.filter(|_| !given.contains_key(&field));
+            let place = first.map(|n| {
+                if times[&field] == 1 || uses_local(&body[i + 1..], n) == 0 {
+                    return (**value).clone();
+                }
+                let mut others = (1..).map(|k| format!("{}#own{k}", field.1));
+                let name = others.find(|n| names.insert(n.clone())).expect("there is no end of them");
+                kept.insert(i, name.clone());
+                Expr { id: 0, ty: target.ty.clone(), line: s.line, kind: ExprKind::Local(name) }
+            });
+            given.insert(field, place);
         }
     }
     if given.values().flatten().next().is_none() {
         return;
     }
-    let read = |s: Stmt| {
+    let read = |(i, mut s): (usize, Stmt)| {
+        if let Some(name) = kept.get(&i)
+            && let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+        {
+            let (ty, init) = (target.ty.clone(), Some((**value).clone()));
+            return Stmt { line: s.line, kind: StmtKind::Let { name: name.clone(), ty, init } };
+        }
         let gives = matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. })
-            if own(target).is_some());
-        let mut one = vec![s];
+            if own(target).is_some_and(|field| times[&field] == 1));
         if !gives {
-            rewrite_stmts(&mut one, &mut |e| {
+            rewrite_stmt(&mut s, &mut |e| {
                 if let Some(Some(argument)) = own(e).and_then(|field| given.get(&field)) {
                     e.kind = argument.kind.clone();
                 }
             });
         }
-        one
+        s
     };
-    *body = std::mem::take(body).into_iter().flat_map(read).collect();
+    *body = std::mem::take(body).into_iter().enumerate().map(read).collect();
 }
 
 /// The program without the fields that nothing reads, given the classes whose objects are looked at as
