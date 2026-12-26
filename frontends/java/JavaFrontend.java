@@ -661,7 +661,12 @@ final class Lowering {
             @Override
             public void visitNewClass(JCNewClass n) {
                 super.visitNewClass(n);
-                if (n.type.tsym instanceof ClassSymbol k && classes.containsKey(k) && k != c) {
+                also(n.type.tsym);
+            }
+
+            /** What another class needs to be made. */
+            void also(Symbol made) {
+                if (made instanceof ClassSymbol k && classes.containsKey(k) && k != c) {
                     for (VarSymbol v : captures(k)) {
                         if (!own.contains(v) && !found.contains(v)) {
                             found.add(v);
@@ -669,7 +674,12 @@ final class Lowering {
                     }
                 }
             }
-        }.scan(tree.defs);
+
+            void all() {
+                scan(tree.defs);
+                also(c.getSuperclass().tsym);
+            }
+        }.all();
         return found;
     }
 
@@ -686,6 +696,16 @@ final class Lowering {
         }
         boolean[] uses = {false};
         new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitClassDef(JCClassDecl d) {
+                super.visitClassDef(d);
+                // The superclass gets it from here.
+                if (d.sym.getSuperclass().tsym instanceof ClassSymbol k && classes.containsKey(k) && usesOuter(k)
+                        && enclosing(c, (ClassSymbol) enclosingClass(k))) {
+                    uses[0] = true;
+                }
+            }
+
             @Override
             public void visitIdent(JCIdent id) {
                 if (id.sym != null && !id.sym.isStatic() && id.sym.owner instanceof ClassSymbol o
@@ -713,7 +733,7 @@ final class Lowering {
                     uses[0] = true;
                 }
             }
-        }.scan(tree.defs);
+        }.scan(tree);
         outer.put(c, uses[0]);
         return uses[0];
     }

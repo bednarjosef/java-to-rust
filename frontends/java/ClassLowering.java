@@ -704,6 +704,11 @@ final class ClassLowering {
     String around(ClassSymbol owner, JCTree at, boolean exact) {
         String e = self(at);
         ClassSymbol c = self;
+        if (early && all.usesOuter(self)) {
+            // There is no object yet, only what its constructor is given.
+            e = expr(hiddenType("outer"), at, Json.tuple("Local", "\"outer\""));
+            c = (ClassSymbol) Lowering.enclosingClass(self);
+        }
         while (exact ? c != owner : !c.isSubClass(owner, JavaFrontend.types)) {
             Symbol around = Lowering.enclosingClass(c);
             if (!(around instanceof ClassSymbol k)) {
@@ -1703,7 +1708,13 @@ final class ClassLowering {
         MethodSymbol ctor = (MethodSymbol) n.constructor;
         if (all.classes.containsKey(c)) {
             List<String> args = hidden(c, n.def == null ? n.encl : null, n);
-            args.addAll(arguments(n.args, n.constructor, n.constructorType, varargs, n));
+            boolean around = n.def != null && n.encl != null;
+            int first = args.size();
+            args.addAll(arguments(around ? n.args.prepend(n.encl) : n.args, n.constructor, n.constructorType, varargs, n));
+            if (around) {
+                // The object around the superclass, which has to be there.
+                args.set(first, needed(args.get(first), n.encl));
+            }
             Type type = n.def != null ? c.type : n.type;
             if (c != self && all.statics.late(c)) {
                 if (n.args.stream().anyMatch(a -> all.statics.seen((ClassSymbol) type.tsym, a) != null)) {
@@ -2189,6 +2200,9 @@ final class ClassLowering {
                 loop(at, at, cond, List.of(stmt(at, Json.tuple("Expr", step))), body, false)))));
     }
 
+    /** Whether the code is among the arguments of {@code super(..)} or {@code this(..)}. */
+    private boolean early;
+
     String expressionStatement(JCExpressionStatement s) {
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol set && set.name.contentEquals("setAll")
                 && set.owner.getQualifiedName().contentEquals("java.util.Arrays") && LibraryCalls.filled(m.args)
@@ -2203,6 +2217,7 @@ final class ClassLowering {
                 }
                 ClassSymbol c = (ClassSymbol) ctor.owner;
                 List<String> args = new ArrayList<>();
+                early = true;
                 if (all.classes.containsKey(c)) {
                     if (isThis) {
                         args.addAll(ownHidden(m));
@@ -2213,6 +2228,7 @@ final class ClassLowering {
                 } else {
                     m.args.forEach(a -> args.add(value(a)));
                 }
+                early = false;
                 if (!all.classes.containsKey(c) && !Lowering.isException(c.type)) {
                     return null;
                 }
