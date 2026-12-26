@@ -94,14 +94,15 @@ final class JavaOps {
         types("Map", "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap",
                 "java.util.SortedMap", "java.util.NavigableMap", "java.util.EnumMap", "java.util.AbstractMap",
                 "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap",
-                "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentNavigableMap", "java.util.concurrent.ConcurrentSkipListMap");
+                "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentNavigableMap", "java.util.concurrent.ConcurrentSkipListMap",
+                "java.util.Hashtable", "java.util.WeakHashMap");
         types("Set", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet",
                 "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet",
                 "java.util.concurrent.CopyOnWriteArraySet", "java.util.concurrent.ConcurrentSkipListSet");
         types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
                 "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
-        types("Iter", "java.util.Iterator", "java.util.ListIterator");
+        types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
         types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
@@ -232,13 +233,15 @@ final class JavaOps {
         ops("java.util.Stack", "push/1=list.push_value pop/0=list.remove_last peek/0=list.last empty/0=is_empty");
         ops("java.util.Vector", """
             addElement/1=list.push elementAt/1=list.get firstElement/0=list.first lastElement/0=list.last removeAllElements/0=clear
-            removeElementAt/1=list.remove_at""");
+            removeElementAt/1=list.remove_at removeElement/1=list.remove elements/0=iter""");
+        ops("java.util.Hashtable java.util.concurrent.ConcurrentHashMap", "contains/1=map.has_value");
+        ops("java.util.Enumeration", "hasMoreElements/0=iter.has_next nextElement/0=iter.next");
         ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet java.util.concurrent.CopyOnWriteArraySet java.util.concurrent.ConcurrentSkipListSet", """
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
             pollLast/0=set.poll_last headSet/1=set.head tailSet/1=set.tail noneOf/1=set.new_tree allOf/1=set.all_of
             complementOf/1=set.enum_rest range/2=set.enum_range subSet/2=set.range subSet/4=set.range headSet/2=set.head tailSet/2=set.tail of/1=set.enum_of of/2=set.enum_of of/3=set.enum_of of/4=set.enum_of""");
-        ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap java.util.concurrent.ConcurrentSkipListMap", """
+        ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap java.util.concurrent.ConcurrentSkipListMap java.util.Hashtable java.util.WeakHashMap", """
             size/0=len isEmpty/0=is_empty clear/0=clear containsKey/1=map.has containsValue/1=map.has_value
             get/1=map.get getOrDefault/2=map.get_or put/2=map.put putIfAbsent/2=map.put_if_absent remove/1=map.remove
             computeIfAbsent/2=map.compute_if_absent computeIfPresent/2=map.compute_if_present compute/2=map.compute
@@ -294,7 +297,7 @@ final class JavaOps {
             singletonList/1=list.of addAll/v=list.push_all nCopies/2=list.copies shuffle/2=list.shuffle
             binarySearch/2=list.binary_search binarySearch/3=list.binary_search_by singleton/1=set.of singletonMap/2=map.of
             synchronizedList/1=list.view synchronizedMap/1=list.view synchronizedSet/1=list.view unmodifiableSortedMap/1=list.view
-            unmodifiableSortedSet/1=list.view rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
+            unmodifiableSortedSet/1=list.view enumeration/1=iter rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
         ops("java.util.Comparator", """
             comparing/1=cmp.by comparingInt/1=cmp.by comparingLong/1=cmp.by comparingDouble/1=cmp.by comparing/2=cmp.by_with
             thenComparing/1=cmp.then thenComparingInt/1=cmp.then thenComparingLong/1=cmp.then thenComparingDouble/1=cmp.then

@@ -601,6 +601,7 @@ whole-program/NumbersAndLetters
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
+whole-program/OldTables
 whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach

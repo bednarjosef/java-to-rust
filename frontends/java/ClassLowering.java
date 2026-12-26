@@ -1660,6 +1660,16 @@ final class ClassLowering {
                     List.of(receiver)) : receiver;
             return op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(keys));
         }
+        if (receiver != null && (name.equals("keys") || name.equals("elements")) && args.isEmpty()
+                && result.tsym.getQualifiedName().contentEquals("java.util.Enumeration") && !owner.getQualifiedName().contentEquals("java.util.Vector")) {
+            String each = type(result.getTypeArguments().head);
+            return op(result, at, "iter", List.of(name.equals("keys") ? op(Json.tuple("Set", each), at, "map.keys", List.of(receiver))
+                    : op(Json.tuple("List", each), at, "map.values", List.of(receiver))));
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Vector") && (name.equals("insertElementAt") || name.equals("setElementAt"))
+                && given != null && quiet(given.get(1))) {
+            return op("\"Void\"", at, name.equals("setElementAt") ? "list.set" : "list.insert", List.of(receiver, args.get(1), args.get(0)));
+        }
         if (owner.getQualifiedName().contentEquals("java.nio.charset.Charset") && sym.isStatic()) {
             Object asked = name.equals("defaultCharset") ? "UTF-8" : name.equals("forName") ? given.getFirst().type.constValue() : null;
             if (asked instanceof String s && encoding(s) instanceof String known) {
@@ -2098,8 +2108,9 @@ final class ClassLowering {
                     first == null || sized ? "deque.new" : "deque.copy";
             case "java.util.PriorityQueue" -> first == null || sized && args.size() == 1 ? "heap.new"
                     : compared || sized ? "heap.new_by" : "heap.copy";
-            case "java.util.HashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
-            case "java.util.concurrent.ConcurrentHashMap" -> first == null || sized ? "map.new_concurrent" : "map.copy_concurrent";
+            // An entry that a map drops with its key is one that nobody can ask for any more.
+            case "java.util.HashMap", "java.util.WeakHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.concurrent.ConcurrentHashMap", "java.util.Hashtable" -> first == null || sized ? "map.new_concurrent" : "map.copy_concurrent";
             case "java.util.IdentityHashMap" -> n.type.getTypeArguments().isEmpty()
                     || !comparesIdentity(n.type.getTypeArguments().head) ? null
                     : first == null || sized ? "map.new_hash" : "map.copy_hash";
