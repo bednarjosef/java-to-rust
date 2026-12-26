@@ -458,6 +458,7 @@ features/SwitchesThatReturn
 features/SynchronizedInFinally
 features/TableWithOwnRows
 features/TailReturns
+features/TextFromTheStart
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextReadBeforeItChanges
