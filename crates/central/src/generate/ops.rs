@@ -586,6 +586,21 @@ impl Gen<'_> {
         if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
     }
 
+    /// Whether no two functions that the program writes for places of the type do the same: rustc can
+    /// make one `fn` of such two.
+    fn told_apart(&self, t: Ty) -> bool {
+        let mut seen = HashSet::new();
+        let mut apart = true;
+        crate::dissolve::each_expr(self.p, &mut |e| {
+            if matches!(e.kind, ExprKind::Lambda { .. })
+                && self.f.root(self.f.of(e).node) == self.f.root(t.node)
+            {
+                apart &= seen.insert(crate::specialize::form(e));
+            }
+        });
+        apart
+    }
+
     /// The `Option` that the name in a loop lends, as a place.
     fn whole_option(&self, v: Val) -> Val {
         match self.locals.values().any(|l| l.lent && l.rust == v.code) {
@@ -763,12 +778,26 @@ impl Gen<'_> {
         }
         let null = x.null || y.null;
         if [&x, &y].iter().all(|v| *self.f.shape(v.ty) == Shape::Fn) {
-            if null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty)) {
+            let pointers = [&x, &y].iter().all(|v| self.f.is_pointer(v.ty) && self.told_apart(v.ty));
+            if !pointers && (null || [&x, &y].iter().any(|v| self.f.is_pointer(v.ty))) {
                 self.error("whether two functions are the same");
             }
+            let (no, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
+            if pointers && null {
+                let is = |v: &Val| tight(&v.code, v.prec, ATOM);
+                if x.null && y.null {
+                    let [a, b] = [&x, &y].map(|v| format!("{}.map(|f| f as usize)", is(v)));
+                    return (format!("{a} {equals} {b}"), 50);
+                }
+                let (some, one) = if x.null { (&x, &y) } else { (&y, &x) };
+                let there = format!("{}.is_some_and(|f| std::ptr::fn_addr_eq(f, {}))", is(some), one.code);
+                return (format!("{no}{there}"), prec);
+            }
+            if pointers {
+                return (format!("{no}std::ptr::fn_addr_eq({}, {})", x.code, y.code), prec);
+            }
             let [a, b] = [&x, &y].map(|v| self.adapt_ref(v, false));
-            let (not, prec) = if not { ("!", UNARY) } else { ("", ATOM) };
-            return (format!("{not}Rc::ptr_eq({a}, {b})"), prec);
+            return (format!("{no}Rc::ptr_eq({a}, {b})"), prec);
         }
         if matches!(self.f.shape(x.ty), Shape::Class(c) if self.is_exception(c)) {
             // What an exception was caused by is one of those there are.
@@ -939,8 +968,7 @@ impl Gen<'_> {
             return;
         }
         if n.shape == Shape::Fn && what == "PartialEq" {
-            // By where they are, which says nothing of a plain `fn`.
-            if self.f.is_pointer(t) {
+            if self.f.is_pointer(t) && !self.told_apart(t) {
                 self.error("whether two functions are the same");
             }
             return;

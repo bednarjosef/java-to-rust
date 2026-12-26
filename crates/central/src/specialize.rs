@@ -1884,6 +1884,23 @@ pub fn assigns(body: &[Stmt], name: &str) -> bool {
     found
 }
 
+/// What the expression does, whatever its own locals are called and wherever it stands.
+pub fn form(e: &Expr) -> String {
+    let mut body = vec![Stmt { line: 0, kind: StmtKind::Expr(e.clone()) }];
+    let own = declared(&body).into_iter().enumerate();
+    rename(&mut body, &own.map(|(i, n)| (n, ExprKind::Local(format!("{i}")))).collect());
+    rewrite_stmts(&mut body, &mut |e| (e.id, e.line) = (0, 0));
+    fn plain(body: &mut Vec<Stmt>) {
+        for s in body {
+            s.line = 0;
+            own_bodies(s, &mut |b| plain(b));
+            inner_bodies(s, &mut |b| plain(b));
+        }
+    }
+    plain(&mut body);
+    format!("{body:?}")
+}
+
 /// Renames locals, where they are declared and where they are used.
 pub fn rename(body: &mut Vec<Stmt>, names: &HashMap<String, ExprKind>) {
     let new = |n: &mut String| {
