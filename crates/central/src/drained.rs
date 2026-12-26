@@ -2,16 +2,20 @@
 //! that a method or a function gives, that a variable keeps while other steps are added to it, or that
 //! is handed to a method. Whoever takes it streams the list. One without an end, or whose steps can
 //! be seen to run, is given as what it is by a method that only makes it, and has to stay where it is
-//! everywhere else.
+//! everywhere else. What an iterator of the program gives until it has no more has an end.
 
 use crate::ir::*;
 use crate::left;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::Touches;
+use hashbrown::HashSet;
 use std::collections::BTreeSet;
 
 /// Makes the streams that are kept lists.
 pub fn improve(p: &mut Closed) {
-    let mut drain = Drain { next: p.exprs, goes_on: goes_on(p) };
+    let goes_on = goes_on(p);
+    let ends = ending(p, &goes_on);
+    let mut drain = Drain { next: p.exprs, goes_on, ends, late: late(p) };
     for (k, m) in p.methods.iter_mut() {
         let goes_on = drain.goes_on.contains(k);
         match &mut m.ret {
@@ -72,11 +76,125 @@ pub fn goes_on(p: &Closed) -> BTreeSet<MethodKey> {
 struct Drain {
     next: ExprId,
     goes_on: BTreeSet<MethodKey>,
+    ends: Ends,
+    late: HashSet<ExprId>,
+}
+
+/// The streams in variables that do not give what they would if they ran where they are made: what they
+/// ask for changes before their last use, or they do something while others do, too.
+fn late(p: &Closed) -> HashSet<ExprId> {
+    let kept = |s: &Stmt| matches!(&s.kind, StmtKind::Let { ty: Type::Stream(_), init: Some(_), .. });
+    let mut some = Vec::new();
+    for m in p.methods.values().filter_map(|m| m.body.as_deref()) {
+        let mut found = false;
+        walk(m, &mut |_| {}, &mut |s| found |= kept(s));
+        some.extend(found.then_some(m));
+    }
+    let mut out = HashSet::new();
+    if some.is_empty() {
+        return out;
+    }
+    let touches = Touches::find(p);
+    let acts = |body: &[Stmt]| touches.alters(p, body) || touches.tells(p, body);
+    for body in some {
+        crate::dissolve::each_list(&mut body.to_vec(), &mut |list| {
+            for (i, s) in list.iter().enumerate() {
+                let StmtKind::Let { name, ty: Type::Stream(_), init: Some(init) } = &s.kind else { continue };
+                let uses = |s: &Stmt| crate::still::mentions(std::slice::from_ref(s), name);
+                let Some(last) = list.iter().rposition(uses).filter(|last| *last > i) else { continue };
+                let between = &list[i + 1..last];
+                let shows = touches.changes(p, between, init)
+                    || acts(between) && acts(&[Stmt { line: s.line, kind: StmtKind::Expr(init.clone()) }]);
+                if shows {
+                    out.insert(init.id);
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The streams that have an end, though something is asked for each next element.
+#[derive(Default)]
+struct Ends {
+    sources: HashSet<ExprId>,
+    methods: BTreeSet<MethodKey>,
+}
+
+/// Finds them. `goes_on`: the methods that give a stream which stays one.
+fn ending(p: &Closed, goes_on: &BTreeSet<MethodKey>) -> Ends {
+    let mut out = Ends::default();
+    let mut all: Vec<&Expr> = Vec::new();
+    crate::dissolve::each_expr(p, &mut |e| {
+        if crate::gathered::is_source(e) {
+            all.push(e);
+        }
+    });
+    if all.is_empty() {
+        return out;
+    }
+    let touches = Touches::find(p);
+    // An iterator that always says that there is more, or that prints when it is asked.
+    let bad = |k: &MethodKey| {
+        let mut gives = false;
+        walk(p.methods[k].body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            gives |= matches!(&s.kind, StmtKind::Return(Some(e)) if !matches!(e.kind, ExprKind::Bool(true)));
+        });
+        !gives || touches.of(k).is_none_or(|d| d.shows())
+    };
+    for e in all {
+        let mut fine = true;
+        walk_expr(
+            e,
+            &mut |e| {
+                if matches!(e.kind, ExprKind::Call { .. }) {
+                    fine &= !crate::there::targets(p, e).iter().any(bad);
+                }
+            },
+            &mut |_| {},
+        );
+        if fine {
+            out.sources.insert(e.id);
+        }
+    }
+    loop {
+        let more = goes_on.iter().filter(|k| {
+            let last = p.methods[*k].body.as_ref().and_then(|b| b.last());
+            !out.methods.contains(*k)
+                && matches!(last, Some(Stmt { kind: StmtKind::Return(Some(e)), .. }) if out.has(e, goes_on))
+        });
+        let more: Vec<MethodKey> = more.cloned().collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.methods.extend(more);
+    }
+}
+
+impl Ends {
+    /// Whether the stream, which has to stay one, can be a list all the same.
+    fn has(&self, e: &Expr, goes_on: &BTreeSet<MethodKey>) -> bool {
+        match &e.kind {
+            ExprKind::Call { class, method, .. } => self.methods.contains(&(class.clone(), method.clone())),
+            ExprKind::Op(op, _) if op == "stream.until_none" => self.sources.contains(&e.id),
+            ExprKind::Op(op, args) if streams(op) && !endless(op) => {
+                !args.iter().any(steps_show)
+                    && args.iter().all(|a| !stays_with(a, goes_on) || self.has(a, goes_on))
+                    && args.iter().any(|a| self.has(a, goes_on))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Whether the operation takes the elements of its first operand one after the other.
 fn streams(op: &str) -> bool {
     op.starts_with("stream.")
+}
+
+/// Whether what the operation gives has no last element.
+fn endless(op: &str) -> bool {
+    matches!(op, "stream.generate" | "stream.iterate" | "stream.cycle")
 }
 
 /// Whether there is no last element, or a step of the chain does something that can be seen.
@@ -90,11 +208,25 @@ fn stays_with(e: &Expr, known: &BTreeSet<MethodKey>) -> bool {
         return !known.is_empty() && known.contains(&(class.clone(), method.clone()));
     }
     let ExprKind::Op(op, args) = &e.kind else { return false };
+    args.iter().any(steps_show)
+        || match op.as_str() {
+            "stream.until_none" => true,
+            _ if endless(op) => true,
+            "stream.limit" | "stream.take_while" => match &args[0].kind {
+                ExprKind::Op(op, _) if endless(op) => false,
+                _ => stays_with(&args[0], known),
+            },
+            _ => streams(op) && args.iter().any(|a| stays_with(a, known)),
+        }
+}
+
+/// Whether it is a function that does something which can be seen.
+fn steps_show(f: &Expr) -> bool {
     let mut seen = false;
-    for a in args.iter().filter(|a| matches!(a.kind, ExprKind::Lambda { .. })) {
+    if matches!(f.kind, ExprKind::Lambda { .. }) {
         let shows = |op: &str| ["out.", "err.", "input."].iter().any(|k| op.starts_with(k));
         walk_expr(
-            a,
+            f,
             &mut |e| match &e.kind {
                 ExprKind::Op(op, _) => seen |= shows(op),
                 ExprKind::Assign { .. } | ExprKind::Update { .. } => seen = true,
@@ -103,14 +235,7 @@ fn stays_with(e: &Expr, known: &BTreeSet<MethodKey>) -> bool {
             &mut |_| {},
         );
     }
-    seen || match op.as_str() {
-        "stream.generate" | "stream.iterate" | "stream.until_none" => true,
-        "stream.limit" | "stream.take_while" => match &args[0].kind {
-            ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
-            _ => stays_with(&args[0], known),
-        },
-        _ => streams(op) && args.iter().any(|a| stays_with(a, known)),
-    }
+    seen
 }
 
 impl Drain {
@@ -150,9 +275,11 @@ impl Drain {
                 self.stmts(body, stream);
                 self.stmts(update, stream);
             }
+            // A loop takes the elements one after the other, as the next step of a chain does.
             StmtKind::Each { ty, over, body, .. } => {
                 plain(ty);
-                self.expr(over, false);
+                let steps = matches!(&over.kind, ExprKind::Op(..)) || stays_with(over, &self.goes_on);
+                self.expr(over, steps);
                 self.stmts(body, stream);
             }
             StmtKind::Block(body) | StmtKind::Labeled { body, .. } => self.stmts(body, stream),
@@ -184,9 +311,12 @@ impl Drain {
             ExprKind::Call { class, method, .. }
                 if self.goes_on.contains(&(class.clone(), method.clone())) =>
             {
+                let ends = self.ends.has(e, &self.goes_on);
                 self.within(e);
                 e.ty = Type::Stream(Box::new(of.clone()));
-                if !wanted {
+                if ends && !wanted {
+                    self.wrap(e, "stream.to_frozen_list", Type::List(Box::new(of)));
+                } else if !wanted {
                     self.refuse(e, of);
                 }
             }
@@ -194,7 +324,9 @@ impl Drain {
                 if !matches!(op.as_str(), "call" | "same_value" | "todo")
                     && (op == "opt.stream" || !op.starts_with("opt.")) =>
             {
-                let stays = !wanted && stays_with(e, &self.goes_on);
+                let stays = !wanted
+                    && (stays_with(e, &self.goes_on) && !self.ends.has(e, &self.goes_on)
+                        || self.late.contains(&e.id));
                 self.within(e);
                 e.ty = Type::Stream(Box::new(of.clone()));
                 if wanted {
@@ -223,7 +355,7 @@ impl Drain {
     }
 
     fn refuse(&mut self, e: &mut Expr, of: Type) {
-        let what = "a stream without an end, or with steps that show, that is kept in a variable";
+        let what = "a stream without an end, or whose steps show when they run, that is kept in a variable";
         self.next += 1;
         let text = Expr { id: self.next, ty: Type::Str, line: e.line, kind: ExprKind::Str(what.into()) };
         *e = Expr { ty: Type::List(Box::new(of)), kind: ExprKind::Op("todo".into(), vec![text]), ..*e };

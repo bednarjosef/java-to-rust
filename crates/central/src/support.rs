@@ -43,11 +43,13 @@ const PARTS: &[Part] = &[
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Random", &["Random"], &[], file!("random")),
     part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
+    part("random_index", &["index"], &["Random"], file!("random_index")),
     part("Input", &["Input"], &["is_space"], file!("input")),
     part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
+    part("distance", &["distance"], &[], file!("distance")),
     part("start_of", &["start_of"], &[], file!("start_of")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["start_of"], file!("substring")),
@@ -66,7 +68,10 @@ const PARTS: &[Part] = &[
     part("encoded", &["encoded"], &[], file!("encoded")),
     part("decoded", &["decoded"], &[], file!("decoded")),
     part("property", &["property"], &[], file!("property")),
+    part("digest_by", &["digest_by"], &[], file!("digest_by")),
+    part("digest_size", &["digest_size"], &[], file!("digest_size")),
     part("split_by", &["split_by"], &[], file!("split_by")),
+    part("split_where", &["split_by"], &[], file!("split_where")),
     part("split_runs", &["split_runs"], &[], file!("split_runs")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
@@ -109,6 +114,8 @@ const SIGNED: &[Part] = &[
     part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
     part("stepping", &["stepping"], &[], file!("stepping")),
     part("in_base", &["in_base"], &[], file!("in_base")),
+    part("scientific", &["scientific"], &[], file!("scientific")),
+    part("significant", &["significant"], &["scientific"], file!("significant")),
 ];
 
 fn parts() -> impl Iterator<Item = &'static Part> {
@@ -149,6 +156,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         p.names.iter().any(|n| words.has(n))
             || p.key == "HashCode" && main.contains(".hash_code()")
             || p.key == "gaussian" && main.contains(".gaussian()")
+            || p.key == "random_index" && main.contains(".index(")
     };
     let used: BTreeSet<&'static str> = PARTS
         .iter()

@@ -5,7 +5,7 @@ use super::expr::{sign, tight};
 use super::*;
 use crate::facts::is_length;
 use crate::ir::*;
-use crate::positions::{Counted, Numbers, Sum, is_plain, whole};
+use crate::positions::{Counted, Numbers, Sum, counts, floored, is_plain, least_of, of_its_own};
 
 impl Numbers for Gen<'_> {
     fn is_size(&self, e: &Expr) -> bool {
@@ -67,13 +67,9 @@ pub fn undecided(e: &Expr) -> bool {
     }
 }
 
-/// `e` where a box around its number, or one taken off, makes no difference.
-fn unboxed(e: &Expr) -> &Expr {
-    let plain = |t: &Type| if let Type::Boxed(t) = t { (**t).clone() } else { t.clone() };
-    match &e.kind {
-        ExprKind::Cast(inner) if whole(&e.ty) && plain(&e.ty) == plain(&inner.ty) => unboxed(inner),
-        _ => e,
-    }
+/// The code of a number without the conversion at its end.
+fn unconverted(code: &str) -> Option<&str> {
+    [" as i32", " as i64"].iter().find_map(|kind| code.strip_suffix(kind))
 }
 
 impl Gen<'_> {
@@ -120,7 +116,7 @@ impl Gen<'_> {
         if e.ty == Type::Index {
             return self.prim(e);
         }
-        let e = unboxed(e);
+        let e = self.bare(e);
         if let ExprKind::Update { target, op, value, at, post } = &e.kind
             && self.is_size(target)
         {
@@ -133,13 +129,6 @@ impl Gen<'_> {
                 format!("{{ {code}; {name} }}")
             };
             return (code, BLOCK);
-        }
-        if let ExprKind::Op(op, args) = &e.kind
-            && op == "enum.ordinal"
-        {
-            let v = self.val(&args[0], false);
-            let v = self.solid(v, false);
-            return (format!("{} as usize", tight(&v.code, v.prec, AS)), AS);
         }
         // A character that is no digit has no position either.
         if let ExprKind::Op(op, args) = &e.kind
@@ -162,6 +151,11 @@ impl Gen<'_> {
         if let Some(code) = self.sized_index(e) {
             return code;
         }
+        // What a smaller number is made to be an `int` for makes it no other index.
+        let e = match &e.kind {
+            ExprKind::Cast(small) if matches!(small.ty, Type::I8 | Type::U8 | Type::I16) => small,
+            _ => e,
+        };
         let v = self.prim(e);
         (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
     }
@@ -174,18 +168,25 @@ impl Gen<'_> {
 
     /// How many of the parts that `e` is worked out from are a `usize`, and how many are not.
     fn leaves(&self, e: &Expr) -> (u32, u32) {
-        let e = unboxed(e);
+        let e = self.bare(e);
         let both = |a: (u32, u32), b: (u32, u32)| (a.0 + b.0, a.1 + b.1);
         match &e.kind {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
+            ExprKind::Op(name, _) if name == "enum.ordinal" => (0, 0),
             _ if let Some(int) = crate::positions::widened(e) => match self.fits(int) {
                 true => self.leaves(int),
                 false => (0, 1),
             },
             _ if self.is_size(e) => (1, 0),
-            ExprKind::Op(name, _) if is_length(name) => (1, 0),
+            ExprKind::Op(name, _) if is_length(name) || counts(name) => (1, 0),
+            ExprKind::Op(name, _) if of_its_own(name) => (0, 0),
+            ExprKind::Op(name, args) if name == "rand.below" => match undecided(&args[1]) {
+                true => (0, 0),
+                false if self.all_size(&args[1]) => (1, 0),
+                false => (0, 1),
+            },
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 both(self.leaves(&args[0]), self.leaves(&args[1]))
             }
@@ -210,7 +211,7 @@ impl Gen<'_> {
     /// Whether `e` is worked out from positions alone, and comes out right in `usize`.
     fn all_size(&self, e: &Expr) -> bool {
         let length = matches!(&e.kind, ExprKind::Op(name, _) if is_length(name));
-        let e = unboxed(e);
+        let e = self.bare(e);
         let there = match &e.kind {
             ExprKind::Local(n) => self.narrow.get(n).or(self.locals.get(n)).is_some_and(|l| !l.null),
             _ => false,
@@ -230,7 +231,7 @@ impl Gen<'_> {
 
     /// `e` in `usize`, where `indexes` says that it can be.
     fn in_size(&mut self, e: &Expr) -> (String, u8) {
-        let e = unboxed(e);
+        let e = self.bare(e);
         if let Some(int) = crate::positions::widened(e).filter(|int| self.fits(int)) {
             return self.in_size(int);
         }
@@ -261,6 +262,25 @@ impl Gen<'_> {
                 (v.code, v.prec)
             }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),
+            ExprKind::Op(name, _) if counts(name) || of_its_own(name) || name == "rand.below" => {
+                let (code, prec) = self.prim(e);
+                match unconverted(&code) {
+                    Some(code) if of_its_own(name) => (format!("{code} as usize"), AS),
+                    Some(code) => (code.to_string(), ATOM),
+                    // A literal is any kind of number.
+                    None if name == "rand.below" && let Some((random, end)) = code.rsplit_once(".below(") => {
+                        self.helpers.insert("random_index");
+                        (format!("{random}.index({end}"), prec)
+                    }
+                    None => (format!("{} as usize", tight(&code, prec, AS)), AS),
+                }
+            }
+            _ if let Some((l, r)) = floored(e) => {
+                // A literal does not say what kind of number a method is called on.
+                let kind = if matches!(l.kind, ExprKind::Int(_)) { "_usize" } else { "" };
+                let (l, r) = (self.in_size(l), self.in_size(r));
+                (format!("{}{kind}.saturating_sub({})", tight(&l.0, l.1, ATOM), r.0), ATOM)
+            }
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
                 let (a, b) = (self.in_size(&args[a]), self.in_size(&args[b]));
@@ -271,7 +291,7 @@ impl Gen<'_> {
                 let a = self.in_size(t);
                 self.leave(test.1);
                 let b = self.in_size(e);
-                (expr::two_ways(&test.0, &a.0, &b.0), BLOCK)
+                expr::either(&test.0, a, b)
             }
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);
@@ -324,6 +344,7 @@ impl Gen<'_> {
     pub fn most(&self, e: &Expr) -> Option<i64> {
         match &e.kind {
             ExprKind::Int(n) => Some(*n),
+            ExprKind::Cast(byte) if byte.ty == Type::U8 => Some(255),
             ExprKind::Binary { op: BinOp::Rem, r, .. } => self.most(r).map(|n| n - 1),
             ExprKind::Binary { op: BinOp::And, l, r } => self.most(r).or_else(|| self.most(l)),
             ExprKind::Binary { op: BinOp::Div, l, r } if matches!(r.kind, ExprKind::Int(1..)) => self.most(l),
@@ -353,6 +374,38 @@ impl Gen<'_> {
         Some((compared(op, &a, &b), 50))
     }
 
+    /// `b >= 0` for a byte, which Java makes an `int` to compare it.
+    pub fn compare_small(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
+        let small = |e: &Expr| match &e.kind {
+            ExprKind::Cast(of)
+                if matches!(of.ty, Type::I8 | Type::U8 | Type::I16)
+                    || (&of.ty, &e.ty) == (&Type::I32, &Type::I64) =>
+            {
+                Some((**of).clone())
+            }
+            _ => None,
+        };
+        let ty = small(l).or_else(|| small(r))?.ty;
+        let most = match ty {
+            Type::I8 => i64::from(i8::MAX),
+            Type::U8 => i64::from(u8::MAX),
+            Type::I16 => i64::from(i16::MAX),
+            _ => i64::from(i32::MAX),
+        };
+        let least = if ty == Type::U8 { 0 } else { -most };
+        let of = |e: &Expr| match &e.kind {
+            ExprKind::Int(n) if (least..=most).contains(n) => Some(Expr { ty: ty.clone(), ..e.clone() }),
+            // `b == b'x'`
+            ExprKind::Cast(c) if ty == Type::U8 && matches!(c.kind, ExprKind::Char(0..128)) => {
+                Some(Expr { ty: Type::U8, ..e.clone() })
+            }
+            _ => small(e).filter(|of| of.ty == ty),
+        };
+        let (l, r) = (of(l)?, of(r)?);
+        let (a, b) = (self.prim(&l), self.prim(&r));
+        Some((compared(op, &a, &b), 50))
+    }
+
     /// `l op r` for two numbers that are mostly positions.
     pub fn compare_sizes(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
         let (a, b) = (self.leaves(l), self.leaves(r));
@@ -362,6 +415,9 @@ impl Gen<'_> {
         if self.fits(l) && self.fits(r) {
             let (a, b) = (self.in_size(l), self.in_size(r));
             return Some((compared(op, &a, &b), 50));
+        }
+        if let Some(code) = self.compare_least(op, l, r) {
+            return Some(code);
         }
         // `i < n - 1` as `i + 1 < n`: nothing gets below zero.
         let (a, b) = (self.sum(l)?, self.sum(r)?);
@@ -376,6 +432,29 @@ impl Gen<'_> {
             other => other,
         };
         let (a, b) = (self.added(&left, by.max(0)), self.added(&right, (-by).max(0)));
+        Some((compared(op, &a, &b), 50))
+    }
+
+    /// `i <= Math.min(a.length - 1, n)` as `i < a.len().min(n + 1)`.
+    fn compare_least(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
+        let up = matches!(op, BinOp::Lt | BinOp::Le);
+        if !up && !matches!(op, BinOp::Gt | BinOp::Ge) {
+            return None;
+        }
+        let (small, least) = if up { (l, r) } else { (r, l) };
+        let sums = self.least_sums(small, least)?;
+        let small = self.sum(small)?;
+        let more = sums.iter().map(|s| -s.by).max().unwrap_or(0).max(-small.by).max(0);
+        // One more on the one side alone is a `<` for a `<=`.
+        let (op, own) = match op {
+            BinOp::Le if small.by + more > 0 => (BinOp::Lt, more - 1),
+            BinOp::Ge if small.by + more > 0 => (BinOp::Gt, more - 1),
+            op => (op, more),
+        };
+        let small = self.added(&small.plus, small.by + own);
+        let parts = sums.iter().map(|s| self.added(&s.plus, s.by + more)).collect();
+        let least = least_code(parts);
+        let (a, b) = if up { (small, least) } else { (least, small) };
         Some((compared(op, &a, &b), 50))
     }
 
@@ -448,6 +527,12 @@ impl Gen<'_> {
 
     /// `e + by` as the end of a range: nothing where that is less than zero.
     fn end(&mut self, e: &Expr, by: i64) -> (String, u8) {
+        self.end_among(e, by, false)
+    }
+
+    /// The same for one of several ends, the least of which counts: another may keep the program from
+    /// where the sum has no room.
+    fn end_among(&mut self, e: &Expr, by: i64, several: bool) -> (String, u8) {
         if let ExprKind::Int(n @ 0..) = e.kind {
             return ((n + by).max(0).to_string(), ATOM);
         }
@@ -469,6 +554,12 @@ impl Gen<'_> {
             let (plus, minus) = (self.added(&s.plus, c.max(0)), self.added(&s.minus, (-c).max(0)));
             return (format!("{}.saturating_sub({})", tight(&plus.0, plus.1, ATOM), minus.0), ATOM);
         }
+        if self.leaves(e).0 > 0
+            && !self.fits(e)
+            && let Some(parts) = least_of(e)
+        {
+            return least_code(parts.into_iter().map(|e| self.end_among(e, by, true)).collect());
+        }
         if self.natural(e) {
             let v = self.index_code(e);
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
@@ -477,11 +568,13 @@ impl Gen<'_> {
         if let ExprKind::Binary { op: BinOp::Sub, l, r } = &e.kind
             && matches!(r.kind, ExprKind::Int(n) if n == by)
         {
-            return self.end(l, 0);
+            return self.end_among(l, 0, several);
         }
         let v = self.prim(e);
         if by == 0 {
             (format!("{}.max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
+        } else if several {
+            (format!("{}.saturating_add({by}).max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
         } else {
             (format!("({} + {by}).max(0) as usize", tight(&v.0, v.1, 75)), AS)
         }
@@ -552,6 +645,15 @@ impl Gen<'_> {
         };
         self.steady(most, c.body).then(|| Limit { local: c.name.to_string(), most: most.clone(), by })
     }
+}
+
+/// The least of some numbers.
+fn least_code(mut parts: Vec<(String, u8)>) -> (String, u8) {
+    // A literal does not say what kind of number a method is called on.
+    let said = parts.iter().position(|p| !p.0.starts_with(|c: char| c.is_ascii_digit()));
+    let first = parts.remove(said.unwrap_or(0));
+    let start = tight(&first.0, first.1, ATOM);
+    (parts.iter().fold(start, |code, p| format!("{code}.min({})", p.0)), ATOM)
 }
 
 pub fn compared(op: BinOp, a: &(String, u8), b: &(String, u8)) -> String {

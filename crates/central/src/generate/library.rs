@@ -419,8 +419,19 @@ impl Gen<'_> {
                 )
             }
             "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.is_symlink" => {
-                let v = self.on(&args[0]);
+                let text = *self.f.shape(self.f.of(&args[0])) == Shape::Str;
+                let v = if text {
+                    format!("std::path::Path::new({})", self.path_of(&args[0]))
+                } else {
+                    self.on(&args[0])
+                };
                 own(self, format!("{v}.{}()", &name[3..]))
+            }
+            "input.read_all" => self.or_io("std::io::read_to_string(std::io::stdin())".into(), ty),
+            "input.read_line" => {
+                self.panics = true;
+                let code = "std::io::stdin().lines().next().map(Result::unwrap)".to_string();
+                Val { null: true, ..self.own_val(code, ATOM, ty) }
             }
             "fs.read_text" => {
                 let path = self.path_of(&args[0]);
@@ -429,6 +440,9 @@ impl Gen<'_> {
             "fs.read_bytes" => {
                 let path = self.path_of(&args[0]);
                 let bytes = self.or_io(format!("fs::read({path})"), ty);
+                if self.byte_type(ty) == "u8" {
+                    return bytes;
+                }
                 own(self, format!("{}.iter().map(|&b| b as i8).collect::<Vec<i8>>()", base(&bytes)))
             }
             "fs.read_lines" => {
@@ -448,6 +462,10 @@ impl Gen<'_> {
                     && let Some(all) = items.iter().map(byte).collect::<Option<Vec<String>>>()
                 {
                     (format!("&[{}]", all.join(", ")), format!("[{}]", all.join(", ")))
+                } else if name.ends_with("bytes") && self.byte_type(self.f.of(&args[1])) == "u8" {
+                    let v = self.val(&args[1], false);
+                    let v = self.solid(v, false);
+                    (self.adapt_ref(&v, false), v.code)
                 } else {
                     let items = self.source(&args[1]).code;
                     let items = if name.ends_with("lines") {
@@ -665,6 +683,71 @@ impl Gen<'_> {
             text = text.replace(&format!("-({code})"), &format!("-({code}_i32)"));
         }
         text
+    }
+
+    /// The digest of bytes, or how long one is.
+    pub fn digest(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        if name == "digest.size" {
+            self.helpers.insert("digest_size");
+            let of = self.text_of(&args[0]);
+            return self.own_val(format!("digest_size({of})"), ATOM, ty);
+        }
+        let known = match &args[0].kind {
+            ExprKind::Str(name) => crate::digests::named(name),
+            _ => None,
+        };
+        let by = if known.is_none() { self.text_of(&args[0]) } else { String::new() };
+        let v = self.val(&args[1], false);
+        let v = self.solid(v, false);
+        let mut bytes = self.adapt_ref(&v, false);
+        if self.byte_type(v.ty) != "u8" {
+            bytes =
+                format!("&{}.iter().map(|&b| b as u8).collect::<Vec<u8>>()", tight(&v.code, v.prec, ATOM));
+        }
+        let made = match known {
+            Some(digest) => format!("{}::digest({bytes}).to_vec()", digest.made),
+            None => {
+                self.helpers.insert("digest_by");
+                format!("digest_by({by}, {bytes})")
+            }
+        };
+        let code = if self.byte_type(ty) == "u8" {
+            made
+        } else {
+            format!("{}.iter().map(|&b| b as i8).collect::<Vec<i8>>()", made.trim_end_matches(".to_vec()"))
+        };
+        self.made(code, ty)
+    }
+
+    /// Names of 128 bits.
+    pub fn uuid(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        match name {
+            "uuid.parse" => {
+                let text = self.text_of(&args[0]);
+                self.parsed(name, format!("Uuid::parse_str({text})"), &args[0], ty)
+            }
+            "uuid.random" => own(self, "Uuid::new_v4()".into()),
+            "uuid.of" => {
+                let (high, low) = (self.prim(&args[0]), self.prim(&args[1]));
+                own(self, format!("Uuid::from_u64_pair({}, {})", bits(&high, "u64"), bits(&low, "u64")))
+            }
+            "uuid.version" => {
+                let of = self.on(&args[0]);
+                self.own_val(format!("{of}.get_version_num() as {}", super::prim(&e.ty)), super::AS, ty)
+            }
+            "uuid.high" | "uuid.low" => {
+                let of = self.on(&args[0]);
+                let which = usize::from(name == "uuid.low");
+                self.own_val(format!("{of}.as_u64_pair().{which} as i64"), super::AS, ty)
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
     }
 
     pub fn big(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {

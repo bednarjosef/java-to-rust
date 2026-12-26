@@ -22,15 +22,19 @@ mod always;
 mod among;
 mod any_kind;
 mod apart;
+mod around;
 mod asked;
 mod begun;
 mod belongs;
 mod bodies;
+mod borrowed;
 mod bounds;
 mod bridges;
 mod builders;
 mod built;
+mod byte_places;
 mod cached;
+mod carried;
 mod causes;
 mod characters;
 mod chosen;
@@ -42,7 +46,9 @@ mod construct;
 mod copies;
 mod counts;
 mod delegated;
+mod digests;
 mod dissolve;
+mod distances;
 mod drained;
 mod dressed;
 mod early;
@@ -60,8 +66,12 @@ mod files;
 mod fill;
 mod filled;
 mod flags;
+mod floors;
+mod forks;
 mod formats;
+mod found;
 mod functional;
+mod futures;
 mod gathered;
 mod generate;
 mod given;
@@ -71,8 +81,10 @@ mod handed;
 mod heads;
 mod held;
 mod infer;
+mod instead;
 pub mod ir;
 mod iterators;
+mod its_own;
 pub mod java;
 mod joined;
 mod keepers;
@@ -80,23 +92,29 @@ mod kept;
 mod keyed;
 mod kinds;
 mod laid;
+mod lasts;
 mod later;
 mod latest;
 mod layout;
 pub mod left;
 mod lent;
 mod lent_texts;
+mod lettered;
 mod letters;
 mod listed;
 mod locks;
 mod loose;
+mod low_bits;
 mod made;
 mod markers;
 mod matchers;
 mod merged;
 mod missing;
+mod narrower;
 mod nexts;
 mod nobody;
+mod octets;
+mod once;
 mod one_kind;
 mod only;
 mod opened;
@@ -104,6 +122,7 @@ mod oracle;
 mod ordered;
 mod other;
 mod outset;
+mod paired;
 mod parts;
 mod passed;
 mod patterns;
@@ -117,6 +136,7 @@ mod printing;
 mod ranges;
 mod remembered;
 mod renewed;
+mod rest;
 mod said;
 mod same;
 mod selfsame;
@@ -133,6 +153,7 @@ mod spelled;
 mod spent;
 mod spread;
 mod stand_ins;
+mod stateless;
 mod still;
 mod stores;
 mod stretches;
@@ -156,6 +177,7 @@ mod twice;
 mod unchanged;
 mod unions;
 mod unrelated;
+mod until;
 mod usually;
 mod views;
 mod visit;
@@ -165,6 +187,7 @@ mod walks;
 mod whole;
 mod why;
 mod widened;
+mod wider;
 mod worded;
 mod wrappers;
 mod young;
@@ -175,6 +198,7 @@ use left::Place;
 use oracle::{Answer, Ask};
 use serde::Deserialize;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -390,8 +414,11 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, assured, certain, chained, direct, itself, maybe, one_name, otherwise, placed, plainly,
-        repeated, shorter, spared, steady, sure, tails, through, unused, usual, which,
+        added, adders, alike, apart, asides, assured, attempted, branches, cases, caught, certain, chained,
+        changed, direct, displayed, fields, flat, function_names, gathered, goes_last, guarded, guards,
+        heads, itself, locks, lone, looked, lookups, maker, matched, maybe, one_name, otherwise, passes_on,
+        peeks, pieces, placed, plainly, repeated, selected, shorter, spared, spelled, steady, stripped, sure,
+        tails, through, twins, unbraced, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -401,13 +428,16 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "certain" => certain::certain(text, &none),
         "chained" => chained::chained(text),
         "direct" => direct::direct(text),
+        "displayed" => displayed::displayed(text, &none).map(|(new, _)| new),
         "elements" => steady::elements(text, &none),
+        "heads" => heads::heads(text),
         "itself" => itself::itself(text, &none).map(|(new, _)| new),
         "lent" => steady::lent(text, &none),
         "maybe" => maybe::maybe(text),
         "mostly" => usual::mostly(text),
         "one_name" => one_name::one_name(text),
         "otherwise" => otherwise::otherwise(text),
+        "passed_on" => passes_on::passed_on(text),
         "plainly" => plainly::plainly(text),
         "repeated" => repeated::repeated(text),
         "shorter" => shorter::shorter(text),
@@ -418,11 +448,49 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "parts" => steady::parts(text, &none),
         "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "adders" => adders::adders(text),
+        "selected" => selected::selected(text),
+        "guarded" => guarded::guarded(text),
+        "branches" => branches::branches(text),
+        "spelled" => spelled::spelled(text),
         "sure" => sure::sure(text),
+        "unbraced" => unbraced::unbraced(text),
+        "goes_last" => goes_last::goes_last(text),
         "through" => ways(through::What::Values),
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
         "which" => which::which(text),
+        "taken" => locks::taken(text),
+        "peeks" => peeks::peeks(text),
+        "made" => maker::made(text, true),
+        "usual" => usual::usual(text),
+        "whole" => whole::whole(text),
+        "cases" => cases::cases(text, &none),
+        "gathered" => gathered::gathered(text),
+        "flat" => flat::flat(text),
+        "attempted" => attempted::attempted(text),
+        "caught" => caught::caught(text),
+        "guards" => guards::guarded(text, &none),
+        "lookups" => lookups::lookups(text),
+        "changed" => changed::changed(text),
+        "names" => function_names::function_names(text),
+        "unlocked" => unlocked::unlocked(text),
+        "released" => locks::released(text),
+        "asides" => asides::asides(text),
+        "lone" => lone::lone(text),
+        "pieces" => pieces::pieces(text),
+        "looked" => looked::looked(text),
+        "stripped" => stripped::stripped(text),
+        "matched" => matched::matched(text),
+        "sized" => walked::sized(text),
+        "walked" => walked::walked(text),
+        "added" => added::added(text),
+        "fields" => fields::named(text),
+        "kept" => fields::kept(text),
+        "defaults" => fields::defaults(text),
+        "cloned" => fields::cloned(text),
+        "alike" => alike::merged(text),
+        "twins" => twins::merged(text),
         _ => dressed::touch(name, text),
     }
 }
@@ -592,6 +660,32 @@ fn is_nicer(one: &Output, other: &Output) -> bool {
 /// The program with a struct of its own for each class that is used by itself, and that is also one
 /// of the kinds of objects of an interface.
 fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
+    let mut kept = BTreeSet::new();
+    loop {
+        let by_itself = among::by_itself(p, &kept);
+        let Some((with, emptied)) = &by_itself else { return parted_of(p, explain).map(|(out, _)| out) };
+        let (out, held) = parted_of(with, explain).unzip();
+        // What the kinds have by themselves is only nicer if most of them are structs of their own.
+        let held = held.unwrap_or_default();
+        let together = |h: &&String| {
+            let mut kinds = 0;
+            let apart = with.made(h).inspect(|_| kinds += 1).filter(|k| held.contains(*k)).count();
+            apart * 2 < kinds
+        };
+        let more: Vec<&String> = emptied.iter().filter(together).collect();
+        if more.is_empty() {
+            return out;
+        }
+        if explain {
+            eprintln!("the kinds stay together: {more:?}");
+        }
+        kept.extend(more.into_iter().cloned());
+    }
+}
+
+/// The program with the structs for these classes, as far as that works out, and which ones have one.
+fn parted_of(p: &specialize::Closed, explain: bool) -> Option<(specialize::Closed, BTreeSet<String>)> {
+    let mut held = BTreeSet::new();
     let mut open = vec![among::alone(p)];
     if open[0].is_empty() {
         return None;
@@ -609,12 +703,13 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
         let from = out.as_ref().unwrap_or(p);
         let with = left::guarded(|| {
             let apart = among::apart(from, &all)?;
-            let held = unions::hold_constants(&apart, &infer::infer(&apart), &all);
-            held.map_err(Refusal::program)
+            let with = unions::hold_constants(&apart, &infer::infer(&apart), &all);
+            with.map_err(Refusal::program)
         });
         match with {
             Ok(with) if infer::infer(&with).errors.is_empty() => {
                 out = Some(with);
+                held.extend(all.enums);
                 continue;
             }
             Err(refusal) if explain => eprintln!("no structs of their own: {:?}\n{refusal}", all.enums),
@@ -626,7 +721,7 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
         }
     }
     out.as_mut().into_iter().for_each(specialize::dissolved);
-    out
+    out.map(|out| (out, held))
 }
 
 /// The program as it was before other ways to keep its objects were tried.
@@ -689,13 +784,17 @@ fn accepted(
             closed = with;
             facts = infer::infer(&closed);
         }
+        let unchanged = closed.unchanged();
         facts.positions = positions::find(&closed, &facts);
-        if let Some(with) = simplify::decided(&closed, &facts.positions) {
+        let decided = simplify::decided(&closed, &facts.positions);
+        drop(unchanged);
+        if let Some(with) = decided {
             closed = with;
             if !large {
                 continue;
             }
         }
+        let unchanged = closed.unchanged();
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
@@ -736,6 +835,15 @@ fn accepted(
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
                 Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
+            if next.is_some() && options.explain {
+                let why = match ask {
+                    Ask::Arrays(_) => "containers are in a pool".to_string(),
+                    Ask::Pool(family, _) => format!("{} would be in a pool", family.unwrap_or("a container")),
+                    Ask::Unread(_) | Ask::Unasked(..) => "nothing reads some of its fields".to_string(),
+                    Ask::Whole => String::new(),
+                };
+                eprintln!("the program is another one, as {why}");
+            }
             match ask {
                 Ask::Unread(fields) if next.is_some() => {
                     let fields = fields.to_vec();
@@ -747,10 +855,14 @@ fn accepted(
                 }
                 _ => {}
             }
+            if next.is_some() && !matches!(ask, Ask::Pool(..)) {
+                tries.changed();
+            }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
         let done =
             left::guarded(|| oracle::settle(program, written, &facts, options, &mut known, &mut write));
+        drop(unchanged);
         known.retain(|r| {
             let (repair, kind): (fn(u32) -> Repair, u32) = match r {
                 Repair::PoolNode(kind) => (Repair::PoolNode, *kind),
@@ -768,6 +880,7 @@ fn accepted(
                 of_places.collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
             if spelled::improve(&mut closed, &records) {
                 first.less.push(Box::new(move |p| _ = spelled::improve(p, &records)));
+                tries.changed();
                 continue;
             }
         }
@@ -803,6 +916,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if let Some(with) = left::tried("renewed", || renewed::improve(&closed)).flatten() {
         closed = with;
     }
+    if let Some(with) = left::tried("paired", || paired::improve(&closed)).flatten() {
+        closed = with;
+    }
     if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {
         closed = with;
     }
@@ -813,6 +929,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         left::pass("drained", p, drained::improve);
         left::pass("ahead", p, ahead::improve);
         left::pass("made", p, made::improve);
+        left::pass("rest", p, rest::improve);
+        left::pass("distances", p, distances::improve);
     });
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
@@ -853,7 +971,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("sentinels", sentinels::improve),
         ("truths", truths::improve),
         ("turned", turned::improve),
+        ("carried", carried::improve),
         ("ordered", ordered::improve),
+        ("instead", instead::improve),
         ("twice", twice::improve),
         ("given", given::improve),
         ("spent", spent::improve),
@@ -867,9 +987,11 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("asked", asked::improve),
         ("parts", parts::improve),
         ("latest", latest::improve),
+        ("lettered", lettered::improve),
         ("letters", letters::improve),
         ("waits", waits::improve),
         ("guards", guards::improve),
+        ("octets", octets::improve),
     ];
     for &(name, improve) in passes {
         if facts.errors.is_empty()
@@ -885,10 +1007,32 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  passed, layout, asked, parts");
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
-    let mut out = with.flatten().unwrap_or(closed);
+    if let Some(with) = with.flatten() {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     passed_step("  missing");
+    left::pass("low bits", &mut closed, |p| {
+        low_bits::plain(p);
+        true
+    });
+    let steps = [
+        ("wider", wider::improve as fn(&_, &_) -> _),
+        ("floors", floors::improve),
+        ("until", until::improve),
+        ("once", once::improve),
+    ];
+    for (name, improve) in steps {
+        if let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten() {
+            facts = infer::infer(&with);
+            closed = with;
+        }
+        passed_step(&format!("  {name}"));
+    }
+    let mut out = closed;
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("around", &mut out, around::improve);
     left::pass("young", &mut out, |p| {
         young::share(p);
         true

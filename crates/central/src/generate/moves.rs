@@ -384,8 +384,12 @@ impl Gen<'_> {
             |x: &Expr| node.is_some() && self.f.exprs[x.id as usize].map(|t| self.f.root(t.node)) == node;
         let runs = |k: &MethodKey| {
             let does = self.plan.does.get(k);
-            does.is_some_and(|d| d.opaque || field.as_ref().is_some_and(|f| d.reads.contains(f)))
-                || node.is_some_and(|n| self.plan.looks(k, n))
+            // Of the functions that a method is given or finds, those count that can be there.
+            let asks = |f| self.plan.touches.of(k).is_none_or(|d| d.asks(f));
+            does.is_some_and(|d| {
+                d.opaque && field.as_ref().is_none_or(asks)
+                    || field.as_ref().is_some_and(|f| d.reads.contains(f))
+            }) || node.is_some_and(|n| self.plan.looks(k, n))
         };
         let other = match &e.kind {
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
@@ -543,6 +547,7 @@ impl Gen<'_> {
 
 /// Whether two expressions are the same place, as long as nothing they are made of changes.
 pub fn same_spot(a: &Expr, b: &Expr) -> bool {
+    let (a, b) = (crate::ends::there(a), crate::ends::there(b));
     if let (Some((x, first)), Some((y, front))) = (crate::ends::end_of(a), crate::ends::end_of(b)) {
         return first == front && same_spot(x, y);
     }

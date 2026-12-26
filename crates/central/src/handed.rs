@@ -109,6 +109,36 @@ pub fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
     out
 }
 
+fn is_size_of(e: &Expr, x: &str) -> bool {
+    matches!(&e.kind, ExprKind::Op(name, args) if crate::facts::is_length(name)
+        && matches!(&args[0].kind, ExprKind::Local(n) if n == x))
+}
+
+/// The size of the local, where the statements only ask for that and nothing in them can change it:
+/// `lines.add(line); widest = Math.max(widest, line.length());`
+fn only_size(body: &[Stmt], x: &str) -> Option<Expr> {
+    let mut size = None;
+    let (mut all, mut sizes, mut quiet) = (0, 0, true);
+    walk(
+        body,
+        &mut |e| match &e.kind {
+            ExprKind::Local(n) => all += usize::from(n == x),
+            _ if is_size_of(e, x) => {
+                sizes += 1;
+                size = Some(e.clone());
+            }
+            ExprKind::Op(name, _) => {
+                quiet &=
+                    crate::facts::is_length(name) || name.starts_with("math.") || name.starts_with("int.");
+            }
+            ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::Lambda { .. } => quiet = false,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    size.filter(|_| quiet && all == sizes)
+}
+
 /// Where something is kept.
 #[derive(Clone)]
 enum Home {
@@ -263,15 +293,7 @@ impl Follower<'_> {
             if !homes.iter().any(|(x, _)| mentions(&others, x) || mentions(rest, x)) {
                 continue;
             }
-            let short = called.1.params[j].name.clone();
-            let mut name = short.clone();
-            for n in 2.. {
-                if !self.names.contains(&name) {
-                    break;
-                }
-                name = format!("{short}{n}");
-            }
-            self.names.insert(name.clone());
+            let name = self.free(called.1.params[j].name.clone());
             let named = self.new(ExprKind::Local(name.clone()), ty.clone(), s.line);
             let made = std::mem::replace(&mut args[j], named);
             return Some((Stmt { line: s.line, kind: StmtKind::Let { name, ty, init: Some(made) } }, then));
@@ -338,6 +360,21 @@ impl Follower<'_> {
             if named.is_empty() || f.null(t) || self.captured.contains(&x) || self.is_value(&x, ty, named) {
                 continue;
             }
+            if let Some(size) = only_size(named, &x) {
+                let mut local = format!("{x}Length");
+                while !self.names.insert(local.clone()) {
+                    local.push('1');
+                }
+                let mut init = size.clone();
+                rewrite(&mut init, &mut |e| self.number(e));
+                rewrite_stmts(rest, &mut |e| {
+                    if is_size_of(e, &x) {
+                        e.kind = ExprKind::Local(local.clone());
+                    }
+                });
+                let kind = StmtKind::Let { name: local, ty: size.ty.clone(), init: Some(init) };
+                return Some(vec![Stmt { line: s.line, kind }]);
+            }
             // Its fields that are read, and how often it is named otherwise.
             let mut read: Vec<Expr> = Vec::new();
             let (mut all, mut fields) = (0, 0);
@@ -393,6 +430,15 @@ impl Follower<'_> {
             return Some(lets);
         }
         None
+    }
+
+    /// `name`, or that with a number where the method has it already.
+    fn free(&mut self, name: String) -> String {
+        let others = (2..).map(|n| format!("{name}{n}"));
+        let free = std::iter::once(name.clone()).chain(others).find(|n| !self.names.contains(n));
+        let free = free.expect("there is no end of them");
+        self.names.insert(free.clone());
+        free
     }
 
     fn number(&mut self, e: &mut Expr) {
@@ -456,6 +502,7 @@ impl Follower<'_> {
             StmtKind::Let { name, ty, init: Some(e) } if !matches!(e.kind, ExprKind::Local(_)) => {
                 let place = Expr { id: 0, ty: ty.clone(), line, kind: ExprKind::Local(name.clone()) };
                 self.parts(e, &place, out);
+                self.on_the_way(e, out);
             }
             StmtKind::Expr(e) => match &e.kind {
                 ExprKind::Assign { target, value } if path(target) => {
@@ -469,10 +516,34 @@ impl Follower<'_> {
                         out.push((x.clone(), Home::Last(args[0].clone())));
                     }
                 }
-                ExprKind::Call { .. } => self.taken(e, out),
+                ExprKind::Call { .. } => {
+                    self.taken(e, out);
+                    self.on_the_way(e, out);
+                }
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    /// The locals that are given away while the arguments of the call are worked out:
+    /// `start(open(text))`.
+    fn on_the_way(&self, e: &Expr, out: &mut Vec<(String, Home)>) {
+        let (ExprKind::Call { args, .. } | ExprKind::New { args, .. }) = &e.kind else { return };
+        for (j, a) in args.iter().enumerate().filter(|(_, a)| matches!(a.kind, ExprKind::Call { .. })) {
+            let mut homes = Vec::new();
+            self.taken(a, &mut homes);
+            self.on_the_way(a, &mut homes);
+            if homes.is_empty() {
+                continue;
+            }
+            let mut then = e.clone();
+            if let ExprKind::Call { args, .. } | ExprKind::New { args, .. } = &mut then.kind {
+                args[j].kind = ExprKind::Null;
+            }
+            let then = [Stmt { line: e.line, kind: StmtKind::Expr(then) }];
+            let still = |place: &Expr| self.known.deeds.still(self.p, self.known.f, &then, place);
+            out.extend(homes.into_iter().filter(|(_, home)| matches!(home, Home::At(at) if still(at))));
         }
     }
 
@@ -726,7 +797,7 @@ impl Follower<'_> {
             let index = self.new(ExprKind::Int(n), Type::I32, line);
             return Some((element(&list, index, &elem), None));
         }
-        let name = format!("{x}Index");
+        let name = self.free(format!("{x}Index"));
         let mut again = list.clone();
         rewrite(&mut again, &mut |e| self.number(e));
         let length = self.new(ExprKind::Op("len".into(), vec![again]), Type::I32, line);

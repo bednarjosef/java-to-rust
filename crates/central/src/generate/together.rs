@@ -95,7 +95,14 @@ impl Start {
         d.copied.clear();
         d.calls.take();
         let stores = |r: &&Repair| {
-            matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Parts(_) | Repair::Level(..))
+            matches!(
+                r,
+                Repair::Pool(_)
+                    | Repair::PoolNode(_)
+                    | Repair::Parts(_)
+                    | Repair::Level(..)
+                    | Repair::Held(..)
+            )
         };
         let from = (d.repairs.iter().filter(stores).cloned().collect(), d.placed.clone());
         if let Some(known) = d.known().start.as_ref().filter(|s| s.from == from) {

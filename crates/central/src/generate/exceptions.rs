@@ -113,7 +113,11 @@ impl Gen<'_> {
             self.chosen.borrow_mut().insert((*e, class.to_string()));
         }
         let (near, all, function, handler) = self.catches();
-        if !crate::failures::observes(self.p, class, &all) {
+        let seen = crate::failures::observes(self.p, class, &all);
+        if !seen && !machine && self.fails_here() && self.failures.hands_on(self.p, &self.failing(), class) {
+            return Fate::Value;
+        }
+        if !seen {
             Fate::End
         } else if machine && !self.failures.tested.contains(&self.failing()) {
             if self.failures.sees(self.p, &self.failing(), class, &all) { Fate::Bare } else { Fate::End }
@@ -220,6 +224,18 @@ impl Gen<'_> {
         let (option, mode) = self.lent_there(&v, write);
         let code = self.or_failure(option, fate, &class, Some("\"a missing value\"".into()));
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
+    }
+
+    /// Whether something sees that the object is missing where it can be.
+    pub fn misses(&mut self, e: &Expr) -> bool {
+        if !self.p.needed.contains(&e.id) || !self.f.null(self.f.of(e)) || self.f.narrowed.contains(&e.id) {
+            return false;
+        }
+        let class = self.failure_class("Null");
+        self.doing.push(e.id);
+        let fate = self.fate(&class, true);
+        self.doing.pop();
+        !matches!(fate, Fate::End | Fate::Bare)
     }
 
     /// The one kind of index that is left to Rust where a guard sees it: what its panic says is
@@ -454,6 +470,11 @@ impl Gen<'_> {
                 self.lend(a, to, false)
             });
         }
+        let level = self.world_of(&key);
+        if level > 0 {
+            self.world(level);
+            codes.push("world".into());
+        }
         self.tell();
         format!("Error::{}({})", self.error_ctor_name(&key), codes.join(", "))
     }
@@ -546,7 +567,18 @@ impl Gen<'_> {
         self.this = This::Fields;
         for s in m.body.as_deref().unwrap_or_default() {
             match &s.kind {
-                StmtKind::Construct { args, .. } => (message, cause) = self.message_and_cause(args),
+                StmtKind::Construct { args, .. } => {
+                    (message, cause) = self.message_and_cause(args);
+                    // Making the message changes something, which the rest can ask for.
+                    let quiet = |e: &Expr| crate::infer::pure(e) || self.plan.touches.quiet(self.p, e, &[]);
+                    if let Some(m) = message.clone()
+                        && !args.iter().all(quiet)
+                    {
+                        let name = self.free_name("message");
+                        before.push_str(&format!("let {name} = {};\n", m.trim_start_matches('?')));
+                        message = Some(if m.starts_with('?') { format!("?{name}") } else { name });
+                    }
+                }
                 StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)) =>
                 {
                     let ExprKind::Field { class, name, .. } = &target.kind else { unreachable!("checked") };
@@ -585,7 +617,8 @@ impl Gen<'_> {
         }
         let made = self.error_of(&key.0, list, message, cause);
         let name = self.error_ctor_name(key);
-        let params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        let mut params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        self.world_param(&mut params);
         let text = format!("fn {name}({}) -> Error {{\n{before}{made}\n}}\n", params.join(", "));
         self.put(items::Section::Error, key, text);
     }
@@ -607,7 +640,7 @@ impl Gen<'_> {
         let pieces = match args.first() {
             Some(a) => {
                 let t = self.f.of(a);
-                if !self.is_text(t) || self.f.null(t) {
+                if !a.ty.is_prim() && !self.is_text(t) || self.f.null(t) {
                     return None;
                 }
                 self.pieces_of(&[a])
@@ -688,7 +721,7 @@ impl Gen<'_> {
                 Shape::Str => Some("String"),
                 Shape::Prim(Type::Bool) => Some("Boolean"),
                 Shape::Prim(Type::Char) => Some("Character"),
-                Shape::Prim(Type::I8) => Some("Byte"),
+                Shape::Prim(Type::I8 | Type::U8) => Some("Byte"),
                 Shape::Prim(Type::I16) => Some("Short"),
                 Shape::Prim(Type::I32) => Some("Integer"),
                 Shape::Prim(Type::I64) => Some("Long"),
@@ -835,10 +868,13 @@ impl Gen<'_> {
         }
         if causes {
             let mut arms = String::new();
-            for (k, _, made) in kinds.iter().filter(|k| k.2.cause.0) {
-                let pattern = format!("Error::{} {{ cause, .. }}", self.kind_variant(k));
-                let gives = if made.cause.1 { "cause.as_deref()" } else { "Some(cause)" };
-                arms.push_str(&format!("{pattern} => {gives},\n"));
+            for (maybe, gives) in [(false, "Some(cause)"), (true, "cause.as_deref()")] {
+                let with = kinds.iter().filter(|k| k.2.cause == (true, maybe));
+                let with: Vec<String> =
+                    with.map(|k| format!("Error::{} {{ cause, .. }}", self.kind_variant(&k.0))).collect();
+                if !with.is_empty() {
+                    arms.push_str(&format!("{} => {gives},\n", with.join(" | ")));
+                }
             }
             if kinds.iter().any(|k| !k.2.cause.0) {
                 arms.push_str("_ => None,\n");

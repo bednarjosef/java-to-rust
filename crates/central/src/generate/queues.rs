@@ -27,6 +27,7 @@ impl Gen<'_> {
             && match self.f.shape(elem) {
                 Shape::Prim(p) => !matches!(p, Type::F32 | Type::F64),
                 Shape::Str => true,
+                Shape::Entry => self.partly_ordered(elem) == Some(true),
                 Shape::Class(c) => {
                     let family = self.family(c);
                     family.form == Form::Constants
@@ -62,6 +63,9 @@ impl Gen<'_> {
         self.queues_order = true;
         let mut code = self.order(by, a.clone(), b.clone()).0;
         self.queues_order = false;
+        if looks_beside(by) {
+            code = self.error("a queue in an order that looks at what changes while the elements wait");
+        }
         let mut keys = Vec::new();
         if ordered && code == self.compare_vals(a.clone(), b.clone()).0 {
             code = "Reverse".into();
@@ -285,6 +289,27 @@ impl Gen<'_> {
         }
         out
     }
+}
+
+/// Whether the order looks at something that is not in the two elements.
+fn looks_beside(by: &Expr) -> bool {
+    let own = std::cell::RefCell::new(HashSet::new());
+    let beside = std::cell::Cell::new(false);
+    walk_expr(
+        by,
+        &mut |e| match &e.kind {
+            ExprKind::Lambda { params, .. } => own.borrow_mut().extend(params.iter().map(|p| p.name.clone())),
+            ExprKind::Local(n) if !own.borrow().contains(n) => beside.set(true),
+            ExprKind::This => beside.set(true),
+            _ => {}
+        },
+        &mut |s| {
+            if let StmtKind::Let { name, .. } | StmtKind::Each { name, .. } = &s.kind {
+                own.borrow_mut().insert(name.clone());
+            }
+        },
+    );
+    beside.get()
 }
 
 /// The option or the iterator of loans as one of copies.

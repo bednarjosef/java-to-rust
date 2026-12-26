@@ -198,7 +198,8 @@ fn once(
         let here: Vec<&Call> = calls.iter().filter(|c| c.to == i).collect();
         let idle = f.block.stmts.is_empty() && matches!(f.sig.output, ReturnType::Default);
         if here.is_empty() {
-            if idling.functions.contains(&f.key()) {
+            // What asked a failure for a part of it may take it apart now.
+            if idling.functions.contains(&f.key()) && f.of != "Error" {
                 continue;
             }
             // What called it is gone.
@@ -208,7 +209,9 @@ fn once(
         }
         // What is still done where such a function is called.
         let left = |c: &Call| {
-            c.alone.as_ref().filter(|_| c.sure && c.on.is_none_or(|on| program.is_quiet(on, &c.of)))?;
+            c.alone
+                .as_ref()
+                .filter(|_| c.sure && c.on.is_none_or(|on| is_place(on) || program.is_quiet(on, &c.of)))?;
             let loud = c.args.iter().filter(|a| !program.is_quiet(a, &c.of));
             loud.map(|a| program.alone(a, &c.of, text)).collect::<Option<Vec<String>>>()
         };
@@ -295,6 +298,53 @@ fn with_comma(text: &str, part: At) -> At {
     let rest = text[part.end..].trim_start();
     let rest = rest.strip_prefix(',').map_or(&text[part.end..], str::trim_start);
     part.start..text.len() - rest.len()
+}
+
+/// The program without the functions that no part of it has the name of any more, such as the method that
+/// lends a kind of thing for a change after the last change has gone.
+pub fn uncalled(text: &str) -> Option<String> {
+    let mut now: Option<String> = None;
+    loop {
+        let before = now.as_deref().unwrap_or(text);
+        let Some(new) = without_uncalled(before) else { return now };
+        now = Some(new);
+    }
+}
+
+fn without_uncalled(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.for_each(|word| *times.entry(word).or_default() += 1);
+    let uncalled = |sig: &syn::Signature| {
+        let name = sig.ident.to_string();
+        name != "main" && times.get(name.as_str()) == Some(&1)
+    };
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    let mut out = |part: At| {
+        edits.without(part);
+        found = true;
+    };
+    for item in &file.items {
+        match item {
+            syn::Item::Fn(f) if uncalled(&f.sig) => out(at(f)),
+            syn::Item::Impl(i) if i.trait_.is_none() => {
+                let of = |i: &syn::ImplItem| match i {
+                    syn::ImplItem::Fn(f) if uncalled(&f.sig) => Some(at(f)),
+                    _ => None,
+                };
+                let gone: Vec<At> = i.items.iter().filter_map(of).collect();
+                if gone.len() == i.items.len() {
+                    out(at(i));
+                } else {
+                    gone.into_iter().for_each(&mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
 }
 
 /// What was never called or named in the first place, which is not this step's business.
@@ -433,6 +483,16 @@ fn whole_number(e: &Expr) -> Option<i128> {
         Expr::Unary(syn::ExprUnary { op: syn::UnOp::Neg(_), expr, .. }) => whole_number(expr).map(|n| -n),
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse().ok(),
         _ => None,
+    }
+}
+
+/// `self.units[i]`: whoever is called there has been found before.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        Expr::Index(i) => is_place(&i.expr) && is_place(&i.index),
+        _ => false,
     }
 }
 
@@ -602,12 +662,18 @@ impl<'a> Program<'a> {
         match e {
             Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
             Expr::Field(f) => quiet(&f.base),
-            Expr::Index(i) => quiet(&i.expr) && quiet(&i.index),
+            // A place that is not there ends the program, and so does a division by 0.
+            Expr::Index(i) => quiet(&i.expr) && matches!(&*i.index, Expr::Lit(_)),
             Expr::Reference(r) => quiet(&r.expr),
             Expr::Unary(u) => quiet(&u.expr),
             Expr::Cast(c) => quiet(&c.expr),
             Expr::Paren(p) => quiet(&p.expr),
-            Expr::Binary(b) => !super::syntax::is_assignment(&b.op) && quiet(&b.left) && quiet(&b.right),
+            Expr::Binary(b) => {
+                let divides = matches!(b.op, syn::BinOp::Div(_) | syn::BinOp::Rem(_));
+                !super::syntax::is_assignment(&b.op)
+                    && quiet(&b.left)
+                    && if divides { matches!(&*b.right, Expr::Lit(_)) } else { quiet(&b.right) }
+            }
             Expr::Tuple(t) => t.elems.iter().all(quiet),
             Expr::Array(a) => a.elems.iter().all(quiet),
             Expr::Range(r) => r.start.iter().chain(&r.end).all(|e| quiet(e)),
@@ -989,8 +1055,17 @@ impl<'a> Visit<'a> for Idle<'_, '_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::unused;
+    use super::{uncalled, unused};
     use hashbrown::HashSet;
+
+    #[test]
+    fn what_nobody_calls_goes() {
+        let text = "impl Block { fn text(&self) -> &Text { &self.0 } fn text_mut(&mut self) -> &mut Text { &mut self.0 } } \
+                    impl Text { fn clear(&mut self) { self.reset() } } fn reset() {} fn main() { block.text(); }";
+        let new = "impl Block { fn text(&self) -> &Text { &self.0 }  }   fn main() { block.text(); }";
+        assert_eq!(uncalled(text).as_deref(), Some(new));
+        assert_eq!(uncalled(new), None);
+    }
 
     fn check(text: &str, new: &str) {
         let plain = |text: &str| text.split_whitespace().collect::<String>();
@@ -1086,6 +1161,7 @@ mod tests {
                  fn go(&mut self, i: usize) -> i32 {
                      if i > 2 { self.start(); }
                      self.start();
+                     self.all[i];
                      self.all[i]
                  }
              }",

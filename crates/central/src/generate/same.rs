@@ -3,45 +3,33 @@
 //! keeps the short one, if that means nothing else wherever the value is needed.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, names_in, parsed};
+use super::rounds::Function;
+use super::syntax::{arguments, bare, names_in};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use proc_macro2::TokenTree;
 use quote::ToTokens;
 use syn::{Expr, Pat, Stmt};
 
-/// How often a function is looked at: each time, one value after the other has gets its name.
-const ROUNDS: usize = 8;
-
-/// The program without second names.
-pub fn same(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(new) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(new);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
-    let file = parsed(text)?;
-    let mut edits = Edits::new(text);
-    let mut found = false;
-    for (_, _, sig, block) in all_functions(&file) {
-        let mut names = Names { ends: at(block).end, ..Names::default() };
-        for input in &sig.inputs {
-            if let syn::FnArg::Typed(p) = input {
-                names.bind(&p.pat, at(block), true);
-            }
+/// The function without second names, but for those of a value whose names another one has got: it is to
+/// be looked at again then.
+pub fn same<'t>(f: &Function<'t>) -> Option<Edits<'t>> {
+    let mut names = Names { ends: at(f.block).end, ..Names::default() };
+    for input in &f.sig.inputs {
+        if let syn::FnArg::Typed(p) = input {
+            names.bind(&p.pat, at(f.block), true);
         }
-        names.visit_block(block);
-        names.uses.sort_by_key(|u| u.at.start);
-        for i in 0..names.uses.len() {
-            names.uses[i].of = names.meant(&names.uses[i].name, names.uses[i].at.start);
-        }
-        found |= names.united(&mut edits);
     }
-    found.then(|| edits.rendered(&(0..text.len())))
+    names.visit_block(f.block);
+    if names.bound.iter().all(|b| b.second.is_none()) {
+        return None;
+    }
+    names.uses.sort_by_key(|u| u.at.start);
+    for i in 0..names.uses.len() {
+        names.uses[i].of = names.meant(&names.uses[i].name, names.uses[i].at.start);
+    }
+    let mut edits = Edits::new(f.text);
+    names.united(&mut edits).then_some(edits)
 }
 
 /// A name that a pattern gives.
@@ -236,6 +224,17 @@ impl Names {
     }
 }
 
+/// `run` of `&mut *run`, which is the same loan for as long as it is needed.
+fn lent_on(e: &Expr) -> &Expr {
+    match e {
+        Expr::Reference(r) if r.mutability.is_some() => match &*r.expr {
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => &u.expr,
+            _ => e,
+        },
+        _ => e,
+    }
+}
+
 impl<'a> Visit<'a> for Names {
     fn visit_block(&mut self, b: &'a syn::Block) {
         let outer = std::mem::replace(&mut self.ends, at(b).end);
@@ -263,7 +262,7 @@ impl<'a> Visit<'a> for Names {
             b.path = !of.is_empty() && b.name.strip_suffix(&of).is_some_and(|before| before.ends_with('_'));
         }
         if let (Pat::Ident(_), Some(init)) = (&l.pat, &l.init)
-            && let Expr::Path(p) = &*init.expr
+            && let Expr::Path(p) = lent_on(&init.expr)
             && let Some(of) = p.path.get_ident()
             && let Some(b) = self.bound.last_mut()
             && b.plain
@@ -361,10 +360,11 @@ impl<'a> Visit<'a> for Names {
 #[cfg(test)]
 mod tests {
     use super::same;
+    use crate::generate::rounds::each_function;
 
     fn check(text: &str, new: &str) {
         let plain = |text: &str| text.split_whitespace().collect::<String>();
-        let found = same(text).unwrap_or_else(|| text.to_string());
+        let found = each_function(text, &[(); 8], &mut |f, ()| same(f)).unwrap_or_else(|| text.to_string());
         assert_eq!(plain(&found), plain(new), "{found}");
     }
 
@@ -405,6 +405,10 @@ mod tests {
         check(
             "fn aim(&self, run: &Run) { let run_action = &run.action; let target_indicator = run_action; self.f(target_indicator, run_action); }",
             "fn aim(&self, run: &Run) { let target_indicator = &run.action; self.f(target_indicator, target_indicator); }",
+        );
+        check(
+            "fn go(&mut self, id: usize) { let run = &mut self.runs[id]; if run.on { let run = &mut *run; run.go(); } let step = &mut *run; step.go(); }",
+            "fn go(&mut self, id: usize) { let run = &mut self.runs[id]; if run.on { run.go(); } run.go(); }",
         );
         check(
             "fn at(&self, spot: usize) -> usize { let place = spot; self.next(place) + spot }",

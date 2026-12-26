@@ -119,7 +119,8 @@ impl Links {
                 Repair::Return(k) | Repair::Place(k, _) | Repair::Keep(k) => {
                     around.insert(k);
                 }
-                Repair::Several(_) => return None,
+                // The types of others that hold such objects say it, too.
+                Repair::Several(_) | Repair::Held(..) => return None,
                 Repair::Here(_) => {}
             }
         }

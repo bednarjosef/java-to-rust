@@ -11,6 +11,7 @@ import pathlib
 import sys
 import traceback
 
+from modules import linked
 from output import Output, in_hex
 from program import Declared
 from scopes import Refused
@@ -21,18 +22,24 @@ sys.setrecursionlimit(20_000)
 
 def core(file):
     text = file.read_text()
-    try:
-        tree = ast.parse(text)
-    except SyntaxError as e:
-        raise Refused(ast.Pass(lineno=e.lineno or 0), f"not Python: {e.msg}") from e
+    tree = linked(file, text)
+    hexadecimal = in_hex(tree)
     types = Types()
-    while True:
+    found = -1
+    while found < types.found:
+        found = types.found
         # An empty dict or `None` can say later what it is: then everything is read again.
         types.start()
         try:
-            return Output(Declared(tree, types), file, text).program(in_hex(tree, text))
+            return Output(Declared(tree, types), file, text).program(hexadecimal)
         except Again:
             continue
+    raise Refused(tree, "types that do not settle")
+
+
+def place(e, file):
+    """The file of what is refused, if it is not the one that the program starts with."""
+    return f"{e.file.name}, " if e.file and e.file != file else ""
 
 
 def main():
@@ -44,14 +51,14 @@ def main():
             try:
                 (out / f"{file.stem}.json").write_text(core(file))
             except Refused as e:
-                (out / f"{file.stem}.err").write_text(f"line {e.line}: {e}\n")
+                (out / f"{file.stem}.err").write_text(f"{place(e, file)}line {e.line}: {e}\n")
             except Exception as e:  # The others are still to be read.
                 (out / f"{file.stem}.err").write_text(f"{e!r}\n{traceback.format_exc()}")
         return
     try:
         print(core(pathlib.Path(args[0])))
     except Refused as e:
-        sys.exit(f"{args[0]}:{e.line}: {e}")
+        sys.exit(f"{e.file or args[0]}:{e.line}: {e}")
 
 
 main()

@@ -2,6 +2,7 @@
 //! is written when code that is written calls it.
 
 pub mod added;
+pub mod adders;
 pub mod alike;
 pub mod apart;
 mod arguments;
@@ -11,6 +12,7 @@ pub mod assured;
 pub mod attempted;
 mod bindings;
 mod body;
+pub mod branches;
 mod by_equals;
 pub mod cases;
 pub mod caught;
@@ -18,9 +20,11 @@ pub mod certain;
 pub mod chained;
 mod chains;
 pub mod changed;
+mod command;
 mod compared;
 mod cursors;
 pub mod direct;
+pub mod displayed;
 pub mod edits;
 mod ends;
 mod exceptions;
@@ -31,8 +35,11 @@ pub mod flat;
 pub mod function_names;
 pub mod gathered;
 mod given;
+pub mod goes_last;
+pub mod guarded;
 pub mod guards;
 pub mod hashes;
+pub mod heads;
 mod hidden;
 pub mod holders;
 pub mod ids;
@@ -65,8 +72,10 @@ mod ops;
 mod orders;
 pub mod otherwise;
 pub mod outright;
+pub mod owned;
 pub mod parted;
 pub mod parts;
+pub mod passes_on;
 pub mod peeks;
 pub mod pieces;
 pub mod placed;
@@ -74,18 +83,21 @@ pub mod plainly;
 mod present;
 
 mod queues;
-mod regexes;
+pub mod regexes;
 mod renewed;
 pub mod repeated;
 pub mod root;
 mod rounds;
 mod same;
 mod scopes;
+pub mod selected;
+mod shadows;
 pub mod shorter;
 mod shown;
 mod signed;
 mod signs;
 pub mod spared;
+pub mod spelled;
 pub mod stacks;
 pub mod steady;
 pub mod steps;
@@ -104,6 +116,7 @@ mod tries;
 pub mod twins;
 pub mod typed;
 mod types;
+pub mod unbraced;
 mod unchanged;
 pub mod uncopied;
 pub mod unfolded;
@@ -120,6 +133,7 @@ pub use expr::{Words, mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
+pub use orders::{THEN, compared as steps_of};
 pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
@@ -355,6 +369,8 @@ pub struct Gen<'a> {
     /// Whether a static is a constant, where that has been asked.
     pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
     pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The statics that the first value of another one sets.
+    given_at_start: std::cell::OnceCell<HashSet<(String, String)>>,
     /// The names of the statics that are worked out when something first asks for them.
     late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
@@ -398,6 +414,8 @@ pub struct Gen<'a> {
     pub panics: bool,
     /// Whether it asks for one of its files by a name that only a run tells.
     pub asks: bool,
+    /// Something takes several elements at a time, as the crate `itertools` does.
+    pub itertools: bool,
     /// Whether something catches what the machine raises.
     pub guards: bool,
 
@@ -453,6 +471,8 @@ pub struct Gen<'a> {
     alone: bool,
     /// The function that is written next goes straight to a call, which says what it takes.
     given_away: bool,
+    /// The next closure is the first of several that get their type from it.
+    first_given: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -675,6 +695,7 @@ impl<'a> Gen<'a> {
             tables: Default::default(),
             constants: Default::default(),
             held: Default::default(),
+            given_at_start: std::cell::OnceCell::new(),
             late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
@@ -696,6 +717,7 @@ impl<'a> Gen<'a> {
             told: start.told.clone(),
             panics: false,
             asks: false,
+            itertools: false,
             guards: false,
             method: MethodKey::default(),
             group: MethodKey::default(),
@@ -725,6 +747,7 @@ impl<'a> Gen<'a> {
             handed: 0,
             alone: false,
             given_away: false,
+            first_given: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -786,12 +809,17 @@ impl<'a> Gen<'a> {
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| !self.plan.families[*i].members.is_empty());
         order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
-        let library: Vec<&str> =
-            [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..]), ("Big", &["BigInt"][..])]
-                .into_iter()
-                .filter(|(kind, _)| self.f.uses_library(kind))
-                .flat_map(|(_, names)| names.iter().copied())
-                .collect();
+        let library: Vec<&str> = [
+            ("Json", &["Value"][..]),
+            ("Path", &["Path", "PathBuf"][..]),
+            ("Big", &["BigInt"][..]),
+            ("Uuid", &["Uuid"][..]),
+            ("Pattern", &["Captures", "Match", "Regex"][..]),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| self.f.uses_library(kind))
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect();
         for i in order {
             let family = &self.plan.families[i];
             let class = &self.p.classes[&family.name];
@@ -947,8 +975,8 @@ impl<'a> Gen<'a> {
 
     /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input | Shape::Lines))
-            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        let alone = matches!(self.f.shape(t), Shape::Builder | Shape::Random | Shape::Input | Shape::Lines);
+        (alone || self.is_container(t)) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -991,7 +1019,8 @@ impl<'a> Gen<'a> {
         places.extend(self.f.fields.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.statics.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.locals.iter().map(|((_, n), t)| (2, n.clone(), *t)));
-        places.retain(|p| self.is_container(p.2) && self.pooled_node(p.2));
+        let named = |t: Ty| self.is_container(t) || *self.f.shape(t) == Shape::Builder;
+        places.retain(|p| named(p.2) && self.pooled_node(p.2));
         places.sort_by(|a, b| (&a.1, a.2.node).cmp(&(&b.1, b.2.node)));
         fn depth(f: &Facts, t: Ty, left: u8) -> u8 {
             let inner = f.node(t).args.iter().map(|a| if left == 0 { 0 } else { depth(f, *a, left - 1) });
@@ -1124,6 +1153,7 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
+            Shape::Builder => "String".to_string(),
             Shape::Array | Shape::List => match self.f.length(t) {
                 Some(n) => format!("[{}; {n}]", args[0]),
                 None => format!("Vec<{}>", args[0]),
@@ -1176,7 +1206,6 @@ impl<'a> Gen<'a> {
             Shape::Prim(p) => prim(p).to_string(),
             Shape::Void | Shape::Unknown => "()".to_string(),
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
-            Shape::Builder => "String".to_string(),
             Shape::Lib(name) => match crate::kinds::kind(name) {
                 Some(kind) if self.d.has(&Repair::Several(self.f.root(t.node))) => {
                     format!("Arc<{}>", kind.owned)
@@ -1193,6 +1222,8 @@ impl<'a> Gen<'a> {
                     self.id_name(&name)
                 } else if self.is_shared(c) {
                     format!("Rc<{name}>")
+                } else if self.plan.holds_loan(c) {
+                    format!("{name}<'_>")
                 } else {
                     name
                 }
@@ -1202,6 +1233,7 @@ impl<'a> Gen<'a> {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
+            | Shape::Builder
             | Shape::Random
             | Shape::Input
             | Shape::Lines => {
@@ -1327,12 +1359,37 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// Of the statics that classes have under one name, the one that the program names most gets it.
+    fn name_statics(&mut self) {
+        let p = self.p;
+        let mut own: HashMap<&str, usize> = HashMap::new();
+        p.statics.iter().for_each(|s| *own.entry(&s.name).or_default() += 1);
+        let mut times: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for m in p.methods.values() {
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let ExprKind::Static { class, name } = &e.kind
+                        && own.get(&**name).is_some_and(|n| *n > 1)
+                    {
+                        *times.entry((class, name)).or_default() += 1;
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        let mut most: Vec<((&str, &str), usize)> = times.into_iter().collect();
+        most.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        most.into_iter().for_each(|((class, name), _)| _ = self.static_name(class, name));
+    }
+
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
         let free = self.taken.entry(String::new()).or_default();
         free.taken.insert("main".into());
         free.of.insert(format!("{}.{}", entry.0, entry.1), "main".into());
+        self.name_statics();
         self.want(Wanted::Method(entry));
         crate::passed_step("    planned");
         let main;
@@ -1397,6 +1454,7 @@ impl<'a> Gen<'a> {
             fields,
             pools,
             single,
+            borrowed: self.plan.borrowed.clone(),
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -1418,6 +1476,8 @@ pub struct Written {
     pub pools: Vec<ids::Pool>,
     /// The structs whose objects cannot be copied, by their names, and the families that they are of.
     pub single: HashMap<String, String>,
+    /// The fields that hold a loan of what their objects are made with.
+    pub borrowed: BTreeSet<(String, String)>,
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {
@@ -1433,6 +1493,7 @@ pub fn prim(t: &Type) -> &'static str {
     match t {
         Type::Bool => "bool",
         Type::I8 => "i8",
+        Type::U8 => "u8",
         Type::I16 => "i16",
         Type::I32 => "i32",
         Type::Size => "usize",

@@ -1,0 +1,113 @@
+# The porter: where it stands and what is open
+
+How the porter works is in [central-layer.md](central-layer.md). This page is for whoever goes on with
+it: what it is to become, how good it is on real programs, which work lies on which branch, and what
+comes next. Everything under "Plans" is not done yet.
+
+## What it is to become
+
+A program goes in, in Java, Python or a language with a front end of its own to come, and out comes Rust
+that looks as if someone had written it for that program alone: flat, short, idiomatic, fast and small
+in memory, ready to be polished. This decides what to do where there is a choice:
+
+- It is no translation of functions and classes one by one, and nothing of the language it came from
+  shows: no comments carried over, no modules in the shape of packages, no helpers that recode the
+  library of Java. What Rust or a well-known crate has is used as it is there.
+- It need not be exact to the bit. The order of a hash map, the look of a floating-point number and the
+  words of a message may differ. What the program does may not: counts, results and decisions are the
+  same.
+- Every improvement is a general rule with a test program. There is never a case for one project, class
+  or method by its name.
+- Porting is quick itself, also for large programs.
+
+## Where it stands
+
+`leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
+the full check over all sets has 1,383 of 1,907 programs right, and every program of `passing.txt` and
+of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 524 are for
+the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
+
+[`tools/ports/port.py`](../tools/ports/port.py) fetches real projects at a fixed revision, ports a
+program that uses each, and compares it with Java. Known results:
+
+| Project | Result |
+|---|---|
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 343 s |
+| commons-lang (`lang`), commons-cli, commons-codec, commons-csv, chesslib, commonmark, t-digest, exp4j, JAMA, java-diff-utils, Lox, qrcodegen, javaluator, sql-formatter | same as Java, no `todo!` |
+| commons-lang (`lang-text`) | refused: its guard against cycles looks for objects of any class by where they are, and the program for the same ones by their `equals` |
+| minimal-json | same as Java, with one `todo!` that is not reached: `indexOf` of an object that several places share, by its own `equals` |
+| re2j | same but for the position after an emoji |
+| jbox2d | ports with 3 places open; not run yet |
+| jsoup, 31,000 lines | a first draft of 22,200 lines with 10 `todo!`s in 220 s; the rounds with rustc have not been run to the end |
+| javac (parser and printer), 197,000 lines | not ported whole: 53 places open at the last count, 33 of them collections that go by the program's own `equals`, for which there is a rule now |
+| snakeyaml-engine | refused: `getClass` as a key, a subclass of `IdentityHashMap`, a `Queue` of its own |
+| luaj | refused: `Class.forName` |
+| jzlib, zxing, brotli, jmustache, t-digest by trees, poly2tri, commons-io, xz | not tried to the end |
+| TheAlgorithms/Java (`algorithms`) | 53 of 63 programs with a `main`; of its JUnit classes 554 of 589 |
+
+javac is not in the script's list: `tools/ports/javac/rename.py` gives its packages other names, so that
+they are an ordinary program for `demo/PrintTree.java`, and the front end needs `--add-exports` of the
+JDK's internal packages that it uses.
+
+## Branches with work that is not merged
+
+Each is one area. What is marked "not built" was pushed as it stood: it has never been compiled as a
+whole, so it begins with `cargo check -p central`. All of them need the unit tests, clippy and
+`scripts/central-check.py targets programs porter` before they are merged, and the base has moved since.
+
+| Branch | What it has | State |
+|---|---|---|
+| `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
+
+## Wrong results that are known
+
+These matter most: the port runs and says something else than Java.
+
+- `(lo + hi) / 2` becomes `i32::midpoint`, which does not wrap. `polish.rs` should refuse that change of
+  clippy's for signed numbers.
+- `split("\\s+")` with an empty first part, `split` of a text of separators only, and `$` before a last
+  line break.
+- `==` on containers one of which may be missing compares what is in them.
+- `Math.min` and `Math.max` with NaN and -0.0, and `equals` of boxed floating-point numbers.
+- `if (n != null && (n = n.next) == null) use(n)`: by reading, not tried (`narrows` in `infer.rs`,
+  `assume` in `bounds.rs`, `learn` in `missing.rs`).
+- To decide: ties in a `PriorityQueue`, `s == new String("hey")`, `Character.isDigit` beyond ASCII.
+
+## Plans
+
+In the order of what they give to a large port. The numbers are those of the battle
+simulator.
+
+1. **Objects owned by their owner instead of pools.** Pools with numbers (`world.units[id]`) are what
+   shows most that a program was ported. `renewed.rs` and `paired.rs` take parts of an entity out of
+   pools. Left are records that bundle an entity with its parts, which should lose the fields that all
+   lead to the entity (`belongs.rs` for `ClassKind::Record`, where the record is not compared or printed
+   whole), lists of ids that could be the elements, and a function value that is always the same one,
+   which should be called directly. `--explain` prints `several holders: ...` for each class with the
+   reason, and `... stay two, since ...` for each pair that `paired.rs` leaves alone.
+2. **Fewer functions that are handed the whole world.** 281 of 2,406 functions take it, and 79 have
+   eight parameters or more. Those with more than 150 lines should fall into parts.
+3. **`unwrap` and `unreachable!()`.** 613 and 293. 142 of the first are results that nobody catches,
+   and about 250 of the second are accessors of enums whose kind is known.
+4. **Speed.** The battle takes about 10 minutes of one core and 1 GB of memory, of which the rounds with
+   rustc are the larger part. Next are the three passes over all steps in "names and constructors"
+   (about 64 s) and "what the program does without".
+5. **Further projects**, one at a time, each with general rules for what stops it: the table above, from
+   the top.
+6. **More of Python**: `csv`, `json`, `datetime`, `fractions`, `pathlib`, decorators of the program's own and
+   integers of any size. `corpus/python/next` has a program for each.
+7. **Another language.** Python shows that a front end is enough; the next one should need no change in
+   the middle.
+
+## Working on it
+
+- `central PROGRAM --explain --crate DIR` prints what is decided and how long each step takes.
+  `CENTRAL_WHY=FILE` writes why each value may be missing, `CENTRAL_STEP=NAME` runs one text step on a
+  Rust file, and `CENTRAL_CHECKED=DIR` keeps rustc's answers between runs.
+- What changes the meaning has to be right by itself: rustc proves borrows and types, not results. A
+  step on the text that rustc refuses is dropped for that function only.
+- Before a merge into `main`: the unit tests, clippy, and the full check, which is
+  `scripts/central-check.py` with all sets and the programs of `passing.txt`; after larger changes also
+  `tools/ports/port.py fight`.
+- When branches meet, the conflicts are nearly always two additions at one place, and both stay.
+  `passing.txt` is the union of both, sorted.

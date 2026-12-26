@@ -631,7 +631,7 @@ impl<'a> Unions<'a> {
             | "deque.push_front" | "deque.offer_front" | "list.insert" | "list.set" | "has"
             | "list.index_of" | "list.last_index_of" | "list.position" | "list.rposition"
             | "list.frequency" | "list.remove" | "deque.remove" | "set.remove" | "array.fill"
-            | "list.fill" | "opt.or_else" => {
+            | "list.fill" | "list.push_value" | "set.add" | "opt.or_else" => {
                 if let Some(t) = inside(&of, 0) {
                     self.coerce(&mut args[last], &t);
                 }
@@ -647,7 +647,13 @@ impl<'a> Unions<'a> {
                     self.coerce(&mut args[2], &v);
                 }
             }
-            "map.get" | "map.has" | "map.remove" | "map.has_value" => {
+            "map.get"
+            | "map.has"
+            | "map.remove"
+            | "map.has_value"
+            | "map.compute_if_absent"
+            | "map.compute_if_present"
+            | "map.compute" => {
                 if let Some(t) = inside(&of, usize::from(name == "map.has_value")) {
                     self.coerce(&mut args[1], &t);
                 }
@@ -912,7 +918,7 @@ impl<'a> Unions<'a> {
             Type::Str => "Text".into(),
             Type::Bool => "Bool".into(),
             Type::Char => "Char".into(),
-            Type::I8 => "Byte".into(),
+            Type::I8 | Type::U8 => "Byte".into(),
             Type::I16 => "Short".into(),
             Type::I32 => "Int".into(),
             Type::I64 => "Long".into(),

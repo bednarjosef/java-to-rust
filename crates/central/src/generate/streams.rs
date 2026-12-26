@@ -91,6 +91,10 @@ impl Gen<'_> {
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
                 "list.view" | "same_value" => return self.source(&args[0]),
+                // What is only gone over is the array itself.
+                "array.to_list" if args.len() == 1 && matches!(args[0].kind, ExprKind::Local(_)) => {
+                    return self.source(&args[0]);
+                }
                 "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
@@ -142,7 +146,9 @@ impl Gen<'_> {
                     let s = self.source(&args[0]);
                     return Items { code: format!("{}.rev()", s.code), ..s };
                 }
-                "str.chars" | "str.units" | "str.lines" => return self.stream(e),
+                "str.chars" | "str.units" | "str.lines" | "str.lines_whole" | "sys.args" => {
+                    return self.stream(e);
+                }
                 "enum.values" => {
                     let elem = self.f.arg(ty, 0);
                     let all = self.enum_all(elem);
@@ -199,6 +205,16 @@ impl Gen<'_> {
         s
     }
 
+    /// A copy of what the name lends, for a place of the second type.
+    pub fn cloned_into(&mut self, name: &str, (from, to): (Ty, Ty)) -> String {
+        if self.f.shape(from) != self.f.shape(to) {
+            return self.cloned(name, from);
+        }
+        let words = self.is_text(from) && self.is_copy(from) && self.f.dynamic(to) && !self.f.null(from);
+        let code = if words { format!("{name}.to_string()") } else { self.cloned(name, from) };
+        if self.f.null(to) && !self.f.null(from) { format!("Some({code})") } else { code }
+    }
+
     /// The iterator's elements as values of their own, for a place of type `elem`.
     pub fn owned_items(&mut self, s: Items, elem: Ty) -> String {
         let null = self.f.null(elem) && !self.f.null(s.elem);
@@ -208,8 +224,9 @@ impl Gen<'_> {
         }
         let mut code = s.code;
         if s.pair {
-            let (kt, vt) = (self.f.arg(s.elem, 0), self.f.arg(s.elem, 1));
-            let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
+            let into = if self.f.node(elem).args.len() == 2 { elem } else { s.elem };
+            let part = |g: &Self, i: usize| (g.f.arg(s.elem, i), g.f.arg(into, i));
+            let (k, v) = (self.cloned_into("k", part(self, 0)), self.cloned_into("v", part(self, 1)));
             code = format!("{code}.map(|(k, v)| ({k}, {v}))");
         } else if s.mode != Mode::Own {
             if !self.is_value(s.elem)
@@ -303,7 +320,7 @@ impl Gen<'_> {
     }
 
     /// Tuples that are made on the way as values of their own.
-    fn whole(&mut self, s: Items) -> Items {
+    pub fn whole(&mut self, s: Items) -> Items {
         if s.parts.is_empty() {
             return s;
         }
@@ -474,20 +491,52 @@ impl Gen<'_> {
                 }
                 of(format!("{base}.chars()"), elem, Mode::Own)
             }
-            "str.lines" => {
+            "str.lines" | "str.lines_whole" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let how = if name == "str.lines" { "lines()" } else { "split_inclusive('\\n')" };
                 Items {
                     strs: true,
                     parts: Vec::new(),
-                    ..of(format!("{}.lines()", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
+                    ..of(format!("{}.{how}", tight(&v.code, v.prec, ATOM)), elem, Mode::Ref)
                 }
+            }
+            "input.read_lines" => {
+                self.panics = true;
+                of("std::io::stdin().lines().map(Result::unwrap)".into(), elem, Mode::Own)
+            }
+            "sys.args" => of("std::env::args()".into(), elem, Mode::Own),
+            "stream.permutations" | "stream.combinations" => {
+                let s = self.stream(&args[0]);
+                let one = self.f.arg(elem, 0);
+                let code = self.owned_items(s, one);
+                let n = self.index(&args[1]);
+                self.itertools = true;
+                of(format!("{code}.{}({n})", &name[7..]), elem, Mode::Own)
+            }
+            "stream.iterate" if args[0].ty.is_int() && counts_by(&args[1]).is_some() => {
+                let first = match &args[0].kind {
+                    ExprKind::Int(n) if !self.is_size_type(elem) => {
+                        format!("{n}_{}", super::prim(&args[0].ty))
+                    }
+                    _ => {
+                        let first = self.prim(&args[0]);
+                        tight(&first.0, first.1, 36)
+                    }
+                };
+                let code = match counts_by(&args[1]) {
+                    Some(by) if by != 1 => format!("({first}..).step_by({by})"),
+                    _ => format!("({first}..)"),
+                };
+                of(code, elem, Mode::Own)
+            }
+            "stream.cycle" => {
+                let s = self.stream(&args[0]);
+                Items { code: format!("{}.cycle()", s.code), ..s }
             }
             "stream.iterate" => {
                 let first = self.own(&args[0], elem);
-                let copy = self.is_copy(elem);
                 let (p, next) = self.inline(&args[1], &[(elem, Mode::Ref)], false, Inline::Own);
-                let _ = copy;
                 of(
                     format!("std::iter::successors(Some({first}), |{p}| Some({}))", next.code),
                     elem,
@@ -571,10 +620,34 @@ impl Gen<'_> {
                 let s = self.stream(&args[0]);
                 let s = self.settled(s, &args[1]);
                 let around = self.flattened.len();
+                let outer: Vec<(String, bool)> = self
+                    .locals
+                    .iter()
+                    .filter(|(n, l)| {
+                        let own = l.mode == Mode::Own && !self.is_copy(l.ty);
+                        (own || l.mode == Mode::Mut)
+                            && !self.flattened.contains(n)
+                            && super::ops::is_name(&l.rust)
+                    })
+                    .map(|(_, l)| (l.rust.clone(), l.mode == Mode::Mut))
+                    .chain([("world".to_string(), true)])
+                    .collect();
                 if let ExprKind::Lambda { params, .. } = &args[1].kind {
                     self.flattened.extend(params.iter().map(|p| p.name.clone()));
                 }
-                let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
+                let (p, mut made) = self.over(&args[1], &s, false, Inline::Stream);
+                // The closures in it take what they use along: of what is outside, a loan.
+                if made.code.contains("move |") {
+                    let mut lets: Vec<String> = outer
+                        .iter()
+                        .filter(|(n, _)| mentions(&made.code, n))
+                        .map(|(n, lent)| format!("let {n} = &{}{n};\n", if *lent { "*" } else { "" }))
+                        .collect();
+                    lets.sort();
+                    if !lets.is_empty() {
+                        made.code = format!("{{\n{}{}\n}}", lets.concat(), made.code);
+                    }
+                }
                 self.flattened.truncate(around);
                 let whole = made.code.strip_suffix(".into_iter()").is_some_and(|of| of == p);
                 Items {
@@ -617,6 +690,12 @@ impl Gen<'_> {
             "stream.distinct" => {
                 let s = self.stream(&args[0]);
                 let s = self.whole(s);
+                if self.asked_about(s.elem).is_some() {
+                    let elem = s.elem;
+                    let items = self.owned_items(s, elem);
+                    let all = self.distinct_by_equals(elem, &items).unwrap_or_default();
+                    return of(format!("{all}.into_iter()"), elem, Mode::Own);
+                }
                 self.need(s.elem, "PartialEq", 0);
                 self.need(s.elem, "Hash", 0);
                 let copy = if s.mode != Mode::Own || self.is_copy(s.elem) { "*it" } else { "it.clone()" };
@@ -831,7 +910,9 @@ impl Gen<'_> {
                 let first = self.as_function(first, acc);
                 if let Some(op) = simple_fold(&args[2], &args[1]) {
                     let kind = match self.f.shape(s.elem) {
-                        Shape::Prim(p) if p.is_int() => Some(super::prim(p)),
+                        Shape::Prim(p) if p.is_int() || p.is_float() && op == "product" => {
+                            Some(super::prim(p))
+                        }
                         _ => None,
                     };
                     if let Some(kind) = kind {
@@ -1011,7 +1092,10 @@ impl Gen<'_> {
                 self.to_own(Val { null: true, ..v }, None, true, dynamic).0
             }
             "into.map" => {
-                self.need_key(to);
+                let by_equals = self.by_equals(to).is_some();
+                if !by_equals {
+                    self.need_key(to);
+                }
                 let vt = self.f.arg(to, 1);
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
@@ -1027,6 +1111,9 @@ impl Gen<'_> {
                     },
                     _ => None,
                 });
+                if by_equals && (args.len() < 3 || kept.is_some()) {
+                    return self.mapped_by_equals(&s.code, (&p, &k, &v), kept == Some(0), to);
+                }
                 // A map takes the last value of a key, in the key's first place.
                 if args.len() < 3 || kept == Some(1) {
                     return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
@@ -1055,19 +1142,23 @@ impl Gen<'_> {
                 )
             }
             "into.linked_counts" => {
-                self.need_key(to);
                 let kt = self.f.arg(to, 0);
                 let kind = self.container_ty(to);
                 let new = kind.split('<').next().unwrap_or("").to_string();
                 let (counts, item) = (self.free_name("counts"), self.free_name("item"));
                 let code = self.owned_items(s, kt);
+                if let Some((lets, place)) = self.entry_by_equals(to, &counts, &item, "0") {
+                    return format!(
+                        "{{\nlet mut {counts} = {new}::new();\nfor {item} in {code} {{\n{lets}*{place} += 1;\n}}\n{counts}\n}}"
+                    );
+                }
+                self.need_key(to);
                 let place = self.place_of(&self.own_val(counts.clone(), ATOM, to), &item, "0");
                 format!(
                     "{{\nlet mut {counts}: {kind} = {new}::new();\nfor {item} in {code} {{\n*{place} += 1;\n}}\n{counts}\n}}"
                 )
             }
             "into.linked_map" => {
-                self.need_key(to);
                 let s = match (&args[0].kind, &args[1].kind) {
                     (ExprKind::Lambda { .. }, ExprKind::Lambda { .. }) => {
                         let s = self.settled(s, &args[0]);
@@ -1076,13 +1167,16 @@ impl Gen<'_> {
                     _ => self.whole(s),
                 };
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
+                if self.by_equals(to).is_some() {
+                    return self.mapped_by_equals(&s.code, (&p, &k, &v), false, to);
+                }
+                self.need_key(to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code)
             }
             "into.groups" | "into.halves" => {
                 let (kt, vt) = (self.f.arg(to, 0), self.f.arg(to, 1));
-                self.need_key(to);
                 let kind = self.container_ty(to);
                 let head = kind.split('<').next().unwrap_or("").to_string();
                 let groups = self.free_name("groups");
@@ -1102,7 +1196,21 @@ impl Gen<'_> {
                     parts: s.parts.clone(),
                 };
                 let halves = name == "into.halves";
-                if let Some(sink) = self.sink(&elem, &item, inner, vt) {
+                let sink = self.sink(&elem, &item, inner, vt);
+                if let Some(sink) = &sink
+                    && !halves
+                {
+                    self.names_used.insert(item.clone());
+                    if let Some((lets, place)) = self.entry_by_equals(to, &groups, &k.code, &sink.empty) {
+                        let add = (sink.add)(&place, &item);
+                        return format!(
+                            "{{\nlet mut {groups}: {kind} = {head}::new();\nfor {p} in {} {{\n{lets}{add};\n}}\n{groups}\n}}",
+                            s.code
+                        );
+                    }
+                }
+                self.need_key(to);
+                if let Some(sink) = sink {
                     let place = match sink.empty.as_str() {
                         "Default::default()" => format!("{groups}.entry({}).or_default()", k.code),
                         empty => format!("{groups}.entry({}).or_insert({empty})", k.code),
@@ -1156,6 +1264,36 @@ impl Gen<'_> {
             }
             _ => self.error(format!("the collector {name}")),
         }
+    }
+
+    /// A map of what the pattern gives for each element, where the keys say what is equal.
+    fn mapped_by_equals(
+        &mut self,
+        from: &str,
+        (p, key, value): (&str, &str, &str),
+        keeps: bool,
+        to: Ty,
+    ) -> String {
+        let map = self.free_name("map");
+        let line = match keeps {
+            true => {
+                let entry = self.entry_by_equals(to, &map, key, value);
+                entry.map(|(lets, entry)| format!("{lets}{entry};"))
+            }
+            false => self.put_by_equals_of(to, &map, key, value),
+        };
+        let new = self.equal_container(true);
+        format!(
+            "{{\nlet mut {map} = {new}::new();\nfor {p} in {from} {{\n{}\n}}\n{map}\n}}",
+            line.unwrap_or_default()
+        )
+    }
+
+    /// How a set in a map takes one more element, where its elements say what is equal.
+    fn added_by_equals(&mut self, to: Ty, item: &str) -> Option<Add> {
+        let set = self.free_name("set");
+        let (lets, add) = self.set_by_equals(to, &set, item)?;
+        Some(Box::new(move |place, _| format!("let {set} = {place};\n{lets}{add}")))
     }
 
     /// One pattern for an element, and the key and the value that two functions make of it.
@@ -1224,8 +1362,11 @@ impl Gen<'_> {
                 Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.push({x})")) })
             }
             "into.set" if !s.pair => {
-                self.need_key(to);
                 let x = own(self, s, to);
+                if let Some(add) = self.added_by_equals(to, &x) {
+                    return Some(Sink { empty: default, add });
+                }
+                self.need_key(to);
                 Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.insert({x})")) })
             }
             "into.count" => Some(Sink { empty: "0".into(), add: Box::new(|p, _| format!("*{p} += 1")) }),
@@ -1243,6 +1384,9 @@ impl Gen<'_> {
                 let (_, x) = self.renamed(&args[0], s, item);
                 let set = matches!(&args[1].kind, ExprKind::Op(n, _) if n == "into.set");
                 if set {
+                    if let Some(add) = self.added_by_equals(to, &x.code) {
+                        return Some(Sink { empty: default, add });
+                    }
                     self.need_key(to);
                 }
                 let push = if set { "insert" } else { "push" };
@@ -1272,8 +1416,12 @@ fn simple_fold(f: &Expr, first: &Expr) -> Option<&'static str> {
     while let ExprKind::Cast(inner) = &start.kind {
         start = inner;
     }
-    let ExprKind::Int(n) = start.kind else { return None };
-    if n == 0 && super::ops::adds(f) { Some("sum") } else { None }
+    match &start.kind {
+        ExprKind::Int(0) if super::ops::adds(f) => Some("sum"),
+        ExprKind::Int(1) if super::ops::joins(f, BinOp::Mul) => Some("product"),
+        ExprKind::Float(x) if x.parse() == Ok(1.0) && super::ops::joins(f, BinOp::Mul) => Some("product"),
+        _ => None,
+    }
 }
 
 /// The numbers that `code` iterates over, as `f64`.
@@ -1282,5 +1430,18 @@ fn as_floats(code: String, elem: &Shape) -> String {
         Shape::Prim(Type::F64) => code,
         Shape::Prim(Type::I64) => format!("{code}.map(|n| n as f64)"),
         _ => format!("{code}.map(f64::from)"),
+    }
+}
+
+/// The number above 0 that the function adds to what it is given, if it does only that.
+fn counts_by(f: &Expr) -> Option<i64> {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else { return None };
+    let [Stmt { kind: StmtKind::Return(Some(e)), .. }] = &body[..] else { return None };
+    match &e.kind {
+        ExprKind::Binary { op: BinOp::Add, l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Local(n), ExprKind::Int(by)) if *n == params[0].name && *by > 0 => Some(*by),
+            _ => None,
+        },
+        _ => None,
     }
 }

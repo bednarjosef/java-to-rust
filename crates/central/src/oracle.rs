@@ -15,11 +15,12 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guards, hashes, holders, iterated, itself, locks, lone, looked,
-    lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces,
-    placed, plainly, repeated, root, shorter, spared, stacks, steady, stripped, sure, syntax, tails, through,
-    twins, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
+    added, adders, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained,
+    changed, direct, displayed, fields, first, flat, function_names, gathered, goes_last, guarded, guards,
+    hashes, holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named,
+    one_name, otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated, root,
+    selected, shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins,
+    unbraced, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -32,6 +33,7 @@ use hashbrown::{HashMap, HashSet};
 use known_bodies::{Accepted, Look};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -50,6 +52,8 @@ const ALMOST: usize = 8;
 
 /// The checks that run at the same time.
 const WORKERS: usize = 4;
+/// With more methods than this, only the functions are written again that a decision matters to.
+const SOME: usize = 100;
 /// How often rustc is asked at most, by all workers at once, whether the program does without some
 /// of its repairs. It is a number and not a time, so that what is written does not depend on how
 /// busy the machine is.
@@ -329,7 +333,7 @@ impl Oracle<'_> {
     }
 
     /// The text by these decisions and what else they come to. `instead` is asked early on whether what
-    /// a large program does not need changes it.
+    /// a large program does not need changes it, and about containers in a pool as soon as there are any.
     fn draft(
         &self,
         repairs: HashSet<Repair>,
@@ -345,6 +349,7 @@ impl Oracle<'_> {
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
         let last = self.last.take().filter(goes_on).unwrap_or_default();
         let mut before = pools(&repairs);
+        let given = repairs.clone();
         let goes_on = !last.repairs.is_empty()
             && !found.lock().expect("nothing fails while it holds this").wanted.is_empty();
         let mut old = last.clone();
@@ -356,11 +361,12 @@ impl Oracle<'_> {
         let mut links: Option<Links> = None;
         // The functions to write, or `None` for all of them.
         let mut some = None;
-        if goes_on && self.large {
+        let by_parts = self.closed.methods.len() > SOME;
+        if goes_on && by_parts {
             some = links.insert(self.links(&decisions)).affected(&old, &decisions);
         }
         // Whether writing the functions of the last text has shown nothing new.
-        let mut settled = !self.large || decisions.known().wanted.is_empty();
+        let mut settled = !by_parts || decisions.known().wanted.is_empty();
         // Any text of the program is about the same things, also the first one.
         let mut ask = self.large;
         for _ in 0..ROUNDS {
@@ -385,22 +391,24 @@ impl Oracle<'_> {
                 }
                 continue;
             }
-            if self.large {
+            if by_parts {
                 old = decisions.clone();
             }
             calls.clear();
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             decisions.spread_world(&mut calls);
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
-            if ask && written.is_ok() {
-                ask = false;
-                let (looked_at, asked) = self.asked(&decisions);
-                let mut other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+            if written.is_ok() {
+                let mut other = false;
+                if std::mem::take(&mut ask) {
+                    let (looked_at, asked) = self.asked(&decisions);
+                    other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+                }
                 // What is in a pool now is so in the last text as well.
-                for r in &decisions.repairs {
-                    if let Repair::PoolNode(node) = r {
-                        other |= instead(Ask::Arrays(*node)) == Answer::Yes;
-                    }
+                other |= tied(&decisions.repairs, instead);
+                // In a small one, so is another way to write the program for the objects in one.
+                if !other && !self.large {
+                    other = pooled(decisions.repairs.difference(&given), &[], instead);
                 }
                 if other {
                     return Ok(Drafted::Instead(decisions.repairs));
@@ -430,14 +438,14 @@ impl Oracle<'_> {
                 let support = support::text(&written.helpers, &written.main);
                 let shares = !decisions.shared.is_empty();
                 let repairs = decisions.repairs.clone();
-                let decisions = self.large.then_some(decisions);
+                let decisions = by_parts.then_some(decisions);
                 if self.goes_on.get() {
                     self.last.replace(decisions.clone());
                     self.calls.replace(calls);
                 }
                 return Ok(Drafted::Done(Box::new(Draft { repairs, written, support, shares, decisions })));
             }
-            if self.large {
+            if by_parts {
                 self.say(|| format!("the draft moved others: {}", decisions.others(&old).join(", ")));
                 settled = false;
                 if pools(&decisions.repairs) != before {
@@ -497,19 +505,11 @@ impl Oracle<'_> {
                 Drafted::Done(draft) => *draft,
                 Drafted::Instead(repairs) => return Ok(Repaired::Instead(repairs)),
             };
-            for r in &draft.repairs {
-                // What a pool lends is lent in one way.
-                if let Repair::PoolNode(node) = r
-                    && instead(Ask::Arrays(*node)) == Answer::Yes
-                {
-                    return Ok(Repaired::Instead(HashSet::new()));
-                }
+            if tied(&draft.repairs, instead) {
+                return Ok(Repaired::Instead(HashSet::new()));
             }
-            for r in draft.repairs.difference(&before) {
-                let blamed: Vec<&MethodKey> = blamed.iter().collect();
-                if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
-                    return Ok(Repaired::Instead(HashSet::new()));
-                }
+            if pooled(draft.repairs.difference(&before), &blamed.iter().collect::<Vec<_>>(), instead) {
+                return Ok(Repaired::Instead(HashSet::new()));
             }
             let mut checked = self.checker.check(&[&draft], Of::Errors)?.pop().expect("one for the draft");
             if checked.errors.is_empty() {
@@ -613,8 +613,32 @@ impl Oracle<'_> {
             if checked.errors.len() < fewest.0 {
                 fewest = (checked.errors.len(), round);
             }
+            // Where only loans are in the way, what is worked out while something is lent can go before it.
+            if !moved
+                && checked.errors.iter().all(|e| e.borrows)
+                && let Some(main) = self.settled(draft.written.main.clone(), &draft.support)?
+            {
+                let mut draft = draft;
+                draft.written.main = main;
+                let checked = self.checker.check(&[&draft], Of::Build)?.pop().expect("one for the draft");
+                if checked.errors.is_empty() {
+                    return Ok(Repaired::Fine(draft, checked));
+                }
+                return Ok(Repaired::Refused(draft, checked.errors));
+            }
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
+            // Nothing else helps: whoever only looks at something gets a value of its own instead.
+            if !moved || stuck {
+                let held = draft.written.borrowed.iter().map(|(c, x)| Repair::Held(c.clone(), x.clone()));
+                let held: Vec<Repair> =
+                    held.filter(|r| !banned.contains(r) && !draft.repairs.contains(r)).collect();
+                if !held.is_empty() {
+                    self.say(|| format!("  without the loans of {held:?}"));
+                    repairs.extend(held);
+                    continue;
+                }
+            }
             if !moved || stuck || round + 1 == rounds {
                 // What only came up lately may still find its form without the rest.
                 let old = |e: &Complaint| methods_at(e).iter().any(|k| wrong[*k] >= STUCK);
@@ -749,11 +773,12 @@ impl Oracle<'_> {
         let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
+        let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
         let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
         let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
-        let again = [certain, assured, sure, repeated, plain, maybe, one_name];
+        let again = [certain, assured, sure, guarded, repeated, plain, maybe, one_name];
         let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
         let main = self.where_fine(main, &support, &dressed::counted)?;
         let main = self.where_fine(main, &support, &dressed::owned)?;
@@ -761,6 +786,8 @@ impl Oracle<'_> {
         let in_hex: Act = &|main, refused| dressed::in_hex(main, &self.closed.hex, refused);
         let main = self.where_fine(main, &support, in_hex)?;
         let main = self.used(main, &support)?;
+        let uncalled: Step = &|main, support| Some((unused::uncalled(main)?, support));
+        let (main, support) = self.but_refused((main, support), uncalled)?;
         let new = Texts { main: format(&main), support: support.map(|s| format(&s)) };
         let holds = new.main == texts.main || !self.spares(&new.main) || self.holds(&new)?;
         Ok(if holds { new } else { texts })
@@ -830,6 +857,10 @@ impl Oracle<'_> {
         let chained: Step = &|main, support| Some((chained::chained(main)?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
+        let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
+        let branches: Step = &|main, support| Some((branches::branches(main)?, support));
+        let adders: Step = &|main, support| Some((adders::adders(main)?, support));
+        let selected: Step = &|main, support| Some((selected::selected(main)?, support));
         let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
         let made: Step = &|main, support| Some((maker::made(main, true)?, support));
         let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
@@ -873,13 +904,20 @@ impl Oracle<'_> {
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let added: Step = &|main, support| Some((added::added(main)?, support));
         let spared: Step = &|main, support| Some((spared::spared(main)?, support));
+        let passed_on: Step = &|main, support| Some((passes_on::passed_on(main)?, support));
+        let unbraced: Step = &|main, support| Some((unbraced::unbraced(main)?, support));
+        let goes_last: Step = &|main, support| Some((goes_last::goes_last(main)?, support));
+        let spelled: Step = &|main, support| Some((spelled::spelled(main)?, support));
         let placed: Step = &|main, support| Some((placed::placed(main)?, support));
         let fields: Step = &|main, support| Some((fields::named(main)?, support));
         let kept: Step = &|main, support| Some((fields::kept(main)?, support));
         let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+        let owned: Step = &|main, support| Some((owned::owned(main)?, support));
         let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
         let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
         let steps = [
+            passed_on,
+            goes_last,
             spared,
             added,
             certain,
@@ -915,17 +953,25 @@ impl Oracle<'_> {
             looked,
             stripped,
             sure,
+            guarded,
             repeated,
+            branches,
             plain,
         ];
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name,
-            asides, lone,
+            adders, pieces, names, placed, adders, fields, maybe, cloned, kept, fields, defaults, mostly,
+            owned, plain, released, one_name, asides, lone, selected, spelled, unbraced,
         ];
-        let (main, support) =
-            self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+        let (main, support) = self.stepped(main, support, &[(&steps, false), (&singly, true)])?;
+        // What a step has written in the place of something else can be there several times.
+        let main = self.outright(main, &support)?;
+        let (mut main, support) = self.stepped(main, support, &[(&last, false)])?;
+        for step in [displayed::shown, displayed::displayed, displayed::by_name] {
+            main = self.where_fine(main, &support, &step)?;
+        }
+        passed_step("what failures say");
         let main = self.where_fine(main, &support, &itself::itself)?;
         let main = self.used(main, &support)?;
         let main = self.apart(main, &support)?;
@@ -1788,6 +1834,30 @@ fn shares(r: &Repair) -> Option<Option<&str>> {
 /// What the forms that share objects through a pool cost, at the least.
 const POOL: u32 = 7;
 
+/// Whether there is another way to write the program as the containers of some kinds are in a pool: what
+/// a pool lends is lent in one way.
+fn tied(repairs: &HashSet<Repair>, instead: &mut dyn FnMut(Ask) -> Answer) -> bool {
+    let nodes =
+        repairs.iter().filter_map(|r| if let Repair::PoolNode(node) = r { Some(*node) } else { None });
+    let mut other = false;
+    for node in nodes {
+        other |= instead(Ask::Arrays(node)) == Answer::Yes;
+    }
+    other
+}
+
+/// Whether there is another way to write the program as some repairs put objects in a pool, given the
+/// methods that rustc complains about.
+fn pooled<'a>(
+    repairs: impl Iterator<Item = &'a Repair>,
+    blamed: &[&MethodKey],
+    instead: &mut dyn FnMut(Ask) -> Answer,
+) -> bool {
+    // In the same order each time.
+    let families: BTreeSet<Option<&str>> = repairs.filter_map(shares).collect();
+    families.into_iter().any(|family| instead(Ask::Pool(family, blamed)) == Answer::Yes)
+}
+
 /// Whether the form is about what the program shares, or what it is made of: it is known again where
 /// the program is written once more from the start.
 fn stays(r: &Repair) -> bool {
@@ -1803,7 +1873,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
-        Repair::Reload(_) => 5,
+        Repair::Reload(_) | Repair::Held(..) => 5,
         Repair::PoolNode(_) => 7,
         Repair::Several(_) => 3,
         Repair::Pool(_) => 8,
@@ -2015,7 +2085,13 @@ fn operation<'a>(
         let starts = |m: &&Mark| near(m.1, start);
         let ends = |n: usize| marks.iter().any(|m| m.2 == n && near(end, m.0));
         let mut found = marks.iter().filter(starts).filter(|m| ends(m.2));
-        found.find_map(|m| new(m.2).filter(|r| matches!(r, Repair::Wrap(_))))
+        let wraps = |m: &Mark| new(m.2).filter(|r| matches!(r, Repair::Wrap(_)));
+        // `state[0] = FIRST + SECOND;`: of what goes to an element, the whole assignment is named. The
+        // first mark within is that of the last operation.
+        found.find_map(wraps).or_else(|| {
+            let assigned = text[start..end].split_once(" = ")?.0.len() + start;
+            marks.iter().filter(|m| m.0 >= assigned && m.1 <= end).find_map(wraps)
+        })
     })
 }
 
@@ -2126,7 +2202,6 @@ pub fn without_marks(text: &str) -> String {
     out
 }
 
-/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 /// What constants are called where another one has the name, and that name.
 fn longer(p: &Closed) -> Vec<(String, String)> {
     let names = p.statics.iter().filter_map(|s| {
@@ -2137,6 +2212,7 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
     names.collect()
 }
 
+/// The text as rustfmt lays it out, or as it is where rustfmt is not there.
 pub fn format(text: &str) -> String {
     let mut text = formatted(text);
     // What stood in a line that is too long can have others in it that are.
@@ -2144,7 +2220,52 @@ pub fn format(text: &str) -> String {
         let Some(open) = opened(&text).or_else(|| lifted(&text)) else { break };
         text = formatted(&open);
     }
+    if let Some((short, long)) = shortened(&text) {
+        text = with_long(&formatted(&short), &long).unwrap_or(text);
+    }
     crate::tightened(&text)
+}
+
+/// The text with a shorter one in place of each text in quotes that is too long for any line, and
+/// these: rustfmt leaves the statements that have one as they are.
+fn shortened(text: &str) -> Option<(String, Vec<&str>)> {
+    let (mut out, mut long) = (String::new(), Vec::new());
+    for line in text.split_inclusive('\n') {
+        let mut left = line;
+        if line.trim_end().chars().count() > WIDTH && !line.trim_start().starts_with("//") {
+            while let Some((from, to)) = quoted(left) {
+                let said = &left[from..to];
+                out.push_str(&left[..from]);
+                if said.chars().count() > LONG {
+                    out.push_str(&stand_in(long.len()));
+                    long.push(said);
+                } else {
+                    out.push_str(said);
+                }
+                left = &left[to..];
+            }
+        }
+        out.push_str(left);
+    }
+    (!long.is_empty()).then_some((out, long))
+}
+
+/// What stands for a long text while rustfmt lays the code out. It wants a line of its own, too.
+fn stand_in(i: usize) -> String {
+    format!("\"{:_<LONG$}\"", format!("text_{i}_"))
+}
+
+fn with_long(text: &str, long: &[&str]) -> Option<String> {
+    let mut out = String::new();
+    let mut left = text;
+    for (i, said) in long.iter().enumerate() {
+        let (before, after) = left.split_once(&stand_in(i))?;
+        out.push_str(before);
+        out.push_str(said);
+        left = after;
+    }
+    out.push_str(left);
+    Some(out)
 }
 
 /// The text with each test for a pattern and more, `matches!(x, P if y)`, on several lines where it is
@@ -2222,6 +2343,10 @@ fn lifted(text: &str) -> Option<String> {
 
 /// The field of an object that the code ends in the value of.
 fn field_before(code: &str) -> Option<String> {
+    // What a macro is to write has to stand in it.
+    if code.ends_with("!(") {
+        return None;
+    }
     let (before, _) = code.rsplit_once(": ")?;
     let name: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
     let name: String = name.chars().rev().collect();
@@ -2232,6 +2357,8 @@ fn field_before(code: &str) -> Option<String> {
 /// How long a line can be, and how long a pattern and its test can be in one.
 const WIDTH: usize = 100;
 const SHORT: usize = 70;
+/// How long a text in quotes can be to fit in a line with something around it.
+const LONG: usize = 80;
 
 fn formatted(text: &str) -> String {
     use std::io::Write;
@@ -2314,6 +2441,23 @@ mod tests {
         );
         let good = format!(
             "fn words() -> Words {{\n    let number = {number};\n    Words {{ number: Regex::new(number).unwrap(), comment: Regex::new(r\"^#.*\").unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert_eq!(super::format(&text), good);
+        assert_eq!(super::format(&good), good);
+        let text = format!(
+            "fn words(x: &str) -> Words {{\n    Words {{ number: Regex::new(&format!({number}, x)).unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert!(!super::format(&text).contains("let number"));
+    }
+
+    #[test]
+    fn what_is_around_a_long_text_has_its_lines() {
+        let long = format!("r\"{}\\d\"", "word|".repeat(30));
+        let text = format!(
+            "fn words() -> Words {{\nWords {{ depth: 0,\nall: vec![[Some(Regex::new({long}).unwrap()), None], [None, None]], names: Vec::new() }}\n}}\n"
+        );
+        let good = format!(
+            "fn words() -> Words {{\n    Words {{\n        depth: 0,\n        all: vec![\n            [\n                Some(\n                    Regex::new(\n                        {long},\n                    )\n                    .unwrap(),\n                ),\n                None,\n            ],\n            [None, None],\n        ],\n        names: Vec::new(),\n    }}\n}}\n"
         );
         assert_eq!(super::format(&text), good);
         assert_eq!(super::format(&good), good);
