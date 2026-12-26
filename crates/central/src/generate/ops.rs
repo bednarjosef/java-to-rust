@@ -2772,14 +2772,14 @@ impl Gen<'_> {
                         vec![(any(vec![low, Some(past)]), index, message), backwards()]
                     }
                     // A copy can go past the end.
-                    "array.copy_range" => {
-                        vec![
-                            backwards(),
-                            (any(vec![low, Some(format!("{start} > {length}"))]), index, message),
                     "array.copy_range" if args.len() > 3 => {
                         let test = any(vec![low, Some(wrong), Some(format!("{end} > {length}"))]);
                         vec![(test, index, message)]
                     }
+                    "array.copy_range" => {
+                        vec![
+                            backwards(),
+                            (any(vec![low, Some(format!("{start} > {length}"))]), index, message),
                         ]
                     }
                     "array.fill_range" | "array.sort_range" => {
@@ -6544,7 +6544,7 @@ impl Gen<'_> {
                     }
                 )
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let at = self.container(&args[0], false);
                 let t = self.f.of(&args[0]);
                 let of = self.f.arg(t, 0);
@@ -6570,6 +6570,24 @@ impl Gen<'_> {
                 self.own_val(code, prec, ty)
             }
             "task.spawn" => out!("{}", self.spawned(e, &args[0])),
+            crate::waits::WAITED => {
+                let (guard, condvar) = (self.val(&args[0], false).code, self.val(&args[1], false).code);
+                let guard = guard.trim_start_matches('*');
+                match args.get(2) {
+                    None => out!("{guard} = {condvar}.wait({guard}).unwrap()"),
+                    Some(time) => {
+                        let time = format!("Duration::from_millis({} as u64)", self.prim(time).0);
+                        out!("{guard} = {condvar}.wait_timeout({guard}, std::time::{time}).unwrap().0")
+                    }
+                }
+            }
+            "condvar.new" => out!("Condvar::new()"),
+            "condvar.notify" => out!("{}.notify_one()", self.val(&args[0], false).code),
+            "condvar.notify_all" => out!("{}.notify_all()", self.val(&args[0], false).code),
+            _ if name.starts_with("monitor.") => {
+                let code = self.error("waiting for an object like this");
+                self.own_val(code, ATOM, ty)
+            }
             "thread.name" => out!("thread::current().name().unwrap().to_string()"),
             "task.join" => {
                 let t = self.f.of(&args[0]);

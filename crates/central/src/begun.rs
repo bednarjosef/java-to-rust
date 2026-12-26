@@ -54,6 +54,7 @@ pub fn begin(p: &mut Closed) {
             && calls.iter().all(|(k, _)| k == method)
             && p.classes[class].kind == ClassKind::Class
             && !is_fixed(p, method)
+            && !crate::waits::asks_monitor(p.methods[method].body.as_deref().unwrap_or_default())
             && calls.iter().all(|(_, ctor)| {
                 let key = (class.clone(), ctor.clone());
                 !constructed.contains(&key)

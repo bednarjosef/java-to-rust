@@ -294,8 +294,14 @@ method or what stands between `lock()` and `unlock()` takes all the locks that i
 it, always in the same order. Before the threads start and after they have ended there are no locks, and
 where each thread of a loop writes to a place of its own in an array, there is none at all.
 
-Threads that run on where their method ends, those that wait for one another, and those that could come
-to because of the order in which they take their locks, stay open.
+Where threads wait for something in an object, `while (count == 0) wait();` or with a `Condition`, all
+that changes in it is behind one `Mutex`, with a `Condvar` beside it
+([`waits.rs`](../crates/central/src/waits.rs)): `count = self.changed.wait(count).unwrap();`. The
+library's queues between threads, its latch and its semaphore are such classes, written in the
+language of the program ([`frontends/java/library`](../frontends/java/library)).
+
+Threads that run on where their method ends, those that wait for an object from outside of its class,
+and those that could wait for one another's locks for ever, stay open.
 
 ## An example
 

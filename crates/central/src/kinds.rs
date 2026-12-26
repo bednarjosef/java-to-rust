@@ -21,7 +21,7 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 10] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
     Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
     Kind { name: "Pattern", owned: "Regex", lent: "Regex", to_owned: "clone", traits: &[] },
@@ -30,6 +30,7 @@ const KINDS: [Kind; 9] = [
     Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
     Kind { name: "AtomicI32", owned: "AtomicI32", lent: "AtomicI32", to_owned: "clone", traits: &[] },
     Kind { name: "AtomicI64", owned: "AtomicI64", lent: "AtomicI64", to_owned: "clone", traits: &[] },
+    Kind { name: "Condvar", owned: "Condvar", lent: "Condvar", to_owned: "clone", traits: &[] },
     Kind { name: "AtomicBool", owned: "AtomicBool", lent: "AtomicBool", to_owned: "clone", traits: &[] },
 ];
 

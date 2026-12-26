@@ -145,6 +145,7 @@ mod unions;
 mod unrelated;
 mod views;
 mod visit;
+mod waits;
 mod walked;
 mod walks;
 mod whole;
@@ -762,12 +763,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 16] = [
+    let passes: [Pass; 17] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
-        ("twice", twice::improve),
         ("ordered", ordered::improve),
+        ("twice", twice::improve),
         ("given", given::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),
@@ -778,6 +779,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("parts", parts::improve),
         ("latest", latest::improve),
         ("letters", letters::improve),
+        ("waits", waits::improve),
         ("guards", guards::improve),
     ];
     for (name, improve) in passes {

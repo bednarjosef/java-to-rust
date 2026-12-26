@@ -150,8 +150,12 @@ impl Gen<'_> {
         }
         let name = crate::thread_names::of(function).map(|name| {
             let text = self.text_of(name);
-            let owned = text.starts_with("format!(") || text.ends_with(".to_string()");
-            if owned { text } else { format!("{text}.to_string()") }
+            match text.trim_start_matches('&') {
+                owned if owned.starts_with("format!(") || owned.ends_with(".to_string()") => {
+                    owned.to_string()
+                }
+                _ => format!("{text}.to_string()"),
+            }
         });
         let function = &crate::thread_names::without(function);
         let nothing = matches!(&e.ty, Type::Task(of) if **of == Type::Void);

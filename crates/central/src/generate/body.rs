@@ -1136,13 +1136,15 @@ impl Gen<'_> {
         };
         if let ExprKind::Op(op, _) = &e.kind
             && op == crate::guards::LOCK
-            && (null || self.is_copy(ty) || self.assigned(core))
+            && (null || self.is_copy(ty) || self.assigned(core) || crate::waits::waits_with(rest, core))
         {
             // The name is that of the guard, and the value what it leads to.
             let lock = self.val(e, false).code;
             let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Place, ty) });
             self.locals.get_mut(core).expect("just declared").rust = format!("*{name}");
-            return (format!("let {}{name} = {};", self.mut_word(core), lock.trim_start_matches('*')), 0);
+            // Waiting gives the lock back and gets another guard.
+            let word = if crate::waits::waits_with(rest, core) { "mut " } else { self.mut_word(core) };
+            return (format!("let {word}{name} = {};", lock.trim_start_matches('*')), 0);
         }
         if let ExprKind::Op(op, args) = &e.kind
             && (op == "iter" || op == "deque.iter_back")

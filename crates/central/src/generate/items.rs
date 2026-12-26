@@ -2252,7 +2252,7 @@ impl Gen<'_> {
             out.push_str(&format!("use std::sync::atomic::{};\n", list(&atomics)));
         }
         let shared: Vec<&str> =
-            ["Arc", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
+            ["Arc", "Condvar", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
         if !shared.is_empty() {
             out.push_str(&format!("use std::sync::{};\n", list(&shared)));
         }

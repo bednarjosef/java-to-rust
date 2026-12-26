@@ -1770,7 +1770,7 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
-            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+            ExprKind::Op(name, args) if name == crate::guards::LOCK || name == crate::guards::READ => {
                 let of = self.expr(&args[0]);
                 self.arg(of, 0)
             }
@@ -1914,7 +1914,7 @@ impl Infer<'_> {
                 self.flow(t[0], to);
                 r
             }
-            crate::guards::LOCK | crate::guards::OPEN => {
+            crate::guards::LOCK | crate::guards::OPEN | crate::guards::READ => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
             }
