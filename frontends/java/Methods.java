@@ -70,7 +70,7 @@ final class Methods {
                     if (!sym.isStatic() && (on == null || on.type == null || "super".contentEquals(String.valueOf(TreeInfo.name(on))))) {
                         return;
                     }
-                    MethodSymbol own = counterpart(ours, sym, on == null ? null : on.type);
+                    MethodSymbol own = LibraryCalls.takes(sym, on, m.args) ? null : counterpart(ours, sym, on == null ? null : on.type);
                     if (own != null) {
                         List<Type> given = new ArrayList<>(on == null ? List.of() : List.of(on.type));
                         given.addAll(called.type.getParameterTypes());

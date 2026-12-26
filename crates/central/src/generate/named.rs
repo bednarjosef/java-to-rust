@@ -1,11 +1,13 @@
 //! What a program shares is called after what it is: after the class whose variables they were, or
 //! after the structure that its one list of nodes is.
 
+use super::edits::at;
 use super::ids::Pool;
 use super::snake;
-use super::syntax::names_in;
+use super::syntax::{all_functions, names_in};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::visit::{self, Visit};
 
 const ABOUT: &str = "/// Everything that the functions of the program share.\n";
@@ -57,7 +59,8 @@ pub fn named(
     } else if lists.is_empty() {
         ways.push("State".to_string());
     }
-    let free = |name: &str| !words.contains(name);
+    // It has the name already if that is what the program calls it.
+    let free = |name: &str| !words.contains(name) || name == "World" && whole.map(short) == Some(name);
     let of = ways.into_iter().find(|of| free(of) && of.starts_with(char::is_uppercase))?;
     // `battle` for a `Standard1v1Battle`: what it is, without what kind of one.
     let whole = snake(&of);
@@ -100,25 +103,49 @@ pub fn named(
     Some(out.replacen(ABOUT, "", 1))
 }
 
-/// The program with `world` for `world_`, once nothing of ours has that name.
+/// The program with `world` for `world_`, where nothing of ours has that name any more.
 pub fn plain(text: &str) -> Option<String> {
-    let tokens: TokenStream = text.parse().ok()?;
-    let mut words = HashSet::new();
-    names_in(tokens.clone(), &mut words);
-    if words.contains("world") || !words.contains("world_") || text.contains("{world_") {
+    if !text.contains("world_") {
+        return None;
+    }
+    let file = syn::parse_file(text).ok()?;
+    // A field or a function of the name is known in other places, too.
+    let known = |words: TokenStream| {
+        let mut found = HashSet::new();
+        names_in(words, &mut found);
+        found.contains("world_")
+    };
+    let inside = |i: &syn::Item| matches!(i, syn::Item::Fn(_) | syn::Item::Impl(_));
+    let mut functions = all_functions(&file);
+    if file.items.iter().filter(|i| !inside(i)).any(|i| known(i.to_token_stream()))
+        || functions.any(|(_, _, sig, _)| sig.ident == "world_")
+    {
         return None;
     }
     let mut out = String::new();
     let mut from = 0;
-    replaced(tokens, &mut |at, word| {
-        if word == "world_" {
-            out.push_str(&text[from..at.start]);
-            out.push_str("world");
-            from = at.end;
+    for (_, _, sig, block) in all_functions(&file) {
+        let of = at(sig).start..at(block).end;
+        let tokens: TokenStream = text[of.clone()].parse().ok()?;
+        let mut words = HashSet::new();
+        names_in(tokens.clone(), &mut words);
+        if of.start < from
+            || !words.contains("world_")
+            || words.contains("world")
+            || text[of.clone()].contains("{world")
+        {
+            continue;
         }
-    });
+        replaced(tokens, &mut |at, word| {
+            if word == "world_" {
+                out.push_str(&text[from..of.start + at.start]);
+                out.push_str("world");
+                from = of.start + at.end;
+            }
+        });
+    }
     out.push_str(&text[from..]);
-    Some(out)
+    (from > 0).then_some(out)
 }
 
 /// The names that locals and functions have.

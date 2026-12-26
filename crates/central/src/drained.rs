@@ -1,19 +1,25 @@
 //! A stream that goes elsewhere than into the next step of its chain is a list of what it gives: one
 //! that a method or a function gives, that a variable keeps while other steps are added to it, or that
 //! is handed to a method. Whoever takes it streams the list. One without an end, or whose steps can
-//! be seen to run, has to stay where it is.
+//! be seen to run, is given as what it is by a method that only makes it, and has to stay where it is
+//! everywhere else.
 
 use crate::ir::*;
 use crate::left;
-use crate::specialize::Closed;
+use crate::specialize::{Closed, MethodKey};
+use std::collections::BTreeSet;
 
 /// Makes the streams that are kept lists.
 pub fn improve(p: &mut Closed) {
-    let mut drain = Drain { next: p.exprs };
-    for m in p.methods.values_mut() {
-        plain(&mut m.ret);
+    let mut drain = Drain { next: p.exprs, goes_on: goes_on(p) };
+    for (k, m) in p.methods.iter_mut() {
+        let goes_on = drain.goes_on.contains(k);
+        match &mut m.ret {
+            Type::Stream(of) if goes_on => plain(of),
+            ret => plain(ret),
+        }
         m.params.iter_mut().for_each(|p| plain(&mut p.ty));
-        m.body.iter_mut().for_each(|body| drain.stmts(body, false));
+        m.body.iter_mut().for_each(|body| drain.stmts(body, goes_on));
     }
     for c in p.classes.values_mut() {
         c.fields.iter_mut().for_each(|f| plain(&mut f.ty));
@@ -36,8 +42,36 @@ fn plain(t: &mut Type) {
     *t = go(t);
 }
 
+/// The methods that make a stream which has to stay one, and do nothing else: each has a type of its
+/// own for it, so there is one place where it is made, and one such method for a call.
+pub fn goes_on(p: &Closed) -> BTreeSet<MethodKey> {
+    let mut out: BTreeSet<MethodKey> = BTreeSet::new();
+    loop {
+        let more = p.methods.iter().filter(|(k, m)| {
+            let straight = |s: &Stmt| matches!(s.kind, StmtKind::Let { .. });
+            let Some([before @ .., Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref() else {
+                return false;
+            };
+            let alone = m.kind == MethodKind::Static
+                || p.targets(&k.0, &k.1).iter().all(|(_, owner)| *owner == k.0)
+                    && !p.supers(&k.0).any(|s| p.declares(s, &k.1));
+            matches!(m.ret, Type::Stream(_))
+                && !out.contains(*k)
+                && alone
+                && before.iter().all(straight)
+                && stays_with(e, &out)
+        });
+        let more: Vec<MethodKey> = more.map(|(k, _)| k.clone()).collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
 struct Drain {
     next: ExprId,
+    goes_on: BTreeSet<MethodKey>,
 }
 
 /// Whether the operation takes the elements of its first operand one after the other.
@@ -47,6 +81,14 @@ fn streams(op: &str) -> bool {
 
 /// Whether there is no last element, or a step of the chain does something that can be seen.
 pub fn stays(e: &Expr) -> bool {
+    stays_with(e, &BTreeSet::new())
+}
+
+/// `known`: the methods that give a stream of that kind.
+fn stays_with(e: &Expr, known: &BTreeSet<MethodKey>) -> bool {
+    if let ExprKind::Call { class, method, .. } = &e.kind {
+        return !known.is_empty() && known.contains(&(class.clone(), method.clone()));
+    }
     let ExprKind::Op(op, args) = &e.kind else { return false };
     let mut seen = false;
     for a in args.iter().filter(|a| matches!(a.kind, ExprKind::Lambda { .. })) {
@@ -65,9 +107,9 @@ pub fn stays(e: &Expr) -> bool {
         "stream.generate" | "stream.iterate" | "stream.until_none" => true,
         "stream.limit" | "stream.take_while" => match &args[0].kind {
             ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
-            _ => stays(&args[0]),
+            _ => stays_with(&args[0], known),
         },
-        _ => streams(op) && args.iter().any(stays),
+        _ => streams(op) && args.iter().any(|a| stays_with(a, known)),
     }
 }
 
@@ -134,23 +176,24 @@ impl Drain {
         let mut of = (**of).clone();
         plain(&mut of);
         match &e.kind {
+            ExprKind::Call { class, method, .. }
+                if self.goes_on.contains(&(class.clone(), method.clone())) =>
+            {
+                self.within(e);
+                e.ty = Type::Stream(Box::new(of.clone()));
+                if !wanted {
+                    self.refuse(e, of);
+                }
+            }
             ExprKind::Op(op, _)
                 if !matches!(op.as_str(), "call" | "same_value" | "todo")
                     && (op == "opt.stream" || !op.starts_with("opt.")) =>
             {
-                let stays = !wanted && stays(e);
+                let stays = !wanted && stays_with(e, &self.goes_on);
                 self.within(e);
                 e.ty = Type::Stream(Box::new(of.clone()));
                 if stays {
-                    let what = "a stream without an end, or with steps that show, that is kept in a variable";
-                    self.next += 1;
-                    let text =
-                        Expr { id: self.next, ty: Type::Str, line: e.line, kind: ExprKind::Str(what.into()) };
-                    *e = Expr {
-                        ty: Type::List(Box::new(of)),
-                        kind: ExprKind::Op("todo".into(), vec![text]),
-                        ..*e
-                    };
+                    self.refuse(e, of);
                 } else if !wanted {
                     self.wrap(e, "stream.to_frozen_list", Type::List(Box::new(of)));
                 }
@@ -163,6 +206,13 @@ impl Drain {
                 }
             }
         }
+    }
+
+    fn refuse(&mut self, e: &mut Expr, of: Type) {
+        let what = "a stream without an end, or with steps that show, that is kept in a variable";
+        self.next += 1;
+        let text = Expr { id: self.next, ty: Type::Str, line: e.line, kind: ExprKind::Str(what.into()) };
+        *e = Expr { ty: Type::List(Box::new(of)), kind: ExprKind::Op("todo".into(), vec![text]), ..*e };
     }
 
     /// `f`, which gives lists, as the function that streams what it gives: `x -> f(x).stream()`.

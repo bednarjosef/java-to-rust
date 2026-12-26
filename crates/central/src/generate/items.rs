@@ -460,7 +460,12 @@ impl Gen<'_> {
             "Ordering".to_string()
         } else {
             self.ret = Ret::Value(ret);
-            self.ty(ret)
+            if *self.f.shape(ret) == Shape::Stream {
+                let elem = self.f.arg(ret, 0);
+                format!("impl Iterator<Item = {}>", self.ty(elem))
+            } else {
+                self.ty(ret)
+            }
         };
         self.result_of(ty)
     }

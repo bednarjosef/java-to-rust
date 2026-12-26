@@ -34,15 +34,4 @@ public final class StringBuilderMethods {
         return text.charAt(at);
     }
 
-    public static int codePointBefore(StringBuilder text, int at) {
-        return text.charAt(at - 1);
-    }
-
-    public static int codePointCount(StringBuilder text, int from, int to) {
-        return text.substring(from, to).length();
-    }
-
-    public static int offsetByCodePoints(StringBuilder text, int at, int count) {
-        return StringMethods.offsetByCodePoints(text.toString(), at, count);
-    }
 }

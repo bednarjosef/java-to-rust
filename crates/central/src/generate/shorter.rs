@@ -1,6 +1,6 @@
 //! The short way to say what the parts of an expression say one by one: `x.unwrap_or(0)` for
 //! `if let Some(n) = x { n } else { 0 }`, `else if` for an `else` that holds only an `if`, and
-//! `if a && let Some(x) = f()` for `if let Some(x) = if a { f() } else { None }`.
+//! `f().expect("no x")` for `let Some(x) = f() else { panic!("no x") };`.
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, goes_first, is_name, times};
@@ -199,21 +199,6 @@ impl Look<'_> {
         matches!(x, Expr::Path(p) if p.path.get_ident().is_none_or(|n| self.lent.contains(&n.to_string())))
     }
 
-    /// `let Some(x) = if a { f() } else { None }`, in a condition: `a && let Some(x) = f()`.
-    fn chained(&self, l: &syn::ExprLet) -> Option<String> {
-        some_name(&l.pat)?;
-        let Expr::If(i) = bare(&l.expr) else { return None };
-        let value = only(&i.then_branch)?;
-        if !is_name(only_other(i)?, "None") || !is_atom(value) {
-            return None;
-        }
-        let test = match &*i.cond {
-            Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)) => format!("({})", self.at(&*i.cond)),
-            c => self.at(c).to_string(),
-        };
-        Some(format!("{test} && let {} = {}", self.at(&*l.pat), self.at(value)))
-    }
-
     /// `let x = self.next; self.next = None;`: `let x = self.next.take();`.
     fn taken(&self, pair: &[Stmt]) -> Option<Vec<(At, String)>> {
         let [Stmt::Local(l), next] = pair else { return None };
@@ -340,7 +325,6 @@ impl<'a> Visit<'a> for Look<'_> {
         let new = match e {
             Expr::If(i) => self.or_else(i),
             Expr::Match(m) => self.or_arm(m),
-            Expr::Let(l) => self.chained(l),
             _ => None,
         };
         if let Some(new) = new {
@@ -479,14 +463,6 @@ mod tests {
         let text =
             "fn f(a: bool, b: bool) {\nif a {\ng();\n} else { if b {\nh();\n} else { if a { g() } } }\n}\n";
         let new = "fn f(a: bool, b: bool) {\nif a {\ng();\n} else if b {\nh();\n} else if a { g() }\n}\n";
-        assert_eq!(shorter(text).as_deref(), Some(new));
-    }
-
-    #[test]
-    fn a_condition_is_not_in_a_condition() {
-        let text =
-            "fn f(a: bool, b: bool) {\nif let Some(x) = if a || b { find(1) } else { None } {\ng(x);\n}\n}\n";
-        let new = "fn f(a: bool, b: bool) {\nif (a || b) && let Some(x) = find(1) {\ng(x);\n}\n}\n";
         assert_eq!(shorter(text).as_deref(), Some(new));
     }
 

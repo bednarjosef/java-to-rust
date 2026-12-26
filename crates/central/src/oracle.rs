@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, changed, direct, first, guards, hashes, holders, lookups, maker, methods,
-    named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, first, flat, guards, hashes, holders, lookups, maker,
+    methods, named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -260,6 +260,7 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
+    let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
@@ -276,12 +277,14 @@ pub fn settle(
         elements,
         cases,
         changed,
+        flat,
         direct,
         shorter,
         tails,
         lookups,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
+    let main = named::plain(&main).unwrap_or(main);
     passed_step("names and constructors");
     let support = std::thread::scope(|s| {
         let support = s.spawn(|| support.map(|text| format(&trim::merged(&text))));
@@ -521,6 +524,11 @@ impl Oracle<'_> {
                 at.dedup();
                 at.join("\n      and: ")
             };
+            // How often each thing is said: one loan that lasts too long can be in the way of all of a function.
+            let mut said: HashMap<(&str, Option<Repair>), usize> = HashMap::new();
+            for (e, r) in &found {
+                *said.entry((e.message.lines().next().unwrap_or(""), r.clone())).or_default() += 1;
+            }
             for (e, r) in found {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
@@ -538,10 +546,9 @@ impl Oracle<'_> {
                 }
                 match r {
                     Some(r) => {
-                        self.say(|| match shares(&r) {
-                            Some(_) => format!("  {first} -> {r:?}\n    for: {}", lines(e)),
-                            None => format!("  {first} -> {r:?}"),
-                        });
+                        if let Some(times) = said.remove(&(first, Some(r.clone()))) {
+                            self.say(|| format!("  {times} times: {first} -> {r:?}\n    for: {}", lines(e)));
+                        }
                         if let Repair::Clone(_) = r {
                             repairs.extend(lent_with(&draft.written, &marks, e, &r));
                         }

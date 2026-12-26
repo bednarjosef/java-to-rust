@@ -28,12 +28,14 @@ pub struct Deeds {
     acts: bool,
     /// It prints.
     prints: bool,
+    /// It asks or changes something outside of the program, such as the time or what is read next.
+    outside: bool,
 }
 
 impl Deeds {
     /// Adds what the other does, and says whether that is anything new.
     fn join(&mut self, other: &Deeds) -> bool {
-        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints);
+        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints, d.outside);
         let before = flags(self);
         let mut new = self.places.join(&other.places);
         new |= self.given.join(&other.given);
@@ -42,6 +44,7 @@ impl Deeds {
         self.looks |= other.looks;
         self.acts |= other.acts;
         self.prints |= other.prints;
+        self.outside |= other.outside;
         new || flags(self) != before
     }
 
@@ -158,6 +161,19 @@ impl Touches {
             return true;
         }
         a.acts && b.acts || a.shows_in(&b) || b.shows_in(&a)
+    }
+
+    /// Whether the two come to different things in the other order, but for which of them fails first.
+    pub fn meet(&self, p: &Closed, one: &[Stmt], other: &[Stmt]) -> bool {
+        let (a, b) = (self.deeds(p, one), self.deeds(p, other));
+        let shows = a.outside || a.prints;
+        a.shows_in(&b)
+            || b.shows_in(&a)
+            || a.given.meets(&b.given)
+            || a.changed.meets(&b.changed)
+            || a.changes_any && b.changes_elements()
+            || b.changes_any && a.changes_elements()
+            || shows && (b.outside || b.prints)
     }
 
     /// Whether running `body` can change what working out `e` gives.
@@ -350,7 +366,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                 if !reads(name) && !prints {
                     match args.first() {
                         Some(a) if !a.ty.is_prim() => change(a, &own, deeds),
-                        _ => deeds.acts = true,
+                        _ => (deeds.acts, deeds.outside) = (true, true),
                     }
                 }
                 if !silent(name) && args.iter().any(|a| holds_objects(&a.ty)) {

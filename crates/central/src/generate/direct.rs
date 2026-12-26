@@ -2,7 +2,7 @@
 //! end, also where each way through a choice ends with such a call, `name.unwrap_or("null")` for
 //! `name.map_or("null", |it| it)`, `name.map_or("null", F)` for `name.map(F).map_or("null", |it| it)`,
 //! and `route.push(speed)` for `let item = speed; route.push(item)`. A loan that has a name for one use
-//! has none.
+//! has none, and two new objects are compared without a pointer to them.
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
@@ -395,6 +395,20 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
+        visit::visit_expr_binary(self, b);
+        // `a == b` for `Rc::new(a) == Rc::new(b)`
+        if matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_))
+            && let (Some(l), Some(r)) = (behind_pointer(&b.left), behind_pointer(&b.right))
+        {
+            for (whole, inner) in [(&*b.left, l), (&*b.right, r)] {
+                self.edits.put(at(whole).start..at(inner).start, "");
+                self.edits.put(at(inner).end..at(whole).end, "");
+            }
+            self.found = true;
+        }
+    }
+
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         for e in arguments(m).into_iter().flatten() {
             self.visit_expr(e);
@@ -402,6 +416,17 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// The object that is put behind a pointer: `a` in `Rc::new(a)`.
+fn behind_pointer(e: &Expr) -> Option<&Expr> {
+    let Expr::Call(c) = e else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let is_new = p.path.segments.len() == 2
+        && matches!(p.path.segments[0].ident.to_string().as_str(), "Rc" | "Box")
+        && p.path.segments[1].ident == "new";
+    // `Row { .. } == other` begins a block where a condition ends.
+    c.args.first().filter(|a| is_new && !matches!(a, Expr::Struct(_)))
 }
 
 /// `found.as_deref()`, and `found.and_then(|it| it.as_deref())`
@@ -455,6 +480,13 @@ mod tests {
         );
         let new = text.replace("check(n)?;\nreturn Ok(());", "return check(n);");
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_is_compared_needs_no_pointer() {
+        let text = "fn same(n: i32) -> bool {\nRc::new(Row::new(n)) == Rc::new(Row::new(2))\n}\n";
+        let new = "fn same(n: i32) -> bool {\nRow::new(n) == Row::new(2)\n}\n";
+        assert_eq!(direct(text).as_deref(), Some(new));
     }
 
     #[test]

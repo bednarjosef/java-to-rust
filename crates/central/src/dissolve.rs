@@ -867,6 +867,8 @@ fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
     let filling = filling(p, &targets);
+    let mut given = crate::drained::goes_on(p);
+    given.retain(|k| !changes_others(p, &targets, k));
     let mut few: BTreeMap<MethodKey, Few> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -876,7 +878,7 @@ fn in_place(p: &mut Closed) -> bool {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
-        // Nor has a stream that goes on as it is asked a place to be kept.
+        // Nor has a stream that goes on as it is asked a place to be kept, unless the method can give it.
         let stream = matches!((m.ret.clone(), body.last()), (Type::Stream(_), Some(Stmt { kind: StmtKind::Return(Some(e)), .. }))
             if crate::drained::stays(e));
         // What it does with a function that it is given is the caller's own business.
@@ -885,7 +887,7 @@ fn in_place(p: &mut Closed) -> bool {
         let once = sites.get(k) == Some(&1);
         let straight = |s: &Stmt| matches!(s.kind, StmtKind::Let { .. } | StmtKind::Return(_));
         if empty
-            || stream && body.iter().all(straight)
+            || stream && body.iter().all(straight) && !given.contains(k)
             || (once || runs && body.len() == 1) && is_brief(body)
             || once && filling.contains(k)
         {
@@ -898,7 +900,9 @@ fn in_place(p: &mut Closed) -> bool {
         .iter()
         .filter(|(_, one)| {
             let mut found = false;
-            walk(&one.body, &mut |e| found |= targets.of(e).iter().any(|k| few.contains_key(k)), &mut |_| {});
+            walk(&one.body, &mut |_| {}, &mut |s| {
+                found |= call_in(s).is_some_and(|(e, _)| targets.of(e).iter().any(|k| few.contains_key(k)));
+            });
             found
         })
         .map(|(k, _)| k.clone())
@@ -1075,16 +1079,42 @@ fn streamed(e: &Expr) -> usize {
     }
 }
 
-/// What `s` does with the statements of the method that it calls in the place of the call.
-fn run_here(
-    p: &Closed,
-    targets: &Targets,
-    few: &BTreeMap<MethodKey, Few>,
-    numbers: &mut Numbers,
-    again: &HashSet<String>,
-    s: &Stmt,
-) -> Option<Vec<Stmt>> {
-    let call = match &s.kind {
+/// Whether the method, or what it calls, changes objects that it neither is given nor makes. As long as
+/// a stream of it is there, nobody else could look at them.
+fn changes_others(p: &Closed, targets: &Targets, k: &MethodKey) -> bool {
+    let own = |t: &Type| if let Type::Class(c, _) = t { Some(c.clone()) } else { None };
+    let mut known: HashSet<String> = p.methods[k].params.iter().filter_map(|q| own(&q.ty)).collect();
+    let mut open = vec![k.clone()];
+    let mut seen = HashSet::new();
+    let mut changed = HashSet::new();
+    while let Some(k) = open.pop() {
+        let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_ref()) else { continue };
+        if !seen.insert(k) {
+            continue;
+        }
+        walk(
+            body,
+            &mut |e| {
+                open.extend(targets.of(e));
+                match &e.kind {
+                    ExprKind::New { .. } => known.extend(own(&e.ty)),
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        if let ExprKind::Field { class, .. } = &target.kind {
+                            changed.insert(class.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    changed.iter().any(|c| !known.iter().any(|o| p.extends(o, c) || p.extends(c, o)))
+}
+
+/// The call that a statement begins with, if other statements can take its place, and how far in it is.
+fn call_in(s: &Stmt) -> Option<(&Expr, usize)> {
+    let mut call = match &s.kind {
         StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
             if matches!(target.kind, ExprKind::Local(_)) =>
         {
@@ -1094,10 +1124,22 @@ fn run_here(
         StmtKind::Each { over, .. } if streamed(over) > 0 => over,
         _ => return None,
     };
-    let mut call = call;
     // A stream is worked out before what the statement does with it.
     let depth = streamed(call);
     (0..depth).for_each(|_| call = first_part(call).expect("a part"));
+    Some((call, depth))
+}
+
+/// What `s` does with the statements of the method that it calls in the place of the call.
+fn run_here(
+    p: &Closed,
+    targets: &Targets,
+    few: &BTreeMap<MethodKey, Few>,
+    numbers: &mut Numbers,
+    again: &HashSet<String>,
+    s: &Stmt,
+) -> Option<Vec<Stmt>> {
+    let (call, depth) = call_in(s)?;
     let to = targets.of(call);
     let (params, body, recv, args) = match (&call.kind, &to[..]) {
         // A function that runs where it is written.
@@ -1489,7 +1531,8 @@ pub fn first_value(ty: &Type) -> Expr {
 
 // ---- parameters
 
-/// The methods that some call can run in each other's place.
+/// The methods that some call can run in each other's place, or could: what overrides a method takes
+/// and gives the same, also where nothing calls it by the name of the class above.
 pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
     let mut of: BTreeMap<MethodKey, usize> = BTreeMap::new();
     let mut all: Vec<BTreeSet<MethodKey>> = Vec::new();
@@ -1497,7 +1540,14 @@ pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
         of.insert(k.clone(), all.len());
         all.push(BTreeSet::from([k.clone()]));
     }
-    for to in targets.0.values() {
+    let overriding = |k: &MethodKey| -> Vec<MethodKey> {
+        if p.methods[k].kind != MethodKind::Instance || k.1.starts_with('<') {
+            return Vec::new();
+        }
+        p.targets(&k.0, &k.1).into_iter().map(|(_, owner)| (owner, k.1.clone())).chain([k.clone()]).collect()
+    };
+    let related: Vec<Vec<MethodKey>> = p.methods.keys().map(overriding).collect();
+    for to in targets.0.values().chain(&related) {
         let mut to = to.iter().filter_map(|k| of.get(k).copied()).collect::<Vec<_>>().into_iter();
         let Some(first) = to.next() else { continue };
         for other in to.filter(|o| *o != first).collect::<BTreeSet<_>>() {

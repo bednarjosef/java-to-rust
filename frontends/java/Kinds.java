@@ -30,6 +30,8 @@ final class Kinds {
         private boolean any;
     }
 
+    /** Whether some {@code Class<T>} gets a class of which only a class above is known. */
+    boolean loose;
     private final Reachability reached;
     private final Map<Object, Node> nodes = new HashMap<>();
     /** What containers, arrays and the library's own code hold. */
@@ -251,6 +253,12 @@ final class Kinds {
     /** The arguments of a call get to the parameters. */
     void arguments(MethodSymbol m, List<JCExpression> args, boolean spread) {
         boolean own = reached.has(m.owner);
+        for (int i = 0; i < args.size() && i < m.params().size(); i++) {
+            // `Class<T>` for a `T` that is `? extends Node` can be a class below it.
+            loose |= ClassValues.is(m.params().get(i).type) && ClassValues.is(args.get(i).type) && !args.get(i).type.getTypeArguments().isEmpty()
+                    && ClassValues.loose(args.get(i).type.getTypeArguments().head)
+                    && !m.params().get(i).type.getTypeArguments().isEmpty() && !ClassValues.loose(m.params().get(i).type.getTypeArguments().head);
+        }
         int fixed = spread ? m.params().size() - 1 : args.size();
         for (int i = 0; i < args.size(); i++) {
             if (i > 0 || !gives(m)) {

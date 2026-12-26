@@ -232,7 +232,12 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
     };
     let bases: Vec<String> = functions.iter().map(base).collect();
     for (i, f) in functions.iter_mut().enumerate() {
-        let noun = f.pool().map_or_else(|| snake(&f.of), |i| nouns[i].clone());
+        // What works on all that is shared needs no word for that.
+        let noun = match f.pool() {
+            Some(i) => nouns[i].clone(),
+            None if f.of.is_empty() => String::new(),
+            None => snake(&f.of),
+        };
         let several = bases.iter().filter(|b| **b == bases[i]).count() > 1 || taken.contains(&bases[i]);
         let whole = if several && !noun.is_empty() && !bases[i].ends_with(&noun) {
             format!("{}_{noun}", bases[i].trim_end_matches('_'))
@@ -248,7 +253,10 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
         f.method = name;
         f.made = pools.iter().position(|p| f.gives.split(' ').any(|w| w == p.id)).map(|i| nouns[i].clone());
         let free = |names: [String; 4]| {
-            names.into_iter().find(|n| !f.words.contains(n)).unwrap_or_else(|| "the_id".to_string())
+            names
+                .into_iter()
+                .find(|n| !n.is_empty() && !f.words.contains(n))
+                .unwrap_or_else(|| "the_id".to_string())
         };
         let id = free([noun.clone(), "id".into(), format!("{noun}_id"), format!("{noun}_index")]);
         let object = free([noun.clone(), "this".into(), format!("this_{noun}"), format!("{noun}_there")]);

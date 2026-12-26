@@ -73,6 +73,32 @@ fn instead(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&Stmt) -> Option<Vec<Stmt>>) 
     }
 }
 
+/// The classes that something in the program is said to be of: a variable, a field, or what is inside
+/// of one.
+fn places(p: &Closed) -> HashSet<String> {
+    fn add(t: &Type, out: &mut HashSet<String>) {
+        if let Type::Class(c, _) = t
+            && !out.contains(c)
+        {
+            out.insert(c.clone());
+        }
+        t.parts().iter().for_each(|t| add(t, out));
+    }
+    let mut out = HashSet::new();
+    p.classes.values().flat_map(|c| &c.fields).for_each(|f| add(&f.ty, &mut out));
+    p.statics.iter().for_each(|s| add(&s.ty, &mut out));
+    for m in p.methods.values() {
+        m.params.iter().for_each(|q| add(&q.ty, &mut out));
+        add(&m.ret, &mut out);
+    }
+    each_expr(p, &mut |e| {
+        if !matches!(e.kind, ExprKind::This) {
+            add(&e.ty, &mut out);
+        }
+    });
+    out
+}
+
 fn found<'a>(p: &'a Closed) -> Option<Part> {
     // How often each class is made, and which are asked for by name.
     let mut made: HashMap<&str, usize> = HashMap::new();
@@ -104,6 +130,7 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
             patterns.extend(subs);
         }
     }
+    let places = places(p);
     let ctors = |class: &str| -> Vec<(&MethodKey, &Method)> {
         p.methods.iter().filter(|(k, m)| k.0 == class && m.kind == MethodKind::Ctor).collect()
     };
@@ -133,7 +160,9 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
                     && !UNSAID.contains(&k.1.as_str())
                     && p.implementation(class, &k.1).as_ref() == Some(&k.0)
             });
-        if foreign {
+        // Where another one can be, too, the owner cannot stand for it.
+        let shared = p.all_supers(class).into_iter().any(|s| !names.contains(s) && places.contains(s));
+        if foreign || shared {
             return None;
         }
         // The constructors of its owner make it, and nothing else does.

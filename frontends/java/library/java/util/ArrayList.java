@@ -15,8 +15,8 @@ import java.util.stream.Stream;
  * The superclass of a program's own lists. Being abstract, it stands only for a superclass. Where the
  * library wants a list, it gets {@code items}.
  */
-public abstract class ArrayList<E> implements List<E> {
-    private final java.util.ArrayList<E> items;
+public abstract class ArrayList<E> implements List<E>, Cloneable {
+    private java.util.ArrayList<E> items;
     protected int modCount;
 
     public ArrayList() {
@@ -29,6 +29,18 @@ public abstract class ArrayList<E> implements List<E> {
 
     public ArrayList(Collection<? extends E> others) {
         this.items = new java.util.ArrayList<>(others);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public Object clone() {
+        try {
+            ArrayList<E> copy = (ArrayList<E>) super.clone();
+            copy.items = new java.util.ArrayList<>(items);
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new InternalError(e);
+        }
     }
 
     @Override

@@ -90,21 +90,6 @@ public final class StringMethods {
         return f.apply(text);
     }
 
-    public static int codePointCount(String text, int from, int to) {
-        return text.substring(from, to).length();
-    }
-    public static int codePointBefore(String text, int at) {
-        return text.charAt(at - 1);
-    }
-
-    public static int offsetByCodePoints(String text, int at, int count) {
-        int to = at + count;
-        if (at < 0 || at > text.length() || to < 0 || to > text.length()) {
-            throw new IndexOutOfBoundsException();
-        }
-        return to;
-    }
-
     /** The lines without the spaces that all of them start with, and without those at their ends. */
     public static String stripIndent(String text) {
         boolean ends = text.endsWith("\n") || text.endsWith("\r");
