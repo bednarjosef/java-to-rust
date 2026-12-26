@@ -801,6 +801,9 @@ impl Patterns {
             body.append(&mut rest);
         }
         let end = again.map_or(body.len(), |i| at + 1 + i);
+        if pure(&text) {
+            asked_first(&mut body[at + 1..end], &name, &pattern, &text);
+        }
         let region = &body[at + 1..end];
         let uses = Uses::of(region, &name, &self.given);
         if uses.other {
@@ -1061,9 +1064,35 @@ fn is_test(e: &Expr, name: &str) -> bool {
         if matches!(op.as_str(), "matcher.matches" | "matcher.begins" | "matcher.find") && is_local(&args[0], name))
 }
 
+/// `if (!m.find()) { return; } do { .. } while (m.find());` asks whether there is any, and then goes
+/// through all of them.
+fn asked_first(body: &mut [Stmt], name: &str, pattern: &Expr, text: &Expr) {
+    let uses = |s: &Stmt| crate::simplify::uses(std::slice::from_ref(s), name);
+    let Some(at) = body.iter().position(uses) else { return };
+    let (first, others) = body[at..].split_first_mut().expect("it is there");
+    let StmtKind::If { c, t, e } = &mut first.kind else { return };
+    let ExprKind::Unary { op: UnOp::Not, e: test } = &mut c.kind else { return };
+    let look = |e: &Expr| is_test(e, name) && matches!(&e.kind, ExprKind::Op(op, _) if op == "matcher.find");
+    if !look(test) || !e.is_empty() || !crate::simplify::leaves(t) || crate::simplify::uses(t, name) {
+        return;
+    }
+    let Some(at) = others.iter().position(uses) else { return };
+    let changed = changes(&others[..at], text);
+    if let StmtKind::Loop { cond: Some(cond), after, .. } = &mut others[at].kind
+        && *after
+        && look(cond)
+        && !changed
+    {
+        *after = false;
+        let line = test.line;
+        let there = vec![looking(pattern.clone(), How::Anywhere), text.clone()];
+        **test = op("regex.is_match", there, Type::Bool, line);
+    }
+}
+
 /// Whether the statement is a loop that goes from place to place: `while (m.find() && ..)`.
 fn walks(s: &Stmt, name: &str) -> bool {
-    let StmtKind::Loop { cond: Some(cond), .. } = &s.kind else { return false };
+    let StmtKind::Loop { cond: Some(cond), after: false, .. } = &s.kind else { return false };
     let mut all = Vec::new();
     tests(cond, &mut all);
     all.iter().any(|c| matches!(&c.kind, ExprKind::Op(op, _) if op == "matcher.find") && is_test(c, name))

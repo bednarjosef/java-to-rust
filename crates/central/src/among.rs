@@ -246,7 +246,17 @@ pub fn declare(p: &mut Closed, among: &Among, value: &str, missing: &dyn Fn(&Met
         let mut add = |key: &str, kind, params, ret, does| {
             let short = key.split('/').next().unwrap_or(key).to_string();
             let body = Some(vec![stmt(does)]);
-            let m = Method { name: key.into(), short, kind, params, ret, body, tparams: Vec::new(), line: 0 };
+            let m = Method {
+                name: key.into(),
+                short,
+                kind,
+                params,
+                ret,
+                body,
+                tparams: Vec::new(),
+                tests: Vec::new(),
+                line: 0,
+            };
             p.methods.insert((name.clone(), key.to_string()), m);
         };
         let shown = expr(&Type::Str, ExprKind::Op("text".into(), vec![held()]));

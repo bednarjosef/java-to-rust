@@ -9,6 +9,14 @@ use std::collections::BTreeSet;
 pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
     // From the last one on, so that two that one statement needs do not go past each other for ever.
     for at in (0..body.len()).rev() {
+        if let Some(to) = counted(&body[at..]) {
+            body[at..=at + to].rotate_left(1);
+            let counter = at + to;
+            let line = body[counter].line;
+            let own: Vec<Stmt> = body.drain(counter..=counter + 1).collect();
+            body.insert(counter, Stmt { line, kind: StmtKind::Block(own) });
+            continue;
+        }
         if let StmtKind::Let { name, init, .. } = &body[at].kind
             && idle(init.as_ref(), name, &body[at + 1..])
             && let Some(first) = body[at + 1..].iter().position(|s| mentions(std::slice::from_ref(s), name))
@@ -44,6 +52,24 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
         }
         inner_bodies(s, &mut |b| sink(b, names));
     }
+}
+
+/// How many other declarations are between that of a loop's counter, which comes first, and the loop:
+/// `let i = 0; let n = list.size();`. They have a block of their own then, as those of other loops do.
+fn counted(body: &[Stmt]) -> Option<usize> {
+    let [Stmt { kind: StmtKind::Let { name, init: Some(init), .. }, .. }, rest @ ..] = body else {
+        return None;
+    };
+    let others = rest.iter().take_while(|s| matches!(s.kind, StmtKind::Let { .. })).count();
+    let StmtKind::Loop { cond: Some(cond), update, .. } = &rest.get(others)?.kind else { return None };
+    let counts = constant(init) && names_it(cond, name) && assigned(update, name);
+    let read = mentions(&rest[..others], name);
+    // Two that count in one loop stay as they are.
+    let also = rest[..others]
+        .iter()
+        .any(|s| matches!(&s.kind, StmtKind::Let { name, .. } if assigned(update, name)));
+    let after = mentions(&rest[others + 1..], name);
+    (others > 0 && counts && !read && !also && !after).then_some(others)
 }
 
 /// Whether the value that the local begins with, if there is one, is read by nothing.

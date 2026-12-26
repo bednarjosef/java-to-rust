@@ -24,6 +24,10 @@ pub struct Program {
     /// The texts of the files that the program finds by name, by the names it has for them.
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, String>,
+    /// Interfaces of the program's language that containers have too, and what the calls of their methods
+    /// are for a container: `iterator/0` of an `Iterable` is `iter`.
+    #[serde(default)]
+    pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,
     /// What the front end left out that no expression stands for: where, and what it is.
     #[serde(default)]
@@ -140,6 +144,9 @@ pub struct Method {
     pub ret: Type,
     pub body: Option<Vec<Stmt>>,
     pub tparams: Vec<String>,
+    /// What the source calls a value of a type that it tests for, where the code has no name for it.
+    #[serde(default)]
+    pub tests: Vec<Param>,
     #[serde(default)]
     pub line: u32,
 }
@@ -174,6 +181,7 @@ pub enum Type {
     Builder,
     Random,
     Input,
+    /// A class with what its type variables stand for. `Number`, which only tests name, is every number.
     Class(String, Vec<Type>),
     /// A value of a library's own type, by the name that `kinds` has for it.
     Lib(String),
@@ -193,11 +201,21 @@ pub enum Type {
     Stream(Box<Type>),
     Collector(Box<Type>, Box<Type>),
     Fn(Vec<Type>, Box<Type>),
+    /// What runs beside the rest, and gives a value in the end.
+    Task(Box<Type>),
+    /// A value that threads take turns with. No language says it: this crate finds it.
+    #[serde(skip)]
+    Guarded(Box<Type>),
 }
 
 impl Type {
     pub fn is_number(&self) -> bool {
         self.is_int() || self.is_float()
+    }
+
+    /// Whether it is what a test for a `Number` finds.
+    pub fn tests_numbers(&self) -> bool {
+        matches!(self, Type::Class(n, _) if n == "Number")
     }
 
     pub fn is_int(&self) -> bool {
@@ -248,6 +266,8 @@ impl Type {
             Type::Deque(t) => Type::Deque(b(t)),
             Type::Set(t) => Type::Set(b(t)),
             Type::Opt(t) => Type::Opt(b(t)),
+            Type::Task(t) => Type::Task(b(t)),
+            Type::Guarded(t) => Type::Guarded(b(t)),
             Type::Iter(t) => Type::Iter(b(t)),
             Type::Stream(t) => Type::Stream(b(t)),
             Type::Map(k, v) => Type::Map(b(k), b(v)),
@@ -301,6 +321,19 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// What a comparison of two numbers finds.
+    pub fn of(self, a: i64, b: i64) -> Option<bool> {
+        Some(match self {
+            BinOp::Lt => a < b,
+            BinOp::Le => a <= b,
+            BinOp::Gt => a > b,
+            BinOp::Ge => a >= b,
+            BinOp::Eq => a == b,
+            BinOp::Ne => a != b,
+            _ => return None,
+        })
+    }
+
     /// The comparison with its sides the other way round.
     pub fn turned(self) -> Option<BinOp> {
         Some(match self {
@@ -439,7 +472,8 @@ pub enum ExprKind {
     /// | `into.filtering` | collects the elements that pass a test |
     /// | `into.fold` | a start, a function for each element if there are three operands, and one that joins |
     /// | `into.then` | what a function makes of what was collected |
-    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back |
+    /// | `str.bytes`, `str.from_bytes` | the UTF-8 of a text, and back; or in the encoding of the name |
+    /// | `stream.until_none` | what a function gives, called again and again until it gives nothing |
     /// | `fs.read_text`, `fs.read_bytes` | what a file holds |
     /// | `str.words`, `str.lines`, `str.split_all` | the words of a text, its lines, and its parts around a mark, also those that are empty |
     /// | `str.replace_first` | the text with the first match of a pattern replaced |
@@ -465,6 +499,7 @@ pub enum ExprKind {
     /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
     /// | `float.in_domain` | the function that the first operand names, or a failure where it has no value |
     /// | `text.laid_out` | a value in a field: what fills it, the side it is on, flags, width, places and form |
+    /// | `math.mul_high`, `math.mul_high_unsigned` | the upper half of the product, which has twice as many bits |
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |
     /// | `sys.env` | a variable of the environment, or none |
@@ -564,6 +599,26 @@ pub struct Resource {
     pub close: Expr,
 }
 
+impl Resource {
+    /// Making it, and the statements with the closing after them, however they end.
+    pub fn around(&self, body: Vec<Stmt>, line: u32) -> [Stmt; 2] {
+        let close = match &self.close.kind {
+            ExprKind::Op(name, _) if name == "close" => self.close.clone(),
+            _ => {
+                let op = ExprKind::Op("close".into(), vec![self.close.clone()]);
+                Expr { id: 0, ty: Type::Void, line, kind: op }
+            }
+        };
+        let last = vec![Stmt { line, kind: StmtKind::Expr(close) }];
+        let init = Some(self.init.clone());
+        let kinds = [
+            StmtKind::Let { name: self.name.clone(), ty: self.ty.clone(), init },
+            StmtKind::Try { resources: Vec::new(), body, catches: Vec::new(), last },
+        ];
+        kinds.map(|kind| Stmt { line, kind })
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Catch {
     pub classes: Vec<String>,
@@ -573,7 +628,7 @@ pub struct Catch {
 }
 
 /// A part of a tree: an expression or a statement.
-enum Part<'a> {
+pub enum Part<'a> {
     Expr(&'a Expr),
     Stmt(&'a Stmt),
 }
@@ -586,7 +641,7 @@ pub fn children<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr), s: &mut dyn FnMut(
     });
 }
 
-fn parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
+pub fn parts<'a>(e: &'a Expr, f: &mut impl FnMut(Part<'a>)) {
     match &e.kind {
         ExprKind::Field { obj, .. } => f(Part::Expr(obj)),
         ExprKind::Index { array: a, index: b }
@@ -632,7 +687,7 @@ pub fn stmt_children<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a Expr), g: &mut dyn F
     });
 }
 
-fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
+pub fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
     let all = |body: &'a [Stmt], f: &mut dyn FnMut(Part<'a>)| body.iter().for_each(|s| f(Part::Stmt(s)));
     match &s.kind {
         StmtKind::Let { init: e, .. } | StmtKind::Return(e) => e.iter().for_each(|e| f(Part::Expr(e))),
@@ -666,7 +721,6 @@ fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
     }
 }
 
-/// Walks every expression and statement under `body`, outermost first.
 /// The lists of statements that are right in the statement.
 pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     match &mut s.kind {
@@ -685,6 +739,7 @@ pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     }
 }
 
+/// Walks every expression and statement under `body`, outermost first.
 pub fn walk<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     for s in body {
         walk_stmt(s, f, g);

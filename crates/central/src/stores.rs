@@ -1,11 +1,13 @@
 //! A value that a local is given and that nothing reads before the local gets the next one is not
 //! worked out: `int least = 0;` before an `if` that gives it another value in both of its branches,
-//! or a last step after which the function returns.
+//! or a last step after which the function returns. And a local that is given a value only for the
+//! next few statements is one of its own there: `for (i = 0; ..) ..` twice makes two of them.
 
 use crate::dissolve::{Wanted, what_acts};
 use crate::ir::*;
 use crate::specialize::Closed;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 /// The locals whose values something still reads.
 type Live = HashSet<String>;
@@ -19,7 +21,15 @@ pub fn stores(p: &mut Closed, wanted: &Wanted) -> bool {
         if names.is_empty() {
             continue;
         }
-        let mut flow = Flow { wanted, names, ways_out: Live::new(), looks: false, any: false };
+        let mut types: HashMap<String, Type> =
+            m.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+        walk(body, &mut |_| {}, &mut |s| {
+            if let StmtKind::Let { name, ty, .. } = &s.kind {
+                types.insert(name.clone(), ty.clone());
+            }
+        });
+        let taken = crate::tidy::names(&m.params, body);
+        let mut flow = Flow { wanted, names, types, taken, ways_out: Live::new(), looks: false, any: false };
         flow.body(body, Live::new());
         any |= flow.any;
     }
@@ -73,6 +83,9 @@ fn given(s: &Stmt) -> Option<(&str, &Expr, bool)> {
 struct Flow<'a> {
     wanted: &'a Wanted,
     names: HashSet<String>,
+    types: HashMap<String, Type>,
+    /// The names that there are already.
+    taken: BTreeSet<String>,
     /// What can be read after a jump out of any of the loops and blocks around.
     ways_out: Live,
     /// It only finds out what is read.
@@ -98,13 +111,63 @@ impl Flow<'_> {
     /// Goes through the statements, after which those locals are read, and gives the ones that are
     /// read from the first statement on.
     fn body(&mut self, body: &mut Vec<Stmt>, mut live: Live) -> Live {
+        // Behind the last statement that reads what each local has where the walk is.
+        let mut ends: HashMap<String, usize> = HashMap::new();
         for i in (0..body.len()).rev() {
+            let split = if self.looks { None } else { self.apart(body, i, &live, &ends) };
+            let after = (!self.looks).then(|| live.clone());
             live = self.stmt(&mut body[i], live);
             if matches!(&body[i].kind, StmtKind::Block(b) if b.is_empty()) {
                 body.remove(i);
+                ends.values_mut().for_each(|end| *end -= 1);
+                continue;
+            }
+            if let Some(end) = split {
+                self.split(body, i, end);
+            }
+            if let Some(after) = after {
+                ends.extend(live.difference(&after).map(|n| (n.clone(), i + 1)));
             }
         }
         live
+    }
+
+    /// Where the values end that the local of the assignment at `i` has from there, if nothing after
+    /// that reads them, and the assignment none from before.
+    fn apart(&self, body: &[Stmt], i: usize, live: &Live, ends: &HashMap<String, usize>) -> Option<usize> {
+        let (n, value, reads) = given(&body[i])?;
+        let end = *ends.get(n).filter(|_| live.contains(n) && !reads)?;
+        let mut own = false;
+        let mut jumps = false;
+        walk_expr(value, &mut |e| own |= matches!(&e.kind, ExprKind::Local(x) if x == n), &mut |_| {});
+        walk(&body[i..end], &mut |_| {}, &mut |s| {
+            jumps |= matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_));
+        });
+        (!own && !(jumps && self.ways_out.contains(n)) && self.types.contains_key(n)).then_some(end)
+    }
+
+    /// Gives the local another name from the assignment at `i` on, which declares it.
+    fn split(&mut self, body: &mut Vec<Stmt>, i: usize, end: usize) {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &body[i].kind else {
+            return;
+        };
+        let ExprKind::Local(n) = &target.kind else { return };
+        let (n, value, ty) = (n.clone(), (**value).clone(), self.types[n].clone());
+        let base = n.split('#').next().unwrap_or(&n);
+        // Where nothing of the list asks for the other any more, it can hide it.
+        let name = if crate::still::mentions(&body[end..], &n) {
+            (2..).map(|k| format!("{base}#v{k}")).find(|n| !self.taken.contains(n)).expect("one is free")
+        } else {
+            crate::again::free_after(&n, &self.taken)
+        };
+        self.taken.insert(name.clone());
+        let mut part: Vec<Stmt> = body.drain(i..end).collect();
+        part[0].kind = StmtKind::Let { name: n.clone(), ty: ty.clone(), init: Some(value) };
+        let names = [(n, ExprKind::Local(name.clone()))].into_iter().collect();
+        crate::specialize::rename(&mut part, &names);
+        self.types.insert(name, ty);
+        body.splice(i..i, part);
+        self.any = true;
     }
 
     fn stmt(&mut self, s: &mut Stmt, mut live: Live) -> Live {

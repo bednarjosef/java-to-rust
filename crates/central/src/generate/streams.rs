@@ -1,5 +1,4 @@
-//! Streams as Rust's iterators, collectors as `collect` or a loop, and the cursors of explicit
-//! iterators as positions.
+//! Streams as Rust's iterators, and collectors as `collect` or a loop.
 
 use super::expr::*;
 use super::ops::{Inline, Items};
@@ -15,6 +14,17 @@ struct Sink {
 
 /// The code that adds `it` to `place`.
 type Add = Box<dyn Fn(&str, &str) -> String>;
+
+/// The local whose elements a stream goes over.
+fn goes_over(e: &Expr) -> Option<&String> {
+    match &e.kind {
+        ExprKind::Local(n) => Some(n),
+        ExprKind::Op(name, args) if name.starts_with("stream") || name == "array.stream" => {
+            goes_over(args.first()?)
+        }
+        _ => None,
+    }
+}
 
 impl Gen<'_> {
     /// Whether a function value written out here changes its `i`th parameter.
@@ -145,16 +155,40 @@ impl Gen<'_> {
         }
         if let ExprKind::Items(items) = &e.kind {
             let elem = self.f.arg(ty, 0);
+            if let Some(lists) = self.lists_lent(items, elem) {
+                return of(format!("[{}].into_iter()", lists.join(", ")), elem, Mode::Ref);
+            }
             let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
             return of(format!("[{}].into_iter()", items.join(", ")), elem, Mode::Own);
         }
+        // An element that is given to the function is the function's.
+        let given = matches!(&e.kind, ExprKind::Local(n) if self.flattened.last() == Some(n)
+            && self.locals.get(n).is_some_and(|l| matches!(l.mode, Mode::Own | Mode::Place)));
         let v = self.walked(e);
         let elem = self.f.arg(v.ty, 0);
         let base = tight(&v.code, v.prec, ATOM);
-        if v.mode == Mode::Own {
+        if v.mode == Mode::Own || given {
             return of(format!("{base}.into_iter()"), elem, Mode::Own);
         }
         self.copied(of(format!("{base}.iter()"), elem, Mode::Ref))
+    }
+
+    /// Lists that have names, for a stream that goes over them: `[first, rest]`.
+    fn lists_lent(&mut self, items: &[Expr], elem: Ty) -> Option<Vec<String>> {
+        let named = |i: &Expr| matches!(i.kind, ExprKind::Local(_));
+        let lists = matches!(self.f.shape(elem), Shape::List | Shape::Array) && self.f.length(elem).is_none();
+        if !lists || self.f.null(elem) || self.pooled_node(elem) || !items.iter().all(named) {
+            return None;
+        }
+        let lent = items.iter().map(|i| self.val(i, false)).collect::<Vec<_>>();
+        let first = lent.first()?.mode == Mode::Ref;
+        let same = lent.iter().all(|v| (v.mode == Mode::Ref) == first);
+        let shown = |v: Val| match v.mode {
+            Mode::Ref => v.code,
+            _ if same => format!("&{}", v.code),
+            _ => format!("&{}[..]", v.code),
+        };
+        Some(lent.into_iter().map(shown).collect())
     }
 
     /// Loans of what can be copied become copies.
@@ -194,6 +228,48 @@ impl Gen<'_> {
             code = format!("{code}.map(str::to_string)");
         }
         if null { format!("{code}.map(Some)") } else { code }
+    }
+
+    /// A stream that goes to the caller as what it is. What its steps look at comes with it.
+    pub fn stream_given(&mut self, e: &Expr, ty: Ty) -> String {
+        if self.fails_here() {
+            return self.error("a stream whose steps can fail, given to the caller");
+        }
+        let elem = self.f.arg(ty, 0);
+        // The function is done with the container that it goes over.
+        let own = self.function.is_none().then(|| goes_over(e)).flatten().cloned();
+        let own = own.filter(|n| {
+            let mut times = 0;
+            walk_expr(
+                e,
+                &mut |x| times += usize::from(matches!(&x.kind, ExprKind::Local(m) if m == n)),
+                &mut |_| {},
+            );
+            times == 1
+        });
+        let around = self.flattened.len();
+        self.flattened.extend(own);
+        let items = self.stream(e);
+        self.flattened.truncate(around);
+        let code = self.owned_items(items, elem);
+        // What its steps change is gone from the caller.
+        let changed = |i: &usize| self.d.mutable_params.contains(&(self.group.clone(), i.to_string()));
+        let held: Vec<String> = self
+            .locals
+            .iter()
+            .filter(|(_, l)| l.param.as_ref().is_some_and(changed) && mentions(&code, &l.rust))
+            .map(|(n, _)| n.clone())
+            .collect();
+        held.iter().for_each(|n| self.own_param(n));
+        super::steps::moving(&code)
+    }
+
+    /// The first of several functions, of the type that all of them have.
+    fn as_function(&mut self, code: String, ty: Ty) -> String {
+        match self.f.shape(ty) {
+            Shape::Fn => super::given::as_type(&code, &self.ty(ty)),
+            _ => code,
+        }
     }
 
     /// The function `f` over the elements of `s`.
@@ -271,6 +347,10 @@ impl Gen<'_> {
             parts: Vec::new(),
         };
         let ty = self.f.of(e);
+        if matches!((&e.kind, self.f.shape(ty)), (ExprKind::Call { .. }, Shape::Stream)) {
+            let v = self.val(e, false);
+            return of(v.code, self.f.arg(ty, 0), Mode::Own);
+        }
         let ExprKind::Op(name, args) = &e.kind else {
             let code = self.error("a stream that is kept in a variable");
             return of(code, ty, Mode::Own);
@@ -430,6 +510,10 @@ impl Gen<'_> {
             "stream.generate" => {
                 let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
                 of(format!("std::iter::repeat_with(|| {})", made.code), elem, Mode::Own)
+            }
+            "stream.until_none" => {
+                let (_, made) = self.inline(&args[0], &[], false, Inline::Own);
+                of(format!("std::iter::from_fn(|| {})", made.code), elem, Mode::Own)
             }
             "stream.there" => {
                 let s = self.stream(&args[0]);
@@ -690,7 +774,8 @@ impl Gen<'_> {
             [Piece::Code(c, spec)]
                 if spec.is_empty()
                     && (copy || s.mode != Mode::Own)
-                    && (c == "it.name()" || c.contains("(\"null\"")) =>
+                    && (matches!(c.as_str(), "it.name()" | "it.constant_name()")
+                        || c.contains("(\"null\"")) =>
             {
                 c.clone()
             }
@@ -743,6 +828,7 @@ impl Gen<'_> {
                 let s = self.whole(s);
                 let acc = ty;
                 let first = self.own(&args[1], acc);
+                let first = self.as_function(first, acc);
                 if let Some(op) = simple_fold(&args[2], &args[1]) {
                     let kind = match self.f.shape(s.elem) {
                         Shape::Prim(p) if p.is_int() => Some(super::prim(p)),
@@ -884,6 +970,7 @@ impl Gen<'_> {
             }
             "into.fold" => {
                 let start = self.own(&args[0], to);
+                let start = self.as_function(start, to);
                 let s = if args.len() == 3 {
                     let (p, made) = self.over(&args[1], &s, false, Inline::Own);
                     Items::own(format!("{}.map(|{p}| {})", s.code, made.code), made.ty)
@@ -925,10 +1012,28 @@ impl Gen<'_> {
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
-                if args.len() < 3 {
+                let kept = args.get(2).and_then(|f| match &f.kind {
+                    ExprKind::Lambda { params, body, .. } => match &body[..] {
+                        [
+                            Stmt {
+                                kind: StmtKind::Return(Some(Expr { kind: ExprKind::Local(n), .. })), ..
+                            },
+                        ] => params.iter().position(|p| p.name == *n),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                // A map takes the last value of a key, in the key's first place.
+                if args.len() < 3 || kept == Some(1) {
                     return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
                 }
                 let map = self.free_name("map");
+                if kept == Some(0) {
+                    return format!(
+                        "{{\nlet mut {map}: {whole} = {kind}::new();\nfor {p} in {} {{\n{map}.entry({k}).or_insert({v});\n}}\n{map}\n}}",
+                        s.code
+                    );
+                }
                 let (q, made) =
                     self.inline(&args[2], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
                 let mut names = q.split(", ").map(|n| n.trim_start_matches('&').to_string());
@@ -1122,10 +1227,9 @@ impl Gen<'_> {
             "into.count" => Some(Sink { empty: "0".into(), add: Box::new(|p, _| format!("*{p} += 1")) }),
             "into.sum" => {
                 let (_, x) = self.renamed(&args[0], s, item);
-                if matches!(self.f.shape(x.ty), Shape::Prim(Type::F32 | Type::F64)) {
-                    return None;
-                }
-                Some(Sink { empty: "0".into(), add: Box::new(move |p, _| format!("*{p} += {}", x.code)) })
+                let float = matches!(self.f.shape(x.ty), Shape::Prim(Type::F32 | Type::F64));
+                let zero = if float { "0.0" } else { "0" };
+                Some(Sink { empty: zero.into(), add: Box::new(move |p, _| format!("*{p} += {}", x.code)) })
             }
             "into.mapping" => {
                 let more = matches!(&args[1].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "into.list" | "into.set"));
@@ -1151,101 +1255,6 @@ impl Gen<'_> {
             v.code = super::ops::replace_word(&v.code, p.trim_start_matches('&'), item);
         }
         (p, v)
-    }
-
-    // ---- explicit iterators
-
-    /// `Iterator<T> it = list.iterator()`: the position that it is at.
-    pub fn cursor(&mut self, core: &str, ty: Ty, op: &str, over: &Expr) -> String {
-        let rust = self.declare(core, Local { declared: true, size: true, ..Local::new("", Mode::Own, ty) });
-        let t = self.f.of(over);
-        if op == "deque.iter_back"
-            || !matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
-            || !crate::infer::pure(over)
-        {
-            return self.error("an iterator that is walked by hand over something other than a list");
-        }
-        self.cursors.insert(core.to_string(), over.clone());
-        self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), core.to_string()));
-        format!("let mut {rust} = 0;")
-    }
-
-    /// The position that an iterator is at, and what it goes over.
-    fn at_cursor(&self, it: &Expr) -> Option<(String, Expr)> {
-        let ExprKind::Local(n) = &it.kind else { return None };
-        self.cursors.get(n).map(|over| (self.locals[n].rust.clone(), over.clone()))
-    }
-
-    /// `it.next();`, without the element.
-    pub fn skipped(&mut self, args: &[Expr]) -> String {
-        let Some((at, over)) = self.at_cursor(&args[0]) else {
-            return self.error("an iterator that comes from elsewhere");
-        };
-        let v = self.container(&over, false);
-        self.panics = true;
-        format!("assert!({at} < {}.len());\n{at} += 1", tight(&v.code, v.prec, ATOM))
-    }
-
-    pub fn cursor_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
-        let Some((at, over)) = self.at_cursor(&args[0]) else {
-            let code = self.error("an iterator that comes from elsewhere");
-            return self.own_val(code, ATOM, ty);
-        };
-        let v = self.container(&over, matches!(name, "iter.remove" | "iter.set"));
-        let base = tight(&v.code, v.prec, ATOM);
-        let elem = self.f.arg(v.ty, 0);
-        match name {
-            "iter.has_next" => self.own_val(format!("{at} < {base}.len()"), 50, ty),
-            "iter.index" => self.own_val(format!("{at} as i32"), AS, ty),
-            "iter.next" => {
-                self.panics = true;
-                let copy = self.is_copy(elem);
-                let code = format!("{{ {at} += 1; {}{base}[{at} - 1] }}", if copy { "" } else { "&" });
-                Val {
-                    null: self.f.null(elem),
-                    mode: if copy { Mode::Own } else { Mode::Ref },
-                    ..self.own_val(code, BLOCK, elem)
-                }
-            }
-            "iter.set" => {
-                let x = self.own(&args[1], elem);
-                self.own_val(format!("{base}[{at} - 1] = {x}"), 30, ty)
-            }
-            _ => self.own_val(format!("{{ {at} -= 1; {base}.remove({at}); }}"), BLOCK, ty),
-        }
-    }
-
-    /// `while (it.hasNext()) { T x = it.next(); .. }`, with `it` used for nothing else.
-    pub fn cursor_loop(
-        &mut self,
-        label: Option<&str>,
-        cond: &Expr,
-        update: &[Stmt],
-        body: &[Stmt],
-    ) -> Option<String> {
-        let ExprKind::Op(name, args) = &cond.kind else { return None };
-        let ExprKind::Local(it) = &args.first()?.kind else { return None };
-        let over = self.cursors.get(it)?.clone();
-        let [
-            Stmt {
-                kind: StmtKind::Let { name: x, init: Some(Expr { kind: ExprKind::Op(next, from), .. }), .. },
-                ..
-            },
-            rest @ ..,
-        ] = body
-        else {
-            return None;
-        };
-        let is_it = matches!(&from.first()?.kind, ExprKind::Local(n) if n == it);
-        if name != "iter.has_next"
-            || next != "iter.next"
-            || !is_it
-            || !update.is_empty()
-            || super::body::uses(rest, it)
-        {
-            return None;
-        }
-        Some(self.each(label, x, &over, rest))
     }
 }
 

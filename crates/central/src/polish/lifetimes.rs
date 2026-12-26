@@ -1,7 +1,7 @@
 //! Texts that a function only looks at are `&str`: that they last as long as the program is for
 //! what the program keeps.
 
-use super::{Change, Texts, changed, look, report};
+use super::{Change, Texts, built, changed, errors};
 use crate::generate::closing;
 use std::ops::Range;
 use std::path::Path;
@@ -38,7 +38,8 @@ pub fn shorter(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
     let known: Vec<usize> = known.filter(|at| inside(*at) && !outside(*at)).collect();
     let part = |at| (true, at, at + STATIC.len(), String::new());
     let least = changed(&texts, &[Change(known.into_iter().map(part).collect())]);
-    let least = if look(directory, &least, externs).is_some_and(|s| s.builds) { least } else { texts };
+    let fine = built(directory, &least, externs).is_some_and(|report| errors(&report).is_empty());
+    let least = if fine { least } else { texts };
     params(directory, least, externs)
 }
 
@@ -58,10 +59,10 @@ fn params(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         let mut gone: Vec<usize> = functions.iter().flat_map(places).collect();
         gone.sort_unstable();
         let better = changed(&texts, &[Change(gone.iter().copied().map(part).collect())]);
-        let Some(report) = report(directory, &better, externs) else { return texts };
+        let Some(report) = built(directory, &better, externs) else { return texts };
         // A place of the new text, in the one before.
         let before = |at: usize| gone.iter().fold(at, |at, g| if *g <= at { at + STATIC.len() } else { at });
-        let errors = super::errors(&report);
+        let errors = errors(&report);
         if errors.is_empty() {
             return better;
         }

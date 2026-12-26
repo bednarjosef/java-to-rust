@@ -12,6 +12,8 @@ pub enum Source {
     This,
     Param(usize),
     World,
+    /// A static, which is always there.
+    Always,
 }
 
 pub type Sources = BTreeSet<Source>;
@@ -24,10 +26,17 @@ impl Gen<'_> {
         if !self.lends(&keys[0]) || !elided(&result) {
             return ("", result);
         }
+        if keys.iter().all(|k| self.gives_fixed(k)) {
+            return ("", fixed(&result));
+        }
         let instance = self.p.methods[&keys[0]].kind == MethodKind::Instance;
         let mut from = Sources::new();
         for key in keys {
             from.extend(self.sources(key));
+        }
+        // What is always there lasts as long as anything.
+        if from.remove(&Source::Always) && from.is_empty() {
+            return ("", fixed(&result));
         }
         let first = usize::from(instance);
         let params = self.p.methods[&keys[0]].params.len();
@@ -36,6 +45,7 @@ impl Gen<'_> {
             Source::This => 0,
             Source::Param(i) => first + i,
             Source::World => first + params,
+            Source::Always => unreachable!("it was taken out"),
         };
         let mut wanted: Vec<usize> = from.iter().map(place).filter(|i| loans.contains(i)).collect();
         let known = if instance && loans.contains(&0) {
@@ -54,6 +64,36 @@ impl Gen<'_> {
             list[i] = named(&list[i]);
         }
         ("<'a>", named(&result))
+    }
+
+    /// Whether all that the method gives is written out in it.
+    fn gives_fixed(&self, key: &MethodKey) -> bool {
+        let fixed = |e: &Expr| matches!(e.kind, ExprKind::Null) || self.is_fixed_list(e);
+        let (mut all, mut some) = (true, false);
+        let mut given = |e: &Expr| {
+            all &= fixed(e);
+            some |= !matches!(e.kind, ExprKind::Null);
+        };
+        walk(self.p.methods[key].body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Return(Some(e)) = &s.kind {
+                self.ways(e, &mut given);
+            }
+        });
+        all && some
+    }
+
+    /// Calls `f` with each of the values that `e` can be.
+    fn ways(&self, e: &Expr, f: &mut dyn FnMut(&Expr)) {
+        match &e.kind {
+            ExprKind::Cond { t, e, .. } => {
+                self.ways(t, f);
+                self.ways(e, f);
+            }
+            ExprKind::Match { arms, .. } => {
+                walk_yields(arms, &mut |e| self.ways(e, f));
+            }
+            _ => f(e),
+        }
     }
 
     /// Where what the method gives comes from.
@@ -174,7 +214,9 @@ impl Gen<'_> {
                 self.trace(key, e, inner, out, local);
             }
             ExprKind::Static { class, name } => {
-                if !self.constant(class, name).is_some() {
+                if self.held_static(class, name).is_some() {
+                    out.insert(Source::Always);
+                } else if self.constant(class, name).is_none() {
                     world(out);
                 }
             }
@@ -183,13 +225,7 @@ impl Gen<'_> {
                 self.trace(key, e, inner, out, local);
             }
             ExprKind::Match { arms, .. } => {
-                for s in arms.iter().flat_map(|a| &a.body) {
-                    walk(std::slice::from_ref(s), &mut |_| {}, &mut |s| {
-                        if let StmtKind::Yield(e) = &s.kind {
-                            self.trace(key, e, inner, out, local);
-                        }
-                    });
-                }
+                walk_yields(arms, &mut |e| self.trace(key, e, inner, out, local));
             }
             ExprKind::Op(op, args) => {
                 // Nothing comes of a key but that something is found by it.
@@ -213,6 +249,7 @@ impl Gen<'_> {
                 for s in from {
                     match s {
                         Source::World => world(out),
+                        Source::Always => _ = out.insert(Source::Always),
                         Source::This => {
                             if let Some(recv) = recv {
                                 self.trace(key, recv, inner, out, local);
@@ -236,6 +273,11 @@ impl Gen<'_> {
     }
 }
 
+/// The type of loans of what is always there.
+fn fixed(text: &str) -> String {
+    text.replace('&', "&'static ").replace("'static 'static", "'static")
+}
+
 /// The type with a name for its loans.
 fn named(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 6);
@@ -251,6 +293,20 @@ fn named(text: &str) -> String {
         rest = after;
     }
     out + rest
+}
+
+/// Calls `f` with what the arms give, and not with what a match within them does.
+fn walk_yields<'e>(arms: &'e [Arm], f: &mut dyn FnMut(&'e Expr)) {
+    fn within<'e>(s: &'e Stmt, f: &mut dyn FnMut(&'e Expr)) {
+        match &s.kind {
+            StmtKind::Yield(e) => f(e),
+            StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, ty: Type::Void, .. }) => {
+                walk_yields(arms, f);
+            }
+            _ => stmt_children(s, &mut |_| {}, &mut |s| within(s, f)),
+        }
+    }
+    arms.iter().flat_map(|a| &a.body).for_each(|s| within(s, f));
 }
 
 fn binds(p: &Pat) -> Vec<&str> {

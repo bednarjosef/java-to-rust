@@ -1,10 +1,34 @@
 //! The parts of a program's text, and what is known of them.
 
 use super::edits::{At, Edits, at};
-use hashbrown::HashSet;
+use crate::visit::{self, Visit};
+use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
+
+/// How many programs [`parsed`] remembers.
+const REMEMBERED: usize = 2;
+
+/// The program as a tree. Many steps look at the same text, one after the other: it is read once.
+pub fn parsed(text: &str) -> Option<Rc<syn::File>> {
+    thread_local! {
+        static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
+    }
+    let known = LAST.with_borrow(|last| last.iter().find(|(t, _)| t == text).map(|(_, file)| file.clone()));
+    if known.is_some() {
+        return known;
+    }
+    let file = Rc::new(syn::parse_file(text).ok()?);
+    LAST.with_borrow_mut(|last| {
+        last.truncate(REMEMBERED - 1);
+        last.push_front((text.to_string(), file.clone()));
+    });
+    Some(file)
+}
 
 /// The expressions that a macro is given. They stay in memory, as the program does.
 pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
@@ -152,7 +176,7 @@ pub fn renamed(code: TokenStream, from: &str, to: &str, edits: &mut Edits) {
         match t {
             TokenTree::Group(g) => renamed(g.stream(), from, to, edits),
             TokenTree::Ident(i) if !before && i == from => edits.instead(at(&i), to),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 let text = l.to_string();
                 let new = text
@@ -176,7 +200,7 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
         match t {
             TokenTree::Group(g) => names_in(g.stream(), out),
             TokenTree::Ident(i) if !before => _ = out.insert(i.to_string()),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 // `{name}` in a text that is filled in.
                 for inside in l.to_string().split('{').skip(1) {
@@ -187,6 +211,55 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
             TokenTree::Ident(_) => {}
         }
     }
+}
+
+/// Whether the code has the name on its own, and not only in a text that it holds.
+pub fn asks(code: &str, name: &str) -> bool {
+    let Ok(tokens) = code.parse() else { return true };
+    let mut names = HashSet::new();
+    names_in(tokens, &mut names);
+    names.contains(name)
+}
+
+/// How often the code has the name on its own, as [`names_in`] finds it.
+pub fn times_alone(code: TokenStream, name: &syn::Ident) -> usize {
+    let mut part = false;
+    let mut found = 0;
+    for t in code {
+        let before = part;
+        // Not in `0..n`.
+        part = !before && matches!(&t, TokenTree::Punct(p) if p.as_char() == '.');
+        found += match t {
+            TokenTree::Ident(i) => usize::from(!before && i == *name),
+            TokenTree::Group(g) => times_alone(g.stream(), name),
+            TokenTree::Literal(l) => {
+                let text = l.to_string();
+                let begun = format!("{{{name}");
+                usize::from(
+                    text.split(&begun)
+                        .skip(1)
+                        .any(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
+                )
+            }
+            TokenTree::Punct(_) => 0,
+        };
+    }
+    found
+}
+
+/// The names that the function gives to its parameters and to what it works out.
+pub fn values(sig: &syn::Signature, block: &syn::Block) -> HashSet<String> {
+    struct Values(HashSet<String>);
+    impl<'a> Visit<'a> for Values {
+        fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+            self.0.insert(p.ident.to_string());
+            visit::visit_pat_ident(self, p);
+        }
+    }
+    let mut values = Values(HashSet::new());
+    values.visit_signature(sig);
+    values.visit_block(block);
+    values.0
 }
 
 /// The structs and variants of the program, with their fields.
@@ -234,6 +307,28 @@ pub fn times(code: TokenStream, name: &syn::Ident) -> usize {
         .sum()
 }
 
+/// How often each name is in a program, as [`times`] says it for one of them.
+pub fn all_times(code: TokenStream) -> HashMap<String, usize> {
+    fn count(code: TokenStream, out: &mut HashMap<String, usize>) {
+        for t in code {
+            match t {
+                TokenTree::Ident(i) => *out.entry(i.to_string()).or_default() += 1,
+                TokenTree::Group(g) => count(g.stream(), out),
+                TokenTree::Literal(l) => {
+                    for rest in l.to_string().split('{').skip(1) {
+                        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
+                        *out.entry(rest[..end.unwrap_or(rest.len())].to_string()).or_default() += 2;
+                    }
+                }
+                TokenTree::Punct(_) => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    count(code, &mut out);
+    out
+}
+
 /// What is between two brackets.
 pub trait Brackets {
     fn inside(&self) -> At;
@@ -263,41 +358,49 @@ pub fn is_assignment(op: &syn::BinOp) -> bool {
     )
 }
 
-/// The program with the functions of a type that stand together in one block, and what makes one of
-/// its objects first there.
+/// The program with all functions of a type in the first block that has some, and what makes one of its
+/// objects first there.
 pub fn joined(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
-    let mut out = String::new();
-    let (mut last, mut from) = (None, 0);
-    // The start of the block, what it has, and what goes first.
-    let mut block: Option<(String, Vec<&str>)> = None;
-    let written = |out: &mut String, block: Option<(String, Vec<&str>)>| {
-        let Some((head, items)) = block else { return };
-        out.push_str(&format!("{head}{{\n{}\n}}\n\n", items.join("\n\n")));
-    };
+    enum Part<'a> {
+        Text(String),
+        Block(String, Vec<&'a str>),
+    }
+    let file = parsed(text)?;
+    let mut parts: Vec<Part> = Vec::new();
+    let mut from = 0;
     for item in &file.items {
         let all = at(item);
         let between = &text[from..all.start];
         from = all.end;
         let syn::Item::Impl(i) = item else {
-            written(&mut out, block.take());
-            last = None;
-            let used = out.trim_end().rsplit('\n').next().is_some_and(|l| l.starts_with("use "));
-            if used && !matches!(item, syn::Item::Use(_)) && !between.contains("\n\n") {
-                out.push('\n');
-            }
-            out.push_str(between);
-            out.push_str(&text[all]);
+            let after = match parts.last() {
+                Some(Part::Text(before)) => {
+                    let used = before.trim_end().rsplit('\n').next().is_some_and(|l| l.starts_with("use "));
+                    if used && !matches!(item, syn::Item::Use(_)) && !between.contains("\n\n") {
+                        "\n"
+                    } else {
+                        ""
+                    }
+                }
+                Some(Part::Block(..)) => "\n\n",
+                None => "",
+            };
+            let between = if after == "\n\n" { between.trim_start_matches('\n') } else { between };
+            parts.push(Part::Text(format!("{after}{between}{}", &text[all])));
             continue;
         };
         let inside = i.brace_token.span.inside();
-        let head = text[all.start..inside.start - 1].to_string();
-        if i.trait_.is_some() || last.as_ref() != Some(&head) || !between.trim().is_empty() {
-            written(&mut out, block.take());
-            out.push_str(between);
-            out.push('\n');
-        }
-        let (_, items) = block.get_or_insert_with(|| (head.clone(), Vec::new()));
+        let head = &text[all.start..inside.start - 1];
+        let there = parts.iter().position(|p| matches!(p, Part::Block(h, _) if h == head));
+        let n = match there.filter(|_| i.trait_.is_none() && between.trim().is_empty()) {
+            Some(n) => n,
+            None => {
+                parts.push(Part::Text(format!("{between}\n")));
+                parts.push(Part::Block(head.to_string(), Vec::new()));
+                parts.len() - 1
+            }
+        };
+        let Part::Block(_, items) = &mut parts[n] else { continue };
         for f in &i.items {
             let makes = |f: &syn::ImplItem| matches!(f, syn::ImplItem::Fn(f) if f.sig.ident == "new" && f.sig.receiver().is_none());
             let first = if makes(f) && i.trait_.is_none() {
@@ -307,9 +410,16 @@ pub fn joined(text: &str) -> Option<String> {
             };
             items.insert(first, &text[at(f)]);
         }
-        last = i.trait_.is_none().then_some(head);
     }
-    written(&mut out, block);
+    let mut out = String::new();
+    for p in parts {
+        match p {
+            Part::Text(text) => out.push_str(&text),
+            Part::Block(head, items) => {
+                out.push_str(&format!("{head}{{\n{}\n}}", items.join("\n\n")));
+            }
+        }
+    }
     out.push_str(&text[from..]);
     Some(out)
 }

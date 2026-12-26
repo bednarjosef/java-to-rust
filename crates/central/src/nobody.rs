@@ -48,7 +48,11 @@ fn nobody(p: &Closed) -> HashSet<String> {
         some.extend(p.all_supers(c));
     }
     let kinds = |c: &Class| matches!(c.kind, ClassKind::Class | ClassKind::Interface);
-    p.classes.iter().filter(|(n, c)| kinds(c) && !some.contains(n.as_str())).map(|(n, _)| n.clone()).collect()
+    // An `Origin<?>` can be an `Origin<Reader>`.
+    let source = |n: &str| p.kinds.get(n).map(|(source, _)| source.as_str());
+    let sources: HashSet<&str> = some.iter().filter_map(|n| source(n)).collect();
+    let none = |n: &str| !some.contains(n) && !source(n).is_some_and(|of| sources.contains(of));
+    p.classes.iter().filter(|(n, c)| kinds(c) && none(n)).map(|(n, _)| n.clone()).collect()
 }
 
 /// Whether there is no value of the type but the missing one.

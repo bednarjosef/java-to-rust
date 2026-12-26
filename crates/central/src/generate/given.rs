@@ -27,6 +27,19 @@ pub fn unmarked(code: &str) -> &str {
     rest.map_or(code, |(_, rest)| rest)
 }
 
+/// The closure `code` as a function of the type, which others beside it are then, too: each closure
+/// has a type of its own.
+pub fn as_type(code: &str, ty: &str) -> String {
+    let (mark, bare) = code.split_at(code.len() - unmarked(code).len());
+    if bare.starts_with('|') {
+        format!("{mark}({bare}) as {ty}")
+    } else if bare.starts_with("Rc::new(") {
+        format!("{code} as {ty}")
+    } else {
+        code.to_string()
+    }
+}
+
 fn made(code: &str) -> Option<Made<'_>> {
     let code = code.trim_end();
     let (head, value) = code.split_once(" = ")?;
@@ -113,7 +126,7 @@ pub fn split(text: &str) -> Option<Vec<&str>> {
 }
 
 /// What the statement `code` puts into the container.
-fn put(code: &str, made: &Made) -> Option<String> {
+fn put(code: &str, made: &Made, first: bool) -> Option<String> {
     let (_, method, ..) = EMPTY[made.kind];
     let rest = unmarked(code.trim_end()).strip_prefix(made.name)?.strip_prefix('.')?;
     let args = rest.strip_prefix(method)?.strip_prefix('(')?.strip_suffix(");")?;
@@ -123,6 +136,11 @@ fn put(code: &str, made: &Made) -> Option<String> {
     let parts = split(args)?;
     match (&parts[..], EMPTY[made.kind].0.ends_with("Map")) {
         ([item], false) => Some(item.to_string()),
+        ([key, value], true) if first && as_type(value, "") != *value => {
+            let (_, of) = made.head.split_once(": ")?;
+            let kept = super::typed::element(&syn::parse_str(of).ok()?)?;
+            Some(format!("({key}, {})", as_type(value, &of[super::edits::at(&kept)])))
+        }
         ([key, value], true) => Some(format!("({key}, {value})")),
         _ => None,
     }
@@ -140,7 +158,9 @@ pub fn given<T>(parts: &mut Vec<(String, String, T)>) {
                 if !pre.is_empty() {
                     break;
                 }
-                if let Some(item) = put(code, &this).filter(|i| !passed.iter().any(|n| mentions(i, n))) {
+                if let Some(item) =
+                    put(code, &this, items.is_empty()).filter(|i| !passed.iter().any(|n| mentions(i, n)))
+                {
                     items.push(item);
                     taken.push(i);
                 } else if let Some(other) = made(code) {
@@ -195,6 +215,18 @@ mod tests {
             after(&code),
             ["/*~3~*/let mut m: HashMap<char, i64> = HashMap::from([(')', 1), ('\\'', 2)]);"]
         );
+    }
+
+    #[test]
+    fn a_map_of_closures() {
+        let code = [
+            "let mut m: HashMap<&str, Rc<dyn Fn(i32) -> i32>> = HashMap::new();",
+            "m.insert(\"+\", Rc::new(move |a| a + b));",
+            "m.insert(\"-\", Rc::new(move |a| a - b));",
+        ];
+        let first = "(\"+\", Rc::new(move |a| a + b) as Rc<dyn Fn(i32) -> i32>)";
+        let made = format!("HashMap::from([{first}, (\"-\", Rc::new(move |a| a - b))]);");
+        assert_eq!(after(&code), [format!("let mut m: HashMap<&str, Rc<dyn Fn(i32) -> i32>> = {made}")]);
     }
 
     #[test]

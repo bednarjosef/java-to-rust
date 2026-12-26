@@ -89,7 +89,7 @@ fn captured(body: &[Stmt]) -> HashSet<String> {
 }
 
 /// The parameters and the locals.
-fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
+pub fn names(params: &[Param], body: &[Stmt]) -> HashSet<String> {
     let mut out: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
     let mut see = |s: &Stmt| match &s.kind {
         StmtKind::Let { name, .. } | StmtKind::Each { name, .. } => _ = out.insert(name.clone()),
@@ -152,6 +152,12 @@ impl Follower<'_> {
                 self.changed = true;
                 continue;
             }
+            if !self.changed
+                && let Some(inner) = self.unwrapped(&s, &rest, &own)
+            {
+                rest.extend(inner.into_iter().rev());
+                continue;
+            }
             let mut later: Vec<Stmt> = Vec::new();
             let mut homes = Vec::new();
             self.stored(&s, &mut homes);
@@ -198,6 +204,25 @@ impl Follower<'_> {
             out.extend(later);
         }
         out
+    }
+
+    /// The statements of a block that first makes an object from something that is used after the
+    /// block: `try (Printer p = new Printer(out)) { .. } print(out);`. The object has to live as
+    /// long as that. `rest`: what follows, the next last.
+    fn unwrapped(&mut self, s: &Stmt, rest: &[Stmt], own: &[(String, Type)]) -> Option<Vec<Stmt>> {
+        let inner = match &s.kind {
+            StmtKind::Block(inner) => inner.clone(),
+            StmtKind::Try { resources, body, catches, last } if catches.is_empty() && last.is_empty() => {
+                resources.iter().rev().fold(body.clone(), |body, r| r.around(body, s.line).into())
+            }
+            _ => return None,
+        };
+        let gives = inner.iter().take_while(|s| matches!(s.kind, StmtKind::Let { .. })).any(|s| {
+            let mut homes = Vec::new();
+            self.stored(s, &mut homes);
+            homes.iter().any(|(x, _)| own.iter().any(|(n, _)| n == x) && mentions(rest, x))
+        });
+        gives.then_some(inner)
     }
 
     /// `visit(queries, new Chain(queries));` as `let chain = Chain::new(queries);` and the call, so

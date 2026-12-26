@@ -7,10 +7,12 @@
 //! That holds where nothing puts another object under the key, or takes this one away, for as long
 //! as the name is used, and where the key itself stays what it is.
 
+use crate::fill::same;
 use crate::infer::Facts;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
-use crate::still::{AllDeeds, mentions, path, used};
+use crate::still::{AllDeeds, holds_elements, mentions, path, used};
+use crate::touches::Touches;
 use hashbrown::{HashMap, HashSet};
 
 /// A local that holds what is under a key.
@@ -88,6 +90,177 @@ pub fn by_key(p: &Closed, f: &Facts, classes: &HashSet<String>, method: &MethodK
     out.exprs = w.next;
     out.needed.extend(w.needed);
     changed.then_some(out)
+}
+
+/// The program where a loop over a copy of the lists that a map holds, which changes lists of the map
+/// meanwhile, goes over their keys: `for (List<Integer> row : new ArrayList<>(rows.values()))`.
+pub fn walked(p: &Closed, f: &Facts) -> Option<Closed> {
+    let copies = |over: &Expr| {
+        let ExprKind::Op(op, args) = &over.kind else { return None };
+        let ExprKind::Op(inner, map) = &args.first()?.kind else { return None };
+        (op == "list.copy" && inner == "map.values" && path(&map[0])).then(|| map[0].clone())
+    };
+    let mut loops: Vec<(&MethodKey, &Stmt, Expr)> = Vec::new();
+    for (k, m) in &p.methods {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Each { over, ty, .. } = &s.kind
+                && holds_elements(ty)
+                && let Some(map) = copies(over)
+            {
+                loops.push((k, s, map));
+            }
+        });
+    }
+    if loops.is_empty() {
+        return None;
+    }
+    let deeds = AllDeeds::find(p, f);
+    loops.retain(|(_, s, map)| {
+        let StmtKind::Each { name, body, .. } = &s.kind else { return false };
+        let mut one = None;
+        let mut captured = false;
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Local(n) if n == name => one = Some(e),
+                ExprKind::Lambda { body, .. } => captured |= mentions(body, name),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        one.is_some_and(|e| {
+            let t = f.of(e);
+            let changes = deeds.grows(p, f, body, e) || deeds.moves(p, f, body, f.root(t.node));
+            changes && !captured && !f.null(t) && !assigns(body, name) && deeds.still(p, f, body, map)
+        })
+    });
+    if loops.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let mut w = Writer { next: p.exprs, needed: Vec::new(), names: 0 };
+    let methods: HashSet<&MethodKey> = loops.iter().map(|(k, ..)| *k).collect();
+    for k in methods {
+        let overs = loops.iter().filter(|(of, ..)| *of == k).filter_map(|(_, s, map)| match &s.kind {
+            StmtKind::Each { over, .. } => Some((over.id, map)),
+            _ => None,
+        });
+        let overs: HashMap<ExprId, &Expr> = overs.collect();
+        w.over_keys(&overs, out.methods.get_mut(k)?.body.as_mut()?);
+    }
+    out.exprs = w.next;
+    out.needed.extend(w.needed);
+    Some(out)
+}
+
+/// The program where a loop over the keys of a map that asks for what is under each goes over both:
+/// `for (String name : ages.keySet()) .. ages.get(name)` is `for (name, age) in &ages`.
+pub fn with_values(p: &Closed, f: &Facts) -> Option<Closed> {
+    let mut found: HashMap<ExprId, &Expr> = HashMap::new();
+    let mut known: Option<(AllDeeds, Touches)> = None;
+    for m in p.methods.values() {
+        let mut loops = Vec::new();
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| loops.push(s));
+        for s in loops {
+            if let StmtKind::Each { name, over, body, .. } = &s.kind
+                && let Some((map, copy)) = keys_of(over)
+                && path(map)
+                && !assigns(body, name)
+            {
+                let (mut gets, mut all) = (0, 0);
+                walk(
+                    body,
+                    &mut |e| {
+                        gets += usize::from(is_under(e, map, name));
+                        all += usize::from(same(e, map));
+                    },
+                    &mut |_| {},
+                );
+                if gets == 0 {
+                    continue;
+                }
+                let (deeds, touches) = known.get_or_insert_with(|| (AllDeeds::find(p, f), Touches::find(p)));
+                let calls = calls_of(body);
+                let shared = !matches!(map.kind, ExprKind::Local(_)) && touches.alters(p, &calls);
+                let again = (copy || all > gets) && touches.alters(p, body);
+                if !shared && !again && deeds.still(p, f, body, map) {
+                    found.insert(over.id, map);
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = p.clone();
+    let mut names = 0;
+    for m in out.methods.values_mut() {
+        entries(&found, &mut names, m.body.as_deref_mut().unwrap_or_default());
+    }
+    crate::simplify::simplify(&mut out);
+    Some(out)
+}
+
+/// The map whose keys the loop goes over, and whether it does so in a list of its own.
+fn keys_of(over: &Expr) -> Option<(&Expr, bool)> {
+    match &over.kind {
+        ExprKind::Op(op, args) if op == "map.keys" => Some((&args[0], false)),
+        ExprKind::Op(op, args) if op == "list.copy" => keys_of(&args[0]).map(|(map, _)| (map, true)),
+        _ => None,
+    }
+}
+
+/// The calls of the program's methods, each as a statement.
+fn calls_of(body: &[Stmt]) -> Vec<Stmt> {
+    let mut out = Vec::new();
+    let mut add = |e: &Expr| {
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::New { .. }) {
+            out.push(Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) });
+        }
+    };
+    walk(body, &mut add, &mut |_| {});
+    out
+}
+
+/// Whether it asks the map for what is under the key in the local.
+fn is_under(e: &Expr, map: &Expr, key: &str) -> bool {
+    matches!(&e.kind, ExprKind::Op(op, args) if op == "map.get"
+        && same(&args[0], map)
+        && matches!(&args[1].kind, ExprKind::Local(n) if n == key))
+}
+
+/// Writes the loops over the keys of these maps as loops over their entries.
+fn entries(found: &HashMap<ExprId, &Expr>, names: &mut usize, body: &mut [Stmt]) {
+    for s in body {
+        let line = s.line;
+        if let StmtKind::Each { name, ty, over, body, .. } = &mut s.kind
+            && let Some(map) = found.get(&over.id)
+            && let Type::Map(k, v) = &map.ty
+        {
+            *names += 1;
+            let of = Type::Entry(k.clone(), v.clone());
+            let entry = format!("entry#e{names}");
+            let one = Expr { id: 0, ty: of.clone(), line, kind: ExprKind::Local(entry.clone()) };
+            for s in body.iter_mut() {
+                rewrite_stmt(s, &mut |e| {
+                    if is_under(e, map, name) {
+                        e.kind = ExprKind::Op("entry.value".into(), vec![one.clone()]);
+                    }
+                });
+            }
+            if mentions(body, name) {
+                let key = ExprKind::Op("entry.key".into(), vec![one]);
+                let init = Some(Expr { id: 0, ty: (**k).clone(), line, kind: key });
+                let kind = StmtKind::Let { name: name.clone(), ty: (**k).clone(), init };
+                body.insert(0, Stmt { line, kind });
+            }
+            over.kind = ExprKind::Op("map.entries".into(), vec![(*map).clone()]);
+            over.ty = Type::Set(Box::new(of.clone()));
+            (*name, *ty) = (entry, of);
+        }
+        inner_bodies(s, &mut |body| entries(found, names, body));
+        own_bodies(s, &mut |body| entries(found, names, body));
+    }
 }
 
 /// Each local that is declared with a value, and what comes after it.
@@ -214,6 +387,38 @@ impl Writer {
         Expr { id: self.next - 1, ty, line, kind }
     }
 
+    /// Writes the loops over the values of these maps as loops over their keys.
+    fn over_keys(&mut self, overs: &HashMap<ExprId, &Expr>, body: &mut [Stmt]) {
+        for s in body {
+            let line = s.line;
+            if let StmtKind::Each { name, ty, over, body, .. } = &mut s.kind
+                && let Some(map) = overs.get(&over.id)
+                && let Type::Map(k, _) = &map.ty
+            {
+                self.names += 1;
+                let key = format!("key#w{}", self.names);
+                let key_there = self.new(ExprKind::Local(key.clone()), (**k).clone(), line);
+                let found = Found { map: (*map).clone(), key: key_there, ty: ty.clone() };
+                let value = StmtKind::Let {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    init: Some(self.known(&found, line)),
+                };
+                body.insert(0, Stmt { line, kind: value });
+                let there = HashMap::from([(name.clone(), found)]);
+                self.within(name, &there[name], &there, body);
+                let map = self.again(map);
+                let keys = self.new(ExprKind::Op("map.keys".into(), vec![map]), Type::Set(k.clone()), line);
+                let copy = ExprKind::Op("list.copy".into(), vec![keys]);
+                *over = self.new(copy, Type::List(k.clone()), line);
+                (*name, *ty) = (key, (**k).clone());
+            }
+            for list in lists_of(s) {
+                self.over_keys(overs, list);
+            }
+        }
+    }
+
     /// Looks for the statements where the name is declared; says whether anything has changed.
     fn within(&mut self, name: &str, x: &Found, all: &HashMap<String, Found>, body: &mut Vec<Stmt>) -> bool {
         let here = body.iter().position(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name));
@@ -232,7 +437,7 @@ impl Writer {
         if !mentions(&near, name) {
             let declared = body.pop().expect("the declaration");
             if let StmtKind::Let { init: Some(init), .. } = declared.kind
-                && !matches!(&init.kind, ExprKind::Op(op, _) if op == "map.get")
+                && matches!(&init.kind, ExprKind::Op(op, _) if op == "map.compute_if_absent")
             {
                 body.push(Stmt { line: declared.line, kind: StmtKind::Expr(init) });
             }

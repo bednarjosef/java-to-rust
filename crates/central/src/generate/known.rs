@@ -1,6 +1,6 @@
 //! What the generator asks of the whole program again and again, worked out once.
 
-use super::{Gen, camel};
+use super::{Gen, arguments, camel};
 use crate::ir::{ExprKind, walk};
 use crate::specialize::MethodKey;
 use crate::spread::{Set, Thing, spread};
@@ -59,6 +59,21 @@ impl Gen<'_> {
             let path = c.split('<').next().unwrap_or(c);
             path.rsplit('.').nth(1).filter(|o| o.starts_with(char::is_uppercase)).map(camel)
         };
+        // Kinds of one class are told apart by what they are for.
+        let before = names.clone();
+        let source = |c: &str| self.p.kinds.get(c).map(|k| &k.0);
+        for (i, (c, n)) in all.iter().zip(&mut names).enumerate().take(family.members.len()) {
+            let mut others =
+                all.iter().enumerate().filter(|(j, o)| *j != i && before[*j] == *n && !o.is_empty());
+            let of = arguments(c);
+            if !of.is_empty()
+                && many(&before, n)
+                && others.all(|(_, o)| source(o).is_some() && source(o) == source(c))
+                && !before.contains(&of)
+            {
+                *n = of;
+            }
+        }
         let before = names.clone();
         for (c, n) in all.iter().zip(&mut names) {
             if many(&before, n) {

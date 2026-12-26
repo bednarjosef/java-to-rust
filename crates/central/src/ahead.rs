@@ -61,7 +61,8 @@ pub fn improve(p: &mut Closed) {
         let mut throws = false;
         let body = m.body.as_deref().unwrap_or_default();
         walk(body, &mut |_| {}, &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)));
-        throws || m.kind != MethodKind::Ctor && ahead.touches.of(k).is_some_and(|d| d.acts())
+        let acts = || ahead.touches.runs_given(k) || ahead.touches.of(k).is_some_and(|d| d.acts());
+        throws || m.kind != MethodKind::Ctor && acts()
     });
     ahead.failing = calling(p, |_, m| ahead.raises(m.body.as_deref().unwrap_or_default()));
     for body in bodies.iter_mut().flatten() {

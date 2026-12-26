@@ -21,6 +21,7 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
+use crate::unchanged::changed_later;
 use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +57,8 @@ pub struct Family {
     pub copy: bool,
     /// Its objects never change, and several places hold the same one: each of them has an `Rc`.
     pub shared: bool,
+    /// Its objects change after they are made, if only before others have them.
+    pub begun: bool,
     /// What each kind of the objects has is a struct of its own.
     pub parts: bool,
 }
@@ -84,6 +87,8 @@ pub enum Repair {
     Parts(String),
     Pool(String),
     PoolNode(u32),
+    /// Several places have what threads share: each has an `Arc` of it.
+    Several(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
     Reload(MethodKey),
     /// Give the method the place of an object in its pool instead of a loan of it: of the object it
@@ -120,6 +125,8 @@ pub struct Decisions {
     pub repairs: HashSet<Repair>,
     pub owned_params: HashSet<(MethodKey, String)>,
     pub mutable_params: HashSet<(MethodKey, String)>,
+    /// The parameters of the function values of a kind that these change.
+    pub mutable_given: HashSet<(u32, usize)>,
     pub mutable_self: HashSet<MethodKey>,
     pub mutable_locals: HashSet<(MethodKey, String)>,
     /// Locals that lend something to change it.
@@ -145,6 +152,8 @@ pub struct Decisions {
     pub share: bool,
     /// Families whose objects something else holds before they are whole: they need a place.
     pub placed: HashSet<String>,
+    /// The statics that are worked out with something that the program changes.
+    pub worked_out: HashSet<(String, String)>,
     /// The orders that the queues of each kind are made with, by where they are made.
     pub queues: HashMap<u32, BTreeMap<ExprId, QueueOrder>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
@@ -172,6 +181,10 @@ pub enum User {
 #[derive(Default)]
 pub struct Found {
     pub touches: Option<Arc<Touches>>,
+    /// The containers that something changes after the start, by their nodes.
+    pub changed: Option<Arc<HashSet<u32>>>,
+    /// The parameters that lend words of the program.
+    pub said: Option<Arc<HashSet<(MethodKey, usize)>>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
@@ -205,7 +218,7 @@ impl Decisions {
         let sets = [
             ("repairs", self.repairs.len()),
             ("owned", self.owned_params.len()),
-            ("mut params", self.mutable_params.len()),
+            ("mut params", self.mutable_params.len() + self.mutable_given.len()),
             ("mut self", self.mutable_self.len()),
             ("mut locals", self.mutable_locals.len()),
             ("exclusive", self.exclusive_locals.len()),
@@ -217,6 +230,20 @@ impl Decisions {
             ("counted", self.counted.len() + self.shared.len()),
         ];
         sets.map(|(what, n)| format!("{n} {what}")).join(", ")
+    }
+
+    /// Which of the decisions that `count` says nothing about are others than those of `old`.
+    pub fn others(&self, old: &Decisions) -> Vec<&'static str> {
+        let moved = [
+            ("placed", self.placed != old.placed),
+            ("worked out", self.worked_out != old.worked_out),
+            ("queues", self.queues != old.queues),
+            ("waiting", self.waiting != old.waiting),
+            ("errors", self.errors != old.errors),
+            ("kinds", self.kinds != old.kinds),
+            ("clashing", self.clashing != old.clashing),
+        ];
+        moved.into_iter().filter(|(_, moved)| *moved).map(|(what, _)| what).collect()
     }
 
     pub fn has(&self, r: &Repair) -> bool {
@@ -274,6 +301,7 @@ impl Decisions {
             repairs,
             owned_params,
             mutable_params,
+            mutable_given,
             mutable_self,
             mutable_locals,
             exclusive_locals,
@@ -288,6 +316,7 @@ impl Decisions {
             alone,
             share: _,
             placed,
+            worked_out,
             queues,
             waiting,
             errors,
@@ -300,6 +329,7 @@ impl Decisions {
         self.repairs.extend(repairs);
         self.owned_params.extend(owned_params);
         self.mutable_params.extend(mutable_params);
+        self.mutable_given.extend(mutable_given);
         self.mutable_self.extend(mutable_self);
         self.mutable_locals.extend(mutable_locals);
         self.exclusive_locals.extend(exclusive_locals);
@@ -313,6 +343,7 @@ impl Decisions {
         self.copied.extend(copied);
         self.alone.extend(alone);
         self.placed.extend(placed);
+        self.worked_out.extend(worked_out);
         for (kind, orders) in queues {
             self.queues.entry(kind).or_default().extend(orders);
         }
@@ -337,10 +368,12 @@ impl Decisions {
         self.changed |= self.repairs.insert(r);
     }
 
-    /// The fields of the family that stay beside the kind, by their names in Rust.
+    /// The fields of the family that stay beside the kind, by their names in Rust. Where what each kind
+    /// has is a struct of its own, code can change it there, and none have to.
     pub fn leveled(&self, family: &str) -> impl Iterator<Item = &str> {
+        let parts = self.repairs.contains(&Repair::Parts(family.to_string()));
         self.repairs.iter().filter_map(move |r| match r {
-            Repair::Level(of, field) if of == family => Some(field.as_str()),
+            Repair::Level(of, field) if of == family && !parts => Some(field.as_str()),
             _ => None,
         })
     }
@@ -351,6 +384,8 @@ pub struct Plan {
     pub family_of: HashMap<String, usize>,
     /// Fields that something changes after the object is made.
     pub written_fields: HashSet<(String, String)>,
+    /// Those of them that something changes once others can have the object.
+    late_fields: HashSet<(String, String)>,
     /// Fields whose value holds, by value, an object of the class itself.
     pub boxed: HashSet<(String, String)>,
     /// The families whose objects some object of their own holds by value.
@@ -367,10 +402,21 @@ pub struct Plan {
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
     pub touches: Arc<Touches>,
+    /// The containers that something changes after the start, by their nodes.
+    pub changed: Arc<HashSet<u32>>,
+    /// The parameters that lend words of the program, by their places.
+    pub said: Arc<HashSet<(MethodKey, usize)>>,
+}
+
+/// The classes of every variable, method and field that the program really uses, and those with code
+/// for their objects.
+pub fn used_types(p: &Closed) -> HashSet<String> {
+    let own = p.methods.iter().filter(|(_, m)| m.kind != MethodKind::Static && m.body.is_some());
+    own.map(|(k, _)| k.0.clone()).chain(held_types(p)).collect()
 }
 
 /// The classes of every variable, method and field that the program really uses.
-fn used_types(p: &Closed) -> HashSet<String> {
+pub fn held_types(p: &Closed) -> HashSet<String> {
     fn add(t: &Type, out: &mut HashSet<String>) {
         if let Type::Class(n, _) = t {
             out.insert(n.clone());
@@ -382,8 +428,9 @@ fn used_types(p: &Closed) -> HashSet<String> {
     }
     let mut out = HashSet::new();
     let mut found = Vec::new();
-    for (k, m) in &p.methods {
-        found.push(&m.ret);
+    for m in p.methods.values() {
+        // What a constructor makes is known by where it is called.
+        found.extend((m.kind != MethodKind::Ctor).then_some(&m.ret));
         found.extend(m.params.iter().map(|p| &p.ty));
         let mut more = Vec::new();
         walk(
@@ -400,9 +447,6 @@ fn used_types(p: &Closed) -> HashSet<String> {
             },
         );
         found.extend(more);
-        if m.kind == MethodKind::Instance && m.body.is_some() {
-            out.insert(k.0.clone());
-        }
     }
     for c in &p.created {
         found.extend(p.classes[c].fields.iter().map(|f| &f.ty));
@@ -438,7 +482,7 @@ impl Plan {
                 let Some((s, sup)) = p.classes.get_key_value(s) else { continue };
                 let linked = c.kind == ClassKind::Exception
                     || sup.kind != ClassKind::Interface
-                    || used.contains(s.as_str());
+                    || p.all_supers(s).iter().any(|above| used.contains(*above));
                 if linked {
                     let (a, b) = (find(&group, n), find(&group, s));
                     group.insert(a, b);
@@ -449,10 +493,18 @@ impl Plan {
         for n in &names {
             groups.entry(find(&group, n)).or_default().push(n.to_string());
         }
+        let (touches, changed, said) = {
+            let mut known = d.known();
+            let touches = known.touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone();
+            let changed = known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone();
+            let said = known.said.get_or_insert_with(|| Arc::new(crate::said::said(p))).clone();
+            (touches, changed, said)
+        };
         let mut plan = Plan {
             families: Vec::new(),
             family_of: HashMap::new(),
             written_fields: HashSet::new(),
+            late_fields: HashSet::new(),
             boxed: HashSet::new(),
             recursive: HashSet::new(),
             optional: HashSet::new(),
@@ -460,7 +512,9 @@ impl Plan {
             does: HashMap::new(),
             unseen_assigns: Places::default(),
             dispatched: HashSet::new(),
-            touches: d.known().touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone(),
+            touches,
+            changed,
+            said,
         };
         plan.effects(p, f);
         for classes in groups.into_values() {
@@ -490,7 +544,8 @@ impl Plan {
             // What only some of the objects have goes into the variants for them.
             let all_have =
                 |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
-            let alike = classes.iter().any(all_have) || d.leveled(named).next().is_some();
+            let leveled = d.leveled(named).next().is_some();
+            let alike = classes.iter().any(all_have) || leveled;
             // What several kinds have is beside the kind then, for each of them to find.
             let parts = d.has(&Repair::Parts(named.clone()));
             let form = if is_enum
@@ -499,8 +554,9 @@ impl Plan {
                 Form::Constants
             } else if members.len() < 2 {
                 Form::Struct
-            } else if (written || shared && !apart(p, f, &classes, &members))
+            } else if (written || leveled || shared && !apart(p, f, &classes, &members))
                 && (alike || parts && shared || kind == ClassKind::Exception)
+                || alike && members.len() >= crate::common::KINDS
             {
                 Form::Flat
             } else {
@@ -510,6 +566,7 @@ impl Plan {
             for c in &classes {
                 plan.family_of.insert(c.clone(), index);
             }
+            let begun = written || classes.iter().any(|c| f.begun.contains(c));
             plan.families.push(Family {
                 name: named.clone(),
                 classes,
@@ -518,6 +575,7 @@ impl Plan {
                 storage: Storage::Value,
                 copy: form == Form::Constants,
                 shared: false,
+                begun,
                 parts,
             });
         }
@@ -556,10 +614,10 @@ impl Plan {
                 continue;
             }
             let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
-            let written = family.classes.iter().any(|c| self.written_fields.iter().any(|(w, _)| w == c));
+            let written = family.classes.iter().any(|c| self.late_fields.iter().any(|(w, _)| w == c));
             let identity = family.classes.iter().any(|c| f.identity.contains(c));
             let asked = family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone())));
-            let shared = asked && !exception && !written && !d.placed.contains(&family.name);
+            let shared = asked && !exception && !written && !family.begun && !d.placed.contains(&family.name);
             let storage = if shared {
                 Storage::Value
             } else if asked {
@@ -583,10 +641,11 @@ impl Plan {
                     continue;
                 }
                 let value = family.classes.iter().all(|c| {
-                    p.classes[c]
-                        .fields
-                        .iter()
-                        .all(|x| self.is_value(f, d, f.fields[&(c.clone(), x.name.clone())], 0))
+                    p.classes[c].fields.iter().all(|x| {
+                        let t = f.fields[&(c.clone(), x.name.clone())];
+                        // Nothing copies the number where nothing copies the object.
+                        self.is_value(f, d, t, 0) || family.shared && f.takes_turns(t)
+                    })
                 });
                 if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
                     let family = &mut self.families[i];
@@ -605,6 +664,7 @@ impl Plan {
                 let family = &self.families[i];
                 if family.copy
                     || family.shared
+                    || family.begun
                     || family.storage != Storage::Value
                     || family.members.is_empty()
                 {
@@ -645,6 +705,7 @@ impl Plan {
             }
             Shape::Random | Shape::Input | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
             Shape::Builder | Shape::Iter | Shape::Stream => false,
+            Shape::Lib(_) | Shape::Guarded => !f.takes_turns(t) || d.has(&Repair::Several(f.root(t.node))),
             _ => true,
         }
     }
@@ -654,6 +715,7 @@ impl Plan {
         match &n.shape {
             Shape::Prim(_) | Shape::Void | Shape::Unknown => true,
             Shape::Str => !f.dynamic(t),
+            Shape::Fn => f.is_pointer(t),
             Shape::Class(c) => {
                 let family = self.family(c);
                 family.copy || family.storage == Storage::Pooled
@@ -835,8 +897,13 @@ impl Plan {
                             if !(makes && matches!(obj.kind, ExprKind::This)) {
                                 does.assigns.insert((class.clone(), name.clone()));
                             }
-                            if !skip.contains(&e.id) {
+                            if (!matches!(obj.kind, ExprKind::This) || !skip.contains(&e.id))
+                                && !f.young.writes.contains(&e.id)
+                            {
                                 self.written_fields.insert((class.clone(), name.clone()));
+                                if !f.given_first.contains(&target.id) {
+                                    self.late_fields.insert((class.clone(), name.clone()));
+                                }
                             }
                         }
                         if let ExprKind::Static { class, name } = &target.kind {
@@ -983,7 +1050,7 @@ impl Plan {
 }
 
 /// What a method does, with all that it calls.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Does {
     /// The fields that it assigns.
     pub assigns: Places,

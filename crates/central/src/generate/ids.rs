@@ -3,6 +3,7 @@
 
 use super::expr::mentions;
 use super::given::closing;
+use std::ops::Range;
 
 /// How often a program finds an object of a list by its id for that to have a form of its own.
 const OFTEN: usize = 12;
@@ -30,6 +31,37 @@ pub fn by_id(code: &str, pool: &str) -> (String, usize) {
     }
     out.push_str(rest);
     (out, times)
+}
+
+/// Where the closure names the id that it finds something with, if it does nothing else with it:
+/// `|id| world.units[id].x` is lent the id, and `|&id|` has it. `lent`: where all such ids are. And
+/// whether this one is the first of the closure.
+pub fn own_name(code: &str, id: Range<usize>, lent: &[usize]) -> Option<(usize, bool)> {
+    let name = &code[id.clone()];
+    let head = format!("{name}| ");
+    let at = code[..id.start].rfind(&head)?;
+    if !code[..at].trim_end_matches('&').ends_with('|') {
+        return None;
+    }
+    let body = at + head.len();
+    let mut depth = 0;
+    let end = code[body..].find(|c| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        depth < 0 || depth == 0 && matches!(c, ',' | ';')
+    });
+    let end = body + end?;
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut all = code[body..end]
+        .match_indices(name)
+        .map(|(i, _)| body + i)
+        .filter(|i| !code[..*i].ends_with(part) && !code[i + name.len()..].starts_with(part));
+    let first = all.next()?;
+    (id.end <= end && lent.contains(&first) && all.all(|i| lent.contains(&i)))
+        .then_some((at, first == id.start))
 }
 
 /// A list of the program's objects, and what finds one there.
@@ -129,6 +161,19 @@ mod tests {
         let code = "world.units[world.units[self.0].target.0].hit(world.units[at].x, rows[self.0]);";
         let expected = "world.units[world.units[self].target].hit(world.units[at].x, rows[self.0]);";
         assert_eq!(by_id(code, "units"), (expected.to_string(), 2));
+    }
+
+    #[test]
+    fn an_id_that_is_lent() {
+        let code = "units.iter().filter(|id| world.units[id].at > world.units[id].to).count()";
+        let lent: Vec<usize> = code.match_indices("[id]").map(|(i, _)| i + 1).collect();
+        let bar = code.find("id|").expect("a parameter");
+        assert_eq!(own_name(code, lent[0]..lent[0] + 2, &lent), Some((bar, true)));
+        assert_eq!(own_name(code, lent[1]..lent[1] + 2, &lent), Some((bar, false)));
+        // It is lent on where it is no index.
+        let code = "units.iter().filter(|id| world.units[id].sees(id)).count()";
+        let at = code.find("[id]").expect("an index") + 1;
+        assert_eq!(own_name(code, at..at + 2, &[at]), None);
     }
 
     #[test]

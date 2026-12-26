@@ -7,7 +7,7 @@ use super::{Gen, Wanted, exceptions, group_of};
 use crate::failures::Failures;
 use crate::infer::Facts;
 use crate::left;
-use crate::plan::{Decisions, Plan, Repair};
+use crate::plan::{Decisions, Family, Plan, Repair};
 use crate::specialize::{Closed, MethodKey};
 use crate::spread;
 use hashbrown::{HashMap, HashSet};
@@ -74,7 +74,13 @@ pub fn decide(p: &Closed, f: &Facts, d: &mut Decisions, groups: Option<&HashSet<
     wanted.retain(|w| {
         let group = match w {
             Wanted::Method(k) => group_of(p, &start.plan, k),
-            Wanted::Dispatch(family, method) => (format!("family {family}"), method.clone()),
+            Wanted::Dispatch(family, method) => {
+                let is_there = |f: &Family| f.name == *family && !p.targets(&f.name, method).is_empty();
+                if !start.plan.families.iter().any(is_there) {
+                    return false;
+                }
+                (format!("family {family}"), method.clone())
+            }
             _ => return false,
         };
         groups.is_none_or(|g| g.contains(&group))

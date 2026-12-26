@@ -316,6 +316,10 @@ impl Wishes<'_, '_> {
             StmtKind::Expr(e) => return self.inside(m, e),
             _ => {}
         }
+        // How often something new goes into a list is how long the list is.
+        if let Some(n) = crate::even::times(s) {
+            self.position(m, n);
+        }
         let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
         stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
         exprs.into_iter().for_each(|e| self.value(m, e));

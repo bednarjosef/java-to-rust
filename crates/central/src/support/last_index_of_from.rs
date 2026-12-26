@@ -3,7 +3,7 @@ pub fn last_index_of_from(text: &str, part: &str, from: i32) -> i32 {
     if from < 0 {
         return -1;
     }
-    let mut end = (offset(text, from as usize) + part.len()).min(text.len());
+    let mut end = (start_of(text, from as usize) + part.len()).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }

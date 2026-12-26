@@ -6,7 +6,7 @@ mod walk;
 use super::edits::{At, at};
 use super::ids::Pool;
 use super::snake;
-use super::syntax::{names_in, takes_world, type_name};
+use super::syntax::{names_in, parsed, takes_world, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use walk::Walk;
@@ -87,7 +87,7 @@ pub fn of_world(
     if !text.contains("struct World {") {
         return None;
     }
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut stay = stay.clone();
     loop {
         let mut functions = found(&file, pools, &stay);
@@ -232,7 +232,12 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
     };
     let bases: Vec<String> = functions.iter().map(base).collect();
     for (i, f) in functions.iter_mut().enumerate() {
-        let noun = f.pool().map_or_else(|| snake(&f.of), |i| nouns[i].clone());
+        // What works on all that is shared needs no word for that.
+        let noun = match f.pool() {
+            Some(i) => nouns[i].clone(),
+            None if f.of.is_empty() => String::new(),
+            None => snake(&f.of),
+        };
         let several = bases.iter().filter(|b| **b == bases[i]).count() > 1 || taken.contains(&bases[i]);
         let whole = if several && !noun.is_empty() && !bases[i].ends_with(&noun) {
             format!("{}_{noun}", bases[i].trim_end_matches('_'))
@@ -248,7 +253,10 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
         f.method = name;
         f.made = pools.iter().position(|p| f.gives.split(' ').any(|w| w == p.id)).map(|i| nouns[i].clone());
         let free = |names: [String; 4]| {
-            names.into_iter().find(|n| !f.words.contains(n)).unwrap_or_else(|| "the_id".to_string())
+            names
+                .into_iter()
+                .find(|n| !n.is_empty() && !f.words.contains(n))
+                .unwrap_or_else(|| "the_id".to_string())
         };
         let id = free([noun.clone(), "id".into(), format!("{noun}_id"), format!("{noun}_index")]);
         let object = free([noun.clone(), "this".into(), format!("this_{noun}"), format!("{noun}_there")]);
@@ -259,5 +267,25 @@ fn named(functions: &mut [Function], pools: &[Pool], mut taken: HashSet<String>)
         if matches!(f.how, How::Object(_)) && f.words.contains("id") {
             f.id = format!("{noun}_id");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_call_is_given_outlives_what_is_worked_out_before_it() {
+        let units = Pool { name: "units".into(), of: "Unit".into(), id: "UnitId".into() };
+        let text = "struct World {\nunits: Vec<Unit>,\n}\n\n\
+                    impl UnitId {\nfn hit(self, by: Option<&Tool>, times: i32, world: &mut World) {\n\
+                    world.units[self.0].hits += times;\n}\n\n\
+                    fn next(self, world: &mut World) -> i32 {\nworld.units[self.0].hits -= 1;\n1\n}\n\n\
+                    fn step(self, world: &mut World) {\n\
+                    self.hit(world.units[self.0].tool.clone().as_deref(), self.next(world), world);\n}\n}\n";
+        let (new, _) = of_world(text, &[units], &HashSet::new(), None).expect("there are methods");
+        let new = unmarked(&new);
+        assert!(new.contains(".tool.clone();\nlet times = self.next("), "{new}");
+        assert!(new.contains("by.as_deref(), times"), "{new}");
     }
 }

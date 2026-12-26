@@ -567,7 +567,7 @@ impl<'a> Find<'a> {
         }
         let node = self.facts.root(ty.node);
         match self.facts.shape(self.facts.arg(ty, 0)) {
-            Shape::Prim(t) if whole(t) => Some((Place::Elements(node), t.clone())),
+            Shape::Prim(t) if whole(t) => Some((Place::Elements(self.facts.first_alike(node)), t.clone())),
             _ => None,
         }
     }
@@ -914,12 +914,14 @@ impl<'a> Find<'a> {
                 },
                 _ => out.elements = true,
             },
-            ExprKind::Call { class, method, direct, .. } => {
+            ExprKind::Call { class, method, direct, args, .. } => {
                 for to in self.targets(class, method, *direct) {
                     out.calls.extend(self.touches.of(&to));
                 }
+                out.calls.extend(self.touches.handed(args));
             }
-            ExprKind::New { ctor, .. } => {
+            ExprKind::New { ctor, args } => {
+                out.calls.extend(self.touches.handed(args));
                 if let Type::Class(c, _) = &e.ty {
                     out.calls.extend(self.touches.of(&(c.clone(), ctor.clone())));
                 }
@@ -1232,9 +1234,8 @@ impl<'a> Find<'a> {
             _ if same_stream(name) => return,
             "array.copy" => (&args[2], vec![from(0)]),
             "add_all" => (&args[0], vec![from(1)]),
-            "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy" => {
-                (e, vec![from(0)])
-            }
+            "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy"
+            | "stream.to_array" => (e, vec![from(0)]),
             "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
             _ if name.contains(".new") || matches!(name, "array.empty" | "list.sized") => return,
             _ => {
@@ -1249,9 +1250,8 @@ impl<'a> Find<'a> {
         };
         if let Some((to, ty)) = self.elements(to) {
             // What is copied as a whole has the type that it had.
-            let from = matches!(name, "array.copy" | "array.copy_of" | "array.copy_range" | "array.clone")
-                .then(|| self.elements(&args[0]))
-                .flatten();
+            let whole = ["array.copy", "array.copy_of", "array.copy_range", "array.clone", "stream.to_array"];
+            let from = whole.contains(&name).then(|| self.elements(&args[0])).flatten();
             self.together.extend(from.map(|(from, _)| (to.clone(), from)));
             flows.into_iter().for_each(|f| self.flow(to.clone(), &ty, f));
         }
@@ -1279,7 +1279,8 @@ impl<'a> Find<'a> {
     fn fix(&mut self, e: &Expr) {
         if let Some(ty) = self.type_of(e) {
             let nodes = self.within(ty);
-            self.fixed.extend(nodes.into_iter().map(|(node, _)| Place::Elements(node)));
+            let first = |node| Place::Elements(self.facts.first_alike(node));
+            self.fixed.extend(nodes.into_iter().map(|(node, _)| first(node)));
         }
     }
 
@@ -2272,6 +2273,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "array.copy_of"
                     | "array.copy_range"
                     | "array.clone"
+                    | "stream.to_array"
                     | "deque.push_front"
                     | "deque.push_back"
                     | "list.push_value"

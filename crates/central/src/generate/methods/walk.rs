@@ -4,11 +4,11 @@
 use super::{Function, How, MARK};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::ids::Pool;
-use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name};
+use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name, values};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 use syn::punctuated::Punctuated;
-use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 /// Methods of the library's that change what they are called on.
@@ -32,12 +32,15 @@ const CHANGING: [&str; 16] = [
 ];
 
 /// The function that the walk is in.
+#[derive(Default)]
 struct Here<'a> {
     /// It is one that becomes a method.
     method: Option<&'a Function>,
     /// The type whose `impl` it is in.
     of: String,
     words: HashSet<String>,
+    /// What its own values are called: such a name is no function there.
+    values: HashSet<String>,
 }
 
 pub struct Walk<'a> {
@@ -100,7 +103,7 @@ impl<'a> Walk<'a> {
             alone,
             looking,
             edits: Edits::new(text),
-            here: Here { method: None, of: String::new(), words: HashSet::new() },
+            here: Here::default(),
             given: 0,
             statements: Vec::new(),
             objects: HashMap::new(),
@@ -140,7 +143,7 @@ impl<'a> Walk<'a> {
             names_in(quote::ToTokens::to_token_stream(block), &mut words);
             names_in(quote::ToTokens::to_token_stream(&sig.inputs), &mut words);
         }
-        self.here = Here { method, of: of.to_string(), words };
+        self.here = Here { method, of: of.to_string(), words, values: values(sig, block) };
         self.changes = 0;
         self.objects.clear();
         visit::visit_signature(self, sig);
@@ -256,8 +259,14 @@ impl<'a> Walk<'a> {
                     _ => f.rest[i - own].0.clone(),
                 };
                 let name = self.fresh(name.trim_end_matches('_'));
-                let part = at(*p);
-                first.push_str(&format!("let {name} = {};\n", self.edits.rendered(&part)));
+                let part = at(lent_from(p));
+                let value = self.edits.rendered(&part);
+                // A function value has the type that it is wanted as.
+                let given = f.rest.get(i.wrapping_sub(own)).map(|r| self.edits.text(&r.1));
+                let ty = given.and_then(|p| Some(p.split_once(": ")?.1));
+                let ty = ty.filter(|t| value.contains("Rc::new(") && t.contains("dyn ") && !t.contains('\''));
+                let ty = ty.map(|t| format!(": {t}")).unwrap_or_default();
+                first.push_str(&format!("let {name}{ty} = {value};\n"));
                 self.edits.instead(part, name);
             }
         }
@@ -339,6 +348,19 @@ impl<'a> Walk<'a> {
             Expr::Field(f) if matches!(&f.member, syn::Member::Unnamed(n) if n.index == 0) => Some(&f.base),
             _ => None,
         }
+    }
+}
+
+/// What a value is lent from, if that is made only for it: `x.cloned()` in `x.cloned().as_ref()`.
+fn lent_from(e: &Expr) -> &Expr {
+    match e {
+        Expr::MethodCall(c)
+            if ["as_ref", "as_deref", "as_slice", "as_str"].iter().any(|n| c.method == n)
+                && matches!(*c.receiver, Expr::MethodCall(_) | Expr::Call(_)) =>
+        {
+            lent_from(&c.receiver)
+        }
+        _ => e,
     }
 }
 
@@ -435,7 +457,8 @@ impl<'a> Visit<'a> for Walk<'a> {
                 return;
             }
         }
-        if let Some(i) = self.named_by(&p.path) {
+        let value = p.path.get_ident().is_some_and(|n| self.here.values.contains(&n.to_string()));
+        if let Some(i) = self.named_by(&p.path).filter(|_| !value) {
             self.bad.insert(i);
         }
         visit::visit_expr_path(self, p);

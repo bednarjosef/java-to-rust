@@ -281,6 +281,22 @@ pub fn import(text: &str, start: usize, end: usize) -> (usize, usize) {
     }
 }
 
+/// `let Some(name) = value else { .. };` as `if value.is_none() { .. }`, where nothing has a use for
+/// the name at `place`: what is there instead, and what it replaces.
+pub fn without_name(text: &str, place: usize) -> Option<(usize, usize, String)> {
+    let start = text[..place].strip_suffix("let Some(")?.len();
+    let (_, rest) = text[place..].split_once(") = ")?;
+    let (value, _) = rest.split_once(" else {")?;
+    let plain = value.strip_prefix('&').unwrap_or(value);
+    if !plain.chars().all(|c| is_name(c) || ".()?:".contains(c)) {
+        return None;
+    }
+    let block = text.len() - rest.len() + value.len() + " else ".len();
+    let end = block + crate::generate::closing(&text[block..])? + 1;
+    let whole = end + usize::from(text[end..].starts_with(';'));
+    Some((start, whole, format!("if {plain}.is_none() {}", &text[block..end])))
+}
+
 /// The text without the blocks for a type's functions that have none.
 pub fn without_empty(mut text: String) -> String {
     let mut at = 0;
