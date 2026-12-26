@@ -72,6 +72,13 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
         };
         out.push(("uuid", random));
     }
+    // What finds one by its name asks for them all.
+    let digests = |of: &str| text.contains(&format!("use {of}::")) || text.contains("digest_by(");
+    for (name, of) in [("sha2", "sha2"), ("sha1", "sha1"), ("md-5", "md5")] {
+        if digests(of) {
+            out.push((name, "\"0.10\""));
+        }
+    }
     if text.contains("num_bigint::") {
         out.push(("num-bigint", "\"0.4\""));
     }
@@ -130,7 +137,9 @@ fn built(crates: &[(&str, &str)], name: &str) -> Result<Vec<String>, String> {
     for line in String::from_utf8_lossy(&run.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let name = message["target"]["name"].as_str().unwrap_or_default();
-        let ours = crates.iter().any(|c| c.0.replace('-', "_") == name);
+        // The package `md-5` makes the crate `md5`.
+        let package = message["package_id"].as_str().unwrap_or_default();
+        let ours = crates.iter().any(|c| package.contains(&format!("#{}@", c.0)));
         for file in message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
             places.extend(Path::new(file).parent().map(Path::to_path_buf));
             if ours && file.ends_with(".rlib") {

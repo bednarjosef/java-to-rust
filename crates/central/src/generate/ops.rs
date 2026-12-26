@@ -1554,7 +1554,7 @@ impl Gen<'_> {
                 let a = self.ordering(t);
                 self.leave(c.1);
                 let b = self.ordering(other);
-                (super::expr::two_ways(&c.0, &a.0, &b.0), BLOCK)
+                super::expr::either(&c.0, a, b)
             }
             // `a - b` is how some compare numbers.
             ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() => {
@@ -1673,7 +1673,7 @@ impl Gen<'_> {
                 let first = self.order(t, a.clone(), b.clone());
                 self.leave(test.1);
                 let other = self.order(e, a, b);
-                (super::expr::two_ways(&test.0, &first.0, &other.0), BLOCK)
+                super::expr::either(&test.0, first, other)
             }
             _ => {
                 let v = self.applied(by, &[a, b]);
@@ -3343,6 +3343,14 @@ impl Gen<'_> {
         if self.map_kind(t) == MapKind::Linked { "shift_remove" } else { "remove" }
     }
 
+    /// The type in Rust of the bytes in an array.
+    pub fn byte_type(&self, t: Ty) -> &'static str {
+        match self.f.shape(self.f.arg(t, 0)) {
+            Shape::Prim(of) => super::prim(of),
+            _ => "i8",
+        }
+    }
+
     /// The keys of a map, or a set's elements, are looked up: what that takes.
     pub fn need_key(&mut self, t: Ty) {
         let k = self.f.arg(t, 0);
@@ -4290,6 +4298,7 @@ impl Gen<'_> {
                     || matches!(
                         e.ty,
                         Type::I8
+                            | Type::U8
                             | Type::I16
                             | Type::I32
                             | Type::I64
@@ -5586,7 +5595,9 @@ impl Gen<'_> {
             let (p, key) = self.inline(&args[0], &[(elem, Mode::Ref)], false, Inline::Own);
             let simple = matches!(
                 self.f.shape(key.ty),
-                Shape::Prim(Type::I32 | Type::I64 | Type::Bool | Type::Char | Type::I16 | Type::I8)
+                Shape::Prim(
+                    Type::I32 | Type::I64 | Type::Bool | Type::Char | Type::I16 | Type::I8 | Type::U8
+                )
             );
             if simple && !key.null {
                 return format!("sort_by_key(|{p}| {})", key.code);
@@ -5807,6 +5818,10 @@ impl Gen<'_> {
                     return out!("{s}.chars().nth({i}).unwrap()");
                 }
                 self.own_val(format!("{s}.as_bytes()[{i}] as char"), AS, ty)
+            }
+            "str.last" => {
+                self.panics = true;
+                out!("{}.chars().next_back().unwrap()", text!(0))
             }
             "str.sub" | "str.sub_from" => {
                 let fate = self.index_fate("TextIndex", false).0;
@@ -6099,14 +6114,18 @@ impl Gen<'_> {
                     "c as u8"
                 };
                 let text = text!(0);
-                self.made(format!("{text}.chars().map(|c| {bytes} as i8).collect::<Vec<i8>>()"), ty)
+                let of = self.byte_type(ty);
+                let bytes = if of == "i8" { format!("{bytes} as i8") } else { bytes.to_string() };
+                self.made(format!("{text}.chars().map(|c| {bytes}).collect::<Vec<{of}>>()"), ty)
             }
             "str.from_bytes" if is_latin(args) => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let of = self.byte_type(v.ty);
                 let bytes = tight(&v.code, v.prec, ATOM);
                 let bytes = bytes.strip_suffix(".to_vec()").unwrap_or(&bytes);
-                out!("{bytes}.iter().map(|&b| char::from(b as u8)).collect::<String>()")
+                let one = if of == "i8" { "char::from(b as u8)" } else { "char::from(b)" };
+                out!("{bytes}.iter().map(|&b| {one}).collect::<String>()")
             }
             "str.bytes" | "str.from_bytes"
                 if args.len() > 1 && !crate::settings::encoded(name, args, |_| None) =>
@@ -6115,34 +6134,59 @@ impl Gen<'_> {
                     ExprKind::Str(of) if of.starts_with("UTF-16") => of.as_str(),
                     _ => "",
                 };
-                let units = |end| format!("encode_utf16().flat_map(u16::to_{end}_bytes).map(|b| b as i8)");
+                let to = self.byte_type(ty);
+                let cast = if to == "i8" { ".map(|b| b as i8)" } else { "" };
+                let units = |end| format!("encode_utf16().flat_map(u16::to_{end}_bytes){cast}");
                 match (name, of) {
                     ("str.bytes", "UTF-16BE" | "UTF-16LE") => {
                         let units = units(if of == "UTF-16BE" { "be" } else { "le" });
                         let text = text!(0);
-                        self.made(format!("{text}.{units}.collect::<Vec<i8>>()"), ty)
+                        self.made(format!("{text}.{units}.collect::<Vec<{to}>>()"), ty)
                     }
                     ("str.bytes", _) => {
                         self.helpers.insert("encoded");
                         let (text, of) = (self.text_of(&args[0]), self.text_of(&args[1]));
-                        self.made(format!("encoded({text}, {of})"), ty)
+                        let signed = if to == "i8" {
+                            ".into_iter().map(|b| b as i8).collect::<Vec<i8>>()"
+                        } else {
+                            ""
+                        };
+                        self.made(format!("encoded({text}, {of}){signed}"), ty)
                     }
                     _ => {
                         self.helpers.insert("decoded");
                         let v = self.val(&args[0], false);
                         let v = self.solid(v, false);
-                        let bytes = self.adapt_ref(&v, false);
+                        let bytes = if self.byte_type(v.ty) == "i8" {
+                            let bytes = tight(&v.code, v.prec, ATOM);
+                            format!("&{bytes}.iter().map(|&b| b as u8).collect::<Vec<_>>()")
+                        } else {
+                            self.adapt_ref(&v, false)
+                        };
                         out!("decoded({bytes}, {})", self.text_of(&args[1]))
                     }
                 }
+            }
+            "str.bytes" if self.byte_type(ty) == "u8" => {
+                let text = text!(0);
+                Val { mode: Mode::Ref, ..out!("{text}.as_bytes()") }
             }
             "str.bytes" => {
                 let text = text!(0);
                 self.made(format!("{text}.bytes().map(|b| b as i8).collect::<Vec<i8>>()"), ty)
             }
-            "str.from_bytes" => {
+            "array.signed" => {
                 let v = self.val(&args[0], false);
                 let v = self.solid(v, false);
+                let bytes = tight(&v.code, v.prec, ATOM);
+                self.made(format!("{bytes}.iter().map(|&b| b as i8).collect::<Vec<_>>()"), ty)
+            }
+            "str.from_bytes" => {
+                let v = self.container(&args[0], false);
+                if self.byte_type(v.ty) == "u8" {
+                    let bytes = self.adapt_ref(&v, false);
+                    return out!("String::from_utf8_lossy({bytes}).into_owned()");
+                }
                 let bytes = tight(&v.code, v.prec, ATOM);
                 let bytes = bytes.strip_suffix(".to_vec()").unwrap_or(&bytes);
                 out!(
@@ -7291,6 +7335,7 @@ impl Gen<'_> {
             }
             _ if name.starts_with("big.") => self.big(e, name, args),
             _ if name.starts_with("uuid.") => self.uuid(e, name, args),
+            _ if name.starts_with("digest.") => self.digest(e, name, args),
             "resource" => match &args[0].kind {
                 ExprKind::Str(file) if self.p.resources.contains_key(file) => {
                     let code = included(file);

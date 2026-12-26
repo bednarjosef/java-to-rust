@@ -64,7 +64,9 @@ impl<'a> Uses<'a> {
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => {
                 self.looks(l);
             }
-            ExprKind::Op(name, args) if name == "array.equals" => args.iter().for_each(|a| self.looks(a)),
+            ExprKind::Op(name, args) if matches!(name.as_str(), "array.equals" | "digest.of") => {
+                args.iter().for_each(|a| self.looks(a))
+            }
             ExprKind::Op(name, args) if looks(name) => args.iter().take(1).for_each(|a| self.looks(a)),
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => self.changes(target),
             ExprKind::Call { class, method, args, direct, .. } => {

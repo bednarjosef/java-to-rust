@@ -1,6 +1,8 @@
 //! What a pattern of a text says: which of its parts are there whenever it matches, and whether it
 //! can match nothing at all.
 
+use crate::ir::{Expr, ExprKind, walk, walk_expr};
+use crate::specialize::Closed;
 use std::collections::BTreeSet;
 
 /// A pattern: the ways in which it can match, each a row of pieces.
@@ -441,6 +443,23 @@ impl Reader {
         }
         Some((least, varies, keeps))
     }
+}
+
+/// Whether a text of the program, which puts its patterns together, looks around in one or back at
+/// what it has found.
+pub fn around(p: &Closed) -> bool {
+    const SIGNS: [&str; 6] = ["(?=", "(?!", "(?<=", "(?<!", "(?>", "\\k<"];
+    let mut found = false;
+    let mut see = |e: &Expr| {
+        found |= matches!(&e.kind, ExprKind::Str(s) if SIGNS.iter().any(|sign| s.contains(sign)));
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+    }
+    let constants = p.classes.values().flat_map(|c| &c.constants).flat_map(|c| &c.args);
+    let first = p.statics.iter().filter_map(|s| s.init.as_ref());
+    constants.chain(first).for_each(|e| walk_expr(e, &mut see, &mut |_| {}));
+    found
 }
 
 #[cfg(test)]
