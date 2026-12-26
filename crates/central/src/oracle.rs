@@ -496,6 +496,7 @@ impl Oracle<'_> {
         let mut blamed: Vec<MethodKey> = Vec::new();
         // The fewest complaints so far, and the round that had them.
         let mut fewest = (usize::MAX, 0);
+        let mut last = usize::MAX;
         // How many of the last rounds found something wrong with each method.
         let mut wrong: HashMap<MethodKey, usize> = HashMap::new();
         for round in 0..rounds {
@@ -556,9 +557,10 @@ impl Oracle<'_> {
                 .map(|e| (e, remedy(&draft.written, &marks, &places, e, &draft.repairs, banned)))
                 .collect();
             // One cause can bring several complaints. Objects go to a pool only for those that are
-            // left once what is cheaper has been tried.
+            // left once what is cheaper has been tried, and no longer helps.
             let light = |r: &Option<Repair>| r.as_ref().is_some_and(|r| cost(r) < POOL);
-            if found.iter().any(|(_, r)| light(r)) {
+            let helped = checked.errors.len() < std::mem::replace(&mut last, checked.errors.len());
+            if helped && found.iter().any(|(_, r)| light(r)) {
                 found.retain(|(_, r)| r.is_none() || light(r));
             }
             let lines = |e: &Complaint| {
@@ -1648,6 +1650,20 @@ fn remedy(
     // What a type says does not make a loan last.
     if e.borrows {
         found.retain(|r| !matches!(r, Repair::Typed(..)));
+    }
+    // `let row = name.and_then(|it| world.rows.get(it)).unwrap();`: the loan starts within what the
+    // local gets, which can be a copy of its own.
+    if found.is_empty() && e.borrows {
+        let gets = |start: usize| {
+            let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+            let mark = marks.iter().find(|m| m.0 >= line && m.1 <= start)?;
+            let named = text[line..mark.0].trim().strip_prefix("let ")?.strip_suffix(" =")?;
+            let whole = !text[mark.1..start].contains(';');
+            new(mark.2).filter(|r| {
+                whole && matches!(r, Repair::Own(_, own) if own == named.trim_start_matches("mut "))
+            })
+        };
+        found = e.spans.iter().filter_map(|s| gets(s.0)).collect();
     }
     // A loan that what is called gives back can start at what the call is given.
     if found.is_empty() && e.borrows {

@@ -38,11 +38,17 @@ pub fn find(p: &Closed) -> There {
         let mut w = Walker { p, effects: &effects, gives: &gives, known: Vec::new(), out: &mut out };
         w.stmts(m.body.as_deref().unwrap_or_default());
     }
+    out.demanded = demanded(p, &effects);
     if !caught.contains("Null") {
-        out.demanded = demanded(p, &effects);
         out.empty = only_read_through(p, &out.demanded);
+    }
+    {
         for (k, m) in &p.methods {
-            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded, late: true };
+            let sees = effects.sees(k);
+            if sees.missing {
+                continue;
+            }
+            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded, late: true, sees };
             for e in turns::read_at_once(&demand, m).0 {
                 sides(e, &mut out.turns);
             }
@@ -122,7 +128,7 @@ fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
 }
 
 /// What running a method, and what it calls, does.
-struct Effects<'a> {
+struct Effects {
     assigns: HashMap<MethodKey, Places>,
     /// The fields that code assigns which no call names: functions kept as values, and what
     /// printing and comparing objects runs.
@@ -133,16 +139,39 @@ struct Effects<'a> {
     ends: HashSet<MethodKey>,
     /// The same for the functions that are kept as values.
     functions_end: bool,
-    /// The classes of failures that the program catches somewhere.
-    handled: BTreeSet<String>,
-    /// The failures that the program catches: to end in one of them shows, too.
-    caught: &'a BTreeSet<&'static str>,
+    /// The failures that something in the program catches: to end in one of them shows, too.
+    handled: Sees,
+    /// Those that something catches around some call of a method, or in it.
+    sees: HashMap<MethodKey, Sees>,
 }
 
-impl<'a> Effects<'a> {
-    fn new(p: &Closed, caught: &'a BTreeSet<&'static str>) -> Effects<'a> {
+/// The failures that something catches.
+#[derive(Clone, Default)]
+struct Sees {
+    /// The classes that the `catch`es name.
+    classes: BTreeSet<String>,
+    /// Those of the machine.
+    machine: BTreeSet<&'static str>,
+    /// Whether a value that is missing is one of them.
+    missing: bool,
+}
+
+impl Sees {
+    fn new(p: &Closed, classes: BTreeSet<String>, caught: &BTreeSet<&'static str>) -> Sees {
+        let class = |kind: &str| p.failures.get(kind).map_or("", String::as_str);
+        let seen = |kind: &&&'static str| crate::failures::observes(p, class(kind), &classes);
+        let machine: BTreeSet<&'static str> = caught.iter().filter(seen).copied().collect();
+        Sees { missing: machine.contains("Null"), machine, classes }
+    }
+}
+
+impl Effects {
+    fn new(p: &Closed, caught: &BTreeSet<&'static str>) -> Effects {
         let mut calls: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
-        let handled = handled(p);
+        let (handled, around) = handled(p);
+        let handled = Sees::new(p, handled, caught);
+        let sees: HashMap<MethodKey, Sees> =
+            around.into_iter().map(|(k, classes)| (k, Sees::new(p, classes, caught))).collect();
         // What each assigns, whether it is loud, and whether it can end the program.
         let mut does: HashMap<MethodKey, (Places, bool, bool)> = HashMap::new();
         let mut functions: Vec<MethodKey> = Vec::new();
@@ -151,12 +180,10 @@ impl<'a> Effects<'a> {
         let mut unseen = Places::default();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
-            if matches!(
-                k.1.split('/').next(),
-                Some("toString" | "equals" | "hashCode" | "compareTo" | "compare")
-            ) {
+            if is_unseen(k) {
                 hidden.push(k.clone());
             }
+            let sees = &sees[k];
             let mut called = HashSet::new();
             let mut assigned = Places::default();
             let mut thrown = false;
@@ -167,7 +194,8 @@ impl<'a> Effects<'a> {
                 &mut |e| {
                     called.extend(targets(p, e));
                     assigned_field(e).into_iter().for_each(|f| assigned.insert(f));
-                    ends |= matches!(&e.kind, ExprKind::Op(op, _) if op == "sys.exit") || fails(e, caught);
+                    ends |=
+                        matches!(&e.kind, ExprKind::Op(op, _) if op == "sys.exit") || fails(e, &sees.machine);
                     noisy |= ends || matches!(&e.kind, ExprKind::Op(op, _) if is_loud(op));
                     if let ExprKind::Lambda { body, .. } = &e.kind {
                         walk(
@@ -176,15 +204,15 @@ impl<'a> Effects<'a> {
                                 assigned_field(x).into_iter().for_each(|f| unseen.insert(f));
                                 hidden.extend(targets(p, x));
                                 functions.extend(targets(p, x));
-                                functions_end |= fails(x, caught);
+                                functions_end |= fails(x, &handled.machine);
                             },
-                            &mut |s| functions_throw |= throws(p, s, &handled),
+                            &mut |s| functions_throw |= throws(p, s, &handled.classes),
                         );
                     }
                 },
                 &mut |s| {
                     thrown |= matches!(s.kind, StmtKind::Throw(_));
-                    throwing |= throws(p, s, &handled);
+                    throwing |= throws(p, s, &sees.classes);
                 },
             );
             does.insert(k.clone(), (assigned, noisy || thrown, ends || throwing));
@@ -203,7 +231,11 @@ impl<'a> Effects<'a> {
         for k in hidden {
             assigns.get(&k).into_iter().for_each(|a| _ = unseen.join(a));
         }
-        Effects { assigns, unseen, loud, ends, functions_end, handled, caught }
+        Effects { assigns, unseen, loud, ends, functions_end, handled, sees }
+    }
+
+    fn sees(&self, k: &MethodKey) -> &Sees {
+        self.sees.get(k).unwrap_or(&self.handled)
     }
 
     /// The fields that `e` alone, without what is in it, assigns.
@@ -225,17 +257,61 @@ impl<'a> Effects<'a> {
     }
 }
 
-/// The classes of failures that something in the program catches.
-fn handled(p: &Closed) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for m in p.methods.values() {
-        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-            if let StmtKind::Try { catches, .. } = &s.kind {
-                out.extend(catches.iter().flat_map(|c| c.classes.iter().cloned()));
+/// Whether the program runs the method without a call that says so.
+fn is_unseen(k: &MethodKey) -> bool {
+    matches!(k.1.split('/').next(), Some("toString" | "equals" | "hashCode" | "compareTo" | "compare"))
+}
+
+/// The classes of failures that something in the program catches; and for each method, those that
+/// something catches around a call of it, the calls of its callers included, or in it.
+fn handled(p: &Closed) -> (BTreeSet<String>, HashMap<MethodKey, BTreeSet<String>>) {
+    let mut all = BTreeSet::new();
+    let mut around: HashMap<MethodKey, BTreeSet<String>> = HashMap::new();
+    // A function value can be called from anywhere, and so can what it calls.
+    let mut anywhere: HashSet<MethodKey> = HashSet::new();
+    // What only counts in the method itself.
+    let mut within: Vec<(MethodKey, Option<BTreeSet<String>>)> = Vec::new();
+    let mut callers: HashMap<MethodKey, HashSet<MethodKey>> = HashMap::new();
+    for (k, m) in &p.methods {
+        let body = m.body.as_deref().unwrap_or_default();
+        around.entry(k.clone()).or_default();
+        if is_unseen(k) {
+            anywhere.insert(k.clone());
+        }
+        let mut look = |e: &Expr| {
+            targets(p, e).into_iter().for_each(|t| _ = callers.entry(t).or_default().insert(k.clone()));
+            if let ExprKind::Lambda { body, .. } = &e.kind {
+                within.push((k.clone(), None));
+                walk(body, &mut |e| anywhere.extend(targets(p, e)), &mut |_| {});
             }
+        };
+        walk(body, &mut look, &mut |_| {});
+        walk(body, &mut |_| {}, &mut |s| {
+            let StmtKind::Try { resources, body, catches, .. } = &s.kind else { return };
+            let classes: BTreeSet<String> = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
+            all.extend(classes.iter().cloned());
+            within.push((k.clone(), Some(classes.clone())));
+            let mut called = |e: &Expr| {
+                for t in targets(p, e) {
+                    around.entry(t).or_default().extend(classes.iter().cloned());
+                }
+            };
+            walk(body, &mut called, &mut |_| {});
+            resources.iter().for_each(|r| walk_expr(&r.init, &mut called, &mut |_| {}));
         });
     }
-    out
+    for k in anywhere {
+        around.insert(k, all.clone());
+    }
+    spread(&mut around, &callers, |a, b| {
+        let before = a.len();
+        a.extend(b.iter().cloned());
+        a.len() > before
+    });
+    for (k, classes) in within {
+        around.entry(k).or_default().extend(classes.unwrap_or_else(|| all.clone()));
+    }
+    (all, around)
 }
 
 /// Whether the statement ends in a failure that something in the program can catch.
@@ -382,7 +458,7 @@ fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
 
 struct Walker<'a> {
     p: &'a Closed,
-    effects: &'a Effects<'a>,
+    effects: &'a Effects,
     gives: &'a gives::Gives<'a>,
     known: Vec<Fact>,
     out: &'a mut There,
@@ -770,7 +846,12 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
         let mut found = out.clone();
         for (k, m) in &p.methods {
             let Some(body) = &m.body else { continue };
-            let again = turns::read_at_once(&Demand { p, effects, name: "", known: &out, late: true }, m).1;
+            let sees = effects.sees(k);
+            if sees.missing {
+                continue;
+            }
+            let d = Demand { p, effects, name: "", known: &out, late: true, sees };
+            let again = turns::read_at_once(&d, m).1;
             for (i, param) in m.params.iter().enumerate() {
                 if param.ty.is_prim() || again.contains(&i) {
                     found.extend(again.contains(&i).then(|| (k.clone(), i)));
@@ -779,7 +860,7 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
                 if crate::specialize::assigns(body, &param.name) {
                     continue;
                 }
-                let d = Demand { p, effects, name: &param.name, known: &out, late: true };
+                let d = Demand { name: &param.name, ..d };
                 if d.fails_without(body) {
                     found.insert((k.clone(), i));
                 }
@@ -901,12 +982,13 @@ fn only_read_through(p: &Closed, demanded: &HashSet<(MethodKey, usize)>) -> Hash
 #[derive(Clone, Copy)]
 struct Demand<'a> {
     p: &'a Closed,
-    effects: &'a Effects<'a>,
+    effects: &'a Effects,
     name: &'a str,
     known: &'a HashSet<(MethodKey, usize)>,
     /// Whether it is as well to fail before the program does something else that shows, if it is certain
     /// to fail after that.
     late: bool,
+    sees: &'a Sees,
 }
 
 impl Demand<'_> {
@@ -943,7 +1025,7 @@ impl Demand<'_> {
 
     fn expr(&self, e: &Expr) -> First {
         match self.first(e) {
-            First::Nothing if fails(e, self.effects.caught) => First::Other,
+            First::Nothing if fails(e, &self.sees.machine) => First::Other,
             first => first,
         }
     }
