@@ -377,8 +377,8 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, assured, certain, chained, direct, maybe, one_name, otherwise, plainly, repeated, shorter,
-        spared, steady, tails, through, unused, usual, which,
+        apart, assured, certain, chained, direct, itself, maybe, one_name, otherwise, placed, plainly,
+        repeated, shorter, spared, steady, sure, tails, through, unused, usual, which,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -389,6 +389,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "chained" => chained::chained(text),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
+        "itself" => itself::itself(text, &none).map(|(new, _)| new),
         "lent" => steady::lent(text, &none),
         "maybe" => maybe::maybe(text),
         "mostly" => usual::mostly(text),
@@ -401,7 +402,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "shared_lent" => steady::shared(text, true, &none),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
+        "parts" => steady::parts(text, &none),
+        "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "sure" => sure::sure(text),
         "through" => ways(through::What::Values),
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),

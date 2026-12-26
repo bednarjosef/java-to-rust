@@ -3947,7 +3947,13 @@ impl Gen<'_> {
                 }
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
-                let mut test = self.negated_inline(&args[1], elem);
+                // The test can change what it looks at, as long as it is in a list.
+                let changing = matches!(self.f.shape(t), Shape::List | Shape::Deque)
+                    && !self.is_queue(t)
+                    && self.changes_param(&args[1], 0)
+                    && !self.is_copy(elem);
+                let retain = if changing { "retain_mut" } else { "retain" };
+                let mut test = self.negated_inline(&args[1], elem, changing);
                 if self.is_queue(t)
                     && let Some((p, rest)) = test.strip_prefix('|').and_then(|t| t.split_once('|'))
                 {
@@ -3955,15 +3961,15 @@ impl Gen<'_> {
                 }
                 if (e.ty == Type::Void || top) && reaches(&test, &b) {
                     // The test looks at what the list is a part of: the list is out of it so long.
-                    let code = self.retained(&args[0], &b, &test, &args[1]);
+                    let code = self.retained(&args[0], &b, &format!("{retain}({test})"), &args[1]);
                     return self.own_val(code, ATOM, ty);
                 }
                 if e.ty == Type::Void || top {
-                    return out!("{b}.retain({test})");
+                    return out!("{b}.{retain}({test})");
                 }
                 let before = self.free_name("before");
                 self.own_val(
-                    format!("{{ let {before} = {b}.len(); {b}.retain({test}); {b}.len() != {before} }}"),
+                    format!("{{ let {before} = {b}.len(); {b}.{retain}({test}); {b}.len() != {before} }}"),
                     BLOCK,
                     ty,
                 )
@@ -5395,7 +5401,8 @@ impl Gen<'_> {
         })
     }
 
-    /// The list `b` is out of what the test looks at while the test runs over it.
+    /// The list `b` is out of what the test looks at while the test runs over it: `test` is what is
+    /// called on the list.
     fn retained(&mut self, list: &Expr, b: &str, test: &str, f: &Expr) -> String {
         let name = self.held_as(list);
         let (take, back) = super::body::taken_out(b);
@@ -5408,16 +5415,17 @@ impl Gen<'_> {
         let alone = matches!((&f.kind, place), (ExprKind::Lambda { body, .. }, Some(place))
             if !self.plan.touches.touched(self.p, body, &place));
         let take = if alone { take } else { format!("{b}.clone()") };
-        self.pre.push_str(&format!("let mut {name} = {take};\n{name}.retain({test});\n"));
+        self.pre.push_str(&format!("let mut {name} = {take};\n{name}.{test};\n"));
         format!("{back} = {name}")
     }
 
-    fn negated_inline(&mut self, f: &Expr, elem: Ty) -> String {
+    fn negated_inline(&mut self, f: &Expr, elem: Ty, changing: bool) -> String {
         let (not, sign) = match opposite(f) {
             Some(not) => (not, ""),
             None => (f.clone(), "!"),
         };
-        let (p, v) = self.inline(&not, &[(elem, Mode::Ref)], false, Inline::Own);
+        let mode = if changing { Mode::Mut } else { Mode::Ref };
+        let (p, v) = self.inline(&not, &[(elem, mode)], false, Inline::Own);
         if sign.is_empty() {
             return format!("|{p}| {}", v.code);
         }

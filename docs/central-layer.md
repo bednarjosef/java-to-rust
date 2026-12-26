@@ -108,7 +108,10 @@ always does ([`flags.rs`](../crates/central/src/flags.rs)).
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
 that nothing reads, lists that things are only put into, classes that hold one thing, and what is only done for objects that the program
-has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
+has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. An object of an
+inner class that has nothing but the object around it is that object
+([`wrappers.rs`](../crates/central/src/wrappers.rs)): a hook has the tower that threw it for a host, and
+what it asks the host are methods of the tower. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
 ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
@@ -254,20 +257,30 @@ for one part after the other is taken apart once, `let Order::Timer { rounds, th
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, those that get the same
-constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing,
-and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
+constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing
+or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs)),
+constructors that only put it into fields, which the caller names instead,
+`Buff { name, speed: row.int("Speed")?, .. }`
+([`constructors.rs`](../crates/central/src/generate/unused/constructors.rs)), the same for a chain of calls
+such as `Config::new(wait).with_speed(4).with_dash()`, and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); what all
+callers of a function read for it from the same place, it reads itself
+([`itself.rs`](../crates/central/src/generate/itself.rs)): `self.place(x, y)` for
+`self.place(self.grid.width, x, y)`; a value has
 one name, where `let unit = target;` gave it a second one
 ([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
 push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
 `target2` is `target` where nothing needs
-the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
+the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
+called after what it is ([`this.rs`](../crates/central/src/generate/this.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
 ([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
 as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is only taken for granted is so
 once, `let target = target.unwrap();`, where it is needed first
-([`assured.rs`](../crates/central/src/generate/assured.rs)). In the same way, code that knows what
+([`assured.rs`](../crates/central/src/generate/assured.rs)), or named by the test that asks whether it is
+there ([`sure.rs`](../crates/central/src/generate/sure.rs)): `if let Some(target) = target && self.near(target)`.
+In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
 Kind::Tower(_))`, is a method, `unit.is_tower()`
@@ -283,8 +296,8 @@ that is needed for longer than the units can be lent; if
 many functions go such a way, it is a method, `self.body(order)`
 ([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
-until something else needs the list
-([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
+until something else needs the list, or `let run = self.runs[id].hunt_mut();` if they are about what is only
+there for one kind of them ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
 next statement uses, and once, has no name: `self.units[id].step()`
 ([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
 wherever rustc agrees now that each function takes no more than it needs
@@ -298,7 +311,8 @@ is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/ge
 objects that live in such a list are made like any others, and one function puts them there:
 `self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
-`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); one that has most of
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); a value that is only there to go into an object
+stands in it ([`placed.rs`](../crates/central/src/generate/placed.rs)); one that has most of
 what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
 in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
 and functions that have become the same are one ([`twins.rs`](../crates/central/src/generate/twins.rs)). A

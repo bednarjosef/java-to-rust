@@ -622,6 +622,7 @@ whole-program/CastsOfWhatIsFound
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
 whole-program/CausesGivenLater
+whole-program/CellsForWalkers
 whole-program/CertainToFailWithout
 whole-program/ChainsInTables
 whole-program/ChangedInside
@@ -736,6 +737,7 @@ whole-program/HarbourInParts
 whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HitsThatWait
+whole-program/HooksAndTheirHosts
 whole-program/HuffmanCoder
 whole-program/IdentityHeights
 whole-program/IdentityMapsAndCopies
