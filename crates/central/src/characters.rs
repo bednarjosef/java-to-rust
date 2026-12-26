@@ -48,7 +48,7 @@ pub fn improve(p: &mut Program) {
     let mut params: HashMap<At, Vec<Option<bool>>> = HashMap::new();
     for (i, c) in p.classes.iter().enumerate() {
         for (j, m) in c.methods.iter().enumerate() {
-            let of = |q: &Param| good.get(&Place::Local((i, j), q.name.clone())).copied();
+            let of = |q: &Param| good.get(&methods.local((i, j), &q.name)).copied();
             params.insert((i, j), m.params.iter().map(of).collect());
         }
     }
@@ -87,7 +87,7 @@ pub fn improve(p: &mut Program) {
             rewrite_stmts(body, &mut |e| known.change(at, e));
             every(body, &mut |s| match &mut s.kind {
                 StmtKind::Let { name, ty, init, .. } => {
-                    if let Some(none) = good.get(&Place::Local(at, name.clone())) {
+                    if let Some(none) = good.get(&methods.local(at, name)) {
                         *ty = char_type(*none);
                         init.iter_mut().for_each(|e| to_char(e, *none));
                     }
@@ -145,14 +145,14 @@ impl Change<'_> {
     fn change(&self, at: At, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Local(_) | ExprKind::Field { .. } => {
-                if let Some(none) = place(at, e).and_then(|q| self.good.get(&q)) {
+                if let Some(none) = self.methods.place(at, e).and_then(|q| self.good.get(&q)) {
                     number_of(e, *none);
                 }
             }
             ExprKind::Assign { target, value } => {
                 let none = match &mut target.kind {
                     ExprKind::Cast(c) if c.ty == Type::Char => {
-                        place(at, c).is_some_and(|q| self.good.contains_key(&q)).then_some(false)
+                        self.methods.place(at, c).is_some_and(|q| self.good.contains_key(&q)).then_some(false)
                     }
                     ExprKind::Op(name, _) if name == CODE => Some(true),
                     _ => None,
@@ -178,7 +178,7 @@ impl Change<'_> {
                 }
             }
             ExprKind::Binary { .. } => compared(e),
-            ExprKind::Logic { and: false, .. } => together(e),
+            ExprKind::Logic { .. } => together(e),
             // The character with the number -1 is this one.
             ExprKind::Cast(of) if e.ty == Type::Char => {
                 if let Some(of) = coded(of) {
@@ -224,20 +224,24 @@ impl Change<'_> {
     }
 }
 
-/// `c != null && (f(c) || g(c))` for `c != null && f(c) || c != null && g(c)`.
+/// `c != null && (f(c) || g(c))` for `c != null && f(c) || c != null && g(c)`, and the same for `&&`.
 fn together(e: &mut Expr) {
-    let ExprKind::Logic { l, r, .. } = &mut e.kind else { return };
-    let line = r.line;
-    let of = |e: &Expr| match &e.kind {
-        ExprKind::Logic { and: true, l, .. } => match &l.kind {
-            ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => {
+    let ExprKind::Logic { and, l, r } = &mut e.kind else { return };
+    let (and, line) = (*and, r.line);
+    let of = |e: &Expr, there: bool| match &e.kind {
+        ExprKind::Logic { and, l, .. } if *and == there => match &l.kind {
+            ExprKind::Binary { op, l, r }
+                if *op == if there { BinOp::Ne } else { BinOp::Eq } && matches!(r.kind, ExprKind::Null) =>
+            {
                 Some((**l).clone())
             }
             _ => None,
         },
         _ => None,
     };
-    let (Some(a), Some(b)) = (of(l), of(r)) else { return };
+    // After `c != null && ..`, `c == null || ..` is only the rest of it.
+    let rest = of(r, true).or_else(|| of(r, false).filter(|_| and));
+    let (Some(a), Some(b)) = (of(l, true), rest) else { return };
     if !crate::generate::same_place(&a, &b) || !calm(l) {
         return;
     }
@@ -247,7 +251,7 @@ fn together(e: &mut Expr) {
         return;
     };
     let (test, one, other) = (taken(test), taken(one), taken(other));
-    let either = ExprKind::Logic { and: false, l: Box::new(one), r: Box::new(other) };
+    let either = ExprKind::Logic { and, l: Box::new(one), r: Box::new(other) };
     let either = Box::new(make(Type::Bool, line, either));
     e.kind = ExprKind::Logic { and: true, l: Box::new(test), r: either };
 }
@@ -500,15 +504,6 @@ fn to_char(e: &mut Expr, none: bool) {
     }
 }
 
-/// The place that the expression reads, or that an assignment to it writes.
-fn place(at: At, e: &Expr) -> Option<Place> {
-    match &e.kind {
-        ExprKind::Local(n) => Some(Place::Local(at, n.clone())),
-        ExprKind::Field { class, name, .. } => Some(Place::Field(class.clone(), name.clone())),
-        _ => None,
-    }
-}
-
 /// The methods that calls reach.
 #[derive(Default)]
 struct Methods {
@@ -516,16 +511,16 @@ struct Methods {
     first: HashMap<At, At>,
     /// The method that a class has or gets from one above it.
     of: HashMap<(String, String), At>,
-    /// The first ones of those that are the only ones, and of all that others than the program call.
-    alone: HashSet<At>,
+    /// The first ones of those that others than the program call.
     open: HashSet<At>,
+    /// The places of the parameters, by their names.
+    params: HashMap<(At, String), usize>,
 }
 
 impl Methods {
     fn of(p: &Program) -> Methods {
         let places: HashMap<&str, usize> = p.classes.iter().enumerate().map(|(i, c)| (&*c.name, i)).collect();
         let mut out = Methods::default();
-        let mut whole: HashMap<At, usize> = HashMap::new();
         // An object of one of the program's interfaces that is written as a function.
         let mut functions: HashSet<String> = HashSet::new();
         for body in p.classes.iter().flat_map(|c| &c.methods).filter_map(|m| m.body.as_deref()) {
@@ -542,6 +537,8 @@ impl Methods {
         for (i, c) in p.classes.iter().enumerate() {
             for (j, m) in c.methods.iter().enumerate() {
                 out.first.insert((i, j), (i, j));
+                let params = m.params.iter().enumerate();
+                out.params.extend(params.map(|(k, q)| (((i, j), q.name.clone()), k)));
                 if m.kind == MethodKind::Ctor {
                     out.of.insert((c.name.clone(), m.name.clone()), (i, j));
                 } else if functions.contains(&m.name) || m.name == p.entry.1 {
@@ -586,11 +583,8 @@ impl Methods {
         for at in all {
             let first = out.first(at);
             out.first.insert(at, first);
-            *whole.entry(first).or_default() += 1;
         }
         out.open = out.open.iter().map(|at| out.first[at]).collect();
-        out.alone =
-            whole.into_iter().filter(|(at, n)| *n == 1 && !out.open.contains(at)).map(|(at, _)| at).collect();
         out
     }
 
@@ -609,6 +603,23 @@ impl Methods {
     /// The method that the call names.
     fn called(&self, class: &str, method: &str) -> Option<At> {
         self.of.get(&(class.to_string(), method.to_string())).copied()
+    }
+
+    /// A local, or a parameter, which is the same place in all methods that a call can reach.
+    fn local(&self, at: At, name: &str) -> Place {
+        match self.params.get(&(at, name.to_string())) {
+            Some(i) => Place::Local(self.first[&at], format!("#{i}")),
+            None => Place::Local(at, name.to_string()),
+        }
+    }
+
+    /// The place that the expression reads, or that an assignment to it writes.
+    fn place(&self, at: At, e: &Expr) -> Option<Place> {
+        match &e.kind {
+            ExprKind::Local(n) => Some(self.local(at, n)),
+            ExprKind::Field { class, name, .. } => Some(Place::Field(class.clone(), name.clone())),
+            _ => None,
+        }
     }
 
     /// What the method gives, unless others ask for it.
@@ -651,11 +662,11 @@ fn found(p: &Program, only: &Methods) -> Good {
 
 impl Found {
     fn method(&mut self, p: &Program, only: &Methods, at: At, m: &Method) {
-        let called = m.kind == MethodKind::Ctor || only.alone.contains(&only.first[&at]);
+        let called = m.kind == MethodKind::Ctor || !only.open.contains(&only.first[&at]);
         let result = Place::Result(only.first[&at]);
         for q in &m.params {
             if q.ty != Type::I32 || !called {
-                self.other.insert(Place::Local(at, q.name.clone()));
+                self.other.insert(only.local(at, &q.name));
             }
         }
         let body = m.body.as_deref().unwrap_or_default();
@@ -672,7 +683,7 @@ impl Found {
                     ExprKind::Lambda { params, .. } => {
                         functions = true;
                         for q in params {
-                            cell.borrow_mut().other.insert(Place::Local(at, q.name.clone()));
+                            cell.borrow_mut().other.insert(only.local(at, &q.name));
                         }
                     }
                     ExprKind::Assign { value, .. } => {
@@ -700,7 +711,7 @@ impl Found {
                 let mut fit = fits.borrow_mut();
                 match &s.kind {
                     StmtKind::Let { name, ty, init, .. } => {
-                        let place = Place::Local(at, name.clone());
+                        let place = only.local(at, name);
                         if *ty != Type::I32 {
                             found.other.insert(place);
                         } else if let Some(e) = init {
@@ -718,7 +729,7 @@ impl Found {
                         fit.insert(e);
                     }
                     StmtKind::Each { name, .. } => {
-                        found.other.insert(Place::Local(at, name.clone()));
+                        found.other.insert(only.local(at, name));
                     }
                     StmtKind::Return(Some(e)) => {
                         given(e, &mut fit);
@@ -737,7 +748,7 @@ impl Found {
             if let ExprKind::Assign { target, .. } = &e.kind
                 && !fit.contains(&std::ptr::from_ref(e))
             {
-                self.other.extend(place(at, target));
+                self.other.extend(only.place(at, target));
             }
         }
         if functions || m.ret != Type::I32 {
@@ -775,7 +786,7 @@ impl Found {
     fn read(&self, at: At, only: &Methods, e: &Expr) -> Option<Place> {
         match &e.kind {
             ExprKind::Call { class, method, .. } => only.called(class, method).and_then(|to| only.result(to)),
-            _ => place(at, e),
+            _ => only.place(at, e),
         }
     }
 
@@ -783,7 +794,7 @@ impl Found {
         let Some((i, j)) = to else { return };
         for (a, q) in args.iter().zip(&p.classes[i].methods[j].params) {
             if q.ty == Type::I32 {
-                self.write(at, only, Place::Local((i, j), q.name.clone()), a);
+                self.write(at, only, only.local((i, j), &q.name), a);
             }
         }
     }
@@ -830,12 +841,12 @@ impl Found {
                 }
             }
             ExprKind::Assign { target, value } => {
-                if let Some(to) = place(at, target) {
+                if let Some(to) = only.place(at, target) {
                     *self.uses.entry(to.clone()).or_default() += 1;
                     self.write(at, only, to, value);
                 }
             }
-            ExprKind::Update { target, .. } => self.other.extend(place(at, target)),
+            ExprKind::Update { target, .. } => self.other.extend(only.place(at, target)),
             ExprKind::Match { subject, arms } => {
                 let letter = |q: &Pat| match q {
                     Pat::Default => true,

@@ -523,6 +523,10 @@ impl Walker<'_> {
                 let mut after = before.clone();
                 for a in arms {
                     self.known = before.clone();
+                    // One that is compared with a value is there where it is that.
+                    if a.pats.iter().all(|q| matches!(q, Pat::Const(_))) {
+                        self.learn(place(subject));
+                    }
                     a.guard.iter().for_each(|g| self.expr(g));
                     let ends = self.stmts(&a.body);
                     if !ends {

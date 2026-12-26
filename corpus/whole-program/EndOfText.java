@@ -98,11 +98,47 @@ public class EndOfText {
                 if (current < ' ') {
                     throw new IllegalStateException("not in a text: " + shown());
                 }
-                out.append((char) current);
+                if (current == '\\') {
+                    escape(out);
+                } else {
+                    out.append((char) current);
+                }
                 step();
             }
             step();
             return out.toString();
+        }
+
+        private void escape(StringBuilder out) {
+            step();
+            switch (current) {
+                case '"':
+                case '/':
+                case '\\':
+                    out.append((char) current);
+                    break;
+                case 'n':
+                    out.append('\n');
+                    break;
+                case 'x':
+                    char[] digits = new char[2];
+                    for (int i = 0; i < 2; i++) {
+                        step();
+                        if (!isHexDigit()) {
+                            throw new IllegalStateException("no hexadecimal digit but " + shown());
+                        }
+                        digits[i] = (char) current;
+                    }
+                    out.append((char) Integer.parseInt(new String(digits), 16));
+                    break;
+                default:
+                    throw new IllegalStateException("no escape but " + shown());
+            }
+        }
+
+        private boolean isHexDigit() {
+            return current >= '0' && current <= '9' || current >= 'a' && current <= 'f'
+                    || current >= 'A' && current <= 'F';
         }
 
         private int number() {
@@ -158,7 +194,8 @@ public class EndOfText {
     }
 
     public static void main(String[] args) {
-        for (String text : new String[] {"[1, -25, [a_b, \"x y\"], $]", "[ ]", "7", "[1 2]", "[1", "[\"a", "[?]", "[1,"}) {
+        for (String text : new String[] {"[1, -25, [a_b, \"x y\"], $]", "[ ]", "7", "[1 2]", "[1", "[\"a", "[?]", "[1,",
+            "[\"a\\x41\\n\\\"b\\/\"]", "[\"\\x4g\"]", "[\"\\q\"]", "[\"\\"}) {
             try {
                 System.out.println(text + " " + new Parser(text).list());
             } catch (IllegalStateException e) {

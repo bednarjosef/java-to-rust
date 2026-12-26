@@ -697,6 +697,7 @@ whole-program/SettingsInLines
 whole-program/SharedNotes
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
+whole-program/SinkOfChars
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
