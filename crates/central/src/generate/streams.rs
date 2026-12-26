@@ -16,6 +16,17 @@ struct Sink {
 /// The code that adds `it` to `place`.
 type Add = Box<dyn Fn(&str, &str) -> String>;
 
+/// The local whose elements a stream goes over.
+fn goes_over(e: &Expr) -> Option<&String> {
+    match &e.kind {
+        ExprKind::Local(n) => Some(n),
+        ExprKind::Op(name, args) if name.starts_with("stream") || name == "array.stream" => {
+            goes_over(args.first()?)
+        }
+        _ => None,
+    }
+}
+
 impl Gen<'_> {
     /// Whether a function value written out here changes its `i`th parameter.
     pub fn changes_param(&self, f: &Expr, i: usize) -> bool {
@@ -226,7 +237,21 @@ impl Gen<'_> {
             return self.error("a stream whose steps can fail, given to the caller");
         }
         let elem = self.f.arg(ty, 0);
+        // The function is done with the container that it goes over.
+        let own = self.function.is_none().then(|| goes_over(e)).flatten().cloned();
+        let own = own.filter(|n| {
+            let mut times = 0;
+            walk_expr(
+                e,
+                &mut |x| times += usize::from(matches!(&x.kind, ExprKind::Local(m) if m == n)),
+                &mut |_| {},
+            );
+            times == 1
+        });
+        let around = self.flattened.len();
+        self.flattened.extend(own);
         let items = self.stream(e);
+        self.flattened.truncate(around);
         let code = self.owned_items(items, elem);
         // What its steps change is gone from the caller.
         let changed = |i: &usize| self.d.mutable_params.contains(&(self.group.clone(), i.to_string()));

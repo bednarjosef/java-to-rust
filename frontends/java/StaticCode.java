@@ -5,7 +5,9 @@ import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
+import com.sun.tools.javac.util.Name;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -15,11 +17,19 @@ import java.util.regex.Pattern;
  * code prints and reads nothing, and neither changes nor reads what other code changes.
  */
 final class StaticCode {
+    /** A call: of what objects, or null for the one at work, and whether of that very method, as with super. */
+    private record Call(MethodSymbol method, ClassSymbol on, boolean direct) {
+    }
+
+    /** Code, and of what class the object at work is that it runs for. */
+    private record Work(JCTree code, ClassSymbol on) {
+    }
+
     /** What a piece of code does itself, and what it calls. */
     private static final class Info {
         String seen;
         boolean fails;
-        final Set<MethodSymbol> calls = new LinkedHashSet<>();
+        final Set<Call> calls = new LinkedHashSet<>();
         final Set<ClassSymbol> starts = new LinkedHashSet<>();
         final Set<ClassSymbol> creates = new LinkedHashSet<>();
         final Set<VarSymbol> reads = new LinkedHashSet<>();
@@ -44,6 +54,9 @@ final class StaticCode {
     private final Map<VarSymbol, Set<Symbol>> named = new HashMap<>();
     /** What the constructors do: the object at work is one that nobody else has yet. */
     private final Set<Info> making = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** The code that a call can run. */
+    private final Map<Call, List<Work>> versions = new HashMap<>();
 
     StaticCode(Lowering all) {
         this.all = all;
@@ -176,9 +189,10 @@ final class StaticCode {
     /** What is found first in the code, or in code that it calls. */
     private String search(JCTree code, Function<Info, String> test) {
         Set<Object> done = new HashSet<>();
-        Deque<JCTree> work = new ArrayDeque<>(List.of(code));
+        Deque<Work> work = new ArrayDeque<>(List.of(new Work(code, null)));
         while (!work.isEmpty()) {
-            Info info = info(work.pop());
+            Work now = work.pop();
+            Info info = info(now.code);
             String found = test.apply(info);
             if (found != null) {
                 return found;
@@ -188,7 +202,7 @@ final class StaticCode {
                         at = JavaFrontend.types.supertype(at.type).tsym instanceof ClassSymbol s ? s : null) {
                     for (JCTree def : all.classes.get(at).defs) {
                         if (def instanceof JCBlock b && !b.isStatic() || def instanceof JCVariableDecl v && !v.sym.isStatic() && v.init != null) {
-                            work.add(def);
+                            work.add(new Work(def, k));
                         }
                     }
                 }
@@ -196,29 +210,45 @@ final class StaticCode {
             // Whoever has a function that a static holds may call it.
             for (VarSymbol v : info.reads) {
                 if (all.reached.declaration(v) instanceof JCVariableDecl d && function(d.init) && done.add(v)) {
-                    work.add(TreeInfo.skipParens(d.init));
+                    work.add(new Work(TreeInfo.skipParens(d.init), null));
                 }
             }
-            for (MethodSymbol m : info.calls) {
-                if (!done.add(m)) {
-                    continue;
-                }
-                JCMethodDecl own = all.reached.declaration(m);
-                if (own != null && own.body != null) {
-                    work.add(own.body);
-                }
-                if (!m.isStatic() && !m.isConstructor()) {
-                    for (ClassSymbol k : all.reached.created) {
-                        if (k.isSubClass(m.owner, JavaFrontend.types)
-                                && Reachability.version(m, k) instanceof MethodSymbol o && done.add(o)
-                                && all.reached.declaration(o) != null && all.reached.declaration(o).body != null) {
-                            work.add(all.reached.declaration(o).body);
-                        }
-                    }
+            for (Call c : info.calls) {
+                ClassSymbol on = c.on != null ? c.on : now.on;
+                // What is called by its name alone can be a method of the class around it.
+                boolean other = on == null || !c.method.isConstructor() && !on.isSubClass(c.method.owner, JavaFrontend.types);
+                Call call = new Call(c.method, other ? (ClassSymbol) c.method.owner : on, c.direct);
+                if (done.add(call)) {
+                    versions.computeIfAbsent(call, this::runs).stream().filter(done::add).forEach(work::add);
                 }
             }
         }
         return null;
+    }
+
+    private List<Work> runs(Call call) {
+        MethodSymbol m = call.method;
+        Set<Work> found = new LinkedHashSet<>();
+        Consumer<MethodSymbol> add = o -> {
+            if (all.reached.declaration(o) instanceof JCMethodDecl own && own.body != null) {
+                boolean above = call.on.isSubClass(o.owner, JavaFrontend.types);
+                found.add(new Work(own.body, above ? call.on : (ClassSymbol) o.owner));
+            }
+        };
+        if (call.direct || m.isStatic() || m.isConstructor()) {
+            add.accept(m);
+            return List.copyOf(found);
+        }
+        // One that a function is made of is of the type itself.
+        if (Reachability.version(m, call.on) instanceof MethodSymbol o) {
+            add.accept(o);
+        }
+        for (ClassSymbol k : all.reached.created) {
+            if (k.isSubClass(call.on, JavaFrontend.types) && Reachability.version(m, k) instanceof MethodSymbol o) {
+                add.accept(o);
+            }
+        }
+        return List.copyOf(found);
     }
 
     /** Whether it makes no difference when the object is made: its constructor only keeps what it is given. */
@@ -250,11 +280,11 @@ final class StaticCode {
         if (seen != null || n.args.stream().anyMatch(a -> !ClassLowering.quiet(a))) {
             return false;
         }
-        for (MethodSymbol m : info(n).calls) {
-            if (!m.isConstructor()) {
+        for (Call c : info(n).calls) {
+            if (!c.method.isConstructor()) {
                 return false;
             }
-            looks.scan(all.reached.declaration(m).body);
+            looks.scan(all.reached.declaration(c.method).body);
         }
         return !other[0];
     }
@@ -369,7 +399,12 @@ final class StaticCode {
 
             void call(MethodSymbol m, JCTree on, List<? extends JCTree> args) {
                 if (all.classes.containsKey(m.owner)) {
-                    info.calls.add(m);
+                    Name name = on == null ? null : TreeInfo.name(on);
+                    boolean itself = on == null || on instanceof JCIdent && (name.contentEquals("this") || name.contentEquals("super"));
+                    Type of = itself ? null : JavaFrontend.types.erasure(on.type);
+                    boolean direct = on != null && name != null && name.contentEquals("super");
+                    info.calls.add(new Call(m, of != null && of.tsym instanceof ClassSymbol c && c.isSubClass(m.owner, JavaFrontend.types)
+                            ? c : itself ? null : (ClassSymbol) m.owner, direct));
                     if (m.isStatic() || m.isConstructor()) {
                         info.starts.add((ClassSymbol) m.owner);
                     }
@@ -421,7 +456,7 @@ final class StaticCode {
                 info.starts.add(c);
                 info.creates.add(c);
                 if (n.constructor instanceof MethodSymbol m && all.classes.containsKey(m.owner)) {
-                    info.calls.add((MethodSymbol) m.baseSymbol());
+                    info.calls.add(new Call((MethodSymbol) m.baseSymbol(), c, true));
                 }
             }
         }.scan(code);

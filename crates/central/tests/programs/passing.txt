@@ -825,6 +825,7 @@ whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
+whole-program/SetOnlyElsewhere
 whole-program/SetsOfTexts
 whole-program/SettingsInLines
 whole-program/SharedNotes

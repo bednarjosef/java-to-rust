@@ -1582,6 +1582,16 @@ impl Gen<'_> {
                 let b = self.effect(other);
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
+            ExprKind::Logic { and, l, r } => {
+                let c = if *and { (**l).clone() } else { crate::tidy::not(l) };
+                let c = self.cond(&c, r);
+                let then = self.effect(r);
+                self.leave(c.1);
+                match then.is_empty() {
+                    true => self.effect(l),
+                    false => format!("if {} {{ {then}; }}", c.0),
+                }
+            }
             // A number that can be missing has to be there.
             ExprKind::Cast(inner)
                 if matches!(inner.ty, Type::Boxed(_)) && e.ty.is_prim() && self.f.null(self.f.of(inner)) =>

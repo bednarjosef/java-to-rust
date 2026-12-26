@@ -703,6 +703,9 @@ final class ClassLowering {
         boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && TreeInfo.name(f.selected) != null
                 && TreeInfo.name(f.selected).contentEquals("this");
         if (field && named instanceof VarSymbol v && here != null && !all.statics.sets(here, v)) {
+            if (usedUp(here, e)) {
+                return value;
+            }
             // The variable has the same value when the statement begins.
             String name = kept.get(v);
             if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(v)) + ","))) {
@@ -718,6 +721,38 @@ final class ClassLowering {
         String name = fresh("object");
         before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value)));
         return expr(type(type), e, Json.tuple("Local", Json.string(name)));
+    }
+
+    /**
+     * Whether the function that calls something on {@code e} is only called while the statement runs: a stream or a
+     * container of the library gets it, and what the statement makes of that is no stream.
+     */
+    private static boolean usedUp(JCTree statement, JCTree e) {
+        boolean[] found = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            /** The call around the one that is looked at, and whether its chain ends in something that calls nothing later. */
+            private JCMethodInvocation around;
+            private boolean ends;
+
+            @Override
+            public void visitApply(JCMethodInvocation call) {
+                JCMethodInvocation outer = around;
+                boolean before = ends;
+                if (!(outer != null && outer.meth instanceof JCFieldAccess f && f.selected == call)) {
+                    String gives = call.type.tsym.getQualifiedName().toString();
+                    ends = !gives.startsWith("java.util.stream.") && !gives.startsWith("java.util.function.")
+                            && !List.of("java.util.Comparator", "java.util.Iterator").contains(gives);
+                }
+                found[0] |= ends && TreeInfo.symbol(call.meth) instanceof MethodSymbol m
+                        && m.owner.getQualifiedName().toString().startsWith("java.util.")
+                        && call.args.stream().anyMatch(a -> a instanceof JCMemberReference r && r.expr == e);
+                around = call;
+                super.visitApply(call);
+                around = outer;
+                ends = before;
+            }
+        }.scan(statement);
+        return found[0];
     }
 
     /** Whether the statement always runs {@code e}, once, and code of the program's own before it only in {@code e}. */
