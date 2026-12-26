@@ -551,6 +551,7 @@ features/UnboxingNullMessages
 features/UncalledLeafConstructors
 features/UncaughtExceptions
 features/UncheckedIoNullCause
+features/UncheckedIoNullMessageCause
 features/UncreatedClassConstructors
 features/UncreatedClassEquals
 features/UncreatedClassMethods
