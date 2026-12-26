@@ -6,9 +6,9 @@
 use super::edits::{At, Edits, at};
 use super::maybe::opposite;
 use super::syntax::{all_functions, bare, names_in, parsed, still};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Label, Lifetime, Pat, Stmt};
 
 /// Methods that only look at something.

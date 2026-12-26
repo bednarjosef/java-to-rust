@@ -3,9 +3,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_name, parsed, times, times_alone};
+use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat};
 
 /// The program without the parameters that are fields of a new object and always the same.

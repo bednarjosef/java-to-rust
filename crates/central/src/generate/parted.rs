@@ -3,9 +3,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{arguments, is_name, parsed, times, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, ImplItemFn, Item, Member};
 
 const WORLD: &str = "World";

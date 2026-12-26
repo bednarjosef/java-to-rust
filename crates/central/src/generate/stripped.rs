@@ -15,9 +15,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, is_assignment, names_in, parsed, times};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// What the rest of a text is called, where the program has no name for it, and the two parts of one.

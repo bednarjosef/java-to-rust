@@ -1,13 +1,13 @@
 //! The parts of a program's text, and what is known of them.
 
 use super::edits::{At, Edits, at};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use proc_macro2::{TokenStream, TokenTree};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use syn::punctuated::Punctuated;
-use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 /// How many programs [`parsed`] remembers.

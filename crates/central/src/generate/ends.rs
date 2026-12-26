@@ -197,7 +197,7 @@ fn attributes(e: &Expr) -> Option<&[syn::Attribute]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syn::visit::{self, Visit};
+    use crate::visit::{self, Visit};
 
     struct Same(usize);
 

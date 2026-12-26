@@ -2,8 +2,8 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{is_name, parsed};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
-use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat};
 
 /// The program with the names of functions where closures only call them, or `None` if there are

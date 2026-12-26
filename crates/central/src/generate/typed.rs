@@ -3,8 +3,8 @@
 
 use super::edits::at;
 use super::syntax::{all_functions, arguments, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::HashMap;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, Pat, Type};
 
 pub struct Types {

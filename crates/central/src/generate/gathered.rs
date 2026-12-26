@@ -5,8 +5,8 @@
 use super::edits::{Edits, at};
 use super::syntax::{all_functions, arguments, bare, is_name, parsed, times, type_name};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, Stmt, Type};
 
 /// How deep such loops are within one another.

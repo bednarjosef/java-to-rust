@@ -4,8 +4,8 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, bare, is_name, parsed, times};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, Stmt};
 
 pub fn pieces(text: &str) -> Option<String> {

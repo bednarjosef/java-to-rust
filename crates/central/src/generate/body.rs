@@ -4493,7 +4493,7 @@ pub fn headed(code: &str) -> String {
     }
     let Ok(e) = syn::parse_str::<syn::Expr>(code) else { return code.to_string() };
     struct Found(Vec<super::edits::At>);
-    impl<'a> syn::visit::Visit<'a> for Found {
+    impl<'a> crate::visit::Visit<'a> for Found {
         fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
             self.0.push(super::edits::at(e));
         }
@@ -4508,7 +4508,7 @@ pub fn headed(code: &str) -> String {
         }
     }
     let mut found = Found(Vec::new());
-    syn::visit::Visit::visit_expr(&mut found, &e);
+    crate::visit::Visit::visit_expr(&mut found, &e);
     let mut edits = super::edits::Edits::new(code);
     for part in found.0 {
         edits.put(part.clone(), format!("({})", &code[part]));

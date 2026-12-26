@@ -8,9 +8,9 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, times};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
 
 /// The library's types whose values start out empty.

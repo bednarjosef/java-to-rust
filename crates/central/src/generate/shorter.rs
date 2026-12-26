@@ -5,9 +5,9 @@
 use super::edits::{At, Edits, at};
 use super::gathered::calm;
 use super::syntax::{all_functions, arguments, bare, goes_first, is_name, parsed, still, times, times_alone};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// How often what is shorter can make something else shorter.

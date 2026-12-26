@@ -141,6 +141,7 @@ mod unchanged;
 mod unions;
 mod unrelated;
 mod views;
+mod visit;
 mod walked;
 mod walks;
 mod whole;

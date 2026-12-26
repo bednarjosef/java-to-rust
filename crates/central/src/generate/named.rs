@@ -5,10 +5,10 @@ use super::edits::at;
 use super::ids::Pool;
 use super::snake;
 use super::syntax::{all_functions, names_in, parsed};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 
 const ABOUT: &str = "/// Everything that the functions of the program share.\n";
 

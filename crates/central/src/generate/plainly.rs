@@ -8,9 +8,9 @@ use super::edits::{At, Edits, at};
 use super::shorter::only;
 use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// How often what is said plainly can make something else plain.

@@ -4,9 +4,9 @@
 use super::edits::{At, Edits, at};
 use super::plainly::is_quiet;
 use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
+use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names.

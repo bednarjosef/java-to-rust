@@ -5,10 +5,10 @@ use super::{Function, How, MARK};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::ids::Pool;
 use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name, values};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 use syn::punctuated::Punctuated;
-use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 /// Methods of the library's that change what they are called on.

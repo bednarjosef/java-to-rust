@@ -5,7 +5,7 @@
 use super::edits::{At, Edits, at};
 use super::shorter::{is_empty, only};
 use super::syntax::{bare, is_name, parsed};
-use syn::visit::{self, Visit};
+use crate::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// How long one line of such code is at most: what is longer has a better place in a block.

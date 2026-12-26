@@ -6,11 +6,11 @@ use super::{Function, Item, bound_in};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::shorter::is_empty;
 use crate::generate::syntax::{arguments, goes_first, is_name, names_in, renamed};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use std::cell::Cell;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// Methods that are others on a loan of the element.
