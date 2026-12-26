@@ -1,0 +1,342 @@
+//! What has a name already gets no second one, and what both ways of a choice begin with comes
+//! before it.
+
+use super::edits::{At, Edits, at};
+use super::plainly::is_quiet;
+use super::syntax::{all_functions, arguments, is_name, renamed, times_alone};
+use hashbrown::HashMap;
+use quote::ToTokens;
+use syn::visit::{self, Visit};
+use syn::{Block, Expr, Pat, PatIdent, Stmt};
+
+/// The program without the second names.
+pub fn repeated(text: &str) -> Option<String> {
+    let first = once(text)?;
+    let mut last = first;
+    // What goes before one choice can be what the one around begins with.
+    for _ in 0..3 {
+        match once(&last) {
+            Some(new) => last = new,
+            None => break,
+        }
+    }
+    Some(last)
+}
+
+fn once(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    for (_, _, sig, block) in all_functions(&file) {
+        let mut bound = Bound(HashMap::new());
+        bound.visit_signature(sig);
+        bound.visit_block(block);
+        let mut look = Look { text, bound: bound.0, found: Vec::new() };
+        look.visit_block(block);
+        // One change at a time where they are in each other's way.
+        let mut done: Vec<At> = Vec::new();
+        for change in look.found {
+            let whole = change.whole();
+            if done.iter().any(|d| d.start < whole.end && whole.start < d.end) {
+                continue;
+            }
+            done.push(whole);
+            found = true;
+            match change {
+                Change::Name { at: gone, from, to, within } => {
+                    renamed(within, &from, &to, &mut edits);
+                    edits.without(gone);
+                }
+                Change::Parts(parts) => parts.into_iter().for_each(|(at, new)| edits.instead(at, new)),
+            }
+        }
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
+}
+
+enum Change {
+    /// The statement at a place goes, and what it names has the other name in what follows.
+    Name {
+        at: At,
+        from: String,
+        to: String,
+        within: proc_macro2::TokenStream,
+    },
+    Parts(Vec<(At, String)>),
+}
+
+impl Change {
+    fn whole(&self) -> At {
+        let around = |all: &mut dyn Iterator<Item = At>| {
+            all.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)).unwrap_or(0..0)
+        };
+        match self {
+            Change::Name { at: gone, within, .. } => around(
+                &mut std::iter::once(gone.clone())
+                    .chain(within.clone().into_iter().map(|t| t.span().byte_range())),
+            ),
+            Change::Parts(parts) => around(&mut parts.iter().map(|p| p.0.clone())),
+        }
+    }
+}
+
+/// How often a function gives each name to something, and whether that can change.
+struct Bound(HashMap<String, (usize, bool)>);
+
+impl<'a> Visit<'a> for Bound {
+    fn visit_pat_ident(&mut self, p: &'a PatIdent) {
+        let known = self.0.entry(p.ident.to_string()).or_default();
+        known.0 += 1;
+        known.1 |= p.mutability.is_some();
+        visit::visit_pat_ident(self, p);
+    }
+}
+
+struct Look<'t> {
+    text: &'t str,
+    bound: HashMap<String, (usize, bool)>,
+    found: Vec<Change>,
+}
+
+/// The one name that a pattern gives, to what does not change.
+fn plain_name(p: &Pat) -> Option<String> {
+    match p {
+        Pat::Ident(p) if p.by_ref.is_none() && p.mutability.is_none() && p.subpat.is_none() => {
+            Some(p.ident.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// `x`, for `let x = value;` with the value.
+fn named(s: &Stmt) -> Option<(String, &Expr)> {
+    let Stmt::Local(l) = s else { return None };
+    let init = l.init.as_ref().filter(|i| i.diverge.is_none() && l.attrs.is_empty())?;
+    Some((plain_name(&l.pat)?, &init.expr))
+}
+
+/// The place in `place.unwrap()`.
+fn unwrapped(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::MethodCall(m) if m.method == "unwrap" && m.args.is_empty() => Some(&m.receiver),
+        _ => None,
+    }
+}
+
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        Expr::Index(i) => is_place(&i.expr) && is_place(&i.index),
+        _ => false,
+    }
+}
+
+impl Look<'_> {
+    fn at(&self, e: &Expr) -> &str {
+        &self.text[at(e)]
+    }
+
+    /// A statement with the end of its line.
+    fn line(&self, s: &Stmt) -> At {
+        let at = at(s);
+        at.start..at.end + usize::from(self.text[at.end..].starts_with('\n'))
+    }
+
+    /// Whether the names stay what they are in what follows. `to` is one that never changes.
+    fn stay(&self, from: &str, to: &str, then: &[Stmt]) -> bool {
+        let mut again = Bound(HashMap::new());
+        then.iter().for_each(|s| again.visit_stmt(s));
+        self.bound.get(to).is_some_and(|b| !b.1) && !again.0.contains_key(from) && !again.0.contains_key(to)
+    }
+
+    /// `let parent = node;`, and what is known of a place by what it was just given:
+    /// `node.left = Some(n); let left = node.left.unwrap();`.
+    fn known(&self, before: Option<&Stmt>, s: &Stmt, then: &[Stmt]) -> Option<Change> {
+        let (name, value) = named(s)?;
+        let given = match unwrapped(value) {
+            Some(place) => {
+                let Some(Stmt::Expr(Expr::Assign(a), Some(_))) = before else { return None };
+                if !is_place(place) || self.at(&a.left) != self.at(place) {
+                    return None;
+                }
+                match &*a.right {
+                    Expr::Call(some) if is_name(&some.func, "Some") => some.args.first()?,
+                    // `let left = other.left.unwrap(); node.left = Some(left);`
+                    from => {
+                        let first = format!("let {name} = {}.unwrap();\n", self.at(from));
+                        let line = self.line(s);
+                        return (is_place(from) || matches!(from, Expr::MethodCall(_) | Expr::Call(_))).then(
+                            || {
+                                Change::Parts(vec![
+                                    (at(a).start..at(a).start, first),
+                                    (at(from), format!("Some({name})")),
+                                    (line, String::new()),
+                                ])
+                            },
+                        );
+                    }
+                }
+            }
+            None => value,
+        };
+        let Expr::Path(p) = given else { return None };
+        let to = p.path.get_ident()?.to_string();
+        self.stay(&name, &to, then).then(|| Change::Name {
+            at: at(s),
+            from: name,
+            to,
+            within: then.iter().map(|s| s.to_token_stream()).collect(),
+        })
+    }
+
+    /// `let parent = n.unwrap();` before the choice, where both ways begin with it. `then`: what comes
+    /// after the choice where the name is known then.
+    fn both(&self, i: &syn::ExprIf, then: &[Stmt], inner: bool) -> Option<Change> {
+        let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
+        let (a, b) = (i.then_branch.stmts.first()?, other.block.stmts.first()?);
+        let ((name, value), same) = (named(a)?, named(b)?);
+        let place = unwrapped(value)?;
+        let ident = syn::Ident::new(&name, proc_macro2::Span::call_site());
+        let mut rest = then.iter().map(|s| times_alone(s.to_token_stream(), &ident));
+        if name != same.0
+            || self.at(value) != self.at(same.1)
+            || !is_place(place)
+            || !is_quiet(&i.cond)
+            || times_alone(i.cond.to_token_stream(), &ident) > 0
+            || rest.any(|n| n > 0)
+        {
+            return None;
+        }
+        let mut again = Same { text: self.text, value: self.at(value), found: Vec::new() };
+        again.visit_expr(&i.cond);
+        if again.found.is_empty() {
+            return None;
+        }
+        let mut parts = vec![(self.line(a), String::new()), (self.line(b), String::new())];
+        parts.extend(again.found.into_iter().map(|at| (at, name.clone())));
+        let whole = at(i);
+        let first = &self.text[at(a)];
+        let (open, close) = if inner { ("{\n", "\n}") } else { ("", "") };
+        parts.push((whole.start..whole.start, format!("{open}{first}\n")));
+        if inner {
+            parts.push((whole.end..whole.end, close.to_string()));
+        }
+        Some(Change::Parts(parts))
+    }
+
+    /// `if n.left.is_none() { return n; } n.left`, for one that is taken apart to be put together again.
+    fn whole(&self, s: &Stmt, last: &Stmt) -> Option<Change> {
+        let (Stmt::Local(l), Stmt::Expr(Expr::Call(some), None)) = (s, last) else { return None };
+        let Pat::TupleStruct(p) = &l.pat else { return None };
+        let init = l.init.as_ref().filter(|_| l.attrs.is_empty())?;
+        let Expr::Block(other) = &*init.diverge.as_ref()?.1 else { return None };
+        let name = plain_name(p.elems.first()?)?;
+        let given = matches!(&some.args.iter().collect::<Vec<_>>()[..], [e] if is_name(e, &name));
+        if !given || !p.path.is_ident("Some") || !is_name(&some.func, "Some") || !is_place(&init.expr) {
+            return None;
+        }
+        let place = self.at(&init.expr);
+        Some(Change::Parts(vec![
+            (at(s), format!("if {place}.is_none() {}", &self.text[at(&other.block)])),
+            (at(last), place.to_string()),
+        ]))
+    }
+}
+
+/// The places that ask for the same value, and always do.
+struct Same<'t> {
+    text: &'t str,
+    value: &'t str,
+    found: Vec<At>,
+}
+
+impl<'a> Visit<'a> for Same<'_> {
+    fn visit_expr(&mut self, e: &'a Expr) {
+        match e {
+            Expr::MethodCall(_) if self.text[at(e)] == *self.value => self.found.push(at(e)),
+            Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+                self.visit_expr(&b.left)
+            }
+            _ => visit::visit_expr(self, e),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Look<'_> {
+    fn visit_block(&mut self, b: &'a Block) {
+        for (i, s) in b.stmts.iter().enumerate() {
+            let then = &b.stmts[i + 1..];
+            let before = i.checked_sub(1).map(|i| &b.stmts[i]);
+            let new = match s {
+                Stmt::Expr(Expr::If(c), _) => self.both(c, then, false),
+                Stmt::Local(_) if then.len() == 1 => {
+                    self.known(before, s, then).or_else(|| self.whole(s, &then[0]))
+                }
+                _ => self.known(before, s, then),
+            };
+            self.found.extend(new);
+        }
+        visit::visit_block(self, b);
+    }
+
+    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
+        if let Some((_, other)) = &i.else_branch
+            && let Expr::If(next) = &**other
+        {
+            let new = self.both(next, &[], true);
+            self.found.extend(new);
+        }
+        visit::visit_expr_if(self, i);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|e| self.visit_expr(e));
+    }
+
+    fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeated;
+
+    fn becomes(before: &str, after: &str) {
+        let whole = |f: &str| {
+            format!("fn f(n: usize, a: Option<usize>, b: &mut Node) -> Option<usize> {{\n{f}\n}}\n")
+        };
+        let new = repeated(&whole(before)).unwrap_or(whole(before));
+        assert_eq!(new, whole(after));
+    }
+
+    #[test]
+    fn what_has_a_name_gets_no_other() {
+        becomes("let x = n;\nall[x].left = Some(x);\nNone", "all[n].left = Some(n);\nNone");
+        becomes(
+            "b.left = Some(n);\nlet left = b.left.unwrap();\nall[left] = 1;\nNone",
+            "b.left = Some(n);\nall[n] = 1;\nNone",
+        );
+        becomes(
+            "b.left = c.left;\nlet left = b.left.unwrap();\nall[left] = 1;\nNone",
+            "let left = c.left.unwrap();\nb.left = Some(left);\nall[left] = 1;\nNone",
+        );
+        let changed = "let mut m = n;\nlet x = m;\nm += 1;\ng(x)";
+        becomes(changed, changed);
+    }
+
+    #[test]
+    fn what_both_ways_begin_with_comes_first() {
+        becomes(
+            "if a.is_none() {\nh();\n} else if all[a.unwrap()] < 2 {\nlet x = a.unwrap();\ng(x);\n} else {\nlet x = a.unwrap();\nh(x);\n}\nNone",
+            "if a.is_none() {\nh();\n} else {\nlet x = a.unwrap();\nif all[x] < 2 {\ng(x);\n} else {\nh(x);\n}\n}\nNone",
+        );
+    }
+
+    #[test]
+    fn what_is_put_together_again_stays_whole() {
+        becomes(
+            "let Some(x) = b.left else {\nreturn Some(n);\n};\nSome(x)",
+            "if b.left.is_none() {\nreturn Some(n);\n}\nb.left",
+        );
+    }
+}

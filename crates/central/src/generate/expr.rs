@@ -2172,6 +2172,14 @@ impl Gen<'_> {
         if a.0 == "unreachable!()" {
             return self.own_val(a.0, ATOM, ty);
         }
+        // `a.total_cmp(&b).is_lt()`, for two of which it matters how they are compared.
+        if matches!(r.kind, ExprKind::Int(0))
+            && matches!(&l.kind, ExprKind::Op(name, _) if name == "compare")
+            && let Some(ask) = super::signs::asks_sign(op)
+            && let Some(order) = a.0.strip_suffix(" as i32").filter(|o| a.1 == AS && o.ends_with(')'))
+        {
+            return self.own_val(format!("{order}.{ask}()"), ATOM, ty);
+        }
         let mut b = self.prim(r);
         // `s.as_bytes()[i] as char == 'x'` is `s.as_bytes()[i] == b'x'`.
         if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)

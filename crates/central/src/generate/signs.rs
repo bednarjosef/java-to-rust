@@ -96,15 +96,7 @@ impl Gen<'_> {
         if !matches!(r.kind, ExprKind::Int(0)) {
             return None;
         }
-        let ask = match op {
-            BinOp::Lt => "is_lt",
-            BinOp::Le => "is_le",
-            BinOp::Gt => "is_gt",
-            BinOp::Ge => "is_ge",
-            BinOp::Eq => "is_eq",
-            BinOp::Ne => "is_ne",
-            _ => return None,
-        };
+        let ask = asks_sign(op)?;
         let order = match &l.kind {
             ExprKind::Local(n) => self.signs.get(n)?.clone(),
             _ if called(self.p, l).is_some_and(|k| self.f.orders.contains(&k)) => {
@@ -115,6 +107,19 @@ impl Gen<'_> {
         };
         Some(format!("{order}.{ask}()"))
     }
+}
+
+/// The question about an `Ordering` that a number is asked by comparing it with 0.
+pub fn asks_sign(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Lt => "is_lt",
+        BinOp::Le => "is_le",
+        BinOp::Gt => "is_gt",
+        BinOp::Ge => "is_ge",
+        BinOp::Eq => "is_eq",
+        BinOp::Ne => "is_ne",
+        _ => return None,
+    })
 }
 
 /// The method that a call can only mean.

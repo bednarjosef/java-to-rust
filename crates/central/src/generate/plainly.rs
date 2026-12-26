@@ -104,7 +104,7 @@ fn number(e: &Expr, numbers: &HashMap<String, i128>) -> Option<i128> {
 }
 
 /// Whether working the expression out does nothing else, and gives the same if it is done again.
-fn is_quiet(e: &Expr) -> bool {
+pub fn is_quiet(e: &Expr) -> bool {
     const ASKS: [&str; 14] = [
         "as_bytes",
         "as_deref",
@@ -263,6 +263,24 @@ impl Look<'_> {
         let nots: usize = turned.iter().map(|t| t.1).sum();
         // `!(a || b)` is as good as `!a && !b`.
         (nots <= 1).then(|| turned.into_iter().map(|t| t.0).collect::<Vec<_>>().join(" && "))
+    }
+
+    /// `x == Some(1)`, for `Some(1) == x`: what is asked about comes first.
+    fn turned(&self, b: &syn::ExprBinary) -> Option<String> {
+        let op = match b.op {
+            BinOp::Eq(_) => "==",
+            BinOp::Ne(_) => "!=",
+            _ => return None,
+        };
+        let said = |e: &Expr| match e {
+            Expr::Lit(_) => true,
+            Expr::Call(c) => super::syntax::is_name(&c.func, "Some"),
+            _ => false,
+        };
+        let place =
+            matches!(&*b.right, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::MethodCall(_));
+        (said(&b.left) && place && is_quiet(&b.right))
+            .then(|| format!("{} {op} {}", self.at(&*b.right), self.at(&*b.left)))
     }
 
     /// `all.iter().all(|x| x > 0)`, for `!all.iter().any(|x| x <= 0)`.
@@ -915,7 +933,7 @@ impl<'a> Visit<'a> for Asked {
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
-            Expr::Binary(_) => self.condition(e).or_else(|| self.worked_out(e)),
+            Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
             Expr::If(i) => self.chosen(i),
             Expr::MethodCall(m) => self.called(m),
             Expr::Unary(u) => self.none(u),

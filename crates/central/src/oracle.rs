@@ -12,8 +12,8 @@ use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, parted, pieces, plainly, root, shorter, stacks, steady,
-    stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
+    methods, named, one_name, otherwise, outright, parted, pieces, plainly, repeated, root, shorter, spared,
+    stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -274,13 +274,16 @@ pub fn settle(
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
+    let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
+    let spared: Step = &|main, support| Some((spared::spared(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
     let steps = [
+        spared,
         added,
         certain,
         made,
@@ -305,6 +308,7 @@ pub fn settle(
         lookups,
         looked,
         stripped,
+        repeated,
         plain,
         maybe,
         pieces,
