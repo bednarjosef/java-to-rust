@@ -894,6 +894,7 @@ whole-program/RangesAndCollectors
 whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
+whole-program/ReadersHandedOver
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
 whole-program/RecordsInBytes
