@@ -190,7 +190,7 @@ fn made(params: &[Param], s: &Stmt, before: &[Stmt]) -> Option<usize> {
 }
 
 /// What is asked to be there.
-fn unneeded(e: &Expr) -> &Expr {
+pub fn unneeded(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Op(name, args) if name == "needed" => unneeded(&args[0]),
         _ => e,

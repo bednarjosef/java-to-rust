@@ -113,7 +113,7 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
 
 fn new_map(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Op(op, _)
-        if matches!(op.as_str(), "map.new_hash" | "map.new_linked" | "map.new_tree" | "map.new_concurrent"))
+        if matches!(op.as_str(), "map.new_hash" | "map.new_linked" | "map.new_tree" | "map.new_concurrent" | "map.new_identity"))
 }
 
 /// The lists of statements directly in an expression.
