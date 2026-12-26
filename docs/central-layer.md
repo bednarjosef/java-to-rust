@@ -43,9 +43,9 @@ interface; its types are the reference. Python's:
 | `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
 | `entry` | the class and the method to start with | the module's own statements, as `main/0` |
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
-| `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
+| `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
-| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then | none; Java's `Iterable` |
+| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then; a function that takes one names the function for a container | none; Java's `Iterable` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
@@ -97,8 +97,13 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
-always does ([`flags.rs`](../crates/central/src/flags.rs)).
+used with. A method that takes something to go over, whatever kind it is, is made for each kind that it gets,
+and where a list of one class goes to a place for one of its superclass, both hold the superclass
+([`narrower.rs`](../crates/central/src/narrower.rs)). What stands behind a condition that only constants
+decide, such as `if DEBUG`, never does or always does ([`flags.rs`](../crates/central/src/flags.rs)), and
+code that needs something which is never there ends where it asks for it
+([`always.rs`](../crates/central/src/always.rs)). A handler for what nothing in the program raises, such
+as an `ArrayStoreException`, goes ([`failures.rs`](../crates/central/src/failures.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
@@ -135,6 +140,8 @@ and then only hands on what it has, is the object from the start
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
+Where a pattern of the program looks at what stands around a place, or goes back to what a part of it
+matched, all of them are of the crate `fancy-regex`.
 
 **What is written out is known before the program runs**
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
@@ -156,6 +163,9 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Java counts the letters of a text and Rust its bytes. In a text with letters beyond ASCII, what a search finds
+is a place in bytes nonetheless, if the method only cuts the text there or compares such places
+([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can

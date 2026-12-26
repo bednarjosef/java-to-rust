@@ -20,6 +20,9 @@ const LINES: usize = 80;
 /// How many values are empty at first where that is said of all of them at once.
 const EMPTY: usize = 6;
 
+/// How many there are at least where the object has nothing else.
+const ALL_EMPTY: usize = 3;
+
 /// How many fields an object has from another one at least where only the others are said.
 const KEPT: usize = 3;
 
@@ -953,7 +956,8 @@ impl<'a> Visit<'a> for Long<'a, '_> {
         };
         if let Some(of) = of
             && s.rest.is_none()
-            && s.fields.iter().filter(|f| empty(&f.expr)).count() >= EMPTY
+            && let fields = s.fields.iter().filter(|f| empty(&f.expr)).count()
+            && fields >= if fields == s.fields.len() { ALL_EMPTY } else { EMPTY }
             && self.structs.able(&of)
         {
             self.found.push((of, s));

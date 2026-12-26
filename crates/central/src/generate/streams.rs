@@ -199,6 +199,16 @@ impl Gen<'_> {
         s
     }
 
+    /// A copy of what the name lends, for a place of the second type.
+    pub fn cloned_into(&mut self, name: &str, (from, to): (Ty, Ty)) -> String {
+        if self.f.shape(from) != self.f.shape(to) {
+            return self.cloned(name, from);
+        }
+        let words = self.is_text(from) && self.is_copy(from) && self.f.dynamic(to) && !self.f.null(from);
+        let code = if words { format!("{name}.to_string()") } else { self.cloned(name, from) };
+        if self.f.null(to) && !self.f.null(from) { format!("Some({code})") } else { code }
+    }
+
     /// The iterator's elements as values of their own, for a place of type `elem`.
     pub fn owned_items(&mut self, s: Items, elem: Ty) -> String {
         let null = self.f.null(elem) && !self.f.null(s.elem);
@@ -208,8 +218,9 @@ impl Gen<'_> {
         }
         let mut code = s.code;
         if s.pair {
-            let (kt, vt) = (self.f.arg(s.elem, 0), self.f.arg(s.elem, 1));
-            let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
+            let into = if self.f.node(elem).args.len() == 2 { elem } else { s.elem };
+            let part = |g: &Self, i: usize| (g.f.arg(s.elem, i), g.f.arg(into, i));
+            let (k, v) = (self.cloned_into("k", part(self, 0)), self.cloned_into("v", part(self, 1)));
             code = format!("{code}.map(|(k, v)| ({k}, {v}))");
         } else if s.mode != Mode::Own {
             if !self.is_value(s.elem)

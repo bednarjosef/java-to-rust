@@ -613,6 +613,36 @@ impl Gen<'_> {
         text
     }
 
+    /// Names of 128 bits.
+    pub fn uuid(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
+        let ty = self.f.of(e);
+        let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        match name {
+            "uuid.parse" => {
+                let text = self.text_of(&args[0]);
+                self.parsed(name, format!("Uuid::parse_str({text})"), &args[0], ty)
+            }
+            "uuid.random" => own(self, "Uuid::new_v4()".into()),
+            "uuid.of" => {
+                let (high, low) = (self.prim(&args[0]), self.prim(&args[1]));
+                own(self, format!("Uuid::from_u64_pair({}, {})", bits(&high, "u64"), bits(&low, "u64")))
+            }
+            "uuid.version" => {
+                let of = self.on(&args[0]);
+                self.own_val(format!("{of}.get_version_num() as {}", super::prim(&e.ty)), super::AS, ty)
+            }
+            "uuid.high" | "uuid.low" => {
+                let of = self.on(&args[0]);
+                let which = usize::from(name == "uuid.low");
+                self.own_val(format!("{of}.as_u64_pair().{which} as i64"), super::AS, ty)
+            }
+            _ => {
+                let code = self.error(format!("the operation {name}"));
+                own(self, code)
+            }
+        }
+    }
+
     pub fn big(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
         let ty = self.f.of(e);
         let sign = match name {

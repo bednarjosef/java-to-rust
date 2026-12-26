@@ -601,7 +601,7 @@ impl Patterns {
         }
         if let ExprKind::Str(text) = &args[1].kind
             && let Some(known) = Pattern::read(text)
-            && (name.starts_with("str.split") && known.empty()
+            && (name.starts_with("str.split") && known.empty() && !(known.fancy && name == "str.split")
                 || name == "str.replace_all" && known.sometimes_empty() && !removes)
         {
             return;

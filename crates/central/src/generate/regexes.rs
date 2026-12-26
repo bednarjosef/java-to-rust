@@ -46,6 +46,8 @@ pub fn pattern(text: &str, wide: bool) -> Option<String> {
                     }
                     'h' => out.push_str(if class > 0 { " \\t" } else { "[ \\t]" }),
                     'R' if class == 0 => out.push_str("(?:\\r\\n|[\\n\\r])"),
+                    'k' if class == 0 => out.push_str("\\k"),
+                    c @ '1'..='9' if class == 0 => out.extend(['\\', c]),
                     c if c.is_alphanumeric() => return None,
                     c => plain(c, class > 0, &mut out),
                 }
@@ -81,6 +83,27 @@ fn plain(c: char, class: bool, out: &mut String) {
     out.push(c);
 }
 
+/// The characters of a block of Unicode, which `regex` has no names for.
+fn block(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "BasicLatin" => r"\x00-\x7F",
+        "Latin1Supplement" => r"\x80-\xFF",
+        "LatinExtendedA" => r"\u0100-\u017F",
+        "LatinExtendedB" => r"\u0180-\u024F",
+        "CombiningDiacriticalMarks" => r"\u0300-\u036F",
+        "Greek" | "GreekandCoptic" | "GreekAndCoptic" => r"\u0370-\u03FF",
+        "Cyrillic" => r"\u0400-\u04FF",
+        "Hebrew" => r"\u0590-\u05FF",
+        "Arabic" => r"\u0600-\u06FF",
+        "Thai" => r"\u0E00-\u0E7F",
+        "Hiragana" => r"\u3040-\u309F",
+        "Katakana" => r"\u30A0-\u30FF",
+        "CJKUnifiedIdeographs" => r"\u4E00-\u9FFF",
+        "HangulSyllables" => r"\uAC00-\uD7AF",
+        _ => return None,
+    })
+}
+
 /// `\p{Alpha}`, and the like.
 fn property(name: &str, not: bool, class: bool) -> Option<String> {
     let posix = match name {
@@ -94,6 +117,15 @@ fn property(name: &str, not: bool, class: bool) -> Option<String> {
                 if not { 'P' } else { 'p' },
                 if name.len() == 1 { name.to_string() } else { format!("{{{name}}}") }
             ));
+        }
+        _ if name.starts_with("In") => {
+            let range = block(&name[2..].replace(['_', ' ', '-'], ""))?;
+            return match (not, class) {
+                (true, true) => None,
+                (true, false) => Some(format!("[^{range}]")),
+                (false, true) => Some(range.to_string()),
+                (false, false) => Some(format!("[{range}]")),
+            };
         }
         _ => {
             let of = match name.strip_prefix("Is")? {
@@ -177,7 +209,7 @@ impl Gen<'_> {
         let (p, s) = (self.on(&args[0]), self.text_of(&args[1]));
         let how = if name.ends_with("_found") { "find_iter" } else { "captures_iter" };
         Items {
-            code: format!("{p}.{how}({s})"),
+            code: format!("{p}.{how}({s}){}", if self.f.fancy { ".flatten()" } else { "" }),
             elem,
             mode: Mode::Own,
             temp: false,
@@ -190,13 +222,14 @@ impl Gen<'_> {
     /// The parts of a text between what a pattern matches, for a loop or a stream.
     pub fn split_items(&mut self, name: &str, args: &[Expr], ty: crate::infer::Ty) -> Items {
         let (p, s) = (self.on(&args[0]), self.text_of(&args[1]));
+        let each = if self.f.fancy { ".flatten()" } else { "" };
         let code = match args.get(2).filter(|_| name == "regex.split_limit").map(|n| &n.kind) {
             None | Some(ExprKind::Int(0)) => {
-                self.helpers.insert("split_by");
+                self.helpers.insert(if self.f.fancy { "split_where" } else { "split_by" });
                 format!("split_by(&{p}, {s}).into_iter()")
             }
-            Some(ExprKind::Int(n)) if *n > 0 => format!("{p}.splitn({s}, {n})"),
-            Some(ExprKind::Int(_)) => format!("{p}.split({s})"),
+            Some(ExprKind::Int(n)) if *n > 0 => format!("{p}.splitn({s}, {n}){each}"),
+            Some(ExprKind::Int(_)) => format!("{p}.split({s}){each}"),
             Some(_) => self.error("split with a limit that is not a literal"),
         };
         let elem = self.f.arg(ty, 0);
@@ -206,6 +239,8 @@ impl Gen<'_> {
     pub fn regex(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Val {
         let ty = self.f.of(e);
         let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
+        // The crate for patterns that look around can give up on a text, and says so.
+        let (of, sure) = if self.f.fancy { ("fancy_regex", ".unwrap()") } else { ("regex", "") };
         // What can be told of a pattern before is written into it.
         if name == "regex.whole" {
             let p = self.on(&args[0]);
@@ -222,9 +257,11 @@ impl Gen<'_> {
         {
             let (on, s) = (self.on(&p[0]), self.text_of(&args[1]));
             let code = match name {
-                "regex.is_match" => format!("{on}.find({s}).is_some_and(|m| m.start() == 0)"),
-                "regex.find" => format!("{on}.find({s}).filter(|m| m.start() == 0)"),
-                "regex.captures" => format!("{on}.captures({s}).filter(|m| m.get(0).unwrap().start() == 0)"),
+                "regex.is_match" => format!("{on}.find({s}){sure}.is_some_and(|m| m.start() == 0)"),
+                "regex.find" => format!("{on}.find({s}){sure}.filter(|m| m.start() == 0)"),
+                "regex.captures" => {
+                    format!("{on}.captures({s}){sure}.filter(|m| m.get(0).unwrap().start() == 0)")
+                }
                 _ => self.error("a pattern at the start of a text"),
             };
             return Val { null: name != "regex.is_match", ..own(self, code) };
@@ -252,24 +289,25 @@ impl Gen<'_> {
         }
         if name == "regex.quote" {
             let s = self.text_of(&args[0]);
-            return own(self, format!("regex::escape({s})"));
+            let owned = if self.f.fancy { ".into_owned()" } else { "" };
+            return own(self, format!("{of}::escape({s}){owned}"));
         }
         let on = self.on(&args[0]);
         match name {
             "regex.is_match" => {
                 let s = self.text_of(&args[1]);
-                own(self, format!("{on}.is_match({s})"))
+                own(self, format!("{on}.is_match({s}){sure}"))
             }
             "regex.find" | "regex.captures" => {
                 let s = self.text_of(&args[1]);
-                Val { null: true, ..own(self, format!("{on}.{}({s})", &name[6..])) }
+                Val { null: true, ..own(self, format!("{on}.{}({s}){sure}", &name[6..])) }
             }
             "regex.replace_all" | "regex.replace_first" => {
                 let s = self.text_of(&args[1]);
                 let how = if name == "regex.replace_all" { "replace_all" } else { "replace" };
                 let new = match &args[2].kind {
-                    ExprKind::Op(of, x) if of == "regex.as_it_is" => {
-                        format!("regex::NoExpand({})", self.text_of(&x[0]))
+                    ExprKind::Op(name, x) if name == "regex.as_it_is" => {
+                        format!("{of}::NoExpand({})", self.text_of(&x[0]))
                     }
                     ExprKind::Lambda { .. } => {
                         let found = self.f.arg(self.f.of(&args[2]), 0);
@@ -349,8 +387,7 @@ mod tests {
         assert_eq!(of(r"\Qa.b\E+"), r"a\.b+");
         assert_eq!(pattern(r"\d[\w.]", true).unwrap(), "[0-9][0-9A-Za-z_.]");
         assert_eq!(of(r"[\w-.]+@[a-z\d-]"), r"[\w\-.]+@[a-z\d-]");
-        for not in [r"(a)\1", r"\k<x>", r"\Gx"] {
-            assert_eq!(pattern(not, false), None);
-        }
+        assert_eq!(of(r"(a|(?<x>b))\1\k<x>(?=c)"), r"(a|(?<x>b))\1\k<x>(?=c)");
+        assert_eq!(pattern(r"\Gx", false), None);
     }
 }

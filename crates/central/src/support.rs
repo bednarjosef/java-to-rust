@@ -67,6 +67,7 @@ const PARTS: &[Part] = &[
     part("decoded", &["decoded"], &[], file!("decoded")),
     part("property", &["property"], &[], file!("property")),
     part("split_by", &["split_by"], &[], file!("split_by")),
+    part("split_where", &["split_by"], &[], file!("split_where")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),

@@ -9,6 +9,9 @@ pub struct Pattern {
     ways: Ways,
     /// The names of its parts in brackets, from the first on.
     pub parts: Vec<Option<String>>,
+    /// Whether it looks around, goes back to what a part matched, or gives nothing back: that is more
+    /// than the crate `regex` does.
+    pub fancy: bool,
 }
 
 type Ways = Vec<Vec<Piece>>;
@@ -33,9 +36,9 @@ enum What {
 impl Pattern {
     /// None if the pattern has something in it that Rust's patterns do not have.
     pub fn read(text: &str) -> Option<Pattern> {
-        let mut r = Reader { chars: text.chars().collect(), at: 0, parts: Vec::new() };
+        let mut r = Reader { chars: text.chars().collect(), at: 0, parts: Vec::new(), fancy: false };
         let ways = r.ways()?;
-        (r.at == r.chars.len()).then_some(Pattern { ways, parts: r.parts })
+        (r.at == r.chars.len()).then_some(Pattern { ways, parts: r.parts, fancy: r.fancy })
     }
 
     /// The numbers of the parts that are there in each match where those in `missing` are not.
@@ -99,6 +102,7 @@ struct Reader {
     chars: Vec<char>,
     at: usize,
     parts: Vec<Option<String>>,
+    fancy: bool,
 }
 
 impl Reader {
@@ -131,7 +135,18 @@ impl Reader {
                 }
                 '\\' => match self.next()? {
                     'b' | 'B' | 'A' | 'z' => What::Between,
-                    'G' | 'Z' | 'k' | '1'..='9' => return None,
+                    'G' | 'Z' => return None,
+                    c @ ('k' | '1'..='9') => {
+                        if c == 'k' {
+                            while self.next()? != '>' {}
+                        }
+                        self.fancy = true;
+                        // What the part matched can be nothing.
+                        let least = self.least()?;
+                        let again = What::Group(None, vec![vec![Piece { least: false, what: What::One }]]);
+                        out.last_mut().expect("there is one").push(Piece { least, what: again });
+                        continue;
+                    }
                     'Q' => {
                         // Each character for itself.
                         let mut some = false;
@@ -165,6 +180,16 @@ impl Reader {
             self.at += 1;
             match self.peek()? {
                 ':' => self.at += 1,
+                // What stands around the place is no part of what is found.
+                '=' | '!' => return self.around(),
+                '<' if matches!(self.chars.get(self.at + 1), Some('=' | '!')) => {
+                    self.at += 1;
+                    return self.around();
+                }
+                '>' => {
+                    self.at += 1;
+                    self.fancy = true;
+                }
                 '<' => {
                     self.at += 1;
                     let mut name = String::new();
@@ -177,7 +202,6 @@ impl Reader {
                     self.parts.push(Some(name));
                     number = Some(self.parts.len());
                 }
-                '=' | '!' | '>' => return None,
                 _ => loop {
                     match self.next()? {
                         ')' => return Some(None),
@@ -195,6 +219,14 @@ impl Reader {
         }
         let within = self.ways()?;
         (self.next() == Some(')')).then_some(Some(What::Group(number, within)))
+    }
+
+    /// The rest of a look at what comes next, or before.
+    fn around(&mut self) -> Option<Option<What>> {
+        self.at += 1;
+        self.fancy = true;
+        self.ways()?;
+        (self.next() == Some(')')).then_some(Some(What::Between))
     }
 
     /// The rest of a class of characters.
@@ -231,7 +263,10 @@ impl Reader {
         match self.peek() {
             Some('?') => self.at += 1,
             // It takes all that it can, and gives nothing back.
-            Some('+') => return None,
+            Some('+') => {
+                self.at += 1;
+                self.fancy = true;
+            }
             _ => {}
         }
         Some(least)
@@ -272,9 +307,15 @@ mod tests {
 
     #[test]
     fn leaves_what_rust_does_not_have() {
-        for t in ["(?=a)", "(?<!a)b", r"(a)\1", "a++", "(?>a)", "(?x)a b", "(a"] {
+        for t in [r"\Ga", "(?x)a b", "(a"] {
             assert!(Pattern::read(t).is_none(), "{t}");
         }
+        for t in ["(?=a)", "(?<!a)b", r"(a)\1", "a++", "(?>a)", r"(?<q>['\x22]).*?\k<q>"] {
+            assert!(Pattern::read(t).unwrap().fancy, "{t}");
+        }
+        assert!(!Pattern::read(r"(?<year>\d+)-(a|b)+?").unwrap().fancy);
+        assert!(Pattern::read("(?=a)").unwrap().empty());
+        assert_eq!(sure(r"(?=(a))(b)\2", &[]), [2]);
         assert_eq!(Pattern::read("(?<year>x)(y)").unwrap().parts, [Some("year".to_string()), None]);
     }
 }

@@ -59,7 +59,8 @@ final class ClassValues {
         JCExpression of = ((JCMethodInvocation) bare).meth instanceof JCFieldAccess f ? f.selected : null;
         Type type = of == null ? in.self.type : of.type;
         if (!all.ours(type.tsym) || type.hasTag(TypeTag.TYPEVAR)) {
-            return in.unsupported(e, "the class of an object that can be of any, kept in a variable");
+            used = true;
+            return in.op(TYPE, e, "class_of", List.of(of == null ? in.self(e) : in.value(of)));
         }
         String method = "of" + ((ClassSymbol) type.tsym).name;
         method = unique(sorted, method, type);

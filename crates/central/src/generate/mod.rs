@@ -56,6 +56,7 @@ mod ops;
 mod orders;
 pub mod otherwise;
 pub mod outright;
+pub mod owned;
 pub mod parted;
 pub mod parts;
 pub mod peeks;
@@ -753,12 +754,16 @@ impl<'a> Gen<'a> {
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| !self.plan.families[*i].members.is_empty());
         order.sort_by_key(|i| self.p.classes[&self.plan.families[*i].name].order());
-        let library: Vec<&str> =
-            [("Json", &["Value"][..]), ("Path", &["Path", "PathBuf"][..]), ("Big", &["BigInt"][..])]
-                .into_iter()
-                .filter(|(kind, _)| self.f.uses_library(kind))
-                .flat_map(|(_, names)| names.iter().copied())
-                .collect();
+        let library: Vec<&str> = [
+            ("Json", &["Value"][..]),
+            ("Path", &["Path", "PathBuf"][..]),
+            ("Big", &["BigInt"][..]),
+            ("Uuid", &["Uuid"][..]),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| self.f.uses_library(kind))
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect();
         for i in order {
             let family = &self.plan.families[i];
             let class = &self.p.classes[&family.name];

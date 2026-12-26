@@ -147,6 +147,8 @@ pub struct Facts {
     pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
+    /// Whether a pattern of the program looks around or goes back to what a part of it matched.
+    pub fancy: bool,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
     /// The objects that are filled in before anyone else has them.
@@ -223,6 +225,8 @@ struct Infer<'a> {
     letters: HashSet<ExprId>,
     /// The keys, values and entries of maps, each with its map.
     views: Vec<(Ty, Ty)>,
+    /// The elements of new arrays, of which it is only seen later what they are.
+    made: Vec<Ty>,
     /// Whether what goes into a queue can be missing, and whether its elements can, with the queue.
     puts: Vec<(u32, u32, Ty)>,
     /// What goes into containers without edges yet, for [`Infer::kept`] to decide about.
@@ -271,6 +275,7 @@ pub fn infer(p: &Closed) -> Facts {
         young: Default::default(),
         orders: BTreeSet::new(),
         growing: Vec::new(),
+        fancy: false,
         paired: false,
     };
     let method = (String::new(), String::new());
@@ -289,6 +294,7 @@ pub fn infer(p: &Closed) -> Facts {
         yields: Vec::new(),
         letters: HashSet::new(),
         views: Vec::new(),
+        made: Vec::new(),
         puts: Vec::new(),
         kept: Vec::new(),
         sought: Vec::new(),
@@ -380,6 +386,12 @@ pub fn infer(p: &Closed) -> Facts {
             i.kept.push((from, to));
         }
     }
+    // The rest of the program says what the array holds: numbers are never missing.
+    for element in std::mem::take(&mut i.made) {
+        if !matches!(i.f.shape(element), Shape::Prim(_)) {
+            i.mark(element.null);
+        }
+    }
     i.kept();
     i.solve();
     if let Some(why) = &i.why {
@@ -393,6 +405,11 @@ pub fn infer(p: &Closed) -> Facts {
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
     i.f.there = std::mem::take(&mut i.there.values);
     i.f.filled = std::mem::take(&mut i.there.filled);
+    for id in crate::byte_places::find(p, &i.f) {
+        if let Some(ty) = &mut i.f.exprs[id as usize] {
+            ty.wide = 0;
+        }
+    }
     i.f
 }
 
@@ -1624,8 +1641,10 @@ impl Infer<'_> {
                     of = inner;
                 }
                 let none = matches!(dims[0].kind, ExprKind::Int(0));
-                if !none && (!matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)))
-                {
+                let shape = self.f.shape(element);
+                if !none && *shape == Shape::Unknown {
+                    self.made.push(element);
+                } else if !none && (!matches!(shape, Shape::Prim(_)) || matches!(of, Type::Boxed(_))) {
                     self.mark(element.null);
                 }
                 out
@@ -2695,7 +2714,7 @@ impl Infer<'_> {
                 self.mark(r.dynamic);
                 r
             }
-            "enum.name" | "class.name" | "class.full_name" => out(self),
+            "enum.name" | "class.name" | "class.full_name" | "class.asked" => out(self),
             "enum.values" => out(self),
             "sys.env" | "input.line" | "lines.next" => {
                 let r = out(self);
@@ -2715,6 +2734,11 @@ impl Infer<'_> {
                     }
                 }
                 r
+            }
+            "regex.new" => {
+                self.f.fancy |= matches!(&args[0].kind, ExprKind::Str(s)
+                    if crate::patterns::Pattern::read(s).is_some_and(|p| p.fancy));
+                out(self)
             }
             // What a text can have in it, the pattern has to know, and what is found of the text.
             _ if name.starts_with("regex.") && t.len() > 1 => {
@@ -3039,8 +3063,11 @@ pub fn pure(e: &Expr) -> bool {
             !fails && pure(l) && pure(r)
         }
         ExprKind::Logic { l, r, .. } => pure(l) && pure(r),
-        // A cast to a class that is still there can fail.
-        ExprKind::Cast(e) => e.ty.is_prim() && pure(e),
+        // A cast to a class that is still there can fail, but `(Class<T>) x.getClass()` is one.
+        ExprKind::Cast(inner) => {
+            let class = matches!(&inner.kind, ExprKind::Op(name, _) if name.starts_with("class"));
+            (inner.ty.is_prim() || e.ty == Type::Any || class) && pure(inner)
+        }
         ExprKind::Unary { e, .. } | ExprKind::Is { e, .. } => pure(e),
         ExprKind::Cond { c, t, e } => pure(c) && pure(t) && pure(e),
         // The program's own `equals` can do anything.
@@ -3064,6 +3091,8 @@ pub fn pure(e: &Expr) -> bool {
                     | "math.abs"
                     | "math.min"
                     | "math.max"
+                    | "class_of"
+                    | "class.asked"
             ) && args.iter().all(pure)
         }
         _ => false,

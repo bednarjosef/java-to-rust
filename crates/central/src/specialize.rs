@@ -154,6 +154,9 @@ pub fn open(program: &mut Program) {
     }
 }
 
+/// How often the kinds of interfaces are looked at that stand for narrower ones.
+const DEPTH: usize = 4;
+
 pub fn close(program: &Program) -> Result<Closed, String> {
     // A type that leaves out what a class holds (`Bus<?>`) means the one kind of it that there is,
     // or that there are objects of.
@@ -202,7 +205,9 @@ pub fn close(program: &Program) -> Result<Closed, String> {
                 _ => a == own,
             })
         };
-        let meant = vague.into_iter().chain(none.into_iter().filter(wider));
+        // A `Gatherer<?, Text>` is no `Gatherer<Integer, Numbers>`, though there is no other.
+        let fits = |name: &&String| covers(&first, &first.kinds[*name].1, one);
+        let meant = vague.into_iter().filter(fits).chain(none.into_iter().filter(wider));
         same.extend(meant.map(|v| (v.clone(), one.clone())));
     }
     drop((said, made));
@@ -213,7 +218,17 @@ pub fn close(program: &Program) -> Result<Closed, String> {
         let args: Vec<Type> = args.iter().map(|a| meant(a, &first, &same)).collect();
         same.insert(key(class, &args), one);
     }
-    let mut out = if same.is_empty() && wide.is_empty() { first } else { close_with(program, same, wide)? };
+    let mut out = if same.is_empty() && wide.is_empty() {
+        first
+    } else {
+        close_with(program, same.clone(), wide.clone())?
+    };
+    for _ in 0..DEPTH {
+        if !crate::narrower::widen(program, &out, &mut wide) {
+            break;
+        }
+        out = close_with(program, same.clone(), wide.clone())?;
+    }
     crate::left::passes(&mut out, made_simple);
     Ok(out)
 }
@@ -325,6 +340,7 @@ fn close_with(
 /// What can be said of the program as a whole once it is closed.
 fn made_simple(p: &mut Closed) {
     pass("threads", p, crate::threads::improve);
+    pass("idle handlers", p, crate::failures::without_idle);
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
     pass("merged", p, crate::merged::merge);
@@ -404,7 +420,7 @@ pub fn key(name: &str, args: &[Type]) -> String {
     format!("{name}<{}>", args.join(","))
 }
 
-fn type_key(t: &Type) -> String {
+pub fn type_key(t: &Type) -> String {
     match t {
         Type::Class(n, args) => key(n, args),
         other => format!("{other:?}"),
@@ -666,7 +682,9 @@ impl<'a> Specializer<'a> {
         let mut supers: Vec<Type> = c.supers.iter().map(|s| self.ty(s, &subst)).collect();
         let above = self.wide.get(name).cloned().unwrap_or_default();
         let is_wide = above.iter().any(|(n, _)| *n == k);
-        let covering = above.into_iter().filter(|(n, of)| *n != k && covers(&self.out, of, &args));
+        let covering = above.into_iter().filter(|(n, of)| {
+            *n != k && (covers(&self.out, of, &args) || crate::narrower::narrower(&self.out, &args, of))
+        });
         for (_, of) in &covering.collect::<Vec<_>>() {
             supers.push(Type::Class(self.class(name, of), Vec::new()));
         }
@@ -1369,7 +1387,11 @@ impl<'a> Specializer<'a> {
                 }
                 let e = b(self, e);
                 ty = known(ty, &e.ty);
-                ExprKind::Cast(e)
+                match e.kind {
+                    // `(T[]) new Object[n]` is an array of what stands for `T` from the start.
+                    ExprKind::NewArray(dims) if matches!(ty, Type::Array(_)) => ExprKind::NewArray(dims),
+                    kind => ExprKind::Cast(Box::new(Expr { kind, ..*e })),
+                }
             }
             ExprKind::Is { e, class: c } => {
                 let e = b(self, e);
@@ -1379,6 +1401,10 @@ impl<'a> Specializer<'a> {
             ExprKind::Call { class: owner, on, method, recv, args, direct, targs } => {
                 let recv = recv.as_ref().map(|r| b(self, r));
                 let args = self.exprs(args, subst, class);
+                let (owner, method) = match (&recv, &args[..]) {
+                    (None, [r]) => self.for_container(owner, method, &r.ty).unwrap_or((owner, method)),
+                    _ => (owner, method),
+                };
                 let asked = match (&recv, &args[..]) {
                     (Some(r), _) => Some((&**r, owner, method)),
                     (None, [r]) => self.asks(owner, method).map(|(c, m)| (r, c, m)),
@@ -1401,6 +1427,16 @@ impl<'a> Specializer<'a> {
                 if let Some(m) =
                     self.source.get(owner.as_str()).and_then(|c| c.methods.iter().find(|m| m.name == *method))
                 {
+                    // `Streams.of(values)` for `Object[] values` that are known to be texts.
+                    for (v, t) in m.tparams.iter().zip(&mut targs).filter(|(_, t)| **t == Type::Any) {
+                        let mut found =
+                            m.params.iter().zip(&args).filter_map(|(p, a)| self.find(&p.ty, v, &a.ty));
+                        if let Some(first) = found.next()
+                            && found.all(|t| t == first)
+                        {
+                            *t = first;
+                        }
+                    }
                     for v in m.tparams.iter().skip(targs.len()) {
                         let found = m.params.iter().zip(&args).find_map(|(p, a)| self.find(&p.ty, v, &a.ty));
                         targs.push(self.widest(found.unwrap_or(Type::Any)));
@@ -1422,7 +1458,8 @@ impl<'a> Specializer<'a> {
                     && let Some(m) = self.method_of(&on, method)
                     && let Some((_, held)) = self.origin.get(&on)
                 {
-                    let (ret, held) = (m.ret.clone(), held.clone());
+                    let (ret, mut held) = (m.ret.clone(), held.clone());
+                    held.extend(m.tparams.iter().cloned().zip(targs.iter().cloned()));
                     ty = self.ty(&ret, &held);
                 }
                 if recv.is_none() || *direct {
@@ -1507,6 +1544,31 @@ impl<'a> Specializer<'a> {
             }
             // `type.cast(x)` is tested, whatever the type variable stands for.
             ExprKind::Op(name, args) if name == "class.cast" => ExprKind::Cast(b(self, &args[0])),
+            // `Array.newInstance(items.getClass().getComponentType(), n)`: one like `items`.
+            ExprKind::Op(name, args) if name == "array.like" => {
+                let mut args = self.exprs(args, subst, class);
+                if matches!(args[0].ty, Type::Array(_)) && crate::infer::pure(&args[0]) {
+                    ty = args.remove(0).ty;
+                    ExprKind::NewArray(args)
+                } else {
+                    ExprKind::Op(name.clone(), args)
+                }
+            }
+            // `x.getClass().isArray()`: the version of the method for what `x` is knows it.
+            ExprKind::Op(name, args)
+                if name == "class.asked"
+                    && matches!(&args[1].kind, ExprKind::Str(asked) if asked == "isArray")
+                    && class_of(&args[0]).is_some() =>
+            {
+                let asked = self.exprs(args, subst, class);
+                let of = match class_of(&asked[0]).map(|c| &c.kind) {
+                    Some(ExprKind::Op(_, of)) if of[0].ty != Type::Any && crate::infer::pure(&of[0]) => {
+                        Some(matches!(of[0].ty, Type::Array(_)))
+                    }
+                    _ => None,
+                };
+                of.map_or_else(|| ExprKind::Op(name.clone(), asked), ExprKind::Bool)
+            }
             // `getClass().hashCode()` is another number on every run: that of the name does as well.
             ExprKind::Op(name, args) if name == "hash" && class_of(&args[0]).is_some() => {
                 let class = self.expr(class_of(&args[0]).expect("a class"), subst, class);
@@ -1575,6 +1637,21 @@ impl<'a> Specializer<'a> {
         };
         let own = matches!(&on.kind, ExprKind::Local(n) if m.params.len() == 1 && *n == m.params[0].name);
         (own && args.is_empty() && m.kind == MethodKind::Static).then_some((class, method))
+    }
+
+    /// The function that does for a container of the type what the function does for an object of an
+    /// interface that containers have, too.
+    fn for_container(&self, class: &str, function: &str, given: &Type) -> Option<(&'a String, &'a String)> {
+        if matches!(given, Type::Class(..) | Type::Any | Type::Null | Type::Var(_)) {
+            return None;
+        }
+        let own = format!("{class}.{function}");
+        let other = self.containers.values().find_map(|ops| ops.get(&own))?;
+        let mut all = self.source.values().filter(|c| other.starts_with(c.name.as_str()));
+        all.find_map(|c| {
+            let name = other[c.name.len()..].strip_prefix('.')?;
+            Some((&c.name, &c.methods.iter().find(|m| m.name == name)?.name))
+        })
     }
 
     /// Whether the interface stands for a container that a value of the type is.

@@ -14,8 +14,8 @@ use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
-    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
+    methods, named, one_name, otherwise, outright, owned, parted, peeks, pieces, plainly, repeated, root,
+    shorter, spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -287,6 +287,7 @@ pub fn settle(
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
+    let owned: Step = &|main, support| Some((owned::owned(main)?, support));
     let steps = [
         spared,
         added,
@@ -324,6 +325,7 @@ pub fn settle(
         cloned,
         kept,
         defaults,
+        owned,
         plain,
         released,
         one_name,
@@ -1742,7 +1744,13 @@ fn operation<'a>(
         let starts = |m: &&Mark| near(m.1, start);
         let ends = |n: usize| marks.iter().any(|m| m.2 == n && near(end, m.0));
         let mut found = marks.iter().filter(starts).filter(|m| ends(m.2));
-        found.find_map(|m| new(m.2).filter(|r| matches!(r, Repair::Wrap(_))))
+        let wraps = |m: &Mark| new(m.2).filter(|r| matches!(r, Repair::Wrap(_)));
+        // `state[0] = FIRST + SECOND;`: of what goes to an element, the whole assignment is named. The
+        // first mark within is that of the last operation.
+        found.find_map(wraps).or_else(|| {
+            let assigned = text[start..end].split_once(" = ")?.0.len() + start;
+            marks.iter().filter(|m| m.0 >= assigned && m.1 <= end).find_map(wraps)
+        })
     })
 }
 
@@ -1949,6 +1957,10 @@ fn lifted(text: &str) -> Option<String> {
 
 /// The field of an object that the code ends in the value of.
 fn field_before(code: &str) -> Option<String> {
+    // What a macro is to write has to stand in it.
+    if code.ends_with("!(") {
+        return None;
+    }
     let (before, _) = code.rsplit_once(": ")?;
     let name: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
     let name: String = name.chars().rev().collect();
@@ -1999,5 +2011,9 @@ mod tests {
         );
         assert_eq!(super::format(&text), good);
         assert_eq!(super::format(&good), good);
+        let text = format!(
+            "fn words(x: &str) -> Words {{\n    Words {{ number: Regex::new(&format!({number}, x)).unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert!(!super::format(&text).contains("let number"));
     }
 }

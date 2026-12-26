@@ -611,6 +611,21 @@ impl Look {
                 }
                 _ => None,
             },
+            // `if (from < n) copy(..)`: without the test, nothing is copied where there is nothing.
+            StmtKind::If { c, t, e } if e.is_empty() => {
+                let [only] = &t[..] else { return None };
+                let (piece, long, bumps) = self.piece(only, now, at)?;
+                let ExprKind::Binary { op, l, r } = &c.kind else { return None };
+                let (l, r) = (self.sum(l, Some(now), true)?, self.sum(r, Some(now), true)?);
+                let some = match op {
+                    BinOp::Lt => r.and(&l, -1).is(&long),
+                    BinOp::Gt => l.and(&r, -1).is(&long),
+                    BinOp::Ne => l.and(&r, -1).is(&long) || r.and(&l, -1).is(&long),
+                    _ => false,
+                };
+                let copied = matches!(piece, Piece::Part(_) | Piece::Whole(_)) && bumps.is_empty();
+                (some && copied).then_some((piece, long, bumps))
+            }
             StmtKind::Block(block) => {
                 let [
                     Stmt { kind: StmtKind::Let { name: i, init: Some(from), .. }, .. },

@@ -746,6 +746,10 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             kinds.arguments((MethodSymbol) m.baseSymbol(), tree.args, tree.varargsElement != null);
             goes(tree.args, m, tree.meth.type);
             call((MethodSymbol) m.baseSymbol(), isSuper);
+            if (m.name.contentEquals("of") && m.owner.getQualifiedName().contentEquals("library.java.util.ListWalk")) {
+                // What goes over something goes over a collection, unless the program has more to go over.
+                call(ClassLowering.ofCollection(m), false);
+            }
             if (m.name.contentEquals("spliterator") && tree.meth instanceof JCFieldAccess s && classes.containsKey(s.selected.type.tsym)) {
                 // A stream of what it goes over.
                 MethodSymbol iterator = ClassLowering.inherited(s.selected.type, "iterator");

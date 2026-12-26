@@ -30,7 +30,7 @@ final class Library {
     private static final String WALK = "java.util.ListWalk";
     private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<"
             // One that is given back or handed on.
-            + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\b)\\w+\\s*[(,)]");
+            + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\s*\\()\\w+\\s*[(,)]");
     /** What stands for lists and sets beside things of the program's own that one can go over. Nothing names them either. */
     private static final List<String> ELEMENTS = List.of("java.util.ListElements", "java.util.SetElements");
     private static final Pattern GOES_OVER = Pattern.compile("implements\\s[^{]*\\bIterable\\s*<|new\\s+(java\\.lang\\.)?Iterable\\s*<");
@@ -62,12 +62,15 @@ final class Library {
     /** What a program calls that a method of a class here does: that class. */
     private static final Map<String, Pattern> CALLED = Map.of(
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
-            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("),
+            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\(|\\bimplements\\s[^{]*\\bCollector\\s*<"),
             "FileInputStream", Pattern.compile("\\bFiles\\.newInputStream\\("),
             "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("));
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
+    private static final Set<String> COLLECTOR = Set.of("Collector", "java.util.stream.Collector");
+    /** The classes of the program that collect what a stream has. */
+    private final Set<String> collectors = new HashSet<>();
     /** Whether the program can have the classes of {@code java.io} here. */
     boolean streams = true;
     /** Which of them it has. */
@@ -232,12 +235,31 @@ final class Library {
                 }
             }
         }
+        collectors.clear();
+        if (here.contains("java.util.stream.Gathering")) {
+            for (JCCompilationUnit unit : units) {
+                new com.sun.tools.javac.tree.TreeScanner() {
+                    @Override
+                    public void visitClassDef(JCClassDecl c) {
+                        if (c.implementing.stream().anyMatch(i -> COLLECTOR.contains(raw(i)))) {
+                            collectors.add(c.name.toString());
+                        }
+                        super.visitClassDef(c);
+                    }
+                }.scan((JCTree) unit);
+            }
+        }
         for (JCCompilationUnit unit : units) {
             String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             if (!own.startsWith(PREFIX)) {
                 use(unit, own, here, bases, declared);
             }
         }
+    }
+
+    /** The name of the class in the type, without what it is made for. */
+    private static String raw(JCTree type) {
+        return (type instanceof JCTypeApply a ? a.clazz : type).toString();
     }
 
     private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> bases, Set<String> declared) {
@@ -279,6 +301,16 @@ final class Library {
             public void visitClassDef(JCClassDecl c) {
                 if (c.extending != null) {
                     c.extending = base(c.extending);
+                }
+                if (collectors.contains(c.name.toString())) {
+                    // What it says of itself is for streams that several threads go through.
+                    c.defs = com.sun.tools.javac.util.List.from(c.defs.stream()
+                            .filter(d -> !(d instanceof JCMethodDecl m && m.name.contentEquals("characteristics") && m.params.isEmpty())).toList());
+                    for (JCExpression i : c.implementing) {
+                        if (i instanceof JCTypeApply a && COLLECTOR.contains(raw(i))) {
+                            a.clazz = qualified(tree, PREFIX + "java.util.stream.OwnCollector", a.pos);
+                        }
+                    }
                 }
                 super.visitClassDef(c);
             }
@@ -382,12 +414,20 @@ final class Library {
                 if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
                     n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);
                 }
+                if (n.def == null && collectors.contains(raw(n.clazz))) {
+                    result = apply(n.pos, qualified(tree, PREFIX + "java.util.stream.Gathering.gathered", n.pos), n);
+                }
             }
 
             @Override
             public void visitIdent(JCIdent id) {
                 named.add(id.name.toString());
                 super.visitIdent(id);
+                if (!collectors.isEmpty() && id.name.contentEquals("Characteristics") && !imported.contains("Characteristics")
+                        && !declared.contains(own + ".Characteristics")) {
+                    // A class that implements `Collector` has the name from there.
+                    result = qualified(tree, "java.util.stream.Collector.Characteristics", id.pos);
+                }
             }
         }.translate((JCTree) unit);
         com.sun.tools.javac.util.ListBuffer<JCTree> more = new com.sun.tools.javac.util.ListBuffer<>();

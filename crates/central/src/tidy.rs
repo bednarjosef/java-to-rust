@@ -721,10 +721,16 @@ impl Steps<'_> {
     fn quiet_op(&self, name: &str) -> bool {
         match name {
             "len" | "array.len" | "str.len" | "sb.len" => !self.caught.contains("Null"),
-            "list.get" => !self.caught.contains("Index"),
-            "str.char_at" => !self.caught.contains("TextIndex"),
+            "list.get" => !self.seen("Index"),
+            "str.char_at" => !self.seen("TextIndex"),
             _ => false,
         }
+    }
+
+    /// Whether what goes on after such a failure can see how far the method came. Who catches the end of
+    /// an array in another method gives up on what is half done.
+    fn seen(&self, failure: &str) -> bool {
+        self.caught.contains(failure) && (self.tries || !matches!(failure, "Index" | "TextIndex"))
     }
 
     /// Whether a step can as well come after the statement. Where it is a `local`, only the method
@@ -748,7 +754,7 @@ impl Steps<'_> {
                     ExprKind::Field { obj, .. } => {
                         matches!(obj.kind, ExprKind::This) || !self.caught.contains("Null")
                     }
-                    _ => failures::apart_from_null(e).iter().all(|f| !self.caught.contains(f)),
+                    _ => failures::apart_from_null(e).iter().all(|f| !self.seen(f)),
                 }
             },
             &mut |_| {},
