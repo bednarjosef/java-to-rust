@@ -13,11 +13,11 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
-    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
+    added, alike, arms, assured, attempted, cases, caught, certain, chained, changed, direct, fields, first,
+    flat, function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
     methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
     spared, stacks, steady, stripped, syntax, tails, through, twins, unfolded, unlocked, unused, usual,
-    whole,
+    which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -261,6 +261,8 @@ pub fn settle(
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
     passed_step("iterators");
     let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
+    let chained: Step = &|main, support| Some((chained::chained(main)?, support));
+    let assured: Step = &|main, support| Some((assured::assured(main)?, support));
     let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
     let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
@@ -293,6 +295,7 @@ pub fn settle(
     let ways = |main: &str, what| Some(through::through(main, what, &HashSet::new())?.0);
     let ways_to: Step = &|main, support| Some((ways(main, through::What::Values)?, support));
     let ways_lent: Step = &|main, support| Some((ways(main, through::What::Loans)?, support));
+    let which: Step = &|main, support| Some((which::which(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
     let spared: Step = &|main, support| Some((spared::spared(main)?, support));
@@ -305,6 +308,7 @@ pub fn settle(
         spared,
         added,
         certain,
+        assured,
         peeks,
         made,
         made_by_steps,
@@ -321,6 +325,7 @@ pub fn settle(
         changed,
         flat,
         gathered,
+        chained,
         direct,
         attempted,
         caught,
@@ -334,7 +339,7 @@ pub fn settle(
         plain,
     ];
     // Each place that these change is a matter of its own.
-    let singly = [ways_to, ways_lent, maybe];
+    let singly = [ways_to, ways_lent, which, maybe];
     let last = [pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name];
     let (main, support) =
         oracle.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
@@ -353,7 +358,12 @@ pub fn settle(
     let externs = crate::kinds::externs(&texts.main)?;
     let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
     passed_step("the advice of clippy");
-    let support = (format(&texts.main), texts.support.map(|s| format(&s)));
+    // What the advice has made simpler can be a case for some of the steps again.
+    let again = [certain, assured, repeated, plain, maybe, one_name];
+    let (main, support) = oracle.stepped(texts.main, texts.support, &[(&again, false)])?;
+    let main = used(main, &support)?;
+    let support = (format(&main), support.map(|s| format(&s)));
+    passed_step("what the advice leads to");
     Ok(Some(output(support.0, support.1, open)))
 }
 

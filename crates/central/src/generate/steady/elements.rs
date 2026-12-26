@@ -377,8 +377,9 @@ fn names(known: &Known, path: &Path, of: &str) -> Vec<String> {
 pub struct Reads(HashMap<String, Vec<usize>>);
 
 impl Reads {
-    pub fn has(&self, name: &str) -> bool {
-        self.0.contains_key(name)
+    /// Whether the name stands anywhere in this part of the function.
+    pub fn within(&self, name: &str, part: &At) -> bool {
+        self.0.get(name).is_some_and(|all| all.iter().any(|place| part.contains(place)))
     }
 
     pub fn of(block: &Block) -> Reads {

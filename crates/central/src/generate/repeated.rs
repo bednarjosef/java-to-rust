@@ -15,7 +15,7 @@ pub fn repeated(text: &str) -> Option<String> {
     let mut now: Option<String> = None;
     for step in [first_names, once] {
         // What goes before one choice can be what the one around begins with.
-        for _ in 0..4 {
+        for _ in 0..12 {
             let Some(new) = step(now.as_deref().unwrap_or(text)) else { break };
             now = Some(new);
         }

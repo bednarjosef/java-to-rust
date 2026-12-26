@@ -161,6 +161,12 @@ fn expr(e: &mut Expr) {
                     std::mem::replace(&mut inner.kind, ExprKind::Null)
                 }
                 ExprKind::Unary { op: UnOp::Not, e } => std::mem::replace(&mut e.kind, ExprKind::Null),
+                // `a <= b` for `!(a > b)`, but what is no number is neither.
+                ExprKind::Binary { op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, l, r }
+                    if !l.ty.is_float() && !r.ty.is_float() =>
+                {
+                    opposite(inner).kind
+                }
                 _ => return,
             };
             e.kind = kind;

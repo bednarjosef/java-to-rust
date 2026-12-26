@@ -802,6 +802,7 @@ whole-program/NamesOfTraits
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
+whole-program/NeededInAnyCase
 whole-program/NestedNamesThatJoin
 whole-program/NeverMade
 whole-program/NextAtTheEnd

@@ -222,22 +222,31 @@ is still known, so that the rest of the program is written as if it were there.
 
 **The accepted text is made to read well** (`generate/`), by steps that look at the tree of the text by way of
 one walk ([`visit.rs`](../crates/central/src/visit.rs)) and change the text itself: tests of what an object is become patterns
-([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
+([`arms.rs`](../crates/central/src/generate/arms.rs)), patterns that are tried one after the other on the
+same value the arms of a `match` ([`chained.rs`](../crates/central/src/generate/chained.rs)), an object of
+a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
-goes: the parameters that a function never reads, at every place that calls it, functions that do nothing,
+goes: the parameters that a function never reads, at every place that calls it, those that get the same
+constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing,
 and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
 one name, where `let unit = target;` gave it a second one
-([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and `target2` is `target` where nothing needs
+([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
+push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
+`target2` is `target` where nothing needs
 the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
 ([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
-as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). In the same way, code that knows what
+as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is only taken for granted is so
+once, `let target = target.unwrap();`, where it is needed first
+([`assured.rs`](../crates/central/src/generate/assured.rs)). In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
-shot.speed = 0, .. }`. A struct whose fields nearly all
+shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
+Kind::Tower(_))`, is a method, `unit.is_tower()`
+([`which.rs`](../crates/central/src/generate/which.rs)). A struct whose fields nearly all
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
 so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
@@ -272,9 +281,10 @@ that each fails after, and they go through the others without it, or with it in 
 where it is fine, if its places have nothing to do with each other
 ([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
-the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
-suggestion that the program does not build with is found by the function that the error is in, all such
-functions at once.
+the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
+rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
+does not build with is found by the function that the error is in, all such functions at once. Some of the
+steps come once more at the end, for what the suggestions have made simpler.
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
