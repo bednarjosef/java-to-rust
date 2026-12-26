@@ -46,13 +46,16 @@ pub fn adders(text: &str) -> Option<String> {
         }
     }
     let mut new: BTreeMap<String, String> = BTreeMap::new();
-    let fields: HashSet<String> = all_fields(&file)
-        .flat_map(|(_, f)| f.iter().filter(|f| is_index(&f.ty)).filter_map(|f| f.ident.as_ref()))
-        .map(ToString::to_string)
+    // What the positions are called, and their types.
+    let fields: HashMap<String, String> = all_fields(&file)
+        .flat_map(|(_, f)| f.iter().filter(|f| is_index(&f.ty)))
+        .filter_map(|f| Some((f.ident.as_ref()?.to_string(), type_name(&f.ty)?)))
         .collect();
     for ((of, list, id, fixed), _) in same.into_iter().filter(|(_, n)| *n >= OFTEN) {
-        // `hits` where the position of one is called that, too.
-        let one = if fields.contains(&list) { list.clone() } else { singular(&list) };
+        // `hits` where the position of one is called that, too, and of `all_hits`, which are lists of them.
+        let own = list.strip_prefix("all_").unwrap_or(&list);
+        let field = fields.get(own);
+        let one = if field.is_some() { own.to_string() } else { singular(own) };
         let name = format!("add_{one}");
         if open(&file, &of).is_none() || !methods.insert((of.clone(), name.clone())) {
             continue;
@@ -60,7 +63,7 @@ pub fn adders(text: &str) -> Option<String> {
         let place = format!("self.{list}.len() - 1");
         let (gives, place) = match &id {
             Some(id) => (id.as_str(), format!("{id}({place})")),
-            None => ("usize", place),
+            None => (field.map_or("usize", String::as_str), place),
         };
         new.entry(of.clone()).or_default().push_str(&format!(
             "\n\nfn {name}(&mut self) -> {gives} {{\nself.{list}.push({fixed});\n{place}\n}}\n"
@@ -419,6 +422,20 @@ mod tests {
         assert!(done.ends_with(&whole(new)[WORLD.len()..]), "{done}");
         let own = "fn add_hit(&mut self) -> usize {\nself.hits.push(Vec::new());\nself.hits.len() - 1\n}";
         assert!(done.contains(own), "{done}");
+    }
+
+    #[test]
+    fn the_function_is_called_as_the_position_is() {
+        let world = "type HitsId = usize;\n\nstruct World {\nall_hits: Vec<Vec<i32>>,\n}\n\nstruct Run {\nhits: HitsId,\n}\n\n";
+        let text = "fn start(&mut self) {\nself.go({ self.all_hits.push(Vec::new()); self.all_hits.len() - 1 });\n\
+                    self.go({ self.all_hits.push(Vec::new()); self.all_hits.len() - 1 });\n\
+                    self.go({ self.all_hits.push(Vec::new()); self.all_hits.len() - 1 });\n}\n";
+        let done = adders(&format!("{world}impl World {{\n{text}}}\n")).expect("three of them");
+        assert!(
+            done.contains("fn add_hits(&mut self) -> HitsId {\nself.all_hits.push(Vec::new());"),
+            "{done}"
+        );
+        assert_eq!(done.matches("self.go(self.add_hits());").count(), 3, "{done}");
     }
 
     #[test]

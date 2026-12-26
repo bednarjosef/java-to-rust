@@ -6,6 +6,8 @@ use super::edits::{At, at};
 use super::syntax::{arguments, names_in};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
+use proc_macro2::TokenStream;
+use quote::ToTokens;
 use syn::{Block, Expr, Pat, Stmt};
 
 /// What some statements do with a name.
@@ -139,20 +141,21 @@ impl<'a> Visit<'a> for Shadows<'_> {
     }
 
     fn visit_macro(&mut self, m: &'a syn::Macro) {
-        match arguments(m) {
-            Some(args) if !args.iter().any(|a| matches!(a, Expr::Lit(_))) => {
-                args.into_iter().for_each(|a| self.visit_expr(a))
+        let args = arguments(m);
+        let mut texts = TokenStream::new();
+        match &args {
+            Some(args) => {
+                args.iter().filter(|a| matches!(a, Expr::Lit(_))).for_each(|a| a.to_tokens(&mut texts))
             }
-            _ if self.bound => {}
-            // One in a text that is filled in stands there in no other way.
-            _ => {
-                let mut names = HashSet::new();
-                names_in(m.tokens.clone(), &mut names);
-                if names.contains(self.name) {
-                    self.free.push(at(m));
-                }
-            }
+            None => texts = m.tokens.clone(),
         }
+        // One in a text that is filled in stands there in no other way.
+        let mut names = HashSet::new();
+        names_in(texts, &mut names);
+        if names.contains(self.name) && !self.bound {
+            self.free.push(at(m));
+        }
+        args.into_iter().flatten().for_each(|a| self.visit_expr(a));
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
@@ -181,5 +184,6 @@ mod tests {
         assert_eq!(look("match a { B(run) => run, _ => run }").0, ["run"]);
         assert_eq!(look("g(|run| run, a.run, a.run());").0, Vec::<String>::new());
         assert_eq!(look("println!(\"{run}\");").0, ["println!(\"{run}\")"]);
+        assert_eq!(look("println!(\"run {}\", all[run].x);").0, ["run"]);
     }
 }

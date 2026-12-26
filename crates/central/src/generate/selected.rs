@@ -192,15 +192,31 @@ impl Look<'_, '_, '_> {
         format!("{{\n{}\n{}\n}}", self.text(before), value.unwrap_or_default())
     }
 
-    /// The first statements of a block that are such a choice. `whole`: it is what a function does.
+    /// The first statements of a block that are such a choice. `whole`: the function gives what it gives.
     fn block(&mut self, b: &Block, whole: bool) {
         for n in 0..b.stmts.len() {
             if self.found.is_none() {
                 self.found = self.in_a_row(b, n, whole);
             }
         }
+        if whole && let Some(Stmt::Expr(e, None)) = b.stmts.last() {
+            self.given_back(e);
+        }
         if self.found.is_none() {
             visit::visit_block(self, b);
+        }
+    }
+
+    /// The blocks of an expression whose value the function gives.
+    fn given_back(&mut self, e: &Expr) {
+        match e {
+            Expr::Block(b) if b.label.is_none() => self.block(&b.block, true),
+            Expr::If(i) => {
+                self.block(&i.then_branch, true);
+                i.else_branch.iter().for_each(|(_, other)| self.given_back(other));
+            }
+            Expr::Match(m) => m.arms.iter().for_each(|a| self.given_back(&a.body)),
+            _ => {}
         }
     }
 
@@ -321,6 +337,20 @@ mod tests {
              break;\n}\nself.go(id);\n}\n0",
             "for id in 0..3 {\nmatch id {\n1 => continue,\n2 => return 1,\n5 => {\nself.log();\nbreak;\n}\n_ => {}\n}\n\
              self.go(id);\n}\n0",
+        );
+    }
+
+    #[test]
+    fn tests_at_the_end_of_a_choice() {
+        let tests = "if id == 1 {\nself.log();\nreturn 1;\n}\nif id == 2 {\nreturn 2;\n}\nif id == 3 {\nreturn 4;\n}\nself.x";
+        let new = "match id {\n1 => {\nself.log();\n1\n}\n2 => 2,\n3 => 4,\n_ => self.x,\n}";
+        becomes(
+            &format!("match x {{\n0 => {{\n{tests}\n}}\n_ => 0,\n}}"),
+            &format!("match x {{\n0 => {{\n{new}\n}}\n_ => 0,\n}}"),
+        );
+        becomes(
+            &format!("if self.near {{\n0\n}} else {{\n{tests}\n}}"),
+            &format!("if self.near {{\n0\n}} else {{\n{new}\n}}"),
         );
     }
 

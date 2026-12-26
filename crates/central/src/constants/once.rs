@@ -44,7 +44,8 @@ pub fn improve(p: &mut Closed) {
         if let ExprKind::Static { class, name } = &mut e.kind
             && let Some((c, n)) = instead.get(&(class.clone(), name.clone()))
         {
-            (class.clone_from(c), name.clone_from(n));
+            class.clone_from(c);
+            name.clone_from(n);
         }
     };
     for m in p.methods.values_mut() {

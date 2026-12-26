@@ -770,6 +770,35 @@ unit.name.push('!');
     }
 
     #[test]
+    fn the_name_that_an_element_has_is_used_again() {
+        check(
+            "fn stop(id: UnitId, world: &mut World) {
+let unit = &mut world.units[id];
+unit.speed = 0;
+world.units[id].route.clear();
+}\n",
+            "fn stop(id: UnitId, world: &mut World) {
+let unit = &mut world.units[id];
+unit.speed = 0;
+unit.route.clear();
+}\n",
+        );
+    }
+
+    #[test]
+    fn an_id_gives_its_name_also_where_a_text_is_filled_in() {
+        check(
+            "fn show_all(unit: UnitId, world: &World) {
+println!(\"{} {} {}\", world.units[unit].name, world.units[unit].speed, world.units[unit].route.len());
+}\n",
+            "fn show_all(unit: UnitId, world: &World) {
+let unit = &world.units[unit];
+println!(\"{} {} {}\", unit.name, unit.speed, unit.route.len());
+}\n",
+        );
+    }
+
+    #[test]
     fn an_id_that_is_needed_later_leaves_its_name() {
         check(
             "fn stop(unit: UnitId, world: &mut World) {
