@@ -1,0 +1,953 @@
+//! What takes more words than it needs, or says something twice: `assert!(x > 0, "..")` for
+//! `if x <= 0 { panic!("..") }`, `let side = if near { 1 } else { 2 };` for
+//! `let mut side = 2; if near { side = 1; }`, `x.min(9)` for `if x < 9 { x } else { 9 }`,
+//! `matches!(kind, "a" | "b")` for a set that is only made to look something up in it, and conditions
+//! without what the rest of them already says.
+
+use super::edits::{At, Edits, at};
+use super::shorter::only;
+use super::syntax::{all_functions, arguments, bare, is_assignment, times};
+use super::typed::{Locals, Types};
+use hashbrown::HashMap;
+use quote::ToTokens;
+use syn::visit::{self, Visit};
+use syn::{BinOp, Block, Expr, Pat, Stmt};
+
+/// How often what is said plainly can make something else plain.
+const ROUNDS: usize = 6;
+
+/// How many parts a condition has at most that is turned round for an `assert!`.
+const PARTS: usize = 3;
+
+/// The program with what can be said plainly.
+pub fn plainly(text: &str) -> Option<String> {
+    let mut now = None;
+    for _ in 0..ROUNDS {
+        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
+        now = Some(next);
+    }
+    now
+}
+
+fn once(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let types = Types::new(&file);
+    let mut numbers = HashMap::new();
+    for i in &file.items {
+        if let syn::Item::Const(c) = i
+            && let Some(n) = number(&c.expr, &numbers)
+        {
+            numbers.insert(c.ident.to_string(), n);
+        }
+    }
+    let mut edits = Edits::new(text);
+    let mut any = false;
+    for (of, _, sig, block) in all_functions(&file) {
+        let locals = Locals::new(&of, sig, block);
+        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, found: Vec::new() };
+        look.visit_block(block);
+        any |= !look.found.is_empty();
+        for (at, new) in look.found {
+            if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
+        }
+    }
+    any.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// The program without the empty lines that statements left behind which are gone.
+pub fn without_gaps(text: &str) -> Option<String> {
+    struct Gaps<'t> {
+        text: &'t str,
+        found: Vec<At>,
+    }
+    impl<'a> Visit<'a> for Gaps<'_> {
+        fn visit_block(&mut self, b: &'a Block) {
+            for pair in b.stmts.windows(2) {
+                let gap = at(&pair[0]).end..at(&pair[1]).start;
+                let between = self.text.get(gap.clone()).unwrap_or_default();
+                if between.trim().is_empty() && between.matches('\n').count() > 1 {
+                    self.found.push(gap);
+                }
+            }
+            visit::visit_block(self, b);
+        }
+    }
+    let file = syn::parse_file(text).ok()?;
+    let mut gaps = Gaps { text, found: Vec::new() };
+    gaps.visit_file(&file);
+    let mut edits = Edits::new(text);
+    let any = !gaps.found.is_empty();
+    gaps.found.into_iter().for_each(|gap| edits.put(gap, "\n"));
+    any.then(|| edits.rendered(&(0..text.len())))
+}
+
+struct Look<'t> {
+    text: &'t str,
+    types: &'t Types,
+    locals: &'t Locals<'t>,
+    /// The constants that are whole numbers.
+    numbers: &'t HashMap<String, i128>,
+    found: Vec<(At, String)>,
+}
+
+/// The whole number that the expression is.
+fn number(e: &Expr, numbers: &HashMap<String, i128>) -> Option<i128> {
+    match bare(e) {
+        Expr::Lit(l) => match &l.lit {
+            syn::Lit::Int(i) => i.base10_parse().ok(),
+            _ => None,
+        },
+        Expr::Path(p) => numbers.get(&p.path.get_ident()?.to_string()).copied(),
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => Some(-number(&u.expr, numbers)?),
+        _ => None,
+    }
+}
+
+/// Whether working the expression out does nothing else, and gives the same if it is done again.
+fn is_quiet(e: &Expr) -> bool {
+    const ASKS: [&str; 14] = [
+        "as_bytes",
+        "as_deref",
+        "as_ref",
+        "as_str",
+        "contains",
+        "contains_key",
+        "get",
+        "is_empty",
+        "is_none",
+        "is_null",
+        "is_some",
+        "len",
+        "abs",
+        "unwrap",
+    ];
+    match e {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Paren(p) => is_quiet(&p.expr),
+        Expr::Field(f) => is_quiet(&f.base),
+        Expr::Cast(c) => is_quiet(&c.expr),
+        Expr::Unary(u) => is_quiet(&u.expr),
+        Expr::Reference(r) => r.mutability.is_none() && is_quiet(&r.expr),
+        Expr::Index(i) => is_quiet(&i.expr) && is_quiet(&i.index),
+        Expr::Binary(b) => !is_assignment(&b.op) && is_quiet(&b.left) && is_quiet(&b.right),
+        Expr::MethodCall(m) => {
+            ASKS.iter().any(|a| m.method == a) && is_quiet(&m.receiver) && m.args.iter().all(is_quiet)
+        }
+        _ => false,
+    }
+}
+
+/// Whether there is a pattern in the condition.
+fn has_pattern(e: &Expr) -> bool {
+    match e {
+        Expr::Let(_) => true,
+        Expr::Binary(b) => has_pattern(&b.left) || has_pattern(&b.right),
+        Expr::Paren(p) => has_pattern(&p.expr),
+        _ => false,
+    }
+}
+
+/// How tightly the expression holds together: 0 for `||`, 1 for `&&`, 2 for comparisons, and 3.
+fn tightness(e: &Expr) -> u8 {
+    match e {
+        Expr::Binary(b) => match b.op {
+            BinOp::Or(_) => 0,
+            BinOp::And(_) => 1,
+            _ => 2,
+        },
+        Expr::If(_) | Expr::Match(_) | Expr::Closure(_) | Expr::Range(_) | Expr::Let(_) | Expr::Block(_) => 0,
+        _ => 3,
+    }
+}
+
+/// The parts that `&&` or `||` joins, one after the other.
+fn parts<'e>(e: &'e Expr, and: bool, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Binary(b) if and && matches!(b.op, BinOp::And(_)) || !and && matches!(b.op, BinOp::Or(_)) => {
+            parts(&b.left, and, out);
+            parts(&b.right, and, out);
+        }
+        _ => out.push(e),
+    }
+}
+
+fn truth(e: &Expr) -> Option<bool> {
+    match bare(e) {
+        Expr::Lit(l) => match &l.lit {
+            syn::Lit::Bool(b) => Some(b.value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The set that is made for one question, and what it is made of.
+fn set_of(e: &Expr) -> Option<Vec<&Expr>> {
+    let Expr::Call(c) = bare(e) else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let names: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let [.., of, how] = &names[..] else { return None };
+    if !matches!(of.as_str(), "FxHashSet" | "HashSet" | "BTreeSet")
+        || !matches!(how.as_str(), "from_iter" | "from")
+    {
+        return None;
+    }
+    let Some(Expr::Array(a)) = c.args.first() else { return None };
+    Some(a.elems.iter().collect())
+}
+
+impl Look<'_> {
+    fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
+        &self.text[at(e)]
+    }
+
+    /// The text of a part of `&&` and `||`, and of what is asked with `!`.
+    fn within(&self, e: &Expr, least: u8) -> String {
+        let inner = bare(e);
+        if tightness(inner) < least { format!("({})", self.at(inner)) } else { self.at(inner).to_string() }
+    }
+
+    fn is_float(&self, e: &Expr) -> bool {
+        let known = self.types.of(e, self.locals).map(|t| t.to_token_stream().to_string());
+        known.is_some_and(|t| t == "f64" || t == "f32")
+            || matches!(bare(e), Expr::Lit(l) if matches!(l.lit, syn::Lit::Float(_)))
+            || matches!(bare(e), Expr::Cast(c) if matches!(self.at(&*c.ty), "f64" | "f32"))
+            || matches!(bare(e), Expr::Binary(b) if self.is_float(&b.left) || self.is_float(&b.right))
+    }
+
+    /// The opposite of a condition, if that is no longer than the condition.
+    fn opposite(&self, e: &Expr) -> Option<String> {
+        match bare(e) {
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => Some(self.within(&u.expr, 2)),
+            Expr::Binary(b) => {
+                let op = match b.op {
+                    BinOp::Eq(_) => "!=",
+                    BinOp::Ne(_) => "==",
+                    // What is no number is neither less nor more.
+                    _ if self.is_float(&b.left) || self.is_float(&b.right) => return None,
+                    BinOp::Lt(_) => ">=",
+                    BinOp::Le(_) => ">",
+                    BinOp::Gt(_) => "<=",
+                    BinOp::Ge(_) => "<",
+                    _ => return None,
+                };
+                Some(format!("{} {op} {}", self.at(&*b.left), self.at(&*b.right)))
+            }
+            Expr::MethodCall(m) if m.args.is_empty() => {
+                let other = match m.method.to_string().as_str() {
+                    "is_none" => "is_some",
+                    "is_some" => "is_none",
+                    "is_ok" => "is_err",
+                    "is_err" => "is_ok",
+                    _ => return None,
+                };
+                Some(format!("{}.{other}()", self.at(&*m.receiver)))
+            }
+            _ => None,
+        }
+    }
+
+    /// What has to hold for a condition not to: `x >= 0 && y >= 0` for `x < 0 || y < 0`.
+    fn holds(&self, cond: &Expr) -> Option<String> {
+        let mut all = Vec::new();
+        parts(cond, false, &mut all);
+        if has_pattern(cond) || all.len() > PARTS {
+            return None;
+        }
+        let not = |e: &&Expr| match self.opposite(e) {
+            Some(other) => Some((other, 0)),
+            None if tightness(bare(e)) == 3 => Some((format!("!{}", self.at(bare(e))), 1)),
+            None => None,
+        };
+        let turned: Vec<(String, usize)> = all.iter().map(not).collect::<Option<_>>()?;
+        let nots: usize = turned.iter().map(|t| t.1).sum();
+        // `!(a || b)` is as good as `!a && !b`.
+        (nots <= 1).then(|| turned.into_iter().map(|t| t.0).collect::<Vec<_>>().join(" && "))
+    }
+
+    /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
+    fn asserted(&self, i: &syn::ExprIf) -> Option<String> {
+        let [Stmt::Macro(m)] = &i.then_branch.stmts[..] else { return None };
+        if i.else_branch.is_some() || !m.mac.path.is_ident("panic") || m.mac.tokens.is_empty() {
+            return None;
+        }
+        Some(format!("assert!({}, {});", self.holds(&i.cond)?, self.at(&m.mac.tokens)))
+    }
+
+    /// A condition without what the rest of it says already.
+    fn condition(&self, e: &Expr) -> Option<String> {
+        let Expr::Binary(b) = e else { return None };
+        let and = matches!(b.op, BinOp::And(_));
+        if !and && !matches!(b.op, BinOp::Or(_)) {
+            return None;
+        }
+        let mut all = Vec::new();
+        parts(e, and, &mut all);
+        let mut kept: Vec<(&Expr, String)> = Vec::new();
+        let mut changed = false;
+        for part in all {
+            if truth(part) == Some(and) {
+                changed = true;
+                continue;
+            }
+            if truth(part) == Some(!and) {
+                kept.push((part, (!and).to_string()));
+                changed = true;
+                break;
+            }
+            if is_quiet(part) && kept.iter().any(|(k, _)| self.at(bare(k)) == self.at(bare(part))) {
+                changed = true;
+                continue;
+            }
+            kept.push((part, self.at(part).to_string()));
+        }
+        // `s && b`, for `s && (!s || b)`.
+        for i in 0..kept.len() {
+            let mut inner = Vec::new();
+            parts(bare(kept[i].0), !and, &mut inner);
+            if inner.len() < 2 || has_pattern(kept[i].0) {
+                continue;
+            }
+            let all: Vec<&Expr> = (0..kept.len()).filter(|k| *k != i).map(|k| kept[k].0).collect();
+            let settled = |p: &&Expr| {
+                let not = self.opposite(p);
+                is_quiet(p)
+                    && all.iter().any(|o| {
+                        is_quiet(o)
+                            && (not.as_deref() == Some(self.at(bare(o)))
+                                || self.opposite(o).as_deref() == Some(self.at(bare(p))))
+                    })
+            };
+            let left: Vec<&&Expr> = inner.iter().filter(|p| !settled(p)).collect();
+            if left.len() < inner.len() && !left.is_empty() {
+                let (join, least) = if and { (" || ", 1) } else { (" && ", 2) };
+                let texts: Vec<String> = left.iter().map(|p| self.within(p, least)).collect();
+                kept[i].1 = match &texts[..] {
+                    [_] => self.within(left[0], u8::from(and)),
+                    more => format!("({})", more.join(join)),
+                };
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        let join = if and { " && " } else { " || " };
+        let texts: Vec<String> = kept.into_iter().map(|k| k.1).collect();
+        Some(if texts.is_empty() { and.to_string() } else { texts.join(join) })
+    }
+
+    /// What two numbers that are written out give.
+    fn worked_out(&self, e: &Expr) -> Option<String> {
+        let Expr::Binary(b) = e else { return None };
+        let literal = |e: &Expr| number(e, &HashMap::new());
+        let (l, r) = (literal(&b.left), literal(&b.right));
+        if matches!(b.op, BinOp::BitAnd(_))
+            && (l == Some(0) && is_quiet(&b.right) || r == Some(0) && is_quiet(&b.left))
+        {
+            return Some("0".to_string());
+        }
+        let (l, r) = (l?, r?);
+        Some(match b.op {
+            BinOp::Eq(_) => (l == r).to_string(),
+            BinOp::Ne(_) => (l != r).to_string(),
+            BinOp::Lt(_) => (l < r).to_string(),
+            BinOp::Le(_) => (l <= r).to_string(),
+            BinOp::Gt(_) => (l > r).to_string(),
+            BinOp::Ge(_) => (l >= r).to_string(),
+            BinOp::BitAnd(_) if l >= 0 && r >= 0 => (l & r).to_string(),
+            _ => return None,
+        })
+    }
+
+    /// `x.min(9)`, for `if x < 9 { x } else { 9 }`; and `a || b`, for `if a { true } else { b }`.
+    fn chosen(&self, i: &syn::ExprIf) -> Option<String> {
+        if has_pattern(&i.cond) {
+            return None;
+        }
+        let (_, other) = i.else_branch.as_ref()?;
+        if let Expr::If(next) = &**other
+            && !has_pattern(&next.cond)
+            && self.at(&i.then_branch) == self.at(&next.then_branch)
+        {
+            let rest =
+                next.else_branch.as_ref().map_or(String::new(), |(_, e)| format!(" else {}", self.at(&**e)));
+            let (a, b) = (self.within(&i.cond, 0), self.within(&next.cond, 0));
+            return Some(format!("if {a} || {b} {}{rest}", self.at(&i.then_branch)));
+        }
+        let Expr::Block(other) = &**other else { return None };
+        let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
+        match (truth(yes), truth(no)) {
+            (Some(true), Some(false)) => return Some(self.at(&*i.cond).to_string()),
+            (Some(false), Some(true)) => return self.holds(&i.cond),
+            (Some(true), None) => return Some(format!("{} || {}", self.at(&*i.cond), self.within(no, 1))),
+            (None, Some(false)) => {
+                return Some(format!("{} && {}", self.within(&i.cond, 1), self.within(yes, 1)));
+            }
+            _ => {}
+        }
+        let Expr::Binary(b) = bare(&i.cond) else { return None };
+        let less = match b.op {
+            BinOp::Lt(_) | BinOp::Le(_) => true,
+            BinOp::Gt(_) | BinOp::Ge(_) => false,
+            _ => return None,
+        };
+        let (l, r) = (bare(&b.left), bare(&b.right));
+        let same = |a: &Expr, b: &Expr| self.at(bare(a)) == self.at(b);
+        let least = if same(yes, l) && same(no, r) {
+            less
+        } else if same(yes, r) && same(no, l) {
+            !less
+        } else {
+            return None;
+        };
+        if !is_quiet(l) || !is_quiet(r) || self.is_float(l) || self.is_float(r) {
+            return None;
+        }
+        // The number that is written out comes last, and it is that which has no type of its own.
+        let (on, with) = if number(l, self.numbers).is_some() { (r, l) } else { (l, r) };
+        let on = if tightness(on) < 3 || matches!(on, Expr::Unary(_) | Expr::Cast(_)) {
+            format!("({})", self.at(on))
+        } else {
+            self.at(on).to_string()
+        };
+        Some(format!("{on}.{}({})", if least { "min" } else { "max" }, self.at(with)))
+    }
+
+    /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
+    /// look for `x` in it.
+    fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
+        let [arg] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
+        if let Expr::MethodCall(inner) = &*m.receiver
+            && let [other] = &inner.args.iter().collect::<Vec<_>>()[..]
+        {
+            let (least, most) = match (m.method.to_string().as_str(), inner.method.to_string().as_str()) {
+                ("max", "min") => (*arg, *other),
+                ("min", "max") => (*other, *arg),
+                _ => return None,
+            };
+            let (low, high) = (number(least, self.numbers)?, number(most, self.numbers)?);
+            let on = self.at(&*inner.receiver);
+            return (low <= high).then(|| format!("{on}.clamp({}, {})", self.at(least), self.at(most)));
+        }
+        if m.method != "contains" {
+            return None;
+        }
+        let all = set_of(&m.receiver)?;
+        let literal = |e: &&Expr| matches!(e, Expr::Lit(l) if !matches!(l.lit, syn::Lit::Float(_)));
+        if !all.iter().all(literal) || all.is_empty() {
+            return None;
+        }
+        let texts = matches!(all[0], Expr::Lit(l) if matches!(l.lit, syn::Lit::Str(_)));
+        let of = |e: &Expr| self.types.of(e, self.locals).map(|t| t.to_token_stream().to_string());
+        let asked = match arg {
+            Expr::Reference(r) if !texts => self.at(&*r.expr).to_string(),
+            e if texts && of(e).is_some_and(|t| t == "String") => format!("{}.as_str()", self.at(e)),
+            e if texts => self.at(e).to_string(),
+            e => format!("*{}", self.at(e)),
+        };
+        Some(match &all[..] {
+            [one] => format!("{} == {}", asked.trim_end_matches(".as_str()"), self.at(*one)),
+            more => {
+                let more: Vec<&str> = more.iter().map(|e| self.at(*e)).collect();
+                format!("matches!({asked}, {})", more.join(" | "))
+            }
+        })
+    }
+
+    /// `let side = if near { 1 } else { 2 };`, for `let mut side = 2; if near { side = 1; }`.
+    fn at_once(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), Stmt::Expr(Expr::If(choice), _), rest @ ..] = &b.stmts[n..] else { return None };
+        let (name, ty) = match &l.pat {
+            Pat::Ident(p) => (p, String::new()),
+            Pat::Type(t) => match &*t.pat {
+                Pat::Ident(p) => (p, format!(": {}", self.at(&*t.ty))),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let init = l.init.as_ref().filter(|i| i.diverge.is_none())?;
+        // It is worked out after the condition now.
+        let same = match &*init.expr {
+            Expr::Lit(_) | Expr::Path(_) => true,
+            Expr::Unary(u) => matches!(&*u.expr, Expr::Lit(_)),
+            e => {
+                super::shorter::is_empty(e)
+                    || is_quiet(e) && is_quiet(&choice.cond) && choice.else_branch.is_none()
+            }
+        };
+        if name.mutability.is_none() || name.by_ref.is_some() || !same {
+            return None;
+        }
+        let word = &name.ident;
+        let mut out = String::new();
+        let mut now = choice;
+        loop {
+            let [before @ .., Stmt::Expr(Expr::Assign(a), Some(_))] = &now.then_branch.stmts[..] else {
+                return None;
+            };
+            let clear = times(now.cond.to_token_stream(), word) == 0
+                && times(a.right.to_token_stream(), word) == 0
+                && before.iter().all(|s| times(s.to_token_stream(), word) == 0);
+            if !clear || !super::syntax::is_name(&a.left, &word.to_string()) {
+                return None;
+            }
+            let start = at(&now.then_branch).start;
+            out.push_str(&format!("if {} {}", self.at(&*now.cond), &self.text[start..at(a).start]));
+            out.push_str(&format!("{} }} else ", self.at(&*a.right)));
+            match now.else_branch.as_ref().map(|(_, e)| &**e) {
+                Some(Expr::If(next)) => now = next,
+                Some(_) => return None,
+                None => break,
+            }
+        }
+        out.push_str(&format!("{{ {} }}", self.at(&*init.expr)));
+        let mut later = Later { name: word.to_string(), changed: false };
+        rest.iter().for_each(|s| later.visit_stmt(s));
+        let word = if later.changed { format!("mut {word}") } else { word.to_string() };
+        Some(vec![(at(l).start..at(&b.stmts[n + 1]).end, format!("let {word}{ty} = {out};"))])
+    }
+
+    /// Leaves out a container that things are only put into.
+    fn unread(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Local(l) = &b.stmts[n] else { return None };
+        let name = match &l.pat {
+            Pat::Ident(p) => p,
+            Pat::Type(t) => match &*t.pat {
+                Pat::Ident(p) => p,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let init = l.init.as_ref()?;
+        if name.mutability.is_none() || !super::shorter::is_empty(&init.expr) {
+            return None;
+        }
+        let mut puts = Puts { name: name.ident.to_string(), found: Vec::new() };
+        b.stmts[n + 1..].iter().for_each(|s| puts.visit_stmt(s));
+        let all: usize = b.stmts[n + 1..].iter().map(|s| times(s.to_token_stream(), &name.ident)).sum();
+        if all != puts.found.len() {
+            return None;
+        }
+        let mut out = vec![(at(l), String::new())];
+        for (place, args) in puts.found {
+            let does: Vec<String> =
+                args.iter().filter(|a| !is_quiet(a)).map(|a| format!("{};", self.at(*a))).collect();
+            // What only copies or borrows is of no use without the container.
+            let copies = |a: &&&Expr| matches!(a, Expr::MethodCall(m) if m.method == "clone" || m.method == "to_string");
+            let only_copies = args.iter().filter(|a| !is_quiet(a)).all(|a| copies(&a));
+            out.push((place, if only_copies { String::new() } else { does.join("\n") }));
+        }
+        Some(out)
+    }
+
+    /// `all.extend(names.iter().map(|n| n.len()));`, for a loop that does nothing but put that into
+    /// `all`; and `let all: Vec<_> = names.iter().map(|n| n.len()).collect();`, if `all` is empty so far.
+    fn extended(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Expr(Expr::ForLoop(l), _) = &b.stmts[n] else { return None };
+        let [Stmt::Expr(Expr::MethodCall(put), Some(_))] = &l.body.stmts[..] else { return None };
+        let args: Vec<&Expr> = put.args.iter().collect();
+        let item = match (put.method.to_string().as_str(), &args[..]) {
+            ("push" | "push_back" | "insert", [item]) => self.at(*item).to_string(),
+            ("insert", [key, value]) => format!("({}, {})", self.at(*key), self.at(*value)),
+            _ => return None,
+        };
+        let text = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Char(_)));
+        let owner = root(&put.receiver).to_token_stream().to_string();
+        let mut inside = hashbrown::HashSet::new();
+        args.iter().for_each(|a| super::syntax::names_in(a.to_token_stream(), &mut inside));
+        super::syntax::names_in(l.expr.to_token_stream(), &mut inside);
+        // What is put into a list at a place looks like what is put into a map.
+        let known = self.types.of(&put.receiver, self.locals).and_then(|t| super::syntax::type_name(&t));
+        let made = n.checked_sub(1).map(|n| self.at(&b.stmts[n]).to_string()).unwrap_or_default();
+        if args.len() == 2 && !known.is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
+            return None;
+        }
+        let fine = l.label.is_none()
+            && is_place(&put.receiver)
+            && !inside.contains(&owner)
+            && args.iter().all(|a| super::shorter::fits_closure(a) && !text(a));
+        if !fine {
+            return None;
+        }
+        let over = self.walked(&l.expr);
+        let all = if self.at(&*l.pat) == item {
+            over
+        } else {
+            format!("{over}.map(|{}| {item})", self.at(&*l.pat))
+        };
+        let before = n.checked_sub(1).map(|n| &b.stmts[n]);
+        if let Some(Stmt::Local(made)) = before
+            && let Some(init) = made.init.as_ref().filter(|i| i.diverge.is_none())
+            && let Expr::Call(c) = &*init.expr
+            && let Expr::Path(maker) = &*c.func
+            && super::shorter::is_empty(&init.expr)
+            && let Expr::Path(place) = &*put.receiver
+        {
+            let of = maker.path.segments[0].ident.to_string();
+            let (name, ty) = match &made.pat {
+                Pat::Ident(p) if args.len() == 2 => (p, format!("{of}<_, _>")),
+                Pat::Ident(p) => (p, format!("{of}<_>")),
+                Pat::Type(t) => match &*t.pat {
+                    Pat::Ident(p) => (p, self.at(&*t.ty).to_string()),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if place.path.is_ident(&name.ident) && of != "String" {
+                let mut later = Later { name: name.ident.to_string(), changed: false };
+                b.stmts[n + 1..].iter().for_each(|s| later.visit_stmt(s));
+                let word = if later.changed { "mut " } else { "" };
+                let new = format!("let {word}{}: {ty} = {all}.collect();", name.ident);
+                return Some(vec![(at(made).start..at(l).end, new)]);
+            }
+        }
+        Some(vec![(at(&b.stmts[n]), format!("{}.extend({all});", self.at(&*put.receiver)))])
+    }
+
+    /// What a loop goes over, as an iterator.
+    fn walked(&self, e: &Expr) -> String {
+        const WALKS: [&str; 22] = [
+            "bytes",
+            "chain",
+            "chars",
+            "chunks",
+            "cloned",
+            "copied",
+            "drain",
+            "enumerate",
+            "filter",
+            "filter_map",
+            "flat_map",
+            "flatten",
+            "into_iter",
+            "iter",
+            "keys",
+            "lines",
+            "map",
+            "rev",
+            "skip",
+            "take",
+            "values",
+            "zip",
+        ];
+        match e {
+            Expr::Reference(r) if r.mutability.is_none() => format!("{}.iter()", self.at(&*r.expr)),
+            Expr::Range(_) => format!("({})", self.at(e)),
+            Expr::MethodCall(m) if WALKS.iter().any(|w| m.method == w) => self.at(e).to_string(),
+            _ => format!("{}.into_iter()", self.at(e)),
+        }
+    }
+
+    /// Has a set of what is written out in the only place that looks something up in it.
+    fn in_its_place(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Local(l) = &b.stmts[n] else { return None };
+        let name = match &l.pat {
+            Pat::Ident(p) => p,
+            Pat::Type(t) => match &*t.pat {
+                Pat::Ident(p) => p,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let init = &l.init.as_ref()?.expr;
+        if !set_of(init)?.iter().all(|e| matches!(e, Expr::Lit(_))) {
+            return None;
+        }
+        let mut asked = Asked { name: name.ident.to_string(), found: Vec::new() };
+        b.stmts[n + 1..].iter().for_each(|s| asked.visit_stmt(s));
+        let all: usize = b.stmts[n + 1..].iter().map(|s| times(s.to_token_stream(), &name.ident)).sum();
+        let [place] = &asked.found[..] else { return None };
+        (all == 1).then(|| vec![(at(l), String::new()), (place.clone(), self.at(&**init).to_string())])
+    }
+
+    /// One arm for those that do the same: `A | B => 0` for `A => 0, B => 0`.
+    fn arms(&self, m: &syn::ExprMatch) -> Option<Vec<(At, String)>> {
+        fn plain(p: &Pat) -> bool {
+            match p {
+                Pat::Path(_) | Pat::Lit(_) | Pat::Range(_) => true,
+                // Any other name on its own is one that is given.
+                Pat::Ident(i) => {
+                    i.by_ref.is_none()
+                        && i.mutability.is_none()
+                        && i.subpat.is_none()
+                        && i.ident.to_string().starts_with(char::is_uppercase)
+                }
+                Pat::Struct(s) => s.fields.is_empty(),
+                Pat::TupleStruct(t) => t.elems.iter().all(|e| matches!(e, Pat::Wild(_) | Pat::Rest(_))),
+                Pat::Or(o) => o.cases.iter().all(plain),
+                _ => false,
+            }
+        }
+        let fits = |a: &syn::Arm| a.guard.is_none() && a.attrs.is_empty();
+        let mut out: Vec<(At, String)> = Vec::new();
+        for (i, one) in m.arms.iter().enumerate() {
+            if !fits(one) || !plain(&one.pat) && !matches!(one.pat, Pat::Wild(_)) {
+                continue;
+            }
+            let same = |a: &&syn::Arm| fits(a) && plain(&a.pat) && self.at(&*a.body) == self.at(&*one.body);
+            // Those between them can be for what a later one is for, too, if they have a guard or a name.
+            let between = m.arms.iter().skip(i + 1).take_while(|a| fits(a) && plain(&a.pat));
+            let more: Vec<&syn::Arm> = between.filter(same).collect();
+            if matches!(one.pat, Pat::Wild(_)) {
+                let before = m.arms[..i].iter().rev().take_while(|a| fits(a) && plain(&a.pat));
+                out.extend(before.filter(same).map(|a| (self.whole_arm(a), String::new())));
+                continue;
+            }
+            // The rest is for the arm without a pattern, if that does the same.
+            let last = m.arms.last().filter(|a| matches!(a.pat, Pat::Wild(_)) && fits(a));
+            if more.is_empty() || last.is_some_and(|a| self.at(&*a.body) == self.at(&*one.body)) {
+                continue;
+            }
+            let all: Vec<&str> =
+                std::iter::once(one).chain(more.iter().copied()).map(|a| self.at(&a.pat)).collect();
+            out.push((at(&one.pat), all.join(" | ")));
+            out.extend(more.iter().map(|a| (self.whole_arm(a), String::new())));
+            break;
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn whole_arm(&self, a: &syn::Arm) -> At {
+        let all = at(a);
+        let comma = self.text[all.end..].starts_with(',');
+        all.start..all.end + usize::from(comma)
+    }
+}
+
+/// Whether the expression is a name or a part of what has one.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        _ => false,
+    }
+}
+
+/// Whether what has the name gets another value, or is changed.
+struct Later {
+    name: String,
+    changed: bool,
+}
+
+/// What the expression is a part of: `ship`, for `ship.cargo[3]`.
+fn root(e: &Expr) -> &Expr {
+    match e {
+        Expr::Field(f) => root(&f.base),
+        Expr::Index(i) => root(&i.expr),
+        Expr::Paren(p) => root(&p.expr),
+        _ => e,
+    }
+}
+
+impl<'a> Visit<'a> for Later {
+    fn visit_expr(&mut self, e: &'a Expr) {
+        let is = |e: &Expr| super::syntax::is_name(root(e), &self.name);
+        self.changed |= match e {
+            Expr::Assign(a) => is(&a.left),
+            Expr::Binary(b) => is_assignment(&b.op) && is(&b.left),
+            Expr::Reference(r) => r.mutability.is_some() && is(&r.expr),
+            Expr::MethodCall(m) => is(&m.receiver) && !is_quiet(e),
+            _ => false,
+        };
+        visit::visit_expr(self, e);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+    }
+}
+
+/// The statements that put something into the container of a name.
+struct Puts<'a> {
+    name: String,
+    found: Vec<(At, Vec<&'a Expr>)>,
+}
+
+impl<'a> Visit<'a> for Puts<'a> {
+    fn visit_stmt(&mut self, s: &'a Stmt) {
+        const PUT: [&str; 7] = ["push", "push_back", "push_front", "insert", "extend", "clear", "remove"];
+        if let Stmt::Expr(Expr::MethodCall(m), Some(_)) = s
+            && super::syntax::is_name(&m.receiver, &self.name)
+            && PUT.iter().any(|p| m.method == p)
+        {
+            self.found.push((at(s), m.args.iter().collect()));
+            return;
+        }
+        visit::visit_stmt(self, s);
+    }
+}
+
+/// The places that look something up in what has the name.
+struct Asked {
+    name: String,
+    found: Vec<At>,
+}
+
+impl<'a> Visit<'a> for Asked {
+    fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
+        if m.method == "contains" && super::syntax::is_name(&m.receiver, &self.name) {
+            self.found.push(at(&*m.receiver));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+    }
+}
+
+impl<'a> Visit<'a> for Look<'_> {
+    fn visit_expr(&mut self, e: &'a Expr) {
+        let new = match e {
+            Expr::Binary(_) => self.condition(e).or_else(|| self.worked_out(e)),
+            Expr::If(i) => self.chosen(i),
+            Expr::MethodCall(m) => self.called(m),
+            Expr::Match(m) => match self.arms(m) {
+                Some(found) => {
+                    self.found.extend(found);
+                    return;
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        match new {
+            Some(new) => self.found.push((at(e), new)),
+            None => visit::visit_expr(self, e),
+        }
+    }
+
+    fn visit_block(&mut self, b: &'a Block) {
+        for (n, s) in b.stmts.iter().enumerate() {
+            let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
+            let new = new.or_else(|| {
+                // A list that is made right before is left to the loop behind it.
+                (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
+            });
+            let new = new.or_else(|| if n == 0 { self.extended(b, 0) } else { None });
+            let new = new.or_else(|| match s {
+                Stmt::Expr(Expr::If(i), _) => Some(vec![(at(s), self.asserted(i)?)]),
+                // `rows[3];`
+                Stmt::Expr(e @ (Expr::Index(_) | Expr::Field(_) | Expr::Path(_) | Expr::Lit(_)), Some(_))
+                    if is_quiet(e) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
+                _ => None,
+            });
+            if let Some(new) = new {
+                self.found.extend(new);
+                return;
+            }
+            self.visit_stmt(s);
+        }
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+    }
+
+    fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plainly;
+
+    fn becomes(text: &str, new: &str) {
+        let whole = |body: &str| format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{body}\n}}\n");
+        assert_eq!(plainly(&whole(text)).as_deref(), Some(whole(new).as_str()));
+    }
+
+    fn stays(text: &str) {
+        assert_eq!(
+            plainly(&format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{text}\n}}\n")),
+            None
+        );
+    }
+
+    #[test]
+    fn what_must_hold_is_asserted() {
+        becomes("if x <= 0 {\npanic!(\"no {x}\");\n}", "assert!(x > 0, \"no {x}\");");
+        becomes("if x < 0 || !s {\npanic!(\"no\");\n}", "assert!(x >= 0 && s, \"no\");");
+        stays("if x < 0 && s {\npanic!(\"no\");\n}");
+        stays("if d < 0.5 {\npanic!(\"no\");\n}");
+    }
+
+    #[test]
+    fn a_condition_says_nothing_twice() {
+        becomes("g(s || s);", "g(s);");
+        becomes("g((!s || x > 1) && s);", "g(x > 1 && s);");
+        becomes("g(x > 1 && (0 & 1 == 0 || y > 2));", "g(x > 1);");
+        stays("g(h() || h());");
+    }
+
+    #[test]
+    fn a_choice_of_two_numbers_is_the_least_or_the_most() {
+        becomes("g(if x < 9 { x } else { 9 });", "g(x.min(9));");
+        becomes("g(if 9 < x { x } else { 9 });", "g(x.max(9));");
+        becomes("g(x.min(9).max(1));", "g(x.clamp(1, 9));");
+        stays("g(if d < 9.0 { d } else { 9.0 });");
+    }
+
+    #[test]
+    fn a_set_for_one_question_is_a_pattern() {
+        becomes("g(FxHashSet::from_iter([\"a\", \"b\"]).contains(k));", "g(matches!(k, \"a\" | \"b\"));");
+        becomes("g(FxHashSet::from_iter([1, 2]).contains(&x));", "g(matches!(x, 1 | 2));");
+        becomes("g(FxHashSet::from_iter([\"a\"]).contains(k));", "g(k == \"a\");");
+        becomes("let all = FxHashSet::from_iter([1, 2]);\ng(all.contains(&x));", "g(matches!(x, 1 | 2));");
+    }
+
+    #[test]
+    fn what_a_choice_gives_is_given_at_once() {
+        becomes("let mut n = 2;\nif s {\nn = 1;\n}\ng(n);", "let n = if s {\n1 } else { 2 };\ng(n);");
+        becomes(
+            "let mut n = 2;\nif s {\nn = 1;\n}\nn += 1;\ng(n);",
+            "let mut n = if s {\n1 } else { 2 };\nn += 1;\ng(n);",
+        );
+        stays("let mut n = 2;\nif s {\nn = n + 1;\n}\ng(n);");
+    }
+
+    #[test]
+    fn what_nobody_reads_is_not_there() {
+        becomes("let mut all = Vec::new();\nall.push(x);\nall.push(h(x));\ng(x);", "h(x);\ng(x);");
+        becomes("k[0];\ng(x);", "g(x);");
+        stays("let mut all = Vec::new();\nall.push(x);\ng(&all);");
+    }
+
+    #[test]
+    fn what_a_loop_only_collects_is_collected() {
+        becomes(
+            "let mut all = Vec::new();\nfor i in 0..x {\nall.push(i * 2);\n}\ng(&all);",
+            "let all: Vec<_> = (0..x).map(|i| i * 2).collect();\ng(&all);",
+        );
+        becomes(
+            "let mut all = FxHashMap::default();\nfor n in names {\nall.insert(n, 1);\n}\ng(&all);",
+            "let all: FxHashMap<_, _> = names.into_iter().map(|n| (n, 1)).collect();\ng(&all);",
+        );
+        becomes("g();\nfor n in &names {\nall.push(n);\n}", "g();\nall.extend(names.iter());");
+        stays("for n in names {\nall.insert(n, 1);\n}");
+        stays("for n in names {\nall.push(h(n)?);\n}");
+        stays("for n in names {\nall.push(all.len());\n}");
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_statement() {
+        let text = "fn f() {\n    g();\n\n    h(\"a\n\nb\");\n}\n\nfn g() {}\n";
+        assert_eq!(
+            super::without_gaps(text).unwrap(),
+            "fn f() {\n    g();\nh(\"a\n\nb\");\n}\n\nfn g() {}\n"
+        );
+    }
+
+    #[test]
+    fn arms_that_do_the_same_are_one() {
+        becomes(
+            "match x {\n1 => g(),\n2 => h(),\n3 => g(),\n_ => i(),\n}",
+            "match x {\n1 | 3 => g(),\n2 => h(),\n_ => i(),\n}",
+        );
+        becomes("match x {\n1 => g(),\n2 => h(),\n_ => h(),\n}", "match x {\n1 => g(),\n_ => h(),\n}");
+        stays("match x {\n1 => g(),\nn if n > 3 => h(),\n5 => g(),\n_ => h(),\n}");
+    }
+}

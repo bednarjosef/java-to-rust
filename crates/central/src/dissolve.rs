@@ -2361,8 +2361,37 @@ pub fn what_acts<'e>(e: &'e Expr, wanted: &Wanted) -> Option<&'e Expr> {
     }
 }
 
+/// The container that a statement only puts something into, and what it puts there.
+fn put_into(e: &Expr) -> Option<(&Expr, &[Expr])> {
+    const PUTS: [&str; 19] = [
+        "array.push",
+        "deque.clear",
+        "deque.offer",
+        "deque.offer_front",
+        "deque.push",
+        "deque.push_back",
+        "deque.push_front",
+        "heap.push",
+        "list.clear",
+        "list.push",
+        "list.push_all",
+        "list.push_first",
+        "map.clear",
+        "map.put",
+        "map.put_all",
+        "map.put_if_absent",
+        "sb.push",
+        "set.add",
+        "set.clear",
+    ];
+    let ExprKind::Op(op, args) = &e.kind else { return None };
+    let (on, what) = args.split_first()?;
+    (PUTS.contains(&op.as_str()) && matches!(on.kind, ExprKind::Local(_))).then_some((on, what))
+}
+
 /// Takes away the locals that are only given values, or read for nothing but the next one, as a sum
-/// that nobody asks for is, and the loops that then do nothing.
+/// that nobody asks for is, the containers of their own that things are only put into, and the loops
+/// that then do nothing.
 fn unread(p: &mut Closed) -> bool {
     let wanted = wanted(p);
     let mut any = false;
@@ -2375,9 +2404,23 @@ fn unread(p: &mut Closed) -> bool {
         // A cast that can fail says so by the local.
         let tests = |e: &Expr| matches!(&e.kind, ExprKind::Cast(_) if !e.ty.is_prim() && !idle(e, &wanted));
         let mut tested: HashSet<String> = HashSet::new();
+        // The containers that others can have too, and those that something is put into.
+        let made = |e: &Expr| idle(e, &wanted) && matches!(&e.kind, ExprKind::Op(op, _) if made_empty(op));
+        let (mut others, mut filled) = (HashSet::new(), HashSet::new());
         walk(&body, &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Expr(e) if put_into(e).is_some() => {
+                let Some((Expr { kind: ExprKind::Local(n), .. }, what)) = put_into(e) else { return };
+                if what.iter().filter(|a| what_acts(a, &wanted).is_some()).count() < 2 {
+                    let ExprKind::Op(_, args) = &e.kind else { return };
+                    given.insert(&raw const args[0]);
+                    filled.insert(n.clone());
+                }
+            }
             StmtKind::Let { name, init, .. } => {
                 names.insert(name.clone());
+                if !init.as_ref().is_some_and(made) {
+                    others.insert(name.clone());
+                }
                 if init.as_ref().is_some_and(tests) {
                     tested.insert(name.clone());
                 }
@@ -2388,6 +2431,9 @@ fn unread(p: &mut Closed) -> bool {
             }) => {
                 if let ExprKind::Local(n) = &target.kind {
                     given.insert(&raw const **target);
+                    if !made(value) {
+                        others.insert(n.clone());
+                    }
                     if tests(value) {
                         tested.insert(n.clone());
                     }
@@ -2413,7 +2459,7 @@ fn unread(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
-        names.retain(|n| !tested.contains(n));
+        names.retain(|n| !tested.contains(n) && !(filled.contains(n) && others.contains(n)));
         // What is only named, and asked for nothing.
         drop_stmts(&mut body, &|s| match &s.kind {
             StmtKind::Expr(e) if matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Field { .. }) => {
@@ -2433,6 +2479,11 @@ fn unread(p: &mut Closed) -> bool {
                     kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                     ..
                 }) if matches!(&target.kind, ExprKind::Local(n) if names.contains(n)) => Some(left(value)),
+                StmtKind::Expr(e) => {
+                    let (on, what) = put_into(e)?;
+                    let gone = matches!(&on.kind, ExprKind::Local(n) if names.contains(n));
+                    gone.then(|| what.iter().find_map(left))
+                }
                 _ => None,
             });
             drop_stmts(&mut body, &|s| match &s.kind {

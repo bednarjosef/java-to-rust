@@ -145,6 +145,44 @@ pub struct Facts {
     pub paired: bool,
 }
 
+/// Where something of a kind is: that is the same in the next version of the program, where the kinds
+/// have other numbers.
+pub enum Spot {
+    Field((String, String)),
+    Static((String, String)),
+    Expr(ExprId),
+}
+
+impl Facts {
+    /// Where the values of the kind are, at least in some places.
+    pub fn spots(&self, kind: u32) -> Vec<Spot> {
+        let is = |t: &Ty| self.root(t.node) == kind;
+        let mut fields: Vec<_> = self.fields.iter().filter(|(_, t)| is(t)).map(|(k, _)| k.clone()).collect();
+        let mut statics: Vec<_> =
+            self.statics.iter().filter(|(_, t)| is(t)).map(|(k, _)| k.clone()).collect();
+        fields.sort();
+        statics.sort();
+        let exprs = self.exprs.iter().enumerate().filter(|(_, t)| t.as_ref().is_some_and(is));
+        let exprs = exprs.map(|(i, _)| Spot::Expr(i as ExprId)).take(16);
+        fields
+            .into_iter()
+            .map(Spot::Field)
+            .chain(statics.into_iter().map(Spot::Static))
+            .chain(exprs)
+            .collect()
+    }
+
+    /// The kind of what is there, if something is.
+    pub fn kind_at(&self, spot: &Spot) -> Option<u32> {
+        let ty = match spot {
+            Spot::Field(k) => self.fields.get(k),
+            Spot::Static(k) => self.statics.get(k),
+            Spot::Expr(id) => self.exprs.get(*id as usize)?.as_ref(),
+        };
+        ty.map(|t| self.root(t.node))
+    }
+}
+
 struct Infer<'a> {
     p: &'a Closed,
     f: Facts,

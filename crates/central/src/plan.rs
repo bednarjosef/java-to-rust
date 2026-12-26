@@ -230,6 +230,20 @@ impl Decisions {
         sets.map(|(what, n)| format!("{n} {what}")).join(", ")
     }
 
+    /// Which of the decisions that `count` says nothing about are others than those of `old`.
+    pub fn others(&self, old: &Decisions) -> Vec<&'static str> {
+        let moved = [
+            ("placed", self.placed != old.placed),
+            ("worked out", self.worked_out != old.worked_out),
+            ("queues", self.queues != old.queues),
+            ("waiting", self.waiting != old.waiting),
+            ("errors", self.errors != old.errors),
+            ("kinds", self.kinds != old.kinds),
+            ("clashing", self.clashing != old.clashing),
+        ];
+        moved.into_iter().filter(|(_, moved)| *moved).map(|(what, _)| what).collect()
+    }
+
     pub fn has(&self, r: &Repair) -> bool {
         self.repairs.contains(r)
     }

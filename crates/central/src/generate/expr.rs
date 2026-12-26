@@ -3822,7 +3822,8 @@ impl Gen<'_> {
             kind
         } else if overloads > 1 && params > 0 {
             let m = &self.p.methods[k];
-            with(&m.params[if m.params.len() > least { least } else { 0 }..])
+            let own = &m.params[if m.params.len() > least { least } else { 0 }..];
+            if kind == MethodKind::Ctor { with(own) } else { told_apart(own) }
         } else {
             class_short.clone()
         };
@@ -3868,7 +3869,16 @@ impl Gen<'_> {
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
                 let short = spoken(&short, params);
-                let base = if several { format!("{class_short}_{short}") } else { short };
+                // Of those that one type has for its kinds, what they do comes first:
+                // `update_tower(..)`, but `tower_height()`.
+                let does = params > 0 || self.p.methods[k].ret == Type::Void;
+                let base = match several {
+                    true if does && short != "drop" => {
+                        format!("{}_{class_short}", short.trim_end_matches('_'))
+                    }
+                    true => format!("{class_short}_{short}"),
+                    false => short,
+                };
                 let name = self.function_name(&scope, &key, &base, &more);
                 self.by_id_of(name, &k.0, &scope)
             }
@@ -4759,6 +4769,27 @@ fn with(params: &[Param]) -> String {
     let names: Vec<String> =
         params.iter().map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect();
     format!("with_{}", names.join("_"))
+}
+
+/// What tells a method from those of its name that take less: `draw_at(x, y)`,
+/// `draw_with_offset(offset_x, offset_y)`, and `draw_with_color(x, y, color)`.
+fn told_apart(params: &[Param]) -> String {
+    let names: Vec<String> =
+        params.iter().map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect();
+    let is_place = |n: &str| matches!(n, "x" | "y" | "z");
+    let [first, .., last] = &names[..] else { return with(params) };
+    if names.iter().all(|n| is_place(n)) {
+        return "at".to_string();
+    }
+    let words = first.split('_').zip(last.split('_')).take_while(|(a, b)| a == b).map(|(a, _)| a);
+    let words: Vec<&str> = words.collect();
+    let shared = words.join("_");
+    if !shared.is_empty() && names.iter().all(|n| n.starts_with(&format!("{shared}_"))) {
+        return format!("with_{shared}");
+    }
+    // A name of one letter says nothing on its own.
+    let telling = names.iter().rfind(|n| n.len() > 2).unwrap_or(last);
+    format!("with_{telling}")
 }
 
 /// The word that tells a function from another that takes things of the same names: that for the

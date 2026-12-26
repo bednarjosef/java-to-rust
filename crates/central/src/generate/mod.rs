@@ -53,6 +53,7 @@ pub mod otherwise;
 pub mod outright;
 pub mod parted;
 pub mod parts;
+pub mod plainly;
 mod present;
 
 mod queues;
@@ -265,6 +266,14 @@ pub enum MapKind {
     Linked,
 }
 
+/// The names of the functions of a type, or of those that are in none.
+#[derive(Default)]
+struct Names {
+    taken: HashSet<String>,
+    /// The names, by what has them.
+    of: HashMap<String, String>,
+}
+
 pub struct Gen<'a> {
     pub p: &'a Closed,
     pub f: &'a Facts,
@@ -287,7 +296,7 @@ pub struct Gen<'a> {
     shares: HashMap<(String, String), (String, String)>,
     /// The types of those parts, by the fields.
     share_types: BTreeMap<String, String>,
-    taken: HashMap<String, HashMap<String, String>>,
+    taken: HashMap<String, Names>,
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
     functions: BTreeMap<MethodKey, String>,
@@ -1220,29 +1229,29 @@ impl<'a> Gen<'a> {
     /// The name of a function, unique in the type (or the module) that it is written in.
     pub fn function_name(&mut self, scope: &str, key: &str, base: &str, more: &str) -> String {
         let names = self.taken.entry(scope.to_string()).or_default();
-        if let Some((n, _)) = names.iter().find(|(_, k)| *k == key) {
-            return n.clone();
+        if let Some(name) = names.of.get(key) {
+            return name.clone();
         }
         let mut name = base.to_string();
-        if names.contains_key(&name) {
+        if names.taken.contains(&name) {
             name = format!("{}_{more}", base.trim_end_matches('_'));
         }
         let mut n = 2;
-        while names.contains_key(&name) {
+        while names.taken.contains(&name) {
             name = format!("{base}_{n}");
             n += 1;
         }
-        names.insert(name.clone(), key.to_string());
+        names.taken.insert(name.clone());
+        names.of.insert(key.to_string(), name.clone());
         name
     }
 
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
-        self.taken
-            .entry(String::new())
-            .or_default()
-            .insert("main".into(), format!("{}.{}", entry.0, entry.1));
+        let free = self.taken.entry(String::new()).or_default();
+        free.taken.insert("main".into());
+        free.of.insert(format!("{}.{}", entry.0, entry.1), "main".into());
         self.want(Wanted::Method(entry));
         crate::passed_step("    planned");
         let main;
