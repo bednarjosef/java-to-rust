@@ -137,8 +137,9 @@ fn built(crates: &[(&str, &str)], name: &str) -> Result<Vec<String>, String> {
     for line in String::from_utf8_lossy(&run.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let name = message["target"]["name"].as_str().unwrap_or_default();
-        // One of them has another name for what it makes.
-        let ours = crates.iter().any(|c| c.0.replace('-', "_").replace("md_5", "md5") == name);
+        // The package `md-5` makes the crate `md5`.
+        let package = message["package_id"].as_str().unwrap_or_default();
+        let ours = crates.iter().any(|c| package.contains(&format!("#{}@", c.0)));
         for file in message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
             places.extend(Path::new(file).parent().map(Path::to_path_buf));
             if ours && file.ends_with(".rlib") {

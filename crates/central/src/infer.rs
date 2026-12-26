@@ -2921,7 +2921,7 @@ impl Infer<'_> {
                 }
                 r
             }
-            "regex.new" => {
+            "regex.new" | "regex.compile" => {
                 self.f.fancy |= match &args[0].kind {
                     ExprKind::Str(s) => crate::patterns::Pattern::read(s).is_some_and(|p| p.fancy),
                     _ => crate::generate::regexes::keeps(&args[0]) || crate::patterns::around(self.p),
