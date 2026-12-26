@@ -914,12 +914,14 @@ impl<'a> Find<'a> {
                 },
                 _ => out.elements = true,
             },
-            ExprKind::Call { class, method, direct, .. } => {
+            ExprKind::Call { class, method, direct, args, .. } => {
                 for to in self.targets(class, method, *direct) {
                     out.calls.extend(self.touches.of(&to));
                 }
+                out.calls.extend(self.touches.handed(args));
             }
-            ExprKind::New { ctor, .. } => {
+            ExprKind::New { ctor, args } => {
+                out.calls.extend(self.touches.handed(args));
                 if let Type::Class(c, _) = &e.ty {
                     out.calls.extend(self.touches.of(&(c.clone(), ctor.clone())));
                 }

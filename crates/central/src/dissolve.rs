@@ -13,27 +13,39 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
-    let steps = [
-        crate::nobody::without,
-        crate::aliases::without,
-        crate::iterators::alone,
-        crate::thrown::thrown,
-        applied,
-        inline,
-        in_place,
-        crate::loose::loose,
-        literals,
-        crate::whole::objects,
-        parameters,
-        constants,
-        fields,
-        results,
-        receivers,
-        unread,
-        quiet,
-        stores,
+    type Step = (&'static str, fn(&mut Closed) -> bool);
+    let steps: [Step; 19] = [
+        ("nobody", crate::nobody::without),
+        ("aliases", crate::aliases::without),
+        ("iterators", crate::iterators::alone),
+        ("thrown", crate::thrown::thrown),
+        ("applied", applied),
+        ("inline", inline),
+        ("in place", in_place),
+        ("loose", crate::loose::loose),
+        ("keepers", crate::keepers::keepers),
+        ("literals", literals),
+        ("whole", crate::whole::objects),
+        ("parameters", parameters),
+        ("constants", constants),
+        ("fields", fields),
+        ("results", results),
+        ("receivers", receivers),
+        ("unread", unread),
+        ("quiet", quiet),
+        ("stores", stores),
     ];
-    steps.iter().fold(false, |any, step| step(p) | any)
+    let before = p.clone();
+    let mut any = false;
+    for (name, step) in steps.into_iter().filter(|(name, _)| !crate::left::is_skipped(name)) {
+        let Some(changed) = crate::left::tried(name, || step(p)) else {
+            // The others start again from what is known to be whole.
+            *p = before;
+            return true;
+        };
+        any |= changed;
+    }
+    any
 }
 
 /// What can be told of a value that nothing takes.

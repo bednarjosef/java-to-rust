@@ -2,8 +2,10 @@
 
 use super::body::{Ret, Tail};
 use super::expr::*;
+use super::unchanged::Held;
 use super::*;
 use crate::construct::{self, Part};
+use crate::made;
 
 /// Where a function is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -608,6 +610,12 @@ impl Gen<'_> {
         self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
         let mut plan = construct::plan(&body);
+        let is_place = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == made::PLACE);
+        let mut placed = false;
+        walk(&body, &mut |e| placed |= is_place(e), &mut |_| {});
+        if placed && made::crowded(self.p, &self.plan.touches, &class, &body) {
+            self.error("an object that others know before it is there");
+        }
         let even = plan.even();
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
@@ -624,8 +632,13 @@ impl Gen<'_> {
                     reads_field(x, name) || *named && self.plan.touches.ordered(self.p, e, x)
                 }
                 Part::Code(s) => {
-                    construct::uses_field(s, name)
-                        || !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_))
+                    // A new container that is empty is the same one wherever it is made.
+                    let same = match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+                        ExprKind::Op(name, args) => args.is_empty() && name.ends_with(".new"),
+                        _ => false,
+                    };
+                    construct::uses_field(s, name) || !same
                 }
             });
         }
@@ -791,7 +804,9 @@ impl Gen<'_> {
             }
             let (push, id) = self.add_to_pool(&ty_name, &made);
             code.push_str(&push);
-            made = id;
+            // Its place has a name already, but where that went into the one field that has it.
+            let named = self.locals.get(made::THIS).map(|this| this.rust.clone());
+            made = named.filter(|this| code.contains(&format!("let {this} = "))).unwrap_or(id);
         }
         self.ret = Ret::Nothing;
         let result = self.result_of(result_ty);
@@ -805,7 +820,10 @@ impl Gen<'_> {
             let rest = self.block(plan.rest, &Tail::None);
             self.ret = Ret::Nothing;
             let word = if self.this_changed && !pooled { "mut " } else { "" };
-            code.push_str(&format!("let {word}this = {value};\n{rest}"));
+            if value != "this" {
+                code.push_str(&format!("let {word}this = {value};\n"));
+            }
+            code.push_str(&rest);
             value = "this".into();
         }
         if fails {
@@ -1936,6 +1954,32 @@ impl Gen<'_> {
             }
             let null = self.f.null(ty);
             let shown = self.ty(ty);
+            if let Some(held) = self.held_static(&s.class, &s.name) {
+                let init = s.init.as_ref().expect("it has a value");
+                self.top = true;
+                let code = self.own(init, ty);
+                self.top = false;
+                let pre = std::mem::take(&mut self.pre);
+                if self.d.world.get(&method).is_some_and(|l| *l > 0)
+                    || touched
+                    || code.contains('?')
+                    || pre.contains('?')
+                {
+                    self.d.changed |= self.d.worked_out.insert(key);
+                    continue;
+                }
+                let name = shout(&name);
+                constants.push_str(&match held {
+                    Held::Written => format!("static {name}: {shown} = {code};\n"),
+                    Held::WorkedOut if pre.is_empty() => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {code});\n")
+                    }
+                    Held::WorkedOut => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {{\n{pre}{code}\n}});\n")
+                    }
+                });
+                continue;
+            }
             let empty = self.empty_place(ty, null);
             let Some(init) = &s.init else {
                 fields.push((name, shown, empty));

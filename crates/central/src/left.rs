@@ -29,6 +29,8 @@ impl From<String> for Place {
 thread_local! {
     /// The method that is being worked on, for a fault of the translator itself.
     static AT: RefCell<Option<MethodKey>> = const { RefCell::new(None) };
+    /// The passes that failed on the program.
+    static SKIPPED: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 pub fn at(method: &MethodKey) {
@@ -63,6 +65,41 @@ impl Fault {
         AT.with(|a| *a.borrow_mut() = self.1);
         std::panic::resume_unwind(self.0)
     }
+}
+
+/// Runs a pass over the whole program that changes it. One that panics has not run: the program is
+/// what it was before, and does without the pass from there on.
+pub fn pass<T: Clone, R: Default>(name: &'static str, p: &mut T, run: impl FnOnce(&mut T) -> R) -> R {
+    if is_skipped(name) {
+        return R::default();
+    }
+    let before = p.clone();
+    tried(name, || run(p)).unwrap_or_else(|| {
+        *p = before;
+        R::default()
+    })
+}
+
+/// Runs a pass that only looks at the program, or gives nothing if it panics, now or before.
+pub fn tried<T>(name: &'static str, run: impl FnOnce() -> T) -> Option<T> {
+    if is_skipped(name) {
+        return None;
+    }
+    caught(run).map_err(|says| skip(name, &says)).ok()
+}
+
+pub fn is_skipped(pass: &str) -> bool {
+    SKIPPED.with(|s| s.borrow().contains(pass))
+}
+
+fn skip(pass: &'static str, says: &str) {
+    crate::explained(&format!("goes on without the pass `{pass}`, which fails here: {says}"));
+    SKIPPED.with(|s| s.borrow_mut().insert(pass));
+}
+
+/// Forgets which passes failed: another program is translated.
+pub fn begin() {
+    SKIPPED.with(|s| s.borrow_mut().clear());
 }
 
 /// Runs the work on one method. What is returned is a panic in it, as a refusal of that method, so
@@ -354,5 +391,26 @@ mod tests {
         // What stands in the way even so is not kept.
         assert!(leave(&mut p, &refused) && !sets_it(&p));
         assert!(!leave(&mut p, &refused));
+    }
+
+    #[test]
+    fn a_pass_that_fails_has_not_run_and_does_not_run_again() {
+        super::begin();
+        let mut program = vec![1, 2];
+        let fails = |p: &mut Vec<i32>| {
+            p.clear();
+            p[7] == 0
+        };
+        assert!(!super::pass("clearing", &mut program, fails) && program == [1, 2]);
+        assert!(super::is_skipped("clearing") && !super::is_skipped("adding"));
+        assert!(super::pass("adding", &mut program, |p| {
+            p.push(3);
+            true
+        }));
+        assert_eq!(program, [1, 2, 3]);
+        assert_eq!(super::tried("clearing", || 1), None);
+        super::begin();
+        assert_eq!(super::tried("clearing", || 1), Some(1));
+        super::begin();
     }
 }

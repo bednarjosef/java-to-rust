@@ -113,7 +113,9 @@ middle of a condition is given before it, or in a condition of its own after wha
 list it is given takes it instead, and only a caller that goes on with its list copies it
 ([`given.rs`](../crates/central/src/given.rs)). A constructor does what it does with the object as a
 whole, such as to hand it on, only once the object has all of its fields, if nothing can tell
-([`made.rs`](../crates/central/src/made.rs)): in Java they are missing until then. A visitor is a `match` on what it visits
+([`made.rs`](../crates/central/src/made.rs)): in Java they are missing until then. Where one of its parts
+keeps the object, it is given the place that the object is about to get: `let this = self.cranes.len();`.
+A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
 ([`built.rs`](../crates/central/src/built.rs)). An object that looks through a text for a pattern, match
@@ -191,7 +193,9 @@ until something else needs the list
 more test, and a turn or a block that ends by itself does not say so
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). Rustc is asked about what comes of all steps
 at once. Only the functions that it does not take like that go through the steps one by one, without
-those that it refuses there. rustfmt and clippy's own suggestions come last, if they are installed.
+those that it refuses there. rustfmt and clippy's own suggestions come last, if they are installed. A
+suggestion that the program does not build with is found by the function that the error is in, all such
+functions at once.
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,

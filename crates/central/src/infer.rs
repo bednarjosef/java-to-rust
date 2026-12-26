@@ -114,6 +114,8 @@ pub struct Facts {
     pub positions: Positions,
     /// The containers that are only written before anything else has them, by their nodes.
     pub settled: HashSet<u32>,
+    /// What the changes of containers change: the expressions that give them.
+    pub writes: HashSet<ExprId>,
     /// The nodes of an `i32` and an `i64` that are no place's, and of the `usize` in place of each.
     numbers: [(u32, u32); 2],
     /// The lengths of the arrays that are Rust's own, by their nodes.
@@ -174,6 +176,7 @@ pub fn infer(p: &Closed) -> Facts {
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        writes: HashSet::new(),
         settled: HashSet::new(),
         numbers: [(0, 0); 2],
         fixed: HashMap::new(),
@@ -287,6 +290,7 @@ pub fn infer(p: &Closed) -> Facts {
     i.solve();
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
     i.f.filled = std::mem::take(&mut i.there.filled);
     i.f
 }
@@ -1657,7 +1661,9 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" | crate::made::PLACE => {
+                out(self)
+            }
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)

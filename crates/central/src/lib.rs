@@ -25,6 +25,7 @@ mod asked;
 mod begun;
 mod bounds;
 mod built;
+mod characters;
 mod chosen;
 mod collections;
 mod constants;
@@ -55,6 +56,7 @@ pub mod ir;
 mod iterators;
 pub mod java;
 mod joined;
+mod keepers;
 mod keyed;
 mod kinds;
 mod laid;
@@ -104,6 +106,7 @@ mod touches;
 mod trim;
 mod turned;
 mod twice;
+mod unchanged;
 mod unions;
 mod unrelated;
 mod views;
@@ -353,6 +356,13 @@ pub(crate) fn passed_step(step: &str) {
     }
 }
 
+/// Says something else to them.
+pub(crate) fn explained(what: &str) {
+    if CLOCK.get().is_some() {
+        eprintln!("{what}");
+    }
+}
+
 /// Translates a program in Core's JSON form.
 pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     if options.explain {
@@ -367,6 +377,9 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     for (i, c) in program.classes.iter_mut().enumerate() {
         c.place = i as u32;
     }
+    left::begin();
+    shadowed::improve(&mut program);
+    characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     // With functions for the objects that are no more than that, if all of the program works out so.
@@ -584,16 +597,22 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
-    constants::improve(&mut closed);
-    shadowed::improve(&mut closed);
-    alone::improve(&mut closed);
-    drained::improve(&mut closed);
-    ahead::improve(&mut closed);
-    made::improve(&mut closed);
+    for (name, run) in [
+        ("statics", constants::improve as fn(&mut _)),
+        ("alone", alone::improve),
+        ("drained", drained::improve),
+        ("ahead", ahead::improve),
+        ("made", made::improve),
+    ] {
+        left::pass(name, &mut closed, |p| {
+            run(p);
+            true
+        });
+    }
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
     if !facts.errors.is_empty()
-        && let Some(with) = collections::improve(&closed, &facts)
+        && let Some(with) = left::tried("collections", || collections::improve(&closed, &facts)).flatten()
     {
         facts = infer::infer(&with);
         closed = with;
@@ -623,22 +642,24 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [
-        sentinels::improve,
-        turned::improve,
-        twice::improve,
-        given::improve,
-        entries::looked_up,
-        keyed::walked,
-        keyed::with_values,
-        passed::improve,
-        layout::improve,
-        asked::improve,
-        parts::improve,
-        letters::improve,
-    ] {
+    type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
+    let passes: [Pass; 12] = [
+        ("sentinels", sentinels::improve),
+        ("turned", turned::improve),
+        ("twice", twice::improve),
+        ("given", given::improve),
+        ("entries", entries::looked_up),
+        ("keyed", keyed::walked),
+        ("keyed values", keyed::with_values),
+        ("passed", passed::improve),
+        ("layout", layout::improve),
+        ("asked", asked::improve),
+        ("parts", parts::improve),
+        ("letters", letters::improve),
+    ];
+    for (name, improve) in passes {
         if facts.errors.is_empty()
-            && let Some(with) = improve(&closed, &facts)
+            && let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten()
         {
             facts = infer::infer(&with);
             closed = with;
@@ -648,7 +669,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         return Err(Refusal::program(facts.errors));
     }
     passed_step("  passed, layout, asked, parts");
-    let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
+    let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
+    let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");
     simplify::there_first(&mut out);
     Ok(out)

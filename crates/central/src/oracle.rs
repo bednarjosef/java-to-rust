@@ -240,12 +240,19 @@ pub fn settle(
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    // What holds all is called after the object that `main` works with, or else after the one that
-    // the most places held.
+    // What holds all is called after the object that `main` works with, unless others were held in far
+    // more places: those are what the program is about.
     let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
-    let most = closed.held.iter().max_by_key(|(c, held)| (**held, had(c), std::cmp::Reverse(c.len())));
-    let whole = closed.whole.as_ref().or(most.map(|(c, _)| c)).map(String::as_str);
-    let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
+    let mut all: Vec<(&String, usize)> = closed.held.iter().map(|(c, held)| (c, *held)).collect();
+    all.sort_by_key(|(c, held)| (std::cmp::Reverse((*held, had(c))), c.len()));
+    let mut whole: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
+    if let Some(main) = &closed.whole {
+        let held = closed.held.get(main).map_or(1, |held| (*held).max(1));
+        let more = all.iter().take_while(|(c, n)| *c != main && *n > 5 * held).count();
+        whole.retain(|c| c != main);
+        whole.insert(more, main);
+    }
+    let main = named::named(&main, &pools, &statics, &whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
@@ -522,7 +529,20 @@ impl Oracle<'_> {
                 };
                 let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
                 at.dedup();
-                at.join("\n      and: ")
+                // What has been tried there already, or cannot be.
+                let tried = |line: &String| {
+                    let marks = marks_in(line).into_iter().filter_map(|n| draft.written.marks.get(n));
+                    let how = |r: &Repair| match () {
+                        () if draft.repairs.contains(r) => "tried",
+                        () if banned.contains(r) => "refused",
+                        () => "open",
+                    };
+                    marks.map(|r| format!("\n      {}: {r:?}", how(r))).collect::<String>()
+                };
+                at.iter()
+                    .map(|line| format!("{line}{}", tried(line)))
+                    .collect::<Vec<_>>()
+                    .join("\n      and: ")
             };
             // How often each thing is said: one loan that lasts too long can be in the way of all of a function.
             let mut said: HashMap<(&str, Option<Repair>), usize> = HashMap::new();
@@ -1544,6 +1564,19 @@ fn remedy(
     if e.borrows {
         found.retain(|r| !matches!(r, Repair::Typed(..)));
     }
+    // A loan that what is called gives back can start at what the call is given.
+    if found.is_empty() && e.borrows {
+        let given = |m: &&Mark| !m.3 && e.spans.iter().any(|(start, _)| is_argument(text, m.1, *start));
+        let some = marks.iter().filter(given).filter_map(|m| new(m.2));
+        found =
+            some.filter(|r| matches!(r, Repair::Own(..) | Repair::Return(_) | Repair::Clone(_))).collect();
+    }
+    // An object that several places have, and that cannot be copied for them.
+    if found.is_empty()
+        && let Some(r) = shared_by(written, e).filter(|r| !done.contains(r) && !banned.contains(r))
+    {
+        return Some(r);
+    }
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
@@ -1653,6 +1686,48 @@ fn declared<'a>(
     }
     let named = |name: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
     lists.iter().rev().find(|(name, _)| named(name)).or(lists.last()).map(|(_, r)| *r)
+}
+
+/// The pool for the objects of a struct that would have to be copied, but cannot be.
+fn shared_by(written: &Written, e: &Complaint) -> Option<Repair> {
+    let named = |before: &str, after: &str| {
+        let (_, rest) = e.says.split_once(before)?;
+        let (name, rest) = rest.split_once('`')?;
+        rest.starts_with(after).then_some(name)
+    };
+    let name = named("no method named `clone` found for struct `", " in")
+        .or_else(|| named("if `", " implemented `Clone`"))?;
+    Some(Repair::Pool(written.single.get(name)?.clone()))
+}
+
+/// Whether a call starts at `from`, behind other marks at most, that has an argument at `at`.
+fn is_argument(text: &str, from: usize, at: usize) -> bool {
+    if from >= at || at - from > 400 {
+        return false;
+    }
+    let mut call = &text[from..at];
+    while let Some((_, rest)) = call.strip_prefix("/*~").and_then(|c| c.split_once("~*/")) {
+        call = rest;
+    }
+    let name = call.find(|c: char| !c.is_alphanumeric() && !"_.:".contains(c)).unwrap_or(call.len());
+    let mut depth = 0;
+    name > 0
+        && call[name..].starts_with('(')
+        && call[name..].bytes().enumerate().all(|(i, c)| {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            depth > 0 || i == 0
+        })
+        && depth == 1
+}
+
+/// The numbers of the marks in a line.
+fn marks_in(line: &str) -> Vec<usize> {
+    let after = line.split("/*~").skip(1);
+    after.filter_map(|m| m.split_once("~*/")?.0.trim_end_matches('!').parse().ok()).collect()
 }
 
 fn function_around(text: &str, at: usize) -> (usize, usize) {

@@ -747,8 +747,16 @@ impl Gen<'_> {
                         format!("'{}'", super::text::escape_char(c))
                     }
                     _ => {
-                        self.panics = true;
+                        let small = self.most(&args[0]).is_some_and(|n| n < 256);
                         let n = self.prim(&args[0]);
+                        if small && e.ty == Type::Char {
+                            return Some(self.own_val(
+                                format!("{} as u8 as char", tight(&n.0, n.1, AS)),
+                                AS,
+                                ty,
+                            ));
+                        }
+                        self.panics = true;
                         format!("char::from_u32({} as u32).unwrap()", tight(&n.0, n.1, AS))
                     }
                 };

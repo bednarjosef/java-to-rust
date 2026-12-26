@@ -661,12 +661,7 @@ final class Lowering {
             @Override
             public void visitNewClass(JCNewClass n) {
                 super.visitNewClass(n);
-                also(n.type.tsym);
-            }
-
-            /** What another class needs to be made. */
-            void also(Symbol made) {
-                if (made instanceof ClassSymbol k && classes.containsKey(k) && k != c) {
+                if (n.type.tsym instanceof ClassSymbol k && classes.containsKey(k) && k != c) {
                     for (VarSymbol v : captures(k)) {
                         if (!own.contains(v) && !found.contains(v)) {
                             found.add(v);
@@ -674,12 +669,10 @@ final class Lowering {
                     }
                 }
             }
-
-            void all() {
-                scan(tree.defs);
-                also(c.getSuperclass().tsym);
-            }
-        }.all();
+        }.scan(tree.defs);
+        if (c.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above)) {
+            captures(above).stream().filter(v -> !own.contains(v) && !found.contains(v)).toList().forEach(found::add);
+        }
         return found;
     }
 
@@ -696,16 +689,6 @@ final class Lowering {
         }
         boolean[] uses = {false};
         new com.sun.tools.javac.tree.TreeScanner() {
-            @Override
-            public void visitClassDef(JCClassDecl d) {
-                super.visitClassDef(d);
-                // The superclass gets it from here.
-                if (d.sym.getSuperclass().tsym instanceof ClassSymbol k && classes.containsKey(k) && usesOuter(k)
-                        && enclosing(c, (ClassSymbol) enclosingClass(k))) {
-                    uses[0] = true;
-                }
-            }
-
             @Override
             public void visitIdent(JCIdent id) {
                 if (id.sym != null && !id.sym.isStatic() && id.sym.owner instanceof ClassSymbol o
@@ -733,9 +716,50 @@ final class Lowering {
                     uses[0] = true;
                 }
             }
-        }.scan(tree);
+
+            /** The class above may need the object around it. */
+            private void above(ClassSymbol k) {
+                if (k.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above) && !qualified().contains(k)
+                        && usesOuter(above) && enclosing(c, (ClassSymbol) enclosingClass(above))) {
+                    uses[0] = true;
+                }
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl k) {
+                above(k.sym);
+                super.visitClassDef(k);
+            }
+        }.visitClassDef(tree);
         outer.put(c, uses[0]);
         return uses[0];
+    }
+
+    private Set<ClassSymbol> qualified;
+
+    /** The classes that say which object is around that of the class above: {@code shop.new Rule() { ... }}, {@code shop.super()}. */
+    Set<ClassSymbol> qualified() {
+        if (qualified == null) {
+            qualified = new HashSet<>();
+            classes.forEach((c, tree) -> tree.accept(new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitNewClass(JCNewClass n) {
+                    if (n.encl != null && n.def != null) {
+                        qualified.add(n.def.sym);
+                    }
+                    super.visitNewClass(n);
+                }
+
+                @Override
+                public void visitApply(JCMethodInvocation m) {
+                    if (m.meth instanceof JCFieldAccess f && f.name.contentEquals("super")) {
+                        qualified.add(c);
+                    }
+                    super.visitApply(m);
+                }
+            }));
+        }
+        return qualified;
     }
 
     static Symbol enclosingClass(ClassSymbol c) {

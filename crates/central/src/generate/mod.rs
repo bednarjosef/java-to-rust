@@ -65,6 +65,7 @@ pub mod together;
 mod tries;
 pub mod typed;
 mod types;
+mod unchanged;
 pub mod unfolded;
 pub mod usual;
 pub mod whole;
@@ -284,6 +285,9 @@ pub struct Gen<'a> {
     pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
     /// Whether a static is a constant, where that has been asked.
     pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
+    pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The names of the statics that are worked out when something first asks for them.
+    late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
@@ -545,6 +549,8 @@ impl<'a> Gen<'a> {
             statics_used: BTreeSet::new(),
             tables: Default::default(),
             constants: Default::default(),
+            held: Default::default(),
+            late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             signs: HashMap::new(),
@@ -1138,7 +1144,8 @@ impl<'a> Gen<'a> {
             if self.work.is_empty() {
                 let before = self.written.clone();
                 self.name_objects();
-                main = if self.written == before { text } else { self.assemble() };
+                let text = if self.written == before { text } else { self.assemble() };
+                main = unchanged::asked_directly(&text, &self.late);
                 break;
             }
         }
@@ -1176,6 +1183,8 @@ impl<'a> Gen<'a> {
         texts.push((self.p.entry.clone(), entry));
         let flat = |(i, f): (usize, &Family)| self.names.get(&i).filter(|_| f.form == Form::Flat).cloned();
         let kinds: Vec<String> = self.plan.families.iter().enumerate().filter_map(flat).collect();
+        let apart = self.plan.families.iter().enumerate().filter(|(_, f)| f.storage == Storage::Owned);
+        let single = apart.filter_map(|(i, f)| Some((self.names.get(&i)?.clone(), f.name.clone()))).collect();
         let mut written = Written {
             functions: self.functions,
             main,
@@ -1184,6 +1193,7 @@ impl<'a> Gen<'a> {
             texts,
             fields,
             pools,
+            single,
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -1203,6 +1213,8 @@ pub struct Written {
     pub fields: HashMap<(String, String), Vec<(String, String)>>,
     /// The lists of the objects that others know by an id.
     pub pools: Vec<ids::Pool>,
+    /// The structs whose objects cannot be copied, by their names, and the families that they are of.
+    pub single: HashMap<String, String>,
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {

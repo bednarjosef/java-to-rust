@@ -3,6 +3,7 @@
 //! become the parts of the struct; the rest runs on the finished object.
 
 use crate::ir::*;
+use crate::made::MADE;
 use std::collections::HashMap;
 
 pub enum Part<'a> {
@@ -45,6 +46,9 @@ pub fn plan(body: &[Stmt]) -> Plan<'_> {
     let mut parts: Vec<Part> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
     for (i, s) in body.iter().enumerate() {
+        if matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Op(name, _), .. }) if name == MADE) {
+            return Plan { parts: sunk(parts), fields, rest: &body[i + 1..] };
+        }
         if let StmtKind::Expr(e) = &s.kind
             && let ExprKind::Assign { target, value } = &e.kind
             && let ExprKind::Field { obj, name, .. } = &target.kind
@@ -259,7 +263,8 @@ pub fn known_first(e: &Expr, fields: &[String]) -> bool {
     check(e, fields)
 }
 
-fn uses_this(e: &Expr) -> bool {
+/// Whether something in the expression names the object.
+pub fn uses_this(e: &Expr) -> bool {
     let mut found = false;
     walk_expr(e, &mut |e| found |= matches!(e.kind, ExprKind::This), &mut |_| {});
     found

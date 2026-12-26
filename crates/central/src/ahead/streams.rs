@@ -1,5 +1,6 @@
 //! A stream whose functions can fail is a loop: what fails in a closure cannot leave the function
-//! around it, and in the body of a loop it can.
+//! around it, and in the body of a loop it can. So is one of which a function changes what another
+//! one asks for: closures would borrow it both at once, and the body of a loop does it in turn.
 
 use super::Ahead;
 use crate::dissolve::Numbers;
@@ -54,6 +55,10 @@ fn parts(f: &Expr) -> Option<(&Param, &[Stmt], Option<&Expr>)> {
         _ if returns == 0 => Some((param, body, None)),
         _ => None,
     }
+}
+
+fn body(f: &Expr) -> &[Stmt] {
+    if let ExprKind::Lambda { body, .. } = &f.kind { body } else { &[] }
 }
 
 /// What is made a list of, and how.
@@ -170,7 +175,15 @@ impl Ahead<'_> {
         let Some(pipe) = pipe(e).or_else(|| waits(e)) else { return false };
         let functions = pipe.functions();
         functions.iter().all(|f| parts(f).is_some_and(|(_, _, v)| v.is_some() || pipe.is_last(f)))
-            && functions.iter().any(|f| matches!(&f.kind, ExprKind::Lambda { body, .. } if self.fails(body)))
+            && (functions.iter().any(|f| self.fails(body(f))) || self.clash(&functions))
+    }
+
+    /// Whether one of the functions changes what another one asks for: Rust lends it to one of them.
+    fn clash(&self, functions: &[&Expr]) -> bool {
+        functions
+            .iter()
+            .enumerate()
+            .any(|(i, f)| functions[i + 1..].iter().any(|g| self.touches.clash(self.p, body(f), body(g))))
     }
 
     /// The loop, and the name of what it makes.
@@ -201,7 +214,12 @@ impl Ahead<'_> {
         let mut now: Option<Expr> = None;
         let mut first: Option<(String, Type)> = None;
         let mut open: Vec<(Option<Expr>, Vec<Stmt>)> = vec![(None, Vec::new())];
-        let mut run = |f: &Expr, now: &mut Option<Expr>, body: &mut Vec<Stmt>, numbers: &mut Numbers| {
+        // `more`: whether something else asks for the element afterwards.
+        let mut run = |f: &Expr,
+                       more: bool,
+                       now: &mut Option<Expr>,
+                       body: &mut Vec<Stmt>,
+                       numbers: &mut Numbers| {
             let (param, before, value) = parts(f)?;
             let it = match now {
                 Some(it) => it.clone(),
@@ -213,7 +231,7 @@ impl Ahead<'_> {
                     now.insert(it).clone()
                 }
             };
-            let mut times = 0;
+            let mut times = usize::from(more);
             let mut count = |e: &Expr| {
                 times += usize::from(matches!(&e.kind, ExprKind::Local(n) if *n == param.name));
             };
@@ -247,12 +265,12 @@ impl Ahead<'_> {
             let body = &mut open.last_mut()?.1;
             match s {
                 Stage::Filter(f) => {
-                    let test = run(f, &mut now, body, numbers)??;
+                    let test = run(f, true, &mut now, body, numbers)??;
                     open.push((Some(test), Vec::new()));
                 }
-                Stage::Map(f) => now = run(f, &mut now, body, numbers)?,
+                Stage::Map(f) => now = run(f, false, &mut now, body, numbers)?,
                 Stage::Peek(f) => {
-                    run(f, &mut now, body, numbers)?;
+                    run(f, true, &mut now, body, numbers)?;
                 }
             }
         }
@@ -284,7 +302,7 @@ impl Ahead<'_> {
                     now = Some(Expr { id: numbers.id(), ty: it.ty.clone(), line, kind });
                     body.push(stmt(StmtKind::Let { name, ty: it.ty.clone(), init: Some(it) }));
                 }
-                let key = run(f, &mut now, body, numbers)??;
+                let key = run(f, false, &mut now, body, numbers)??;
                 let new = op("list.new", Vec::new(), (**vt).clone(), numbers);
                 let made = Expr {
                     id: numbers.id(),
@@ -337,12 +355,12 @@ impl Ahead<'_> {
                 result = Some(out);
             }
             End::Each(f) => {
-                if let Some(value) = run(f, &mut now, body, numbers)? {
+                if let Some(value) = run(f, false, &mut now, body, numbers)? {
                     body.push(stmt(StmtKind::Expr(value)));
                 }
             }
             End::Found(f, answer, when) => {
-                let test = run(f, &mut now, body, numbers)??;
+                let test = run(f, false, &mut now, body, numbers)??;
                 let word = |b: bool, numbers: &mut Numbers| Expr {
                     id: numbers.id(),
                     ty: Type::Bool,

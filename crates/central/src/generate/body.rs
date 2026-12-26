@@ -1369,10 +1369,21 @@ impl Gen<'_> {
 
     /// A loan whose type is exactly the one that a parameter would have.
     fn strict_ref(&mut self, v: &Val, null: bool) -> String {
-        if self.is_text(v.ty) && !self.is_copy(v.ty) && !v.null && !null && v.mode == Mode::Place {
-            return format!("{}.as_str()", tight(&v.code, v.prec, ATOM));
+        if self.is_copy(v.ty) || v.null || v.mode != Mode::Place {
+            return self.adapt_ref(v, null);
         }
-        self.adapt_ref(v, null)
+        let list = matches!(self.f.shape(v.ty), Shape::List | Shape::Array)
+            && self.f.length(v.ty).is_none()
+            && !self.pooled_node(v.ty)
+            && !v.boxed;
+        let as_what = match null {
+            _ if self.is_text(v.ty) => "as_str",
+            // Inside of an `Option`, nothing makes a slice of the loan of a list.
+            true if list => "as_slice",
+            _ => return self.adapt_ref(v, null),
+        };
+        let code = format!("{}.{as_what}()", tight(&v.code, v.prec, ATOM));
+        if null { format!("Some({code})") } else { code }
     }
 
     fn declare_local(&mut self, core: &str, ty: Ty, null: bool, declared: bool) -> String {
