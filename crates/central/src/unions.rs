@@ -42,22 +42,36 @@ struct Unions<'a> {
     /// The places are those of the program's own interfaces, and only the constants of enums need a
     /// class; the names of the interfaces, each with its family.
     own: HashMap<String, usize>,
-    /// The families of which two values are asked whether they are the same, each with a place that does.
-    compared: BTreeMap<usize, (MethodKey, u32)>,
+    /// The families of which two values are asked whether they are the same, each with the places that do.
+    compared: BTreeMap<usize, Vec<(MethodKey, u32)>>,
     /// Those whose values are asked whether they are an object of a known class.
     met: BTreeSet<usize>,
+    /// Those whose values are the same where they are equal, as far as the kinds are known, and those
+    /// that have turned out to have a kind whose objects say themselves when two are equal.
+    by_equals: BTreeSet<usize>,
+    not_equals: BTreeSet<usize>,
     /// The classes for kinds of values that something is cast to, but that none of the family has.
     unmade: Vec<String>,
 }
 
 /// The program with families for the places that hold unlike values, or `None` where there are none.
 pub fn make(p: &Closed, f: &Facts) -> Result<Option<Closed>, Vec<Place>> {
-    let mut u = Unions::new(p, f);
-    u.name_places();
-    if u.all.is_empty() {
-        return Ok(None);
-    }
-    let (u, mut out) = u.done()?;
+    let mut not_equals = BTreeSet::new();
+    let (u, mut out) = loop {
+        let mut u = Unions::new(p, f);
+        u.name_places();
+        if u.all.is_empty() {
+            return Ok(None);
+        }
+        u.not_equals.clone_from(&not_equals);
+        let (u, out) = u.done()?;
+        let says = |i: &&usize| !u.all[**i].members.iter().all(|m| u.alone_equal(&m.of));
+        let more: Vec<usize> = u.by_equals.iter().filter(says).copied().collect();
+        if more.is_empty() {
+            break (u, out);
+        }
+        not_equals.extend(more);
+    };
     u.declare(&mut out);
     crate::simplify::simplify(&mut out);
     Ok(Some(out))
@@ -142,6 +156,8 @@ impl<'a> Unions<'a> {
             own: HashMap::new(),
             compared: BTreeMap::new(),
             met: BTreeSet::new(),
+            by_equals: BTreeSet::new(),
+            not_equals: BTreeSet::new(),
             unmade: Vec::new(),
         }
     }
@@ -168,10 +184,12 @@ impl<'a> Unions<'a> {
             }
         }
         let mut u = tests.u;
-        for (i, (method, line)) in u.compared.clone() {
-            if !u.all[i].members.iter().all(|m| object(&m.of)) {
-                u.method = method;
-                u.error(line, "whether two values of any kind are the same object".into());
+        for (i, places) in u.compared.clone() {
+            if u.all[i].members.iter().any(|m| matches!(m.of, Type::Fn(..))) {
+                for (method, line) in places {
+                    u.method = method;
+                    u.error(line, "whether two values of any kind are the same object".into());
+                }
             }
         }
         if u.errors.is_empty() { Ok((u, out)) } else { Err(u.errors) }
@@ -683,6 +701,22 @@ impl<'a> Unions<'a> {
         }
     }
 
+    /// Whether values of the type are equal exactly if they are the same: numbers, texts, and objects
+    /// whose class does not say when two of them are equal.
+    fn alone_equal(&self, t: &Type) -> bool {
+        match t {
+            Type::Class(c, _) => {
+                let mut below = self.p.classes.keys().filter(|k| self.p.extends(k, c));
+                let says = |k: &String| {
+                    self.p.classes[k].kind == ClassKind::Record
+                        || self.p.implementation(k, "equals/1").is_some()
+                };
+                self.p.classes.contains_key(c) && !below.any(says)
+            }
+            t => !object(t) && !matches!(t, Type::Fn(..)),
+        }
+    }
+
     /// `value == other` for values of any kind: the member of the family finds out.
     fn same_of_any(&mut self, e: &mut Expr) {
         let line = e.line;
@@ -700,13 +734,26 @@ impl<'a> Unions<'a> {
         if !looks(&any) || !looks(&one) {
             return self.error(line, "whether an object that has no name is the same as another".into());
         }
+        let test = |kind| expr(Type::Bool, line, kind);
+        let ty = Type::Class(self.all[u].class.clone(), Vec::new());
+        if !self.not_equals.contains(&u) {
+            self.by_equals.insert(u);
+            let (mut any, mut one) = (any, one);
+            self.coerce(&mut any, &ty);
+            self.coerce(&mut one, &ty);
+            let equal = test(ExprKind::Op("equals".into(), vec![any, one]));
+            *e = match op {
+                BinOp::Eq => equal,
+                _ => test(ExprKind::Unary { op: UnOp::Not, e: Box::new(equal) }),
+            };
+            return;
+        }
         // An object of a known class can only be one of its own kind.
         if object(&one.ty) && self.union(&one.ty).is_none() && one.ty != Type::Any {
             self.met.insert(u);
         } else {
-            self.compared.entry(u).or_insert((self.method.clone(), line));
+            self.compared.entry(u).or_default().push((self.method.clone(), line));
         }
-        let test = |kind| expr(Type::Bool, line, kind);
         let missing = |e: &Expr| {
             !self.f.narrowed.contains(&e.id)
                 && self.f.exprs.get(e.id as usize).copied().flatten().is_none_or(|t| self.f.null(t))
@@ -716,10 +763,10 @@ impl<'a> Unions<'a> {
             test(ExprKind::Binary { op: BinOp::Eq, l, r })
         };
         let (gone, other) = (missing(&any), missing(&one));
-        let ty = Type::Class(self.all[u].class.clone(), Vec::new());
         let (class, on) = (self.all[u].class.clone(), Some(ty.clone()));
-        let absent_too = if other { absent(&one) } else { test(ExprKind::Bool(false)) };
-        let absent = absent(&any);
+        let (absent, absent_too) = (absent(&any), other.then(|| absent(&one)));
+        let not = crate::tidy::opposite;
+        let both = |l: Expr, r: Expr| test(ExprKind::Logic { and: true, l: Box::new(l), r: Box::new(r) });
         let mut given = one;
         self.coerce(&mut given, &ty);
         let same = test(ExprKind::Call {
@@ -731,10 +778,14 @@ impl<'a> Unions<'a> {
             direct: false,
             targs: Vec::new(),
         });
-        let found = if gone {
-            test(ExprKind::Cond { c: Box::new(absent), t: Box::new(absent_too), e: Box::new(same) })
-        } else {
-            same
+        // Something that is there is never the same as nothing.
+        let same = absent_too.as_ref().map_or(same.clone(), |t| both(not(t), same));
+        let found = match (gone, absent_too) {
+            (true, Some(too)) => {
+                test(ExprKind::Cond { c: Box::new(absent), t: Box::new(too), e: Box::new(same) })
+            }
+            (true, None) => both(not(&absent), same),
+            _ => same,
         };
         *e =
             if op == BinOp::Eq { found } else { test(ExprKind::Unary { op: UnOp::Not, e: Box::new(found) }) };
@@ -921,7 +972,7 @@ impl<'a> Unions<'a> {
                     let (l, r) = (Box::new(field.clone()), Box::new(expr(m.of.clone(), 0, kind)));
                     let same = test(ExprKind::Binary { op: BinOp::Eq, l, r });
                     let both = ExprKind::Logic { and: true, l: Box::new(is), r: Box::new(same) };
-                    let both = if object(&m.of) { both } else { ExprKind::Bool(false) };
+                    let both = if matches!(m.of, Type::Fn(..)) { ExprKind::Bool(false) } else { both };
                     let body = Some(vec![stmt(StmtKind::Return(Some(test(both))))]);
                     let is = method(SAME, MethodKind::Instance, other(), Type::Bool, body);
                     out.methods.insert((m.class.clone(), SAME.to_string()), is);

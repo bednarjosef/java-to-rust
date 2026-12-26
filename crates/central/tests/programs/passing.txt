@@ -351,6 +351,7 @@ features/SearchLoopsOverNullArrays
 features/SeparateToStringGroups
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
+features/SlotsOfAnyKind
 features/SmallIntegers
 features/SmallTypesInContainers
 features/StackCaptures
@@ -701,6 +702,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SettingsInLines
 whole-program/SharedNotes
+whole-program/ShelfOfMakers
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SinkOfChars

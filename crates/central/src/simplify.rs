@@ -1161,6 +1161,15 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             _ => None,
         },
         ExprKind::Logic { l, r, .. } if pure(l) && crate::cached::same_test(l, r) => Some(take(l).kind),
+        // `x == null || x != null && f(x)`: the second test asks what the first has said.
+        ExprKind::Logic { and, l, r }
+            if matches!(&r.kind, ExprKind::Logic { and: inner, l: again, .. }
+                    if inner != and && crate::cached::same_test(&crate::tidy::opposite(l), again)) =>
+        {
+            let ExprKind::Logic { r: rest, .. } = &mut r.kind else { unreachable!("checked") };
+            let rest = Box::new(take(rest));
+            Some(ExprKind::Logic { and: *and, l: Box::new(take(l)), r: rest })
+        }
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),
