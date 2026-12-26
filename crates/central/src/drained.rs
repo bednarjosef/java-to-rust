@@ -177,9 +177,7 @@ impl Ends {
         match &e.kind {
             ExprKind::Call { class, method, .. } => self.methods.contains(&(class.clone(), method.clone())),
             ExprKind::Op(op, _) if op == "stream.until_none" => self.sources.contains(&e.id),
-            ExprKind::Op(op, args)
-                if streams(op) && !matches!(op.as_str(), "stream.generate" | "stream.iterate") =>
-            {
+            ExprKind::Op(op, args) if streams(op) && !endless(op) => {
                 !args.iter().any(steps_show)
                     && args.iter().all(|a| !stays_with(a, goes_on) || self.has(a, goes_on))
                     && args.iter().any(|a| self.has(a, goes_on))
@@ -192,6 +190,11 @@ impl Ends {
 /// Whether the operation takes the elements of its first operand one after the other.
 fn streams(op: &str) -> bool {
     op.starts_with("stream.")
+}
+
+/// Whether what the operation gives has no last element.
+fn endless(op: &str) -> bool {
+    matches!(op, "stream.generate" | "stream.iterate" | "stream.cycle")
 }
 
 /// Whether there is no last element, or a step of the chain does something that can be seen.
@@ -207,9 +210,10 @@ fn stays_with(e: &Expr, known: &BTreeSet<MethodKey>) -> bool {
     let ExprKind::Op(op, args) = &e.kind else { return false };
     args.iter().any(steps_show)
         || match op.as_str() {
-            "stream.generate" | "stream.iterate" | "stream.until_none" => true,
+            "stream.until_none" => true,
+            _ if endless(op) => true,
             "stream.limit" | "stream.take_while" => match &args[0].kind {
-                ExprKind::Op(op, _) if matches!(op.as_str(), "stream.generate" | "stream.iterate") => false,
+                ExprKind::Op(op, _) if endless(op) => false,
                 _ => stays_with(&args[0], known),
             },
             _ => streams(op) && args.iter().any(|a| stays_with(a, known)),
@@ -271,9 +275,11 @@ impl Drain {
                 self.stmts(body, stream);
                 self.stmts(update, stream);
             }
+            // A loop takes the elements one after the other, as the next step of a chain does.
             StmtKind::Each { ty, over, body, .. } => {
                 plain(ty);
-                self.expr(over, false);
+                let steps = matches!(&over.kind, ExprKind::Op(..)) || stays_with(over, &self.goes_on);
+                self.expr(over, steps);
                 self.stmts(body, stream);
             }
             StmtKind::Block(body) | StmtKind::Labeled { body, .. } => self.stmts(body, stream),

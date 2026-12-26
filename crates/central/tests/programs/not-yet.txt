@@ -1,7 +1,7 @@
 # The programs that do not do as Java does yet, and the first thing that stands in their way.
 targets/PriorityScheduler: exit 0, Java 0; 
-programs/ParallelMatrixRows: error[E0382]: use of moved value: `world`
+programs/ParallelMatrixRows: error[E0308]: mismatched types
 programs/PropertyBag: exit 0, Java 0; 
-projects/local_enums_and_interfaces: a second reference to a builder that changes
+projects/local_enums_and_interfaces: error[E0599]: no method named `push` found for enum `Option<T>` in the current scope
 projects/missing_class_unused: error: cannot find symbol
 projects/missing_class_used: a class that is missing

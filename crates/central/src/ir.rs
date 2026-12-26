@@ -29,10 +29,49 @@ pub struct Program {
     /// class and name, is another function for a container.
     #[serde(default)]
     pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// What the program takes on its command line, where it leaves the reading of it to its library.
+    #[serde(default)]
+    pub command: Option<Command>,
     pub classes: Vec<Class>,
     /// What the front end left out that no expression stands for: where, and what it is.
     #[serde(default)]
     pub open: Vec<(String, String)>,
+}
+
+/// The arguments of a program, which `args.parse` reads and `args.value` finds by their names.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Command {
+    /// What the program says that it is for.
+    #[serde(default)]
+    pub about: String,
+    pub arguments: Vec<Argument>,
+}
+
+/// One argument: an option if it has a letter or a word to go by, otherwise known by its place.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Argument {
+    pub name: String,
+    /// `I64`, `F64`, `Str`, or `Bool` for an option that is only there or not.
+    pub ty: Type,
+    #[serde(default)]
+    pub short: Option<char>,
+    #[serde(default)]
+    pub long: Option<String>,
+    #[serde(default)]
+    pub help: String,
+    /// It takes several values, which make a list.
+    #[serde(default)]
+    pub many: bool,
+    /// Nothing says what it is where it is not given.
+    #[serde(default)]
+    pub optional: bool,
+    /// One that takes several values takes at least one.
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub default: Option<Expr>,
 }
 
 /// The methods that texts, comparisons and collections ask of an object.
@@ -166,6 +205,9 @@ pub enum Type {
     I16,
     I32,
     I64,
+    /// A byte without a sign: this crate finds where a program means one.
+    #[serde(skip)]
+    U8,
     /// A position or a count, as Rust has them: the program itself says `I32`.
     #[serde(skip)]
     Size,
@@ -220,7 +262,7 @@ impl Type {
     }
 
     pub fn is_int(&self) -> bool {
-        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Size)
+        matches!(self, Type::I8 | Type::U8 | Type::I16 | Type::I32 | Type::I64 | Type::Size)
     }
 
     pub fn is_float(&self) -> bool {
@@ -501,6 +543,14 @@ pub enum ExprKind {
     /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
     /// | `float.in_domain` | the function that the first operand names, or a failure where it has no value |
     /// | `text.laid_out` | a value in a field: what fills it, the side it is on, flags, width, places and form |
+    /// | `input.read_all`, `input.read_lines`, `input.read_line` | standard input as a text, as a stream of lines, and its next line or none |
+    /// | `out.flush` | nothing: what was printed is there to be seen from here on |
+    /// | `sys.args`, `sys.arg`, `sys.arg_count` | what the program was called with, its name first: all of it, one of them, and how many |
+    /// | `args.parse`, `args.value` | the arguments that `command` describes, read from the command line or from a list of texts, and one of them by its name |
+    /// | `list.partition_point` | how many elements at the start of a sorted list pass the test |
+    /// | `stream.cycle` | the elements again and again, without an end |
+    /// | `str.lines_whole` | the lines of a text with what ends them |
+    /// | `stream.combinations`, `stream.permutations` | every choice of so many elements, each as a list |
     /// | `math.mul_high`, `math.mul_high_unsigned` | the upper half of the product, which has twice as many bits |
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |

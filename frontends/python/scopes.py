@@ -15,6 +15,7 @@ class Refused(Exception):
     def __init__(self, node, message):
         super().__init__(message)
         self.line = getattr(node, "lineno", 0)
+        self.file = getattr(node, "source", None)
 
 
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -38,7 +39,10 @@ def reads(node, hidden=frozenset()):
     if isinstance(node, ast.Name):
         return {node.id} - hidden if isinstance(node.ctx, ast.Load) else set()
     if isinstance(node, ast.Lambda):
-        return reads(node.body, hidden | {a.arg for a in node.args.args})
+        defaults = set().union(*(reads(d, hidden) for d in node.args.defaults))
+        return defaults | reads(node.body, hidden | {a.arg for a in node.args.args})
+    if isinstance(node, ast.FunctionDef):
+        return {n.id for n in names(node, hidden) if isinstance(n.ctx, ast.Load)}
     if isinstance(node, COMPREHENSIONS):
         out = set()
         for g in node.generators:
@@ -52,14 +56,24 @@ def reads(node, hidden=frozenset()):
 
 
 def names(node, hidden=frozenset()):
-    """The nodes that name something of the function, without what comprehensions bind."""
+    """The nodes that name something of the function, without what comprehensions bind. Those in a
+    function inside of it are the ones that it has from outside."""
     if isinstance(node, ast.Name):
         if node.id not in hidden:
             yield node
         return
-    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+    if isinstance(node, ast.ClassDef):
+        return
+    if isinstance(node, ast.FunctionDef):
+        for d in node.args.defaults:
+            yield from names(d, hidden)
+        inner = hidden | own(node)
+        for s in node.body:
+            yield from names(s, inner)
         return
     if isinstance(node, ast.Lambda):
+        for d in node.args.defaults:
+            yield from names(d, hidden)
         yield from names(node.body, hidden | {a.arg for a in node.args.args})
         return
     if isinstance(node, COMPREHENSIONS):
@@ -77,17 +91,70 @@ def names(node, hidden=frozenset()):
         yield from names(c, hidden)
 
 
+def parameters(node):
+    a = node.args
+    return [p.arg for p in (*a.posonlyargs, *a.args, *([a.vararg] if a.vararg else []), *a.kwonlyargs,
+                            *([a.kwarg] if a.kwarg else []))]
+
+
+def inside(body):
+    """The statements and expressions of a function, without those of functions inside of it."""
+    todo = list(body)
+    while todo:
+        n = todo.pop()
+        yield n
+        if not isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Lambda)):
+            todo += ast.iter_child_nodes(n)
+
+
+def own(node):
+    """The names that belong to a function: its parameters, and what it gives a value itself."""
+    out, others = set(parameters(node)), set()
+    for n in inside(node.body):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            out.add(n.id)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            out.add(n.name)
+        elif isinstance(n, ast.FunctionDef):
+            out.add(n.name)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            others.update(n.names)
+    return out - others
+
+
+def handed(n):
+    """The functions that are written into a call of Python's own that calls them at once."""
+    if isinstance(n, ast.Call):
+        name = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else ""
+        if name in ("sorted", "sort", "min", "max", "map", "filter", "reduce"):
+            for a in (*n.args, *(k.value for k in n.keywords)):
+                if isinstance(a, ast.Lambda) or isinstance(a, ast.Name):
+                    yield a
+
+
+def kept(body):
+    """The functions that are written out in the statements and that can be called later."""
+    at_once = {id(a) for s in body for n in ast.walk(s) for a in handed(n)}
+    for s in body:
+        for n in ast.walk(s):
+            if isinstance(n, (ast.Lambda, ast.FunctionDef)) and id(n) not in at_once:
+                yield n
+
+
 def blocks(s):
     """The blocks inside a statement."""
     if isinstance(s, (ast.If, ast.While, ast.For)):
         return [b for b in (s.body, s.orelse) if b]
+    if isinstance(s, ast.With):
+        return [s.body]
     if isinstance(s, ast.Try):
         return [b for b in (s.body, *(h.body for h in s.handlers), s.orelse, s.finalbody) if b]
     return []
 
 
 class Scopes:
-    """The locals of one function: `outer` are names that belong to someone else."""
+    """The locals of one function: `outer` are names that belong to someone else. What a function has that
+    is written inside of this one and called later is one variable from the first use to the last."""
 
     def __init__(self, body, params, outer):
         self.out = {}
@@ -97,13 +164,10 @@ class Scopes:
         self.loops = {}
         self.count = {}
         self.caught = set()
-        local = set()
-        for s in body:
-            for n in ast.walk(s):
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                    local.add(n.id)
-        self.bound = {n for s in body for n in self._bound(s)} & local
+        self.bound = {n for s in body for n in self._bound(s)}
         self.local = (self.bound | set(params)) - set(outer)
+        self.kept = {id(f) for f in kept(body)}
+        self.captured = {n.id for f in kept(body) for n in names(f)} & self.local
         self.block(body, frozenset(), frozenset(), frozenset())
         for p in params:
             self.count[p] = 1
@@ -169,7 +233,12 @@ class Scopes:
             return brk
         if isinstance(s, ast.Continue):
             return cont
-        if isinstance(s, (ast.FunctionDef, ast.ClassDef)):
+        if isinstance(s, ast.With):
+            inner = self.block(s.body, out, brk, cont, raised)
+            for i in reversed(s.items):
+                inner = (inner - set(targets(i.optional_vars))) | reads(i.context_expr)
+            return inner
+        if isinstance(s, ast.ClassDef):
             return out
         return out.union(*(reads(c) for c in ast.iter_child_nodes(s)))
 
@@ -179,7 +248,7 @@ class Scopes:
         for x in sorted(pending):
             here = [s for s in body if any(n.id == x for n in names(s))]
             while here:
-                n = 1
+                n = len(here) if x in self.captured else 1
                 while n < len(here) and x in self.out[id(here[n - 1])]:
                     n += 1
                 part, here = here[:n], here[n:]
