@@ -2065,8 +2065,9 @@ impl Gen<'_> {
         let mut fields = Vec::new();
         let mut after = Vec::new();
         self.use_what_statics_need();
-        // The code that runs before the static at hand has its value.
+        // The code that runs before the static at hand has its value, and the classes that it is of.
         let mut earlier: Vec<Stmt> = Vec::new();
+        let mut begun: Vec<String> = Vec::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
             if !self.statics_used.contains(&key) && s.ty != Type::Void {
@@ -2080,14 +2081,18 @@ impl Gen<'_> {
                 let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
                 after.push(Later { of: None, code: self.stmts(std::slice::from_ref(&run), &Tail::None) });
                 earlier.push(run);
+                begun.push(s.class.clone());
                 continue;
             }
-            let touched = !earlier.is_empty() && self.plan.touches.touched(self.p, &earlier, &key);
+            // As soon as other code looks at a class, all of its statics get their values.
+            let own = begun.iter().any(|c| *c == s.class || self.p.extends(&s.class, c));
+            let touched = own && self.plan.touches.touched(self.p, &earlier, &key);
             let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 if touched && !s.is_final {
-                    self.error("a static that is read before it has its value");
+                    let of = self.p.classes.get(&s.class).map_or(s.class.as_str(), |c| c.short.as_str());
+                    self.error(&format!("`{of}.{}`, which is read before it has its value", s.name));
                 }
                 let name = shout(&name);
                 if let ExprKind::Op(_, args) = &init.kind
@@ -2155,6 +2160,7 @@ impl Gen<'_> {
             } else {
                 if !plain {
                     earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
+                    begun.push(s.class.clone());
                 }
                 let of = pre.is_empty().then(|| (name.clone(), code.clone()));
                 after.push(Later { of, code: format!("{pre}world.{name} = {code};\n") });

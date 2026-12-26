@@ -198,6 +198,7 @@ features/FinalConstantFolding
 features/Finally
 features/FinallyOverrides
 features/FixedFields
+features/FlagsOfOthers
 features/FlagsSwapped
 features/FlexibleConstructors
 features/FloatIncrementValue
