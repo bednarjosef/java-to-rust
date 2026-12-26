@@ -522,6 +522,11 @@ impl Oracle<'_> {
                 at.dedup();
                 at.join("\n      and: ")
             };
+            // How often each thing is said: one loan that lasts too long can be in the way of all of a function.
+            let mut said: HashMap<(&str, Option<Repair>), usize> = HashMap::new();
+            for (e, r) in &found {
+                *said.entry((e.message.lines().next().unwrap_or(""), r.clone())).or_default() += 1;
+            }
             for (e, r) in found {
                 let first = e.message.lines().next().unwrap_or("");
                 let moved_away = first.contains("moved value") && matches!(r, None | Some(Repair::Clone(_)));
@@ -539,10 +544,9 @@ impl Oracle<'_> {
                 }
                 match r {
                     Some(r) => {
-                        self.say(|| match shares(&r) {
-                            Some(_) => format!("  {first} -> {r:?}\n    for: {}", lines(e)),
-                            None => format!("  {first} -> {r:?}"),
-                        });
+                        if let Some(times) = said.remove(&(first, Some(r.clone()))) {
+                            self.say(|| format!("  {times} times: {first} -> {r:?}\n    for: {}", lines(e)));
+                        }
                         if let Repair::Clone(_) = r {
                             repairs.extend(lent_with(&draft.written, &marks, e, &r));
                         }

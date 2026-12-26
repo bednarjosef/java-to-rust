@@ -49,7 +49,7 @@ pub fn plan(body: &[Stmt]) -> Plan<'_> {
             && let ExprKind::Assign { target, value } = &e.kind
             && let ExprKind::Field { obj, name, .. } = &target.kind
             && matches!(obj.kind, ExprKind::This)
-            && only_known_fields(value, &fields)
+            && known_first(value, &fields)
         {
             let known = parts.iter().position(|p| matches!(p, Part::Field(n, _) if n == name));
             match known {
@@ -243,7 +243,7 @@ fn reads_field(e: &Expr, name: &str) -> bool {
 }
 
 /// Whether `e` uses the object only to read fields that have their value already.
-fn only_known_fields(e: &Expr, fields: &[String]) -> bool {
+pub fn known_first(e: &Expr, fields: &[String]) -> bool {
     fn check(e: &Expr, fields: &[String]) -> bool {
         match &e.kind {
             ExprKind::This | ExprKind::Lambda { .. } => !uses_this(e),
@@ -272,7 +272,7 @@ fn touches_object(s: &Stmt) -> bool {
 }
 
 /// Whether the constructor can end in the statement. What a function in it gives is the function's.
-fn returns(s: &Stmt) -> bool {
+pub fn returns(s: &Stmt) -> bool {
     fn of(e: &Expr) -> bool {
         let (mut inside, mut parts) = (false, false);
         if !matches!(e.kind, ExprKind::Lambda { .. }) {

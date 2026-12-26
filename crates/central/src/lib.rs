@@ -61,6 +61,7 @@ mod layout;
 pub mod left;
 mod letters;
 mod loose;
+mod made;
 mod matchers;
 mod missing;
 mod nobody;
@@ -582,7 +583,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     constants::improve(&mut closed);
     drained::improve(&mut closed);
     ahead::improve(&mut closed);
-    passed_step("  constants, ahead");
+    made::improve(&mut closed);
+    passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
     if !facts.errors.is_empty()
         && let Some(with) = collections::improve(&closed, &facts)
