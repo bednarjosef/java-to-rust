@@ -64,7 +64,9 @@ final class Library {
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
             "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("),
             "FileInputStream", Pattern.compile("\\bFiles\\.newInputStream\\("),
-            "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("));
+            "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("),
+            "CharsetDecoder", Pattern.compile("\\.newDecoder\\(\\)"),
+            "CharsetEncoder", Pattern.compile("\\.newEncoder\\(\\)"));
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
@@ -324,13 +326,18 @@ final class Library {
                 }
                 if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
                         && m.args.size() == 1 && here.contains("java.io.FileInputStream") && name.equals("newInputStream")) {
-                    result = make(m.pos, "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
+                    result = make(m.pos, IO + "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
                     return;
                 }
                 if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
                         && m.args.size() == 1 && here.contains("java.io.FileReader") && name.equals("newBufferedReader")) {
-                    result = make(m.pos, "BufferedReader",
-                            make(m.pos, "FileReader", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile")))));
+                    result = make(m.pos, IO + "BufferedReader",
+                            make(m.pos, IO + "FileReader", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile")))));
+                    return;
+                }
+                if (m.meth instanceof JCFieldAccess of && m.args.isEmpty() && here.contains("java.nio.charset.CharsetDecoder")
+                        && (name.equals("newDecoder") || name.equals("newEncoder"))) {
+                    result = make(m.pos, "java.nio.charset.Charset" + name.substring(3), of.selected);
                     return;
                 }
                 if (!here.contains("java.util.Summaries")) {
@@ -355,8 +362,8 @@ final class Library {
                 }
             }
 
-            private JCExpression make(int pos, String stream, JCExpression from) {
-                return tree.at(pos).NewClass(null, com.sun.tools.javac.util.List.nil(), qualified(tree, PREFIX + IO + stream, pos),
+            private JCExpression make(int pos, String name, JCExpression from) {
+                return tree.at(pos).NewClass(null, com.sun.tools.javac.util.List.nil(), qualified(tree, PREFIX + name, pos),
                         com.sun.tools.javac.util.List.of(from), null);
             }
 

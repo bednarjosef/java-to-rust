@@ -586,6 +586,7 @@ whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
+whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
 whole-program/ByOwner

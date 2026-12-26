@@ -1189,6 +1189,13 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
         {
             Some(ExprKind::Bool(true))
         }
+        ExprKind::Op(name, args)
+            if name == "equals"
+                && let [Expr { kind: ExprKind::Str(a), .. }, Expr { kind: ExprKind::Str(b), .. }] =
+                    &args[..] =>
+        {
+            Some(ExprKind::Bool(a == b))
+        }
         // `Objects.equals(x, null)`
         ExprKind::Op(name, args)
             if name == "equals"

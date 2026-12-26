@@ -2082,6 +2082,15 @@ fn constants(p: &mut Closed) -> bool {
                 changed = true;
                 e.kind = ExprKind::Bool(is);
             }
+            // `charset.equals("UTF-8")`, where there is no other
+            if let ExprKind::Op(op, args) = &e.kind
+                && op == "equals"
+                && let [text, Expr { kind: ExprKind::Str(b), .. }] = &args[..]
+                && let Some((_, Expr { kind: ExprKind::Str(a), .. })) = constant(text)
+            {
+                changed = true;
+                e.kind = ExprKind::Bool(a == b);
+            }
         });
         rewrite_stmts(body, &mut |e| {
             let Some((key, value)) = constant(e) else { return };
