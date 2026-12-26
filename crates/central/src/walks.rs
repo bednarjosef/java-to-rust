@@ -171,6 +171,9 @@ fn stmts(body: &mut Vec<Stmt>, given: &[String]) {
                 body.remove(i);
                 continue;
             }
+            let mut after = body.split_off(i + 1);
+            name_later(&body[i], &mut after);
+            body.append(&mut after);
             if waits(&body[i], &body[i + 1..]) {
                 let StmtKind::Let { name, init: Some(stream), .. } = body.remove(i).kind else {
                     unreachable!("just looked at")
@@ -399,7 +402,7 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
     if op != "iter" || !update.is_empty() || uses(rest, it) > 0 || on(cond, "iter.has_next", it).is_none() {
         return None;
     }
-    let named = named_first(body, it, one_of(&args[0]));
+    let named = named_first(body, it, format!("{}#{}", one_of(&args[0]), it.replace('#', "_")));
     let body = named.as_ref().unwrap_or(body);
     let (Stmt { kind: StmtKind::Let { name, ty, init: Some(next) }, .. }, inside) = body.split_first()?
     else {
@@ -421,6 +424,30 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
         }
         _ => None,
     }
+}
+
+/// Loops that go on with an iterator that has given something before.
+fn name_later(made: &Stmt, after: &mut Vec<Stmt>) {
+    let StmtKind::Let { name: it, init: Some(Expr { kind: ExprKind::Op(op, args), .. }), .. } = &made.kind
+    else {
+        return;
+    };
+    if op != "iter" {
+        return;
+    }
+    let mut at = 0;
+    crate::unrelated::every(after, &mut |s| {
+        if let StmtKind::Loop { cond: Some(cond), update, body, after: false, .. } = &mut s.kind
+            && update.is_empty()
+            && on(cond, "iter.has_next", it).is_some()
+        {
+            let name = format!("{}#{}_{at}", one_of(&args[0]), it.replace('#', "_"));
+            if let Some(named) = named_first(body, it, name) {
+                *body = named;
+                at += 1;
+            }
+        }
+    });
 }
 
 /// `if (it.hasNext()) { use(it.next()); while (it.hasNext()) { between(); use(it.next()); } }` is a
@@ -569,7 +596,7 @@ fn shape(body: &[Stmt]) -> String {
 }
 
 /// `while (it.hasNext()) use(it.next());` with a name for what the iterator gives.
-fn named_first(body: &[Stmt], it: &str, one: &str) -> Option<Vec<Stmt>> {
+fn named_first(body: &[Stmt], it: &str, name: String) -> Option<Vec<Stmt>> {
     /// The one place in the expression that is always worked out, and gives the next one.
     fn next<'e>(e: &'e mut Expr, it: &str) -> Option<&'e mut Expr> {
         if matches!(&e.kind, ExprKind::Op(op, args) if op == "iter.next" && is_local(&args[0], it)) {
@@ -609,7 +636,6 @@ fn named_first(body: &[Stmt], it: &str, one: &str) -> Option<Vec<Stmt>> {
         _ => return None,
     };
     let found = next(first, it).filter(|_| !leaves)?;
-    let name = format!("{one}#{}", it.replace('#', "_"));
     let line = found.line;
     let local = Expr { kind: ExprKind::Local(name.clone()), ..found.clone() };
     let init = std::mem::replace(found, local);

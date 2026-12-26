@@ -12,6 +12,7 @@ pub mod certain;
 mod chains;
 pub mod changed;
 mod compared;
+mod cursors;
 pub mod direct;
 pub mod edits;
 mod exceptions;
@@ -53,6 +54,7 @@ pub mod otherwise;
 pub mod outright;
 pub mod parted;
 pub mod parts;
+pub mod peeks;
 pub mod plainly;
 mod present;
 
@@ -459,8 +461,8 @@ pub struct Gen<'a> {
     given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
-    /// The lists that explicit iterators walk.
-    cursors: HashMap<String, Expr>,
+    /// The iterators that the method walks by hand.
+    cursors: HashMap<String, cursors::Cursor>,
     /// What the loop that is written next is for, and the value that it was written as.
     goal: Option<chains::Goal>,
     worth: Option<chains::Worth>,

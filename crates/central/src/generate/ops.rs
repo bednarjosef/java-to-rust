@@ -12,6 +12,7 @@ const UNSEEN: &str = "'\\0'..='\\x08' | '\\x0e'..='\\x1b' | '\\x7f'..='\\u{9f}' 
     | '\\u{202a}'..='\\u{202e}' | '\\u{2060}'..='\\u{206f}' | '\\u{feff}'";
 
 /// What a loop can walk over.
+#[derive(Clone)]
 pub struct Items {
     pub code: String,
     pub elem: Ty,
@@ -2198,6 +2199,9 @@ impl Gen<'_> {
     // ---- what a loop walks over
 
     pub fn items(&mut self, e: &Expr, write: bool) -> Items {
+        if let Some(items) = self.left(e) {
+            return items;
+        }
         if let Some(items) = self.document_items(e) {
             return items;
         }

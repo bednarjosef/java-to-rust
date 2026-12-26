@@ -1146,7 +1146,7 @@ impl Gen<'_> {
             && (op == "iter" || op == "deque.iter_back")
             && *self.f.shape(ty) == Shape::Iter
         {
-            return (self.cursor(core, ty, op, &args[0]), 0);
+            return (self.cursor(core, ty, op, &args[0], rest), 0);
         }
         if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
             return (code, 0);
@@ -3099,7 +3099,7 @@ impl Gen<'_> {
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
-    fn not_apart(&mut self, t: Ty) {
+    pub fn not_apart(&mut self, t: Ty) {
         if !self.is_copy(t) && !self.is_value(t) {
             match self.sharing(t) {
                 Some(r) => self.d.repair(r),

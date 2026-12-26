@@ -1,5 +1,4 @@
-//! Streams as Rust's iterators, collectors as `collect` or a loop, and the cursors of explicit
-//! iterators as positions.
+//! Streams as Rust's iterators, and collectors as `collect` or a loop.
 
 use super::expr::*;
 use super::ops::{Inline, Items};
@@ -1256,101 +1255,6 @@ impl Gen<'_> {
             v.code = super::ops::replace_word(&v.code, p.trim_start_matches('&'), item);
         }
         (p, v)
-    }
-
-    // ---- explicit iterators
-
-    /// `Iterator<T> it = list.iterator()`: the position that it is at.
-    pub fn cursor(&mut self, core: &str, ty: Ty, op: &str, over: &Expr) -> String {
-        let rust = self.declare(core, Local { declared: true, size: true, ..Local::new("", Mode::Own, ty) });
-        let t = self.f.of(over);
-        if op == "deque.iter_back"
-            || !matches!(self.f.shape(t), Shape::List | Shape::Array | Shape::Deque)
-            || !crate::infer::pure(over)
-        {
-            return self.error("an iterator that is walked by hand over something other than a list");
-        }
-        self.cursors.insert(core.to_string(), over.clone());
-        self.d.changed |= self.d.mutable_locals.insert((self.method.clone(), core.to_string()));
-        format!("let mut {rust} = 0;")
-    }
-
-    /// The position that an iterator is at, and what it goes over.
-    fn at_cursor(&self, it: &Expr) -> Option<(String, Expr)> {
-        let ExprKind::Local(n) = &it.kind else { return None };
-        self.cursors.get(n).map(|over| (self.locals[n].rust.clone(), over.clone()))
-    }
-
-    /// `it.next();`, without the element.
-    pub fn skipped(&mut self, args: &[Expr]) -> String {
-        let Some((at, over)) = self.at_cursor(&args[0]) else {
-            return self.error("an iterator that comes from elsewhere");
-        };
-        let v = self.container(&over, false);
-        self.panics = true;
-        format!("assert!({at} < {}.len());\n{at} += 1", tight(&v.code, v.prec, ATOM))
-    }
-
-    pub fn cursor_op(&mut self, name: &str, args: &[Expr], ty: Ty) -> Val {
-        let Some((at, over)) = self.at_cursor(&args[0]) else {
-            let code = self.error("an iterator that comes from elsewhere");
-            return self.own_val(code, ATOM, ty);
-        };
-        let v = self.container(&over, matches!(name, "iter.remove" | "iter.set"));
-        let base = tight(&v.code, v.prec, ATOM);
-        let elem = self.f.arg(v.ty, 0);
-        match name {
-            "iter.has_next" => self.own_val(format!("{at} < {base}.len()"), 50, ty),
-            "iter.index" => self.own_val(format!("{at} as i32"), AS, ty),
-            "iter.next" => {
-                self.panics = true;
-                let copy = self.is_copy(elem);
-                let code = format!("{{ {at} += 1; {}{base}[{at} - 1] }}", if copy { "" } else { "&" });
-                Val {
-                    null: self.f.null(elem),
-                    mode: if copy { Mode::Own } else { Mode::Ref },
-                    ..self.own_val(code, BLOCK, elem)
-                }
-            }
-            "iter.set" => {
-                let x = self.own(&args[1], elem);
-                self.own_val(format!("{base}[{at} - 1] = {x}"), 30, ty)
-            }
-            _ => self.own_val(format!("{{ {at} -= 1; {base}.remove({at}); }}"), BLOCK, ty),
-        }
-    }
-
-    /// `while (it.hasNext()) { T x = it.next(); .. }`, with `it` used for nothing else.
-    pub fn cursor_loop(
-        &mut self,
-        label: Option<&str>,
-        cond: &Expr,
-        update: &[Stmt],
-        body: &[Stmt],
-    ) -> Option<String> {
-        let ExprKind::Op(name, args) = &cond.kind else { return None };
-        let ExprKind::Local(it) = &args.first()?.kind else { return None };
-        let over = self.cursors.get(it)?.clone();
-        let [
-            Stmt {
-                kind: StmtKind::Let { name: x, init: Some(Expr { kind: ExprKind::Op(next, from), .. }), .. },
-                ..
-            },
-            rest @ ..,
-        ] = body
-        else {
-            return None;
-        };
-        let is_it = matches!(&from.first()?.kind, ExprKind::Local(n) if n == it);
-        if name != "iter.has_next"
-            || next != "iter.next"
-            || !is_it
-            || !update.is_empty()
-            || super::body::uses(rest, it)
-        {
-            return None;
-        }
-        Some(self.each(label, x, &over, rest))
     }
 }
 

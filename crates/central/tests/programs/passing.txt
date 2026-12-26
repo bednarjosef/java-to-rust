@@ -678,6 +678,7 @@ whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
+whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
 whole-program/KeptButNotRead
@@ -907,6 +908,7 @@ whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalkedAsStream
+whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj
