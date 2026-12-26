@@ -4,6 +4,7 @@
 mod elements;
 mod functions;
 mod inferred;
+mod leftover;
 mod lifetimes;
 
 use crate::generate::{closing, split};
@@ -89,7 +90,10 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     crate::passed_step("  functions written out");
     let texts = inferred::fewer(directory, texts, externs);
     crate::passed_step("  types that rustc knows");
-    lifetimes::shorter(directory, texts, externs)
+    let texts = lifetimes::shorter(directory, texts, externs);
+    // What came of all that can be said more simply, too.
+    let last = looked(&texts).map(|seen| apart(seen.changes)).unwrap_or_default();
+    if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
 }
 
 /// The code without the ways to what every program knows by its name.
@@ -469,8 +473,8 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
-        // It would only get another name.
-        if lint == "unused_variables" {
+        if let Some(change) = leftover::change(lint, &d, &texts.main) {
+            out.changes.push(change);
             continue;
         }
         for child in d["children"].as_array().into_iter().flatten() {
