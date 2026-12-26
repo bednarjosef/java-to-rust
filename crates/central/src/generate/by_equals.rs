@@ -68,7 +68,9 @@ impl Gen<'_> {
         }
         let key = node.args[0];
         let Shape::Class(c) = self.f.shape(key) else { return None };
-        if node.made.contains(&Made::Tree) || !self.told_equal(c) {
+        // Some containers go by an order, others by which object it is.
+        let other = [Made::Tree, Made::Identity].iter().any(|made| node.made.contains(made));
+        if other || !self.told_equal(c) {
             return None;
         }
         let keys = self.known.keys.get_or_init(|| keys(self.p, self.f));
