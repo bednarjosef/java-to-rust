@@ -67,7 +67,7 @@ fn only_other(i: &syn::ExprIf) -> Option<&Expr> {
 }
 
 /// The name that `Some(name)` gives to what is there.
-fn some_name(p: &Pat) -> Option<String> {
+pub fn some_name(p: &Pat) -> Option<String> {
     let Pat::TupleStruct(t) = p else { return None };
     match t.elems.first() {
         Some(Pat::Ident(name))

@@ -360,10 +360,41 @@ impl Look<'_> {
         })
     }
 
+    /// `chosen.or_else(|| self.first())`, for `if let Some(it) = chosen { Some(it) } else { self.first() }`,
+    /// and `unwrap_or_else` for one that gives `it`.
+    fn or_other(&self, i: &syn::ExprIf) -> Option<String> {
+        let Expr::Let(l) = &*i.cond else { return None };
+        let name = super::shorter::some_name(&l.pat)?;
+        let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
+        let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
+        let how = match bare(yes) {
+            Expr::Call(c)
+                if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some"))
+                    && matches!(c.args.first(), Some(a) if super::syntax::is_name(a, &name)) =>
+            {
+                "or_else"
+            }
+            yes if super::syntax::is_name(yes, &name) => "unwrap_or_else",
+            _ => return None,
+        };
+        let on = bare(&l.expr);
+        let known = self.types.of(on, self.locals);
+        let owned = match on {
+            Expr::Path(_) | Expr::Field(_) => known.is_some_and(|t| !matches!(t, syn::Type::Reference(_))),
+            Expr::MethodCall(_) | Expr::Call(_) => true,
+            _ => false,
+        };
+        let fits = owned
+            && matches!(bare(no), Expr::MethodCall(_) | Expr::Call(_))
+            && super::shorter::fits_closure(no)
+            && at(no).len() + at(on).len() < 100;
+        fits.then(|| format!("{}.{how}(|| {})", self.at(on), self.at(no)))
+    }
+
     /// `x.min(9)`, for `if x < 9 { x } else { 9 }`; and `a || b`, for `if a { true } else { b }`.
     fn chosen(&self, i: &syn::ExprIf) -> Option<String> {
         if has_pattern(&i.cond) {
-            return None;
+            return self.or_other(i);
         }
         let (_, other) = i.else_branch.as_ref()?;
         if let Expr::If(next) = &**other
@@ -506,6 +537,70 @@ impl Look<'_> {
         rest.iter().for_each(|s| later.visit_stmt(s));
         let word = if later.changed { format!("mut {word}") } else { word.to_string() };
         Some(vec![(at(l).start..at(&b.stmts[n + 1]).end, format!("let {word}{ty} = {out};"))])
+    }
+
+    /// `let sight = self.range(owner) + radius;`, for `let mut sight = self.range(owner); sight += radius;`,
+    /// and the same for a variable that is already there.
+    fn summed(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let [first, second @ Stmt::Expr(Expr::Binary(more), Some(_)), rest @ ..] = &b.stmts[n..] else {
+            return None;
+        };
+        // How tightly `+` holds together, or `*`; and a sum of the same kind goes on.
+        let hold = |op: &BinOp| match op {
+            BinOp::Add(_) | BinOp::AddAssign(_) | BinOp::Sub(_) | BinOp::SubAssign(_) => 1,
+            BinOp::Mul(_) | BinOp::MulAssign(_) | BinOp::Div(_) | BinOp::DivAssign(_) => 2,
+            BinOp::Rem(_) | BinOp::RemAssign(_) => 2,
+            _ => 0,
+        };
+        let sign = match more.op {
+            BinOp::AddAssign(_) => "+",
+            BinOp::SubAssign(_) => "-",
+            BinOp::MulAssign(_) => "*",
+            BinOp::DivAssign(_) => "/",
+            _ => return None,
+        };
+        let Expr::Path(p) = &*more.left else { return None };
+        let name = p.path.get_ident()?.to_string();
+        let kind = self.types.of(&more.left, self.locals)?;
+        let (start, value) = match first {
+            Stmt::Local(l) => {
+                let init = l.init.as_ref().filter(|i| i.diverge.is_none())?;
+                let (of, ty) = match &l.pat {
+                    Pat::Ident(p) => (p, String::new()),
+                    Pat::Type(t) => match &*t.pat {
+                        Pat::Ident(p) => (p, format!(": {}", self.at(&*t.ty))),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let mut later = Later { name: name.clone(), changed: false };
+                rest.iter().for_each(|s| later.visit_stmt(s));
+                let word = if later.changed { "mut " } else { "" };
+                (of.ident == name).then(|| (format!("let {word}{name}{ty} = "), &*init.expr))?
+            }
+            Stmt::Expr(Expr::Assign(a), Some(_)) if super::syntax::is_name(&a.left, &name) => {
+                (format!("{name} = "), &*a.right)
+            }
+            _ => return None,
+        };
+        let part = |e: &Expr, least: u8| {
+            let inner = bare(e);
+            let loose = match inner {
+                Expr::Binary(b) => hold(&b.op) < least,
+                e => tightness(e) < 3,
+            };
+            if loose { format!("({})", self.at(inner)) } else { self.at(inner).to_string() }
+        };
+        let own = hold(&more.op);
+        // `a - (b + c)`, and a rounded number depends on what is added first.
+        let whole = sign == "+" && !self.is_float(&more.left);
+        let (value, by) = (part(value, own), part(&more.right, if whole { own } else { own + 1 }));
+        let fine = super::typed::is_number(&kind)
+            && times(more.right.to_token_stream(), &syn::Ident::new(&name, proc_macro2::Span::call_site()))
+                == 0
+            && !value.contains('\n')
+            && value.len() + by.len() < 90;
+        fine.then(|| vec![(at(first).start..at(second).end, format!("{start}{value} {sign} {by};"))])
     }
 
     /// Leaves out a container that things are only put into.
@@ -821,6 +916,7 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
+            let new = new.or_else(|| self.summed(b, n));
             let new = new.or_else(|| {
                 // A list that is made right before is left to the loop behind it.
                 (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
@@ -930,6 +1026,28 @@ mod tests {
         stays("for n in names {\nall.insert(n, 1);\n}");
         stays("for n in names {\nall.push(h(n)?);\n}");
         stays("for n in names {\nall.push(all.len());\n}");
+    }
+
+    #[test]
+    fn a_number_is_worked_out_at_once() {
+        becomes("let mut a: i32 = h(x);\na += y;\ng(a);", "let a: i32 = h(x) + y;\ng(a);");
+        becomes(
+            "let mut a: i32 = x - y;\na *= y + 1;\na = 3;",
+            "let mut a: i32 = (x - y) * (y + 1);\na = 3;",
+        );
+        becomes("let mut a: f64 = d;\na += d + 1.0;\ng(a);", "let a: f64 = d + (d + 1.0);\ng(a);");
+        stays("let mut a: i32 = h(x);\na += h(a);\ng(a);");
+        stays("let mut a = k.to_string();\na += k;\ng(a);");
+    }
+
+    #[test]
+    fn what_stands_for_nothing_is_said_behind_it() {
+        becomes(
+            "let a = x.checked_add(1);\nlet b = if let Some(a) = h2(x) { Some(a) } else { k.find(y) };",
+            "let a = x.checked_add(1);\nlet b = h2(x).or_else(|| k.find(y));",
+        );
+        becomes("g(if let Some(a) = h2(x) { a } else { h(y) });", "g(h2(x).unwrap_or_else(|| h(y)));");
+        stays("g(if let Some(a) = h2(x) { a } else { h(y)? });");
     }
 
     #[test]
