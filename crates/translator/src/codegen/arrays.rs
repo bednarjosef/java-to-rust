@@ -300,9 +300,16 @@ impl<'a> Gen<'a> {
         if let Some(path) = self.plain_path(array) {
             return self.plain_length(path);
         }
-        let handle = self.handle(array);
+        let mut handle = self.handle(array).to_string();
+        // Nothing but the array says what a new one holds: `new String[0].length`.
+        if matches!(array.kind, ExprKind::NewArray(_))
+            && let Some(sized) = handle.strip_suffix(", None)")
+        {
+            handle = format!("{sized}, None::<{}>)", self.ty_name(array.ty.element()));
+        }
         Code::atom(format!("{}({handle})", self.runtime("len")))
     }
+
     /// `new T[n]`, or `new T[n][m]` and so on. Every size is evaluated, and checked, before any
     /// array is allocated, as Java does.
     pub(super) fn new_array(&mut self, ty: Type, sizes: &'a [Expr]) -> Code {

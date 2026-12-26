@@ -64,8 +64,9 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Array {
     Local(String),
-    /// A field of `this`, by name.
-    Field(String),
+    /// A field of `this`, by name, and the class that declares it: a class can have a field of the
+    /// name of its superclass's.
+    Field(String, Option<usize>),
     Static(usize, String),
 }
 
@@ -79,8 +80,9 @@ enum Index {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Element(Array, Index),
-    /// A field, by name, of the object of a local (`Some`) or of `this` (`None`).
-    Field(Option<String>, String),
+    /// A field, by name, of the object of a local (`Some`) or of `this` (`None`), and the class
+    /// that declares it.
+    Field(Option<String>, String, Option<usize>),
 }
 
 impl Key {
@@ -90,7 +92,7 @@ impl Key {
             Key::Element(array, index) => {
                 matches!(array, Array::Local(a) if a == name) || matches!(index, Index::Local(i) if i == name)
             }
-            Key::Field(object, _) => object.as_deref() == Some(name),
+            Key::Field(object, ..) => object.as_deref() == Some(name),
         }
     }
 }
@@ -172,7 +174,7 @@ impl<'l, 't> Walk<'l, 't> {
                     ExprKind::Var(name) => Array::Local(name.clone()),
                     ExprKind::Static { class, name } => Array::Static(*class, name.clone()),
                     ExprKind::Field { object, name } if matches!(object.kind, ExprKind::This) => {
-                        Array::Field(name.clone())
+                        Array::Field(name.clone(), self.declared(object, name).map(|d| d.0))
                     }
                     _ => return None,
                 };
@@ -194,16 +196,24 @@ impl<'l, 't> Walk<'l, 't> {
         if self.volatile(name) || name == "referent" {
             return None;
         }
-        let (local, class) = match &object.kind {
-            ExprKind::Var(v) => (Some(v.clone()), self.class_of(object.ty)),
-            ExprKind::This => (None, Some(self.class)),
+        let local = match &object.kind {
+            ExprKind::Var(v) => Some(v.clone()),
+            ExprKind::This => None,
             _ => return None,
         };
-        let declared_final = class.and_then(|c| self.lowering.final_field(c, name));
+        let declared = self.declared(object, name);
+        let declared_final = declared.map(|d| d.1);
         let primitive = (ty.is_numeric() || ty == Type::Boolean) && declared_final != Some(true);
         let object_field =
             matches!(ty, Type::Class(..) | Type::Enum(_) | Type::String) && declared_final == Some(false);
-        (primitive || object_field).then(|| Key::Field(local, name.to_string()))
+        (primitive || object_field).then(|| Key::Field(local, name.to_string(), declared.map(|d| d.0)))
+    }
+
+    /// The class that declares the field `name` of `object`, and whether it is `final`. The type
+    /// of `this` in `super.name` is the superclass.
+    fn declared(&self, object: &Expr, name: &str) -> Option<(usize, bool)> {
+        let own = matches!(object.kind, ExprKind::This).then_some(self.class);
+        self.lowering.field_declaration(self.class_of(object.ty).or(own)?, name)
     }
 
     fn class_of(&self, ty: Type) -> Option<usize> {
@@ -441,8 +451,8 @@ impl<'l, 't> Walk<'l, 't> {
                     state.forget();
                 }
                 state.taken.retain(|k, _| match k {
-                    Key::Field(_, field) => field != name,
-                    Key::Element(Array::Field(field), _) => field != name,
+                    Key::Field(_, field, _) => field != name,
+                    Key::Element(Array::Field(field, _), _) => field != name,
                     Key::Element(..) => true,
                 });
             }
@@ -765,7 +775,7 @@ impl<'t> Lowering<'t> {
             let mut name = match &s.key {
                 Key::Element(array, index) => {
                     let array = match array {
-                        Array::Local(n) | Array::Field(n) | Array::Static(_, n) => n,
+                        Array::Local(n) | Array::Field(n, _) | Array::Static(_, n) => n,
                     };
                     let index = match index {
                         Index::Local(v) => v.clone(),
@@ -773,7 +783,7 @@ impl<'t> Lowering<'t> {
                     };
                     format!("{array}_{index}")
                 }
-                Key::Field(object, field) => format!("{}_{field}", object.as_deref().unwrap_or("this")),
+                Key::Field(object, field, _) => format!("{}_{field}", object.as_deref().unwrap_or("this")),
             };
             while taken.contains(&name) {
                 name.push('_');
@@ -833,9 +843,9 @@ impl<'t> Lowering<'t> {
         })
     }
 
-    /// Whether the instance field `name` of an object of class `t` is declared `final`: the first
-    /// class from `t` up that declares it decides. `None` where none of the program's does.
-    fn final_field(&self, t: usize, name: &str) -> Option<bool> {
+    /// The class that declares the instance field `name` of an object of class `t`, the first from
+    /// `t` up, and whether it is `final` there. `None` where none of the program's does.
+    fn field_declaration(&self, t: usize, name: &str) -> Option<(usize, bool)> {
         let mut class = Some(t);
         // A bound on the climb, against a cycle that only a broken program's classes could make.
         for _ in 0..self.types.len().min(256) {
@@ -845,7 +855,7 @@ impl<'t> Lowering<'t> {
                 .list("members")
                 .find(|m| m.kind() == "VARIABLE" && m.str("name") == name && !m.has_flag("STATIC"))
             {
-                return Some(field.has_flag("FINAL") || node.kind() == "INTERFACE");
+                return Some((c, field.has_flag("FINAL") || node.kind() == "INTERFACE"));
             }
             class = node
                 .get("extendsClause")

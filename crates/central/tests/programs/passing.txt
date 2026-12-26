@@ -46,6 +46,7 @@ features/ArraysSetAll
 features/ArraysSortInts
 features/ArraysSortStrings
 features/AsciiCharAt
+features/AssertionErrorConstructors
 features/AssertionErrorThrown
 features/AssignedInNullTest
 features/AssignedInTryOrThrown
@@ -161,6 +162,7 @@ features/EqualsShortcut
 features/ErasedElementIdentity
 features/ErrCharArrays
 features/ExactQuotientsAndPowers
+features/ExceptionCauses
 features/Exit
 features/FallThroughAssignsBeforeUse
 features/Families
@@ -207,6 +209,7 @@ features/GuardedCasts
 features/HeapArrayBoundsGuards
 features/HeldInBranches
 features/Hello
+features/HiddenFields
 features/Identity
 features/IdentityShortcut
 features/IdiomaticBooleans
@@ -244,6 +247,7 @@ features/InterfaceSuperCalls
 features/InterfaceToStringBorrow
 features/Interfaces
 features/InternedStringIdentity
+features/IoStandardExceptions
 features/IteratorRemove
 features/LabeledForEachWritingItsArray
 features/Labels
@@ -282,7 +286,6 @@ features/MinCursorLeft
 features/MixedFloatArithmetic
 features/MixedImplementors
 features/NamedPlaces
-features/NamesInText
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
 features/NarrowingCasts
@@ -372,7 +375,6 @@ features/SeparateToStringGroups
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
 features/SmallIntegers
-features/SmallLibraryMethods
 features/SmallTypesInContainers
 features/StackCaptures
 features/StackCursorsOfOneClass
@@ -476,7 +478,6 @@ features/WidenedAndNarrowed
 features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
-features/WrittenInto
 features/YieldThroughFinally
 projects/library
 projects/protected_accessors
@@ -631,6 +632,7 @@ whole-program/MovedEntries
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
 whole-program/NamesInSets
+whole-program/NamesInText
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
@@ -715,6 +717,7 @@ whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SkipListValues
 whole-program/SmallCollectionMethods
+whole-program/SmallLibraryMethods
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
@@ -766,3 +769,4 @@ whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj
 whole-program/WorldAsked
 whole-program/WrittenAndRead
+whole-program/WrittenInto
