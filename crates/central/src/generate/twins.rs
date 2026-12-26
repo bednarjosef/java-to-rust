@@ -12,6 +12,73 @@ const LONG: usize = 5;
 
 /// The program without the others.
 pub fn merged(text: &str) -> Option<String> {
+    let handed = handed_on(text);
+    alike(handed.as_deref().unwrap_or(text)).or(handed)
+}
+
+/// A function that gives values to the parameters of another one, and then does what that does, calls
+/// it: `Self::with_size(DEFAULT_SIZE)`.
+fn handed_on(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let mut edits = Edits::new(text);
+    let mut any = false;
+    for item in &file.items {
+        let syn::Item::Impl(i) = item else { continue };
+        let functions = i.items.iter().filter_map(|f| match f {
+            syn::ImplItem::Fn(f) if f.sig.receiver().is_none() && f.sig.generics.params.is_empty() => Some(f),
+            _ => None,
+        });
+        let functions: Vec<&syn::ImplItemFn> = functions.collect();
+        for f in &functions {
+            let call = functions.iter().find_map(|g| hands_on(text, f, g));
+            if let Some(call) = call {
+                edits.instead(at(&f.block), format!("{{\n{call}\n}}"));
+                any = true;
+            }
+        }
+    }
+    any.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// The call of `g` that is all that `f` does.
+fn hands_on(text: &str, f: &syn::ImplItemFn, g: &syn::ImplItemFn) -> Option<String> {
+    let names = |f: &syn::ImplItemFn| -> Option<Vec<(String, String)>> {
+        let mut inputs = f.sig.inputs.iter();
+        inputs.try_fold(Vec::new(), |mut all, p| {
+            let syn::FnArg::Typed(p) = p else { return None };
+            let syn::Pat::Ident(name) = &*p.pat else { return None };
+            all.push((name.ident.to_string(), p.ty.to_token_stream().to_string()));
+            Some(all)
+        })
+    };
+    let (own, wanted) = (names(f)?, names(g)?);
+    let mut given: HashMap<String, &str> = HashMap::new();
+    let mut rest = &f.block.stmts[..];
+    while let [syn::Stmt::Local(l), more @ ..] = rest
+        && let syn::Pat::Ident(name) = &l.pat
+        && let Some(init) = l.init.as_ref().filter(|i| i.diverge.is_none())
+        && wanted.iter().any(|(n, _)| name.ident == n)
+    {
+        given.insert(name.ident.to_string(), &text[at(&*init.expr)]);
+        rest = more;
+    }
+    let same = |a: &[syn::Stmt], b: &[syn::Stmt]| {
+        let code = |s: &[syn::Stmt]| s.iter().map(|s| s.to_token_stream().to_string()).collect::<Vec<_>>();
+        code(a) == code(b)
+    };
+    let out = |f: &syn::ImplItemFn| f.sig.output.to_token_stream().to_string();
+    if given.is_empty() || g.block.stmts.len() < 2 || out(f) != out(g) || !same(rest, &g.block.stmts) {
+        return None;
+    }
+    let args = wanted.iter().map(|p| match given.get(&p.0) {
+        Some(value) => Some((*value).to_string()),
+        None => own.contains(p).then(|| p.0.clone()),
+    });
+    Some(format!("Self::{}({})", g.sig.ident, args.collect::<Option<Vec<_>>>()?.join(", ")))
+}
+
+/// The program with one of the functions that do the same.
+fn alike(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
     // The functions by the type they are of, and by all that they are but for their names.
     let mut alike: HashMap<(String, String), Vec<(String, At)>> = HashMap::new();
@@ -102,6 +169,16 @@ fn calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_another_one_does_is_left_to_it() {
+        let text = "impl Stack {\nfn new() -> Self {\nlet size = SIZE;\nassert!(size > 0);\nSelf { size, all: vec![0; size] }\n}\n
+fn with_size(size: usize) -> Self {\nassert!(size > 0);\nSelf { size, all: vec![0; size] }\n}\n}\n";
+        let new = "impl Stack {\nfn new() -> Self {\nSelf::with_size(SIZE)\n}\n
+fn with_size(size: usize) -> Self {\nassert!(size > 0);\nSelf { size, all: vec![0; size] }\n}\n}\n";
+        assert_eq!(merged(text).as_deref(), Some(new));
+        assert_eq!(merged(&text.replacen("size > 0", "size > 1", 1)), None);
+    }
 
     #[test]
     fn one_function_does_for_those_that_do_the_same() {

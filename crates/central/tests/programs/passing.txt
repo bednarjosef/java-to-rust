@@ -121,6 +121,7 @@ features/ConstructorNamesThatClash
 features/ConstructorReadsEarlierFields
 features/ConstructorReturnThroughFinally
 features/ConstructorReturns
+features/ConstructorsThatPassOn
 features/ControlFlow
 features/ConversionNamesThatClash
 features/CopiedInside
