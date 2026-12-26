@@ -1163,7 +1163,7 @@ mod tests {
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
         assert_eq!(new(code), expected);
         let code = "if self.engine.is_some() {\nsell(self.engine.clone().unwrap());\n}\n";
-        let expected = "if let Some(engine) = &self.engine {\nsell(engine.clone());\n}\n";
+        let expected = "if let Some(engine) = self.engine.clone() {\nsell(engine);\n}\n";
         assert_eq!(new(code), expected);
     }
 
