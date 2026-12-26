@@ -829,6 +829,7 @@ whole-program/NumbersAndLetters
 whole-program/NumbersThatThreadsShare
 whole-program/ObjectMethodsOfBoxes
 whole-program/ObjectRowsInTry
+whole-program/ObjectsAsConstants
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts

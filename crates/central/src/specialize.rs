@@ -330,6 +330,7 @@ fn made_simple(p: &mut Closed) {
     pass("merged", p, crate::merged::merge);
     pass("locks", p, crate::locks::without);
     pass("markers", p, crate::markers::named);
+    pass("constants", p, crate::markers::enums);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
     pass("matchers", p, crate::matchers::matchers);
