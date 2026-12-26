@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,340 of 1,865 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,342 of 1,867 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -32,7 +32,7 @@ program that uses each, and compares it with Java. Known results:
 
 | Project | Result |
 |---|---|
-| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 387 s |
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 343 s |
 | commons-lang (`lang`), commons-cli, commons-csv, t-digest, exp4j, JAMA, java-diff-utils, qrcodegen, javaluator, Lox | same as Java, no `todo!` |
 | commons-codec, commonmark, chesslib | were the same as Java, and now stop at one or two `todo!`s: a parameter that became a number although its length is asked, and two functions of chesslib whose types do not match |
 | commons-lang (`lang-text`) | was the same as Java, and now is refused: "looking for objects of First, which several places share, by their equals" |
@@ -67,7 +67,7 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
 An order that keeps conflicts small: `silent-differences`, `plainer-ports`,
-`real-errors`, `borrowing-structs`, `faster-ports`, `fewer-casts`, and
+`real-errors`, `borrowing-structs`, `fewer-casts`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known
