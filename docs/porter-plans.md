@@ -59,7 +59,6 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | Branch | What it has | State |
 |---|---|---|
 | `plainer-ports` | short names judged by what is in scope, `let .. else` after a test that leaves, `..base` written out, equal constants once, a `match` for three tests of one value, less that functions are handed | 9 commits; builds, 288 unit tests pass; the last one (`adders.rs`) has no program that shows it |
-| `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
 | `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
 | `fewer-casts` | numbers that count or index become `usize`; `saturating_sub`; positions instead of -1 | 43108e1 was built, with 9 programs right; 59b1655 was not. Two trial switches, `CENTRAL_ONCE` and `CENTRAL_NO_MAPS`, have to go |
 | `more-projects` | bytes as `u8` and `*b"ABC"`, `MessageDigest`, constants by name in a `match`, 9 programs | not built; its tip is one commit on top of what is merged |
@@ -67,7 +66,7 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
 An order that keeps conflicts small: `more-projects`, `plainer-ports`,
-`borrowing-structs`, `faster-ports`, `fewer-casts`, `python-programs`, and
+`faster-ports`, `fewer-casts`, `python-programs`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known

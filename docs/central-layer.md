@@ -225,8 +225,9 @@ object, before anyone else has it, is no
 change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. What an object is
 given to look at, it borrows if it is itself never kept
 ([`borrowed.rs`](../crates/central/src/borrowed.rs)), such as a tokenizer its text, a cursor its list or
-a printer its tree: `struct Words<'a> { line: &'a str, at: usize }`. That is so if the class is only ever
-in locals, parameters and fields of other such objects, keeps what its constructor is given as it is,
+a printer its tree: `struct Words<'a> { line: &'a str, at: usize }`. A method can give such an object, and
+its head says what is lent where Rust does not know it: `fn longer<'a>(a: &'a Row, b: &'a Row) -> Steps<'a>`.
+That is so if the class is only ever in locals, parameters, results and fields of other such objects, keeps what its constructor is given as it is,
 and somebody goes on using that; what is new or handed over for good, it owns. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own, and
 none of that is beside the kind.

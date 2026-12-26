@@ -264,7 +264,9 @@ impl Gen<'_> {
             ExprKind::New { ctor, args } => {
                 let Type::Class(class, _) = &e.ty else { return };
                 let ctor = (class.clone(), ctor.clone());
-                for (i, a) in args.iter().enumerate() {
+                // What is only a number holds no loan.
+                let holds = |a: &Expr| !matches!(self.f.shape(self.f.of(a)), Shape::Prim(_));
+                for (i, a) in args.iter().enumerate().filter(|(_, a)| holds(a)) {
                     match self
                         .f
                         .shape(self.f.locals[&(ctor.clone(), self.p.methods[&ctor].params[i].name.clone())])
@@ -275,6 +277,10 @@ impl Gen<'_> {
                         _ => self.trace(key, a, inner, out, local),
                     }
                 }
+            }
+            ExprKind::Call { .. } => {
+                let holds = |t: &MethodKey| matches!(self.f.shape(self.f.returns[t]), Shape::Class(c) if self.plan.holds_loan(c));
+                self.trace_call(key, e, inner, out, local, &holds);
             }
             _ => {}
         }
@@ -338,45 +344,57 @@ impl Gen<'_> {
                     self.trace(key, a, inner, out, local);
                 }
             }
-            ExprKind::Call { class, method, recv, args, direct, .. } => {
-                let targets = if *direct {
-                    vec![(class.clone(), method.clone())]
-                } else {
-                    let found = self.p.targets(class, method);
-                    found.into_iter().map(|t| (t.1, method.clone())).collect()
-                };
-                let mut from = Sources::new();
-                for t in targets.iter().filter(|t| self.p.methods.contains_key(*t) && self.lends(t)) {
-                    from.extend(inner(t));
+            ExprKind::Call { .. } => self.trace_call(key, e, inner, out, local, &|t| self.lends(t)),
+            _ => {}
+        }
+    }
+
+    /// The same for what a call gives, if `gives` says that the method gives such loans.
+    fn trace_call<'e>(
+        &self,
+        key: &MethodKey,
+        e: &'e Expr,
+        inner: &mut dyn FnMut(&MethodKey) -> Sources,
+        out: &mut Sources,
+        local: &mut dyn FnMut(&'e str, bool),
+        gives: &dyn Fn(&MethodKey) -> bool,
+    ) {
+        let ExprKind::Call { class, method, recv, args, direct, .. } = &e.kind else { return };
+        let targets = if *direct {
+            vec![(class.clone(), method.clone())]
+        } else {
+            let found = self.p.targets(class, method);
+            found.into_iter().map(|t| (t.1, method.clone())).collect()
+        };
+        let mut from = Sources::new();
+        for t in targets.iter().filter(|t| self.p.methods.contains_key(*t) && gives(t)) {
+            from.extend(inner(t));
+        }
+        for s in from {
+            match s {
+                Source::World => _ = out.insert(Source::World),
+                Source::Always => _ = out.insert(Source::Always),
+                Source::This => {
+                    if let Some(recv) = recv {
+                        self.trace(key, recv, inner, out, local);
+                    }
                 }
-                for s in from {
-                    match s {
-                        Source::World => world(out),
-                        Source::Always => _ = out.insert(Source::Always),
-                        Source::This => {
-                            if let Some(recv) = recv {
-                                self.trace(key, recv, inner, out, local);
-                            }
-                        }
-                        Source::Param(i) => {
-                            if let Some(a) = args.get(i) {
-                                self.trace(key, a, inner, out, local);
-                            }
-                        }
-                        Source::Held => {
-                            if let Some(recv) = recv {
-                                self.trace_held(key, recv, inner, out, local);
-                            }
-                        }
-                        Source::HeldBy(i) => {
-                            if let Some(a) = args.get(i) {
-                                self.trace_held(key, a, inner, out, local);
-                            }
-                        }
+                Source::Param(i) => {
+                    if let Some(a) = args.get(i) {
+                        self.trace(key, a, inner, out, local);
+                    }
+                }
+                Source::Held => {
+                    if let Some(recv) = recv {
+                        self.trace_held(key, recv, inner, out, local);
+                    }
+                }
+                Source::HeldBy(i) => {
+                    if let Some(a) = args.get(i) {
+                        self.trace_held(key, a, inner, out, local);
                     }
                 }
             }
-            _ => {}
         }
     }
 
