@@ -5,6 +5,7 @@ use super::edits::{At, Edits, at};
 use super::lengths::Names;
 use super::plainly::is_quiet;
 use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
+use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, Stmt};
@@ -108,6 +109,37 @@ fn unwrapped(e: &Expr) -> Option<&Expr> {
     }
 }
 
+/// The blocks of a choice of which one runs in any case.
+fn ways(i: &syn::ExprIf) -> Option<Vec<&Block>> {
+    let mut out = vec![&i.then_branch];
+    match &*i.else_branch.as_ref()?.1 {
+        Expr::Block(b) => out.push(&b.block),
+        Expr::If(next) => out.extend(ways(next)?),
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Whether it is the block for all other cases.
+fn is_last(way: &Block, ways: &[&Block]) -> bool {
+    ways.last().is_some_and(|last| std::ptr::eq(*last, way))
+}
+
+/// Whether it is a value that is worked out of names and numbers, which nothing can stop.
+fn is_worked_out(e: &Expr) -> bool {
+    use syn::BinOp::{Add, Mul, Sub};
+    match e {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Paren(p) => is_worked_out(&p.expr),
+        Expr::Field(f) => is_worked_out(&f.base),
+        Expr::Binary(b) => {
+            matches!(b.op, Add(_) | Sub(_) | Mul(_)) && is_worked_out(&b.left) && is_worked_out(&b.right)
+        }
+        Expr::MethodCall(m) => m.method == "len" && m.args.is_empty() && is_worked_out(&m.receiver),
+        _ => false,
+    }
+}
+
 fn is_place(e: &Expr) -> bool {
     match e {
         Expr::Path(_) => true,
@@ -181,12 +213,12 @@ impl Look<'_> {
         let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
         let (a, b) = (i.then_branch.stmts.first()?, other.block.stmts.first()?);
         let ((name, value), same) = (named(a)?, named(b)?);
-        let place = unwrapped(value)?;
+        let place = unwrapped(value);
         let ident = syn::Ident::new(&name, proc_macro2::Span::call_site());
         let mut rest = then.iter().map(|s| times_alone(s.to_token_stream(), &ident));
         if name != same.0
             || self.at(value) != self.at(same.1)
-            || !is_place(place)
+            || !place.map_or_else(|| is_worked_out(value), is_place)
             || !is_quiet(&i.cond)
             || times_alone(i.cond.to_token_stream(), &ident) > 0
             || rest.any(|n| n > 0)
@@ -195,7 +227,7 @@ impl Look<'_> {
         }
         let mut again = Same { text: self.text, value: self.at(value), found: Vec::new() };
         again.visit_expr(&i.cond);
-        if again.found.is_empty() {
+        if again.found.is_empty() && place.is_some() {
             return None;
         }
         let mut parts = vec![(self.line(a), String::new()), (self.line(b), String::new())];
@@ -207,6 +239,65 @@ impl Look<'_> {
         if inner {
             parts.push((whole.end..whole.end, close.to_string()));
         }
+        Some(Change::Parts(parts))
+    }
+
+    /// What all ways of a choice end with comes after it.
+    fn last(&self, s: &Stmt, i: &syn::ExprIf) -> Option<Change> {
+        let ways = ways(i)?;
+        let mut names = Names::default();
+        let mut all = i;
+        loop {
+            names.visit_expr(&all.cond);
+            let Some((_, other)) = &all.else_branch else { break };
+            let Expr::If(next) = &**other else { break };
+            all = next;
+        }
+        let ends = |way: &Block| match way.stmts.last() {
+            Some(Stmt::Expr(_, None)) => false,
+            Some(Stmt::Macro(m)) => m.semi_token.is_some(),
+            Some(Stmt::Expr(..)) => true,
+            _ => false,
+        };
+        let mut shared = 0;
+        while ways.iter().all(|w| w.stmts.len() > shared + 1 || w.stmts.len() > shared && is_last(w, &ways))
+            && ways.iter().all(|w| ends(w))
+        {
+            let of = |w: &Block| w.stmts[w.stmts.len() - 1 - shared].to_token_stream().to_string();
+            let first = of(ways[0]);
+            let plain =
+                !matches!(ways[0].stmts[ways[0].stmts.len() - 1 - shared], Stmt::Local(_) | Stmt::Item(_));
+            if !plain || ways.iter().any(|w| of(w) != first) {
+                break;
+            }
+            shared += 1;
+        }
+        if shared == 0 {
+            return None;
+        }
+        let kept = ways.iter().flat_map(|w| &w.stmts[..w.stmts.len() - shared]);
+        kept.for_each(|s| names.visit_stmt(s));
+        let own = &ways[0].stmts[ways[0].stmts.len() - shared..];
+        let mut used = HashSet::new();
+        own.iter().for_each(|s| super::syntax::names_in(s.to_token_stream(), &mut used));
+        if used.iter().any(|n| names.has(n)) {
+            return None;
+        }
+        let lines = |stmts: &[Stmt]| at(&stmts[0]).start..self.line(&stmts[stmts.len() - 1]).end;
+        let mut parts: Vec<(At, String)> = Vec::new();
+        for w in &ways {
+            match w.stmts.len() - shared {
+                // `else { shared }`
+                0 => {
+                    let from = at(ways[ways.len() - 2]).end;
+                    parts.push((from..at(*w).end, String::new()));
+                }
+                kept => parts.push((lines(&w.stmts[kept..]), String::new())),
+            }
+        }
+        let end = at(s).end;
+        let code = self.text[lines(own)].trim_end();
+        parts.push((end..end, format!("\n{code}")));
         Some(Change::Parts(parts))
     }
 
@@ -254,7 +345,7 @@ impl<'a> Visit<'a> for Look<'_> {
             let then = &b.stmts[i + 1..];
             let before = i.checked_sub(1).map(|i| &b.stmts[i]);
             let new = match s {
-                Stmt::Expr(Expr::If(c), _) => self.both(c, then, false),
+                Stmt::Expr(Expr::If(c), _) => self.both(c, then, false).or_else(|| self.last(s, c)),
                 Stmt::Local(_) if then.len() == 1 => {
                     self.known(before, s, then).or_else(|| self.whole(s, &then[0]))
                 }
@@ -314,6 +405,29 @@ mod tests {
         becomes(
             "if a.is_none() {\nh();\n} else if all[a.unwrap()] < 2 {\nlet x = a.unwrap();\ng(x);\n} else {\nlet x = a.unwrap();\nh(x);\n}\nNone",
             "if a.is_none() {\nh();\n} else {\nlet x = a.unwrap();\nif all[x] < 2 {\ng(x);\n} else {\nh(x);\n}\n}\nNone",
+        );
+    }
+
+    #[test]
+    fn what_all_ways_end_with_comes_last() {
+        becomes(
+            "if n > 2 {\nb.left = a;\nb.up = a;\n} else if n > 1 {\nb.up = a;\n} else {\nb.right = a;\nb.up = a;\n}\nNone",
+            "if n > 2 {\nb.left = a;\nb.up = a;\n} else if n > 1 {\nb.up = a;\n} else {\nb.right = a;\nb.up = a;\n}\nNone",
+        );
+        becomes(
+            "if n > 2 {\nb.left = a;\nb.up = a;\n} else {\nb.right = a;\nb.up = a;\n}\nNone",
+            "if n > 2 {\nb.left = a;\n} else {\nb.right = a;\n}\nb.up = a;\nNone",
+        );
+        becomes("if n > 2 {\nh();\ng();\n} else {\ng();\n}\nNone", "if n > 2 {\nh();\n}\ng();\nNone");
+        let own = "if n > 2 {\nlet x = h();\ng(x);\n} else {\nlet x = k();\ng(x);\n}\nNone";
+        becomes(own, own);
+    }
+
+    #[test]
+    fn a_name_that_both_ways_give_comes_first() {
+        becomes(
+            "if n > 2 {\nlet x = n * 2;\ng(x);\n} else {\nlet x = n * 2;\nh(x);\n}\nNone",
+            "let x = n * 2;\nif n > 2 {\ng(x);\n} else {\nh(x);\n}\nNone",
         );
     }
 
