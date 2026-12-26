@@ -103,6 +103,10 @@ final class ClassValues {
                 end += "Array";
             }
             String short_ = part.tsym.name.toString();
+            if (short_.isEmpty()) {
+                // A class without a name of its own.
+                short_ = part.tsym.flatName().toString().replaceFirst("^.*\\.", "").replace("$", "");
+            }
             String base = Character.toUpperCase(short_.charAt(0)) + short_.substring(1) + end;
             String name = base;
             for (int n = 2; names.containsValue(name); n++) {

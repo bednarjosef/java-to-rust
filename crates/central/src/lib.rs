@@ -30,6 +30,7 @@ mod bridges;
 mod builders;
 mod built;
 mod cached;
+mod causes;
 mod characters;
 mod chosen;
 mod collections;
@@ -106,6 +107,7 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod remembered;
 mod said;
 mod same;
 mod selfsame;
@@ -147,6 +149,7 @@ mod walks;
 mod whole;
 mod why;
 mod widened;
+mod worded;
 mod wrappers;
 mod young;
 
@@ -432,6 +435,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    selfsame::own(&mut program);
     flags::improve(&mut program);
     held::improve(&mut program);
     heads::improve(&mut program);

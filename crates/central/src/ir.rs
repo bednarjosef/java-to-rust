@@ -503,6 +503,8 @@ pub enum ExprKind {
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |
     /// | `sys.env` | a variable of the environment, or none |
+    /// | `sys.property` | what is known of the machine by a name that Java has for it, or none |
+    /// | `sys.gc` | nothing, where nobody has to look for what is not needed any more |
     Op(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Match {

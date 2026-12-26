@@ -161,6 +161,8 @@ pub fn made_empty(name: &str) -> bool {
             | "map.new_linked"
             | "map.new_concurrent"
             | "map.new_tree"
+            | "map.new_identity"
+            | "set.new_identity"
             | "set.new_hash"
             | "set.new_linked"
             | "set.new_tree"

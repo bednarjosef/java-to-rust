@@ -67,7 +67,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         this.broken = broken;
         for (JCClassDecl c : classes.values()) {
             for (JCTree def : c.defs) {
-                if (def instanceof JCMethodDecl m) {
+                // What javac passes over, such as a class in code that it does not check, has no symbols.
+                if (def instanceof JCMethodDecl m && m.sym != null) {
                     declarations.put(m.sym, m);
                 } else if (def instanceof JCVariableDecl v) {
                     variables.put(v.sym, v);
@@ -125,6 +126,19 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     boolean sets() {
         return sets || everything;
     }
+
+    /** Whether the program has something that is only known to be of the library's type, or of one that this one extends. */
+    boolean knows(Type library) {
+        return everything || JavaFrontend.types.closure(library).stream().map(t -> t.tsym)
+                .filter(t -> !t.getQualifiedName().contentEquals("java.lang.Object") && !classes.containsKey(t))
+                .anyMatch(t -> kinds.named(t) || taken.contains(t));
+    }
+
+    /** Whether the program takes something away through an iterator. */
+    private boolean removes;
+
+    /** The types of what the library's methods take that the program calls. */
+    private final Set<Symbol> taken = new HashSet<>();
 
     /** Whether everything that is written to as an {@code Appendable} is a text in the making. */
     boolean builds() {
@@ -534,8 +548,18 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 && (TreeInfo.name(m.meth).contentEquals("this") || TreeInfo.name(m.meth).contentEquals("super"));
     }
 
+    /** Whether it takes something away through an iterator, which the library does nowhere by itself. */
+    private static boolean removal(MethodSymbol m) {
+        return m.name.contentEquals("remove") && m.params().isEmpty() && m.owner.getQualifiedName().contentEquals("java.util.Iterator");
+    }
+
     private void call(MethodSymbol m, boolean direct) {
         if (!classes.containsKey(m.owner)) {
+            if (!removes && removal(m)) {
+                removes = true;
+                List.copyOf(created).stream().filter(c -> c.isSubClass(m.owner, JavaFrontend.types)).forEach(c -> dispatch(m, c));
+            }
+            m.type.getParameterTypes().forEach(p -> taken.add(p.tsym));
             stacks |= m.owner.getQualifiedName().contentEquals("java.util.Stack");
             sets |= m.owner.getQualifiedName().contentEquals("java.lang.System") && m.name.toString().startsWith("setProp");
             if (JavaFrontend.elements.getTypeElement(ClassLowering.COLLECTION) instanceof ClassSymbol base && m.owner.isInterface()
@@ -637,7 +661,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 continue;
             }
             for (Symbol m : s.members().getSymbols()) {
-                if (m instanceof MethodSymbol o && !o.isStatic() && !o.isConstructor()
+                if (m instanceof MethodSymbol o && !o.isStatic() && !o.isConstructor() && (removes || !removal(o))
                         && version(o, c) instanceof MethodSymbol found) {
                     reach(found);
                     if (has(found.owner)) {

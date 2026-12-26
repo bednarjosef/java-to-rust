@@ -332,6 +332,7 @@ fn made_simple(p: &mut Closed) {
     pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
+    pass("causes", p, crate::causes::given);
     pass("matchers", p, crate::matchers::matchers);
     pass("simplify", p, crate::simplify::simplify);
     pass("begun", p, crate::begun::begin);
@@ -340,6 +341,8 @@ fn made_simple(p: &mut Closed) {
     pass("views", p, crate::views::views);
     pass("texts", p, crate::texts::texts);
     pass("widened", p, crate::widened::widened);
+    pass("remembered", p, crate::remembered::forget);
+    pass("worded", p, crate::worded::word);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     if pass("builders", p, crate::builders::merge) {
@@ -841,6 +844,12 @@ impl<'a> Specializer<'a> {
             // The generator writes only those that something does ask for.
             for m in ASKED {
                 self.virtual_calls.insert((class.to_string(), m.to_string(), Vec::new()));
+            }
+            // What an exception says of itself is part of what it is made with.
+            if self.out.classes.get(class).is_some_and(|c| c.kind == ClassKind::Exception)
+                && self.implementation(class, "getMessage/0").is_some()
+            {
+                self.virtual_calls.insert((class.to_string(), "getMessage/0".into(), Vec::new()));
             }
             self.statics_of(class);
         }
@@ -1875,6 +1884,7 @@ impl<'a> Specializer<'a> {
                 && self.out.classes[owner].kind != ClassKind::Enum
                 && !method.starts_with("toString/")
                 && !method.starts_with("hashCode/")
+                && !(method == "getMessage/0" && self.out.classes[owner].kind == ClassKind::Exception)
             {
                 accessors.insert((class, method), e.clone());
             }
