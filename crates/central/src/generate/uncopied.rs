@@ -1,6 +1,9 @@
 //! What is copied only to look at it is lent: `let data = &self.units[id].data;` for a clone of it. When
 //! a function was written, something in it could still change everything there is; now that functions
 //! take what they need, many copies are of no use any more. Rustc knows which.
+//!
+//! And what is copied out of something that nobody uses after that is moved: `Route { stops: self.stops }`
+//! in a `fn build(self)`, and `keep(order.lines)` where the order goes no further.
 
 use super::arms::Functions;
 use super::edits::{At, Edits, at};
@@ -17,8 +20,11 @@ pub fn uncopied(text: &str, refused: &HashSet<usize>) -> Option<String> {
         return None;
     }
     let file = parsed(text)?;
-    let mut copies = Copies { edits: Edits::new(text), refused, found: false };
-    all_functions(&file).for_each(|(_, _, _, block)| copies.visit_block(block));
+    let mut copies = Copies { edits: Edits::new(text), refused, found: false, taken: None };
+    for (_, of_trait, sig, block) in all_functions(&file) {
+        copies.taken = if of_trait { None } else { copies.takes(sig, block) };
+        copies.visit_block(block);
+    }
     copies.found.then(|| copies.edits.rendered(&(0..text.len())))
 }
 
@@ -26,6 +32,46 @@ struct Copies<'t> {
     edits: Edits<'t>,
     refused: &'t HashSet<usize>,
     found: bool,
+    /// The end of the method, where it is given its object to take apart, and the mark for that.
+    taken: Option<(At, usize)>,
+}
+
+/// The field of something with a name that the expression copies or takes, and that name.
+fn moved(e: &Expr) -> Option<(&Expr, &syn::Ident)> {
+    let of = match e {
+        Expr::MethodCall(m) if m.method == "clone" && m.args.is_empty() => &*m.receiver,
+        Expr::Call(c) => match (&*c.func, c.args.first()) {
+            (Expr::Path(p), Some(Expr::Reference(r)))
+                if p.path.segments.len() > 1 && p.path.segments.last().is_some_and(|s| s.ident == "take") =>
+            {
+                &*r.expr
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut start = of;
+    while let Expr::Field(f) = start {
+        start = &f.base;
+    }
+    let Expr::Path(p) = start else { return None };
+    let name = p.path.get_ident()?;
+    matches!(of, Expr::Field(_)).then_some((of, name))
+}
+
+/// What the function gives in the end, without the `Ok` or `Some` around it.
+fn end(block: &syn::Block) -> Option<&Expr> {
+    let mut e = match block.stmts.last()? {
+        syn::Stmt::Expr(Expr::Return(r), _) => r.expr.as_deref()?,
+        syn::Stmt::Expr(e, None) => e,
+        _ => return None,
+    };
+    while let Expr::Call(c) = e {
+        let around = matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Ok") || p.path.is_ident("Some"));
+        let Some(inner) = c.args.first().filter(|_| around) else { break };
+        e = inner;
+    }
+    Some(e)
 }
 
 /// What `e` is a copy of, and whether that is a loan already.
@@ -52,6 +98,46 @@ fn copied(e: &Expr) -> Option<(&Expr, bool)> {
 }
 
 impl Copies<'_> {
+    /// Gives the method its object where it ends with the parts of that.
+    fn takes(&mut self, sig: &syn::Signature, block: &syn::Block) -> Option<(At, usize)> {
+        struct Parts(bool);
+        impl<'ast> Visit<'ast> for Parts {
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                self.0 |= moved(e).is_some_and(|(_, name)| name == "self");
+                visit::visit_expr(self, e);
+            }
+        }
+        let receiver = sig.receiver().filter(|r| r.reference.is_some() && r.colon_token.is_none())?;
+        let last = end(block).filter(|e| moved(e).is_none())?;
+        let key = at(receiver).start;
+        let mut parts = Parts(false);
+        parts.visit_expr(last);
+        if !parts.0 || self.refused.contains(&key) {
+            return None;
+        }
+        let (begins, ends) = super::outright::marks(key);
+        let own = if receiver.mutability.is_some() { "mut self" } else { "self" };
+        self.edits.put(at(receiver), format!("{begins}{own}{ends}"));
+        self.found = true;
+        Some((at(last), key))
+    }
+
+    /// Whether the expression is a part that is moved out of where it is, instead of a copy of it.
+    fn gives(&mut self, e: &Expr) -> bool {
+        let Some((of, name)) = moved(e) else { return false };
+        let (whole, part) = (at(e), at(of));
+        let key = match &self.taken {
+            Some((last, key)) if name == "self" && last.start <= whole.start && whole.end <= last.end => *key,
+            _ if name != "self" && !self.refused.contains(&whole.start) => whole.start,
+            _ => return false,
+        };
+        let (begins, ends) = super::outright::marks(key);
+        let of = self.edits.text(&part);
+        self.edits.instead(whole, format!("{begins}{of}{ends}"));
+        self.found = true;
+        true
+    }
+
     /// Writes a loan of what the expression is a copy of, `after` it, in place of the part.
     fn lend(&mut self, part: At, of: &Expr, lent: bool, after: &str) {
         let key = part.start;
@@ -121,6 +207,7 @@ impl<'ast> Visit<'ast> for Copies<'_> {
                     }
                 }
             }
+            _ if self.gives(e) => return,
             _ => {}
         }
         visit::visit_expr(self, e);
@@ -156,10 +243,16 @@ impl<'ast> Visit<'ast> for Copies<'_> {
 /// case.
 pub fn refuses(text: &str, places: &[(usize, usize)], functions: &Functions, whole: bool) -> Vec<usize> {
     let mut lent: Vec<(usize, At, &str)> = Vec::new();
+    // Methods that take their object now, which others may not be able to give.
+    let mut takers: Vec<(usize, String)> = Vec::new();
     for (i, _) in text.match_indices("/*+") {
         let Some(Ok(key)) = text[i + 3..].split('+').next().map(str::parse::<usize>) else { continue };
         let Some(end) = text[i..].find(&super::outright::marks(key).1) else { continue };
         let before = text[..i].trim_end();
+        let own = text[i..i + end].split_once("+*/").is_some_and(|(_, t)| t == "self" || t == "mut self");
+        if own && before.ends_with('(') {
+            takers.extend(functions.at(i).map(|name| (key, name)));
+        }
         let name = before.strip_suffix('=').map_or("", |b| {
             let b = b.trim_end().trim_end_matches(')');
             &b[b.rfind(|c: char| !c.is_alphanumeric() && c != '_').map_or(0, |n| n + 1)..]
@@ -168,6 +261,14 @@ pub fn refuses(text: &str, places: &[(usize, usize)], functions: &Functions, who
     }
     let mut out: Vec<usize> = Vec::new();
     for p in places {
+        let line = text[..p.0].rfind('\n').map_or(0, |i| i + 1)..p.1.min(text.len());
+        let near = text[line.clone()].len() + text[line.end..].find('\n').unwrap_or(0) + line.start;
+        for (key, name) in &takers {
+            let call = format!(".{}(", name.rsplit("::").next().unwrap_or_default());
+            if functions.at(p.0).as_ref() == Some(name) || text[line.start..near].contains(&call) {
+                out.push(*key);
+            }
+        }
         out.extend(lent.iter().filter(|(_, a, _)| p.0 < a.end && a.start < p.1).map(|l| l.0));
     }
     if !out.is_empty() && !whole {
@@ -211,9 +312,27 @@ mod tests {
     }
 
     #[test]
+    fn what_nobody_uses_any_more_is_moved() {
+        assert_eq!(of("keep(order.lines.clone());").unwrap(), "keep(order.lines);");
+        let text = "impl Builder {\nfn build(&mut self) -> Result<Route, Error> {\nself.check()?;\nOk(Route { path: self.path, \
+                    stops: self.stops.clone(), fares: std::mem::take(&mut self.fares) })\n}\nfn name(&self) -> \
+                    String {\nself.name.clone()\n}\n}\nfn f(b: &mut Builder) {\nlet x = b.build();\n}\n";
+        let new = uncopied(text, &HashSet::new()).unwrap();
+        let plain = unmarked(&new);
+        assert!(plain.contains("fn build(mut self)"), "{plain}");
+        assert!(plain.contains("stops: self.stops, fares: self.fares })"), "{plain}");
+        assert!(plain.contains("fn name(&self) -> String {\nself.name.clone()"), "{plain}");
+        // Rustc has something against the call.
+        let call = new.find("b.build()").unwrap();
+        let refused = refuses(&new, &[(call, call + 1)], &Functions::of(&new), false);
+        assert_eq!(uncopied(text, &refused.into_iter().collect()), None);
+    }
+
+    #[test]
     fn what_is_kept_or_changed_is_a_copy() {
-        assert_eq!(of("let mut all = unit.all.clone();\nall.push(1);"), None);
+        assert_eq!(of("let mut all = self.all.clone();\nall.push(1);"), None);
         assert_eq!(of("units.push(unit.clone());"), None);
+        assert_eq!(of("names.push(self.name.clone());\nself.step();"), None);
         assert_eq!(of("let count: Cell<i32> = Cell::new(1);\nlet data = unit.data.clone();"), None);
     }
 

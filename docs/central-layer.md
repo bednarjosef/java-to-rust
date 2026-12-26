@@ -128,6 +128,10 @@ whole, such as to hand it on, only once the object has all of its fields, if not
 keeps the object, it is given the place that the object is about to get: `let this = self.cranes.len();`.
 What an object is given right after it was made, by one call after the other, it has from the outset
 ([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
+A chain of calls that each give the object back is a step at a time
+([`built.rs`](../crates/central/src/built.rs)), `builder.stop("Mill"); builder.fare(3);`, and what a
+builder, or any other object, hands on when nobody uses it any more goes over to the next holder
+([`spent.rs`](../crates/central/src/spent.rs)): `fn build(self) -> Route { Route { stops: self.stops } }`.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor
@@ -255,7 +259,8 @@ until something else needs the list
 next statement uses, and once, has no name: `self.units[id].step()`
 ([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
 wherever rustc agrees now that each function takes no more than it needs
-([`uncopied.rs`](../crates/central/src/generate/uncopied.rs)). What is looked up after a test of
+([`uncopied.rs`](../crates/central/src/generate/uncopied.rs)), and what is copied out of something that
+is not used again is moved. What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`

@@ -120,6 +120,7 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spent;
 mod spread;
 mod still;
 mod stores;
@@ -796,13 +797,14 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 16] = [
+    let passes: [Pass; 17] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("truths", truths::improve),
         ("turned", turned::improve),
         ("twice", twice::improve),
         ("given", given::improve),
+        ("spent", spent::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),
         ("keyed values", keyed::with_values),

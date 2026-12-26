@@ -6795,6 +6795,21 @@ impl Gen<'_> {
             }
             "sys.newline" => out!("\"\\n\""),
             crate::made::MADE => out!("()"),
+            crate::spent::MOVED => {
+                if self.pooled_node(ty) {
+                    return self.val(&args[0], false);
+                }
+                // The object may be lent here, and only once all is there is it known who can give it away.
+                let copies = self.is_value(self.f.arg(ty, 0)) && *self.f.shape(ty) != Shape::Map
+                    || *self.f.shape(ty) == Shape::Map
+                        && self.is_value(self.f.arg(ty, 0))
+                        && self.is_value(self.f.arg(ty, 1));
+                let v = self.container(&args[0], !copies);
+                let code = tight(&v.code, v.prec, ATOM);
+                let code =
+                    if copies { format!("{code}.clone()") } else { format!("std::mem::take(&mut {code})") };
+                self.made(code, ty)
+            }
             crate::made::PLACE => {
                 let class = self.this_class.clone();
                 let family = self.family(&class).name.clone();

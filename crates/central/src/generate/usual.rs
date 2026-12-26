@@ -14,8 +14,6 @@ use syn::{Expr, ExprStruct, Item};
 /// The fewest places that have to make such a struct, and the fewest fields that they have in common.
 const PLACES: usize = 3;
 const FIELDS: usize = 4;
-/// The fewest places for which one field less is enough.
-const MANY: usize = 8;
 /// The most values that the function is given.
 const GIVEN: usize = 5;
 
@@ -151,7 +149,8 @@ fn most_have(text: &str, fields: &[&syn::Field], all: &[&ExprStruct]) -> Option<
     }
     let given = usual.iter().filter(|u| u.is_none()).count();
     let common = fields.len() - given;
-    let enough = common >= FIELDS || common + 1 == FIELDS && given <= FEW && all.len() >= MANY;
+    // One less is worth it where there are more than a few places.
+    let enough = common >= FIELDS || common + 1 == FIELDS && given <= FEW;
     let worth = given <= GIVEN && enough && spared > 2 * fields.len() + 2 * all.len();
     worth.then_some(usual)
 }
@@ -335,8 +334,8 @@ mod tests {
                 "struct Run {{\nkind: Kind,\nid: usize,\nleft: i32,\nlate: bool,\nat: Option<usize>,\n}}\n\n{all}"
             )
         };
-        assert!(usual(&made(3)).is_none());
-        let new = usual(&made(9)).expect("there are nine of them");
+        assert!(usual(&made(9)).is_none());
+        let new = usual(&made(12)).expect("there are twelve of them");
         assert!(new.contains("fn f8(kind: Kind, id: usize) -> Run {\nRun::new(kind, id)\n}"), "{new}");
     }
 

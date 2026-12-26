@@ -2056,6 +2056,7 @@ impl Infer<'_> {
                 }
                 r
             }
+            crate::spent::MOVED => t[0],
             "list.view" => {
                 let from = t[0];
                 let never = self.q();
