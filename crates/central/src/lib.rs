@@ -80,6 +80,7 @@ mod loose;
 mod made;
 mod markers;
 mod matchers;
+mod merged;
 mod missing;
 mod nexts;
 mod nobody;

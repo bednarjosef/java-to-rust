@@ -335,7 +335,7 @@ impl<'a> Unions<'a> {
     }
 
     fn error(&mut self, line: u32, what: String) {
-        let place = self.p.place(&self.method.0, line);
+        let place = self.p.place_in(&self.method, line);
         self.errors.push(Place {
             text: format!("{place}: {what} (in {} {})", self.method.0, self.method.1),
             what,

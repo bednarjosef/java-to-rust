@@ -140,7 +140,7 @@ impl Gen<'_> {
                 let class = s.class.rsplit('.').next().unwrap_or(&s.class);
                 let what =
                     format!("a failure that is caught ({class}), of an operation that has no form for it");
-                let text = format!("{}: {what}", self.p.place(&s.method.0, s.line));
+                let text = format!("{}: {what}", self.p.place_in(&s.method, s.line));
                 Place { text, what, methods: vec![s.method.clone()], line: s.line }
             })
             .collect();

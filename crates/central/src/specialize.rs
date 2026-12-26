@@ -43,6 +43,8 @@ pub struct Closed {
     pub lone: BTreeSet<String>,
     /// The fields that a class has from an object that was a part of its own: where that had them.
     pub joined: BTreeMap<(String, String), (String, String)>,
+    /// The class of the source that a method comes from which a class has from one above it.
+    pub moved: BTreeMap<MethodKey, Class>,
     /// The parameters whose arrays have to be kept in the same way as those that they are given,
     /// though the methods only look at them.
     pub tied: BTreeSet<(MethodKey, usize)>,
@@ -209,7 +211,9 @@ pub fn close(program: &Program) -> Result<Closed, String> {
         let args: Vec<Type> = args.iter().map(|a| meant(a, &first, &same)).collect();
         same.insert(key(class, &args), one);
     }
-    if same.is_empty() && wide.is_empty() { Ok(first) } else { close_with(program, same, wide) }
+    let mut out = if same.is_empty() && wide.is_empty() { first } else { close_with(program, same, wide)? };
+    made_simple(&mut out);
+    Ok(out)
 }
 
 /// Whether a kind of a class that leaves something out can be the other one.
@@ -313,9 +317,14 @@ fn close_with(
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
-    let p = &mut s.out;
+    Ok(s.out)
+}
+
+/// What can be said of the program as a whole once it is closed.
+fn made_simple(p: &mut Closed) {
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
+    pass("merged", p, crate::merged::merge);
     pass("locks", p, crate::locks::without);
     pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
@@ -343,7 +352,6 @@ fn close_with(
         pass("dissolved", p, dissolved);
     }
     pass("later", p, crate::later::begin_empty);
-    Ok(s.out)
 }
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
@@ -450,6 +458,14 @@ impl Closed {
             kin.above.insert(c.clone(), above);
         }
         self.kin = Some(kin);
+    }
+
+    /// Where a line of the method is, for messages.
+    pub fn place_in(&self, method: &MethodKey, line: u32) -> String {
+        match self.moved.get(method) {
+            Some(c) if !c.file.is_empty() => format!("{}:{line}", c.file),
+            _ => self.place(&method.0, line),
+        }
     }
 
     /// Where a line of the class's code is, for messages.

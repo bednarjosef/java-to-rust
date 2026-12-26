@@ -362,6 +362,7 @@ features/ObjectHeldPrimitives
 features/ObjectLevelInheritance
 features/Objects
 features/ObjectsMadeInLambdaBodies
+features/OnlyOneBelow
 features/OrderOfChanges
 features/OverflowAnalysis
 features/OverloadedPrimitives
