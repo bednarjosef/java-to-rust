@@ -124,6 +124,30 @@ pub fn is_empty(e: &Expr) -> bool {
     p.path.segments.first().is_some_and(|s| OF.iter().any(|o| s.ident == o))
 }
 
+/// The container that can be missing, for one that is used as if there were nothing in it then:
+/// `all.get(k)`, for `all.get(k).unwrap_or(&FxHashSet::default())`.
+fn or_nothing(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = e else { return None };
+    let (Expr::MethodCall(from), Some(Expr::Reference(other))) = (&*m.receiver, m.args.first()) else {
+        return None;
+    };
+    let nothing = matches!(&*other.expr, Expr::Array(a) if a.elems.is_empty()) || is_empty(&other.expr);
+    if m.method != "unwrap_or" || !nothing || is_text(&other.expr) {
+        return None;
+    }
+    let slice = |e: &Expr| matches!(e, Expr::Path(p) if p.to_token_stream().to_string() == "Vec :: as_slice");
+    match from.method.to_string().as_str() {
+        "map" if from.args.first().is_some_and(slice) => Some(&from.receiver),
+        "get" | "as_deref" | "as_ref" => Some(&m.receiver),
+        _ => None,
+    }
+}
+
+/// `String::new()`
+fn is_text(e: &Expr) -> bool {
+    maker(e).is_some_and(|m| m.to_token_stream().to_string().starts_with("String"))
+}
+
 impl Look<'_> {
     fn at(&self, e: &impl syn::spanned::Spanned) -> &str {
         &self.text[at(e)]
@@ -371,6 +395,21 @@ impl<'a> Visit<'a> for Look<'_> {
             self.found.push((at(e), new));
             return;
         }
+        // `for x in all.get(k).unwrap_or(&Vec::new())`
+        let (all, whole) = match e {
+            Expr::ForLoop(f) => (&*f.expr, at(&*f.expr)),
+            Expr::MethodCall(m) if m.method == "iter" || m.method == "into_iter" => (&*m.receiver, at(m)),
+            _ => (e, 0..0),
+        };
+        if !whole.is_empty()
+            && let Some(there) = or_nothing(all)
+        {
+            self.found.push((whole, format!("{}.into_iter().flatten()", self.at(there))));
+            if let Expr::ForLoop(f) = e {
+                self.visit_block(&f.body);
+            }
+            return;
+        }
         if let Expr::If(i) = e
             && let Some(new) = self.present(i)
         {
@@ -482,6 +521,16 @@ mod tests {
         assert_eq!(shorter(text).as_deref(), Some(new));
         assert_eq!(shorter(&text.replace("= x ", "= y ")), None);
         assert_eq!(shorter(&text.replace("{ n }", "{ n + 1 }")), None);
+    }
+
+    #[test]
+    fn what_can_be_missing_is_walked_as_it_is() {
+        let text = "fn f(&self) -> i32 {\nfor x in self.all.get(1).unwrap_or(&Vec::new()) {\ng(x);\n}\n\
+                    self.all.get(2).map(Vec::as_slice).unwrap_or(&[]).iter().sum()\n}\n";
+        let new = "fn f(&self) -> i32 {\nfor x in self.all.get(1).into_iter().flatten() {\ng(x);\n}\n\
+                   self.all.get(2).into_iter().flatten().sum()\n}\n";
+        let whole = |f: &str| format!("impl A {{\n{f}}}\n");
+        assert_eq!(shorter(&whole(text)), Some(whole(new)));
     }
 
     #[test]

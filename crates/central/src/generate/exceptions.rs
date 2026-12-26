@@ -247,6 +247,19 @@ impl Gen<'_> {
 
     // ---- the errors
 
+    /// The kinds of failures that the value can be: those that get to its `catch`, or all.
+    pub fn failures_in(&self, e: &Expr) -> Vec<String> {
+        if let ExprKind::Local(n) = &e.kind
+            && let Some(mine) = self.caught.get(n)
+        {
+            return mine.clone();
+        }
+        let mut all: BTreeSet<String> =
+            self.p.created.iter().filter(|c| self.is_exception(c)).cloned().collect();
+        all.extend(self.d.errors.keys().chain(&self.kinds).cloned());
+        all.into_iter().collect()
+    }
+
     pub fn kind_variant(&mut self, class: &str) -> String {
         self.kinds.insert(class.to_string());
         self.helpers.insert("Error");
@@ -601,7 +614,8 @@ impl Gen<'_> {
             && let ExprKind::Local(of) = &args[0].kind
             && let Some((code, null)) = self.messages.get(of).cloned()
         {
-            return Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed: false };
+            let mode = if self.asked_once.contains(of) { Mode::Own } else { Mode::Place };
+            return Val { code, prec: ATOM, mode, ty, null, boxed: false };
         }
         let v = self.val(&args[0], name == "exc.add_suppressed");
         let v = self.solid(v, name == "exc.add_suppressed");
@@ -620,7 +634,10 @@ impl Gen<'_> {
                 let more = self.own_as(&args[1], false, true).0;
                 self.own_val(format!("{base}.suppressed_mut().push({more})"), ATOM, ty)
             }
-            "exc.message" if !self.d.kinds => Val { ty, ..v },
+            "exc.message" if !self.d.kinds => {
+                let once = matches!(&args[0].kind, ExprKind::Local(of) if self.asked_once.contains(of));
+                Val { ty, mode: if once { Mode::Own } else { v.mode }, ..v }
+            }
             "exc.message" => Val {
                 mode: Mode::Ref,
                 null: self.bare_messages(),
@@ -658,6 +675,22 @@ impl Gen<'_> {
         let v = self.val(e, false);
         let v = self.solid(v, false);
         let Shape::Class(c) = self.f.shape(v.ty).clone() else {
+            let library = match self.f.shape(v.ty) {
+                Shape::Str => Some("String"),
+                Shape::Prim(Type::Bool) => Some("Boolean"),
+                Shape::Prim(Type::Char) => Some("Character"),
+                Shape::Prim(Type::I8) => Some("Byte"),
+                Shape::Prim(Type::I16) => Some("Short"),
+                Shape::Prim(Type::I32) => Some("Integer"),
+                Shape::Prim(Type::I64) => Some("Long"),
+                Shape::Prim(Type::F32) => Some("Float"),
+                Shape::Prim(Type::F64) => Some("Double"),
+                _ => None,
+            };
+            if let Some(name) = library.filter(|_| crate::simplify::pure(e)) {
+                let name = if full { format!("java.lang.{name}") } else { name.to_string() };
+                return self.own_val(super::text::literal(&name), ATOM, ty);
+            }
             let code = self.error("the class of a value that is no object of the program's");
             return self.own_val(code, ATOM, ty);
         };
@@ -716,7 +749,8 @@ impl Gen<'_> {
         if !some.is_empty() && told(&some) == told(&classes) {
             classes = some;
         }
-        let mut out = "/// What can go wrong.\n#[derive(Clone, Debug)]\nenum Error {\n".to_string();
+        let compared = if self.kinds_compared { ", PartialEq" } else { "" };
+        let mut out = format!("/// What can go wrong.\n#[derive(Clone, Debug{compared})]\nenum Error {{\n");
         // The kinds, each with the pattern for its message, and with what that gives.
         let mut kinds: Vec<(String, String, Raised)> = Vec::new();
         for k in &classes {

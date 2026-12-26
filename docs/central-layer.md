@@ -64,6 +64,8 @@ Those whose names do not say enough are explained at `Op` in `ir.rs`.
 A class of the library that is more than a few operations can be written in the language itself: Java's
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
+Single methods that few programs call are there as well: `IntegerMethods.java` has `Integer.decode` and
+its like as static methods, and a call of the library's becomes a call of ours.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
@@ -140,6 +142,8 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+An array that a method only looks at says nothing about the others that go there: a constant and a
+buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.

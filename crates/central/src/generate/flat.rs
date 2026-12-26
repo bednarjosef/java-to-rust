@@ -128,7 +128,32 @@ fn goes_first(s: &Stmt, b: &Block) -> bool {
 }
 
 fn can_move(s: &Stmt, b: &Block) -> bool {
-    goes_first(s, b) || before(s, b).is_some()
+    (goes_first(s, b) || before(s, b).is_some()) && !one_of_many(s, b)
+}
+
+/// Whether the block is an element of a list, and another element has statements that change the same:
+/// `vec![{ rows.push(a); rows.len() - 1 }, { rows.push(b); rows.len() - 1 }]` stays as it is.
+fn one_of_many(s: &Stmt, b: &Block) -> bool {
+    struct Lists {
+        part: At,
+        changed: HashSet<String>,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Lists {
+        fn visit_macro(&mut self, m: &'a syn::Macro) {
+            let args = arguments(m).unwrap_or_default();
+            if m.path.is_ident("vec") && args.iter().any(|a| at(*a) == self.part) {
+                self.found |= args.iter().any(|a| match a {
+                    Expr::Block(b) => at(b) != self.part && !changed(&b.block).is_disjoint(&self.changed),
+                    _ => false,
+                });
+            }
+            args.into_iter().for_each(|a| self.visit_expr(a));
+        }
+    }
+    let mut lists = Lists { part: at(b), changed: changed(b), found: false };
+    lists.visit_stmt(s);
+    lists.found
 }
 
 /// The names of what is in the text of a statement before a part of it, but for what is written to:

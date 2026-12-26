@@ -9,8 +9,9 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, lookups, maker, methods,
-    named, outright, parted, root, shorter, stacks, steady, syntax, tails, twins, unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, first, flat, function_names, guards, hashes, holders,
+    lookups, maker, methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, twins,
+    unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -90,6 +91,8 @@ struct Oracle<'a> {
 pub enum Ask<'a> {
     /// The methods that ask for a pool, and the family that is to be in it if it is one of objects.
     Pool(Option<&'a str>, &'a [&'a MethodKey]),
+    /// The kind of arrays that are to be in a pool, by their node.
+    Arrays(u32),
     /// Fields, by class and name, that nothing reads.
     Unread(&'a [(String, String)]),
     /// The classes whose objects are compared or shown, and the methods that something asks for: what
@@ -268,6 +271,8 @@ pub fn settle(
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+    let changed: Step = &|main, support| Some((changed::changed(main)?, support));
+    let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
     let steps = [
         certain,
         made,
@@ -279,11 +284,13 @@ pub fn settle(
         elements,
         lent,
         cases,
+        changed,
         flat,
         direct,
         shorter,
         tails,
         lookups,
+        names,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
@@ -468,6 +475,14 @@ impl Oracle<'_> {
         for round in 0..rounds {
             let before = repairs.clone();
             let draft = self.draft(repairs)?;
+            for r in &draft.repairs {
+                // What a pool lends is lent in one way.
+                if let Repair::PoolNode(node) = r
+                    && instead(Ask::Arrays(*node)) == Answer::Yes
+                {
+                    return Ok(Repaired::Instead(HashSet::new()));
+                }
+            }
             for r in draft.repairs.difference(&before) {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
                 if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
@@ -1541,6 +1556,12 @@ fn remedy(
         && let Some(r) = declared(text, e, marks, &new)
     {
         return Some(r.clone());
+    }
+    // `let big = 4 * 3_000_000_000;`, which nothing says the kind of.
+    if e.message.starts_with("literal out of range") {
+        let start = e.spans.first()?.0;
+        let before = marks.iter().rev().filter(|m| m.1 <= start && !text[m.1..start].contains(";\n"));
+        return before.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Typed(..))).cloned();
     }
     if e.overflow {
         let all = Repair::Wrap(0);

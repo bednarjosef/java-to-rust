@@ -526,6 +526,10 @@ impl Walker<'_> {
                 let mut after = before.clone();
                 for a in arms {
                     self.known = before.clone();
+                    // One that is compared with a value is there where it is that.
+                    if a.pats.iter().all(|q| matches!(q, Pat::Const(_))) {
+                        self.learn(place(subject));
+                    }
                     a.guard.iter().for_each(|g| self.expr(g));
                     let ends = self.stmts(&a.body);
                     if !ends {
@@ -623,9 +627,19 @@ impl Walker<'_> {
                 }
                 a && b
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop { cond, update, body, after, .. } => {
                 self.forget_all(std::slice::from_ref(s));
                 let before = self.known.clone();
+                if let Some(c) = cond.as_ref().filter(|_| *after) {
+                    // The first time, nothing has been asked yet.
+                    self.stmts(body);
+                    self.known = before;
+                    self.expr(c);
+                    if !crate::infer::breaks(body) {
+                        self.learn_from(c, false);
+                    }
+                    return false;
+                }
                 if let Some(c) = cond {
                     self.expr(c);
                     self.learn_from(c, true);

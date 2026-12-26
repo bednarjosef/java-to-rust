@@ -72,9 +72,17 @@ pub fn escape_char(c: char) -> String {
         '\t' => "\\t".into(),
         '\r' => "\\r".into(),
         '\0' => "\\0".into(),
-        c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+        c if c.is_control() || unseen(c) || ('\u{fff0}'..='\u{ffff}').contains(&c) => {
+            format!("\\u{{{:x}}}", c as u32)
+        }
         c => c.to_string(),
     }
+}
+
+/// Whether the character looks like a blank, or like nothing at all, and is no blank.
+fn unseen(c: char) -> bool {
+    c != ' ' && c.is_whitespace()
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
 }
 
 fn escape(s: &str) -> String {
@@ -354,7 +362,8 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.asked(e);
-                let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
+                let place = v.mode == Mode::Place && self.is_value(v.ty) && !is_name(&v.code);
+                let null = v.null;
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
                     let code = self.optional_text(&e.ty, v);
                     out.push(Piece::Code(code, String::new()));
@@ -369,10 +378,13 @@ impl Gen<'_> {
                 // The parts are all borrowed at once, also while a later one changes the object.
                 if let Piece::Code(code, _) = &mut piece
                     && place
+                    && !code.contains("to_string()")
                 {
                     let copy = Repair::Clone(e.id);
                     if self.d.has(&copy) {
-                        *code = if self.is_copy(self.f.of(e)) {
+                        *code = if null {
+                            format!("{code}.to_string()")
+                        } else if self.is_copy(self.f.of(e)) {
                             format!("{{ {code} }}")
                         } else {
                             format!("{code}.clone()")
@@ -452,7 +464,7 @@ impl Gen<'_> {
                 });
             }
             if let [Piece::Code(name, _)] = &pieces[..]
-                && name == "it.name()"
+                && matches!(name.as_str(), "it.name()" | "it.constant_name()")
             {
                 return plain(format!("{base}.map_or(\"null\", |it| {name})"));
             }
@@ -542,11 +554,23 @@ impl Gen<'_> {
                 plain(v.code)
             }
             None if self.family(c).form == Form::Constants => {
-                self.enum_named(v.ty);
-                plain(format!("{base}.name()"))
+                let named = self.enum_named(v.ty);
+                plain(format!("{base}.{named}()"))
             }
             None => plain(self.no_text(c)),
         }
+    }
+
+    /// Whether the text of the objects takes nothing but them, and is made each time.
+    pub fn displays(&mut self, class: &str, group: &MethodKey, owners: &[String]) -> bool {
+        self.own_text(class) == Some(0)
+            && !self.pooled(class)
+            && !self.is_exception(class)
+            && !self.d.mutable_self.contains(group)
+            && owners.iter().all(|o| {
+                let key = (o.clone(), "toString/0".to_string());
+                !self.lends(&key) && !self.failures.fails.contains(&key) && !self.f.null(self.f.returns[&key])
+            })
     }
 
     /// Whether the classes of the family have a text of their own, and what of the world it needs.
@@ -802,7 +826,7 @@ impl Gen<'_> {
                         named.push(arg);
                     }
                 }
-                Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
+                Piece::Text(t) => text.push_str(&escape(&t.replace('{', "{{").replace('}', "}}"))),
                 Piece::Code(code, _) if code == "true" || code == "false" => text.push_str(code),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
@@ -1079,7 +1103,7 @@ impl Gen<'_> {
                         spec.push_str(&format!(".{n}"));
                     }
                     let code = match &inner[..] {
-                        [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with(".name()")) => {
+                        [Piece::Code(code, s)] if s.is_empty() && (!class || code.ends_with("name()")) => {
                             code.clone()
                         }
                         [Piece::Code(code, s)] if s == "?" && kind != 'S' => {
@@ -1126,7 +1150,7 @@ impl Gen<'_> {
                 let b = self.write_text(other);
                 super::expr::two_ways(&c.0, &a, &b)
             }
-            ExprKind::Str(_) | ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
+            ExprKind::Concat(_) => self.format_macro("write!", &[e], "f, "),
             ExprKind::Op(name, _) if name == "str.format" || name == "text" => {
                 self.format_macro("write!", &[e], "f, ")
             }
@@ -1135,6 +1159,15 @@ impl Gen<'_> {
                 if v.null {
                     let p = self.piece(v);
                     return self.code_of("write!", "f, ", &[p]);
+                }
+                // What another object is shown as.
+                if let Some(shown) = v.code.strip_suffix(".to_string()").filter(|s| !s.starts_with('"')) {
+                    let name = shown.chars().all(|c| c.is_alphanumeric() || c == '_') && shown != "self";
+                    return if name {
+                        format!("write!(f, \"{{{shown}}}\")")
+                    } else {
+                        format!("write!(f, \"{{}}\", {shown})")
+                    };
                 }
                 let code = self.text_ref(&v);
                 format!("f.write_str({code})")
@@ -1334,6 +1367,19 @@ fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
 }
 
+/// The text of a literal as that of a format, in which a brace is two, but for those of `\u{1b}`.
+pub fn with_braces(literal: &str) -> String {
+    let mut out = String::new();
+    let mut parts = literal.split("\\u{");
+    let double = |s: &str| s.replace('{', "{{").replace('}', "}}");
+    out.push_str(&double(parts.next().unwrap_or_default()));
+    for part in parts {
+        let (code, rest) = part.split_once('}').unwrap_or((part, ""));
+        out.push_str(&format!("\\u{{{code}}}{}", double(rest)));
+    }
+    out
+}
+
 /// `format!(..)` for `text`, with each `{}` in it replaced by one of `codes`: by its name inside of
 /// the text, if it is one.
 pub fn told(text: &str, codes: &[&str]) -> String {
@@ -1346,7 +1392,7 @@ pub fn told(text: &str, codes: &[&str]) -> String {
         if is_name(code) {
             out.push_str(&format!("{{{code}}}"));
         } else if let Some(plain) = plain {
-            out.push_str(&plain.replace('{', "{{").replace('}', "}}"));
+            out.push_str(&with_braces(plain));
         } else {
             out.push_str("{}");
             rest.push(*code);
@@ -1362,7 +1408,14 @@ pub fn told(text: &str, codes: &[&str]) -> String {
 
 /// Whether the text is one that a container lends.
 fn lends_part(e: &Expr) -> bool {
-    let ExprKind::Op(name, _) = &e.kind else { return false };
+    let (name, args) = match &e.kind {
+        ExprKind::Op(name, args) => (name, args),
+        ExprKind::Field { .. } => return e.ty == Type::Str,
+        _ => return false,
+    };
+    if name.starts_with("str.sub") || name == "str.trim" {
+        return matches!(args[0].kind, ExprKind::Field { .. }) || lends_part(&args[0]);
+    }
     let Some((of, what)) = name.split_once('.') else { return false };
     let what = what.split('_').next().unwrap_or(what);
     e.ty == Type::Str

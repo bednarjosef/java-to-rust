@@ -2,11 +2,13 @@
 //! end, also where each way through a choice ends with such a call, `name.unwrap_or("null")` for
 //! `name.map_or("null", |it| it)`, `name.map_or("null", F)` for `name.map(F).map_or("null", |it| it)`,
 //! and `route.push(speed)` for `let item = speed; route.push(item)`. A loan that has a name for one use
-//! has none, and two new objects are compared without a pointer to them.
+//! has none, two new objects are compared without a pointer to them, and `name.map_or(0, |name| name.len())`
+//! is `if let Some(name) = name { name.len() } else { 0 }`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, times};
 use super::typed::{Locals, Types};
+use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
@@ -114,6 +116,34 @@ impl Look<'_, '_> {
         if let Some(place) = given.found {
             self.edits.put(at(one).start..at(next).start, "");
             self.edits.put(place, &self.text[at(&*init.expr)]);
+            self.found = true;
+        }
+    }
+
+    /// `for c in text.chars()` for `let chars = text.chars().collect::<Vec<char>>(); for &c in &chars`.
+    fn walked(&mut self, one: &Stmt, next: &Stmt, rest: &[Stmt]) {
+        let (Stmt::Local(l), Stmt::Expr(Expr::ForLoop(walk), _)) = (one, next) else { return };
+        let (Pat::Ident(p), Some(init)) = (&l.pat, &l.init) else { return };
+        let (Pat::Reference(each), Expr::Reference(over)) = (&*walk.pat, &*walk.expr) else { return };
+        let Expr::MethodCall(all) = &*init.expr else { return };
+        let Expr::MethodCall(chars) = &*all.receiver else { return };
+        let Some(text) = (match &*chars.receiver {
+            Expr::Path(text) => text.path.get_ident(),
+            _ => None,
+        }) else {
+            return;
+        };
+        if all.method == "collect"
+            && chars.method == "chars"
+            && over.mutability.is_none()
+            && is_name(&over.expr, &p.ident.to_string())
+            && times(walk.body.to_token_stream(), &p.ident) == 0
+            && times(walk.body.to_token_stream(), text) == 0
+            && rest.iter().all(|s| times(s.to_token_stream(), &p.ident) == 0)
+        {
+            self.edits.put(at(one).start..at(next).start, "");
+            self.edits.put(at(&*walk.pat), &self.text[at(&*each.pat)]);
+            self.edits.put(at(&*walk.expr), &self.text[at(chars)]);
             self.found = true;
         }
     }
@@ -320,6 +350,7 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         for (i, pair) in b.stmts.windows(2).enumerate() {
             self.leaves(&pair[0], &pair[1]);
             self.passed(&pair[0], &pair[1], &b.stmts[i + 2..]);
+            self.walked(&pair[0], &pair[1], &b.stmts[i + 2..]);
         }
         self.literal(b);
         visit::visit_block(self, b);
@@ -366,6 +397,59 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    // `Some(c @ ('/' | '"')) => out.push(c)` for `Some('/' | '"') => out.push(self.c.unwrap())`
+    fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+        visit::visit_expr_match(self, m);
+        let Expr::Field(place) = &*m.expr else { return };
+        let syn::Member::Named(field) = &place.member else { return };
+        let asked = format!("{}.unwrap()", &self.text[at(place)]);
+        for arm in &m.arms {
+            let all: Vec<&Pat> = match &arm.pat {
+                Pat::Or(all) => all.cases.iter().collect(),
+                one => vec![one],
+            };
+            let Some(what) = all.into_iter().map(value_there).collect::<Option<Vec<_>>>() else { continue };
+            let mut names = HashSet::new();
+            names_in(arm.body.to_token_stream(), &mut names);
+            let range = at(&*arm.body);
+            let body = &self.text[range.clone()];
+            if arm.guard.is_some()
+                || body.matches(&asked).count() != 1
+                || names.contains(&field.to_string())
+                || !reads_first(&arm.body, &asked, self.text)
+            {
+                continue;
+            }
+            let several = what.len() > 1 || matches!(what[0], Pat::Or(_));
+            let what: Vec<&str> = what.into_iter().map(|q| &self.text[at(q)]).collect();
+            let what = if several { format!("({})", what.join(" | ")) } else { what.join("") };
+            self.edits.put(at(&arm.pat), format!("Some({field} @ {what})"));
+            let from = range.start + body.find(&asked).expect("counted above");
+            self.edits.put(from..from + asked.len(), field.to_string());
+            self.found = true;
+        }
+    }
+
+    fn visit_expr_paren(&mut self, p: &'a syn::ExprParen) {
+        if let Expr::If(i) = &*p.expr
+            && let Some(new) = self.or_other(i)
+        {
+            self.edits.put(at(p), new);
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_paren(self, p);
+    }
+
+    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
+        if let Some(new) = self.or_other(i) {
+            self.edits.put(at(i), new);
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_if(self, i);
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         visit::visit_expr_binary(self, b);
         // `a == b` for `Rc::new(a) == Rc::new(b)`
@@ -387,6 +471,112 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+impl Look<'_, '_> {
+    /// `name.map_or(0, |name| name.len())` for `if let Some(name) = name { name.len() } else { 0 }`.
+    fn or_other(&self, i: &syn::ExprIf) -> Option<String> {
+        let Expr::Let(l) = &*i.cond else { return None };
+        let Pat::TupleStruct(some) = &*l.pat else { return None };
+        let (true, [Pat::Ident(name)]) =
+            (some.path.is_ident("Some"), &some.elems.iter().collect::<Vec<_>>()[..])
+        else {
+            return None;
+        };
+        if name.mutability.is_some() || name.by_ref.is_some() {
+            return None;
+        }
+        let (of, lent) = match &*l.expr {
+            Expr::Reference(r) if r.mutability.is_none() => (&*r.expr, ".as_ref()"),
+            e => (e, ""),
+        };
+        let place = matches!(of, Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_));
+        let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
+        let ([Stmt::Expr(found, None)], [Stmt::Expr(other, None)]) =
+            (&i.then_branch.stmts[..], &other.block.stmts[..])
+        else {
+            return None;
+        };
+        let literal = |e: &Expr| matches!(e, Expr::Lit(_));
+        let known = match other {
+            Expr::Unary(u) => literal(&u.expr),
+            e => literal(e) || is_name(e, "None"),
+        };
+        let name = name.ident.to_string();
+        if !place || !known || !is_plain(found) || is_name(found, &name) {
+            return None;
+        }
+        let (of, found, other) = (&self.text[at(of)], &self.text[at(found)], &self.text[at(other)]);
+        let new = match other {
+            "false" => format!("{of}{lent}.is_some_and(|{name}| {found})"),
+            "true" => format!("{of}{lent}.is_none_or(|{name}| {found})"),
+            "None" => match found.strip_prefix("Some(").and_then(|f| f.strip_suffix(')')) {
+                Some(_) => return None,
+                None => format!("{of}{lent}.and_then(|{name}| {found})"),
+            },
+            _ => format!("{of}{lent}.map_or({other}, |{name}| {found})"),
+        };
+        (new.len() <= 80 && !new.contains('\n')).then_some(new)
+    }
+}
+
+/// Whether the expression is short of anything that leaves it, changes something, or has statements.
+fn is_plain(e: &Expr) -> bool {
+    struct Plain(bool);
+    impl<'a> Visit<'a> for Plain {
+        fn visit_expr(&mut self, e: &'a Expr) {
+            self.0 &= match e {
+                Expr::Binary(b) => !is_assignment(&b.op),
+                Expr::Path(_)
+                | Expr::Lit(_)
+                | Expr::Field(_)
+                | Expr::Index(_)
+                | Expr::MethodCall(_)
+                | Expr::Call(_)
+                | Expr::Cast(_)
+                | Expr::Paren(_)
+                | Expr::Reference(_)
+                | Expr::Unary(_) => true,
+                _ => false,
+            };
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut plain = Plain(true);
+    plain.visit_expr(e);
+    plain.0
+}
+
+/// The values that `Some(..)` is for.
+fn value_there(pat: &Pat) -> Option<&Pat> {
+    let Pat::TupleStruct(p) = pat else { return None };
+    let what = p.elems.first().filter(|_| p.path.is_ident("Some") && p.elems.len() == 1)?;
+    let value = |q: &Pat| matches!(q, Pat::Lit(_) | Pat::Range(_));
+    let fits = if let Pat::Or(all) = what { all.cases.iter().all(value) } else { value(what) };
+    fits.then_some(what)
+}
+
+/// Whether the call `e` gives this to what it calls, and nothing before it changes anything.
+fn reads_first(e: &Expr, asked: &str, text: &str) -> bool {
+    fn quiet(e: &Expr) -> bool {
+        const LOOKS: [&str; 6] = ["as_mut", "as_ref", "as_deref", "as_deref_mut", "unwrap", "len"];
+        match e {
+            Expr::Path(_) | Expr::Lit(_) => true,
+            Expr::Field(f) => quiet(&f.base),
+            Expr::Reference(r) => quiet(&r.expr),
+            Expr::MethodCall(m) => {
+                LOOKS.contains(&&*m.method.to_string()) && quiet(&m.receiver) && m.args.is_empty()
+            }
+            _ => false,
+        }
+    }
+    let args: Vec<&Expr> = match e {
+        Expr::MethodCall(m) => std::iter::once(&*m.receiver).chain(&m.args).collect(),
+        Expr::Call(c) => c.args.iter().collect(),
+        _ => return false,
+    };
+    let before = args.iter().take_while(|a| &text[at(**a)] != asked).count();
+    before < args.len() && args[..before].iter().all(|a| quiet(a))
 }
 
 /// The object that is put behind a pointer: `a` in `Rc::new(a)`.
@@ -444,6 +634,31 @@ mod tests {
     }
 
     #[test]
+    fn what_an_arm_is_for_has_a_name() {
+        let text = |arm: &str| {
+            format!(
+                "fn add(&mut self, out: &mut String) {{\nmatch self.c {{\n{arm},\n_ => self.step(),\n}}\n}}\n"
+            )
+        };
+        assert_eq!(
+            direct(&text("Some('/' | '\"') => out.push(self.c.unwrap())")),
+            Some(text("Some(c @ ('/' | '\"')) => out.push(c)"))
+        );
+        assert_eq!(direct(&text("Some('/') => self.next().push(self.c.unwrap())")), None);
+    }
+
+    #[test]
+    fn a_choice_in_a_sum_is_a_call() {
+        let text = |of: &str| format!("fn sum(n: i32, x: Option<Row>) -> i32 {{\nn + {of}\n}}\n");
+        let new = |of: &str| direct(&text(of));
+        assert_eq!(
+            new("(if let Some(x) = &x { x.len } else { -1 })"),
+            Some(text("x.as_ref().map_or(-1, |x| x.len)"))
+        );
+        assert_eq!(new("(if let Some(x) = x { x.len()? } else { -1 })"), None);
+    }
+
+    #[test]
     fn what_a_call_gives_is_returned() {
         let head = "fn check(n: i32) -> Result<(), String> {\nErr(String::new())\n}\n\n";
         let text = format!(
@@ -451,6 +666,21 @@ mod tests {
         );
         let new = text.replace("check(n)?;\nreturn Ok(());", "return check(n);");
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_can_be_missing_has_a_way_of_its_own() {
+        let text = |code: &str| format!("fn cost(name: Option<&str>) -> i32 {{\n{code}\n}}\n");
+        let new = |code: &str| direct(&text(code));
+        assert_eq!(
+            new("3 + (if let Some(name) = name { size(name) } else { -1 })"),
+            Some(text("3 + name.map_or(-1, |name| size(name))"))
+        );
+        assert_eq!(
+            new("keep(if let Some(it) = &self.kept { it.done } else { false })"),
+            Some(text("keep(self.kept.as_ref().is_some_and(|it| it.done))"))
+        );
+        assert_eq!(new("if let Some(name) = name { read(name)? } else { 0 }"), None);
     }
 
     #[test]

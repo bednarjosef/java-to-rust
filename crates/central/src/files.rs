@@ -891,8 +891,9 @@ const VAGUE: [&str; 18] = [
     "data", "instance", "host", "start",
 ];
 
-/// Traits of the library whose methods a program calls without naming them.
-const METHODS: [&str; 12] = [
+/// Traits of the library, and of the support library, whose methods a program calls without naming them.
+const METHODS: [&str; 13] = [
+    "HashCode",
     "Write",
     "Read",
     "BufRead",

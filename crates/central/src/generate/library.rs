@@ -294,11 +294,16 @@ impl Gen<'_> {
         let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
         match name {
             "path.of" => {
-                let first = self.text_of(&args[0]);
+                let known = known_place(&args[0]);
+                self.panics |= known.is_some_and(|k| k.ends_with(".unwrap()"));
+                let first = known.map_or_else(|| self.text_of(&args[0]), str::to_string);
                 let several = !matches!(args.get(1).map(|a| &a.kind), None | Some(ExprKind::Items(_)))
                     || matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Items(v)) if !v.is_empty());
-                let mut code =
-                    if several { format!("Path::new({first})") } else { format!("PathBuf::from({first})") };
+                let mut code = match several {
+                    _ if known.is_some() => first,
+                    true => format!("Path::new({first})"),
+                    false => format!("PathBuf::from({first})"),
+                };
                 let more = args[1..].iter().flat_map(|a| match &a.kind {
                     ExprKind::Items(items) | ExprKind::NewArray(items) => items.iter(),
                     _ => std::slice::from_ref(a).iter(),
@@ -359,7 +364,7 @@ impl Gen<'_> {
                 let from = self.path_of(&args[1]);
                 Val { mode: Mode::Ref, ..own(self, format!("{v}.strip_prefix({from}).unwrap()")) }
             }
-            "fs.exists" | "fs.is_dir" | "fs.is_file" => {
+            "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.is_symlink" => {
                 let v = self.on(&args[0]);
                 own(self, format!("{v}.{}()", &name[3..]))
             }
@@ -377,20 +382,116 @@ impl Gen<'_> {
                 let text = self.or_io(format!("fs::read_to_string({path})"), ty);
                 own(self, format!("{}.lines().map(str::to_string).collect::<Vec<_>>()", base(&text)))
             }
-            "fs.write_text" | "fs.write_lines" => {
+            "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
+            | "fs.append_bytes" => {
                 let path = self.path_of(&args[0]);
-                let text = if name == "fs.write_text" {
-                    self.text_of(&args[1])
+                let (what, bytes) = if name.ends_with("text") {
+                    let text = self.text_of(&args[1]);
+                    let plain = text.starts_with('"') && text.is_ascii();
+                    (if plain { format!("b{text}") } else { format!("{text}.as_bytes()") }, text)
+                } else if name.ends_with("bytes")
+                    && let ExprKind::Items(items) | ExprKind::NewArray(items) = &args[1].kind
+                    && let Some(all) = items.iter().map(byte).collect::<Option<Vec<String>>>()
+                {
+                    (format!("&[{}]", all.join(", ")), format!("[{}]", all.join(", ")))
                 } else {
-                    let lines = self.source(&args[1]);
-                    format!("{}.map(|line| format!(\"{{line}}\\n\")).collect::<String>()", lines.code)
+                    let items = self.source(&args[1]).code;
+                    let items = if name.ends_with("lines") {
+                        format!("{items}.map(|line| format!(\"{{line}}\\n\")).collect::<String>()")
+                    } else {
+                        format!("{items}.map(|b| b as u8).collect::<Vec<_>>()")
+                    };
+                    let ends = if name.ends_with("lines") { ".as_bytes()" } else { "" };
+                    (format!("&{items}{ends}"), items)
                 };
-                self.or_io(format!("fs::write({path}, {text})"), ty)
+                if name.starts_with("fs.write") {
+                    return self.or_io(format!("fs::write({path}, {bytes})"), ty);
+                }
+                let made = if matches!(args[2].kind, ExprKind::Bool(true)) { ".create(true)" } else { "" };
+                self.or_io(
+                    format!(
+                        "fs::OpenOptions::new().append(true){made}.open({path}).and_then(|mut file| file.write_all({what}))"
+                    ),
+                    ty,
+                )
             }
             "fs.create_dirs" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::create_dir_all({path})"), ty)
             }
+            // What there is one function for, which is given the path.
+            "fs.create_dir_all" | "fs.create_dir" | "fs.read_link" | "fs.canonicalize" => {
+                let path = self.path_of(&args[0]);
+                self.or_io(format!("fs::{}({path})", &name[3..]), ty)
+            }
+            // A directory that has nothing in it is taken away, too.
+            "fs.remove_any" | "fs.remove_there" | "fs.removed" => {
+                let path = self.path_of(&args[0]);
+                let removed = format!("fs::remove_file({path}).or_else(|_| fs::remove_dir({path}))");
+                match name {
+                    "fs.removed" => own(self, format!("{removed}.is_ok()")),
+                    "fs.remove_any" => self.or_io(removed, ty),
+                    _ => {
+                        let done = self.or_io(format!("{removed}.map(|()| true)"), ty);
+                        let v = self.on(&args[0]);
+                        self.own_val(format!("{v}.exists() && {}", done.code), 40, ty)
+                    }
+                }
+            }
+            "fs.dir_made" | "fs.dirs_made" => {
+                let path = self.path_of(&args[0]);
+                let v = self.on(&args[0]);
+                let made = if name == "fs.dir_made" { "create_dir" } else { "create_dir_all" };
+                let made = format!("fs::{made}({path}).is_ok()");
+                if name == "fs.dir_made" {
+                    return own(self, made);
+                }
+                self.own_val(format!("!{v}.exists() && {made}"), 40, ty)
+            }
+            "fs.size" => {
+                let path = self.path_of(&args[0]);
+                let of = self.or_io(format!("fs::metadata({path})"), ty);
+                self.own_val(format!("{}.len() as i64", base(&of)), super::AS, ty)
+            }
+            "fs.length" => {
+                let path = self.path_of(&args[0]);
+                own(self, format!("fs::metadata({path}).map_or(0, |of| of.len() as i64)"))
+            }
+            "fs.is_same" => {
+                let (a, b) = (self.path_of(&args[0]), self.path_of(&args[1]));
+                let a = self.or_io(format!("fs::canonicalize({a})"), ty);
+                let b = self.or_io(format!("fs::canonicalize({b})"), ty);
+                self.own_val(format!("{} == {}", a.code, b.code), 50, ty)
+            }
+            "fs.entries" => {
+                let path = self.path_of(&args[0]);
+                let listed = self.or_io(format!("fs::read_dir({path})"), ty);
+                own(self, format!("{}.map(|entry| entry.unwrap().path()).collect::<Vec<_>>()", listed.code))
+            }
+            // A name for a new file or directory that no other program has.
+            "path.temp" => {
+                let (mut form, mut given) = (String::new(), Vec::new());
+                for (i, a) in args.iter().enumerate() {
+                    if i == 1 {
+                        form += "-{}";
+                        given.push("std::process::id()".into());
+                    }
+                    match &a.kind {
+                        ExprKind::Str(s) if !s.contains(['{', '}', '"', '\\']) => form += s,
+                        _ => {
+                            form += "{}";
+                            given.push(self.text_of(a));
+                        }
+                    }
+                }
+                if args.len() == 1 {
+                    form += "-{}";
+                    given.push("std::process::id()".into());
+                }
+                own(self, format!("std::env::temp_dir().join(format!(\"{form}\", {}))", given.join(", ")))
+            }
+            "path.separator" => Val { mode: Mode::Ref, ..own(self, "MAIN_SEPARATOR_STR".into()) },
+            "path.separator_char" => own(self, "std::path::MAIN_SEPARATOR".into()),
             "fs.remove" => {
                 let path = self.path_of(&args[0]);
                 self.or_io(format!("fs::remove_file({path})"), ty)
@@ -693,5 +794,54 @@ impl Gen<'_> {
     pub fn library_has(&self, shape: &Shape, what: &str) -> bool {
         let Shape::Lib(name) = shape else { return true };
         crate::kinds::kind(name).is_some_and(|k| what == "Eq" || k.traits.contains(&what))
+    }
+}
+
+/// The directory that a program asks its machine for, as a path.
+pub fn known_place(e: &Expr) -> Option<&'static str> {
+    let ExprKind::Op(op, args) = &e.kind else { return None };
+    let ExprKind::Str(asked) = &args.first().filter(|_| op == "sys.known")?.kind else { return None };
+    Some(match asked.as_str() {
+        "user.dir" => "std::env::current_dir().unwrap()",
+        "user.home" => "std::env::home_dir().unwrap()",
+        "java.io.tmpdir" => "std::env::temp_dir()",
+        _ => return None,
+    })
+}
+
+/// `System.getProperty("os.name").toLowerCase().contains("win")`: which system the program is made for.
+pub fn made_for(op: &str, args: &[Expr]) -> Option<&'static str> {
+    let [of, Expr { kind: ExprKind::Str(part), .. }] = args else { return None };
+    let (of, lower) = match &of.kind {
+        ExprKind::Op(name, of) if name == "str.lower" => (&of[0], true),
+        _ => (of, false),
+    };
+    let ExprKind::Op(known, asked) = &of.kind else { return None };
+    if known != "sys.known" || !matches!(&asked[0].kind, ExprKind::Str(s) if s == "os.name") {
+        return None;
+    }
+    let holds = |name: &str| {
+        let name = if lower { name.to_lowercase() } else { name.to_string() };
+        match op {
+            "str.contains" => name.contains(part.as_str()),
+            "str.starts_with" => name.starts_with(part.as_str()),
+            "equals" => name == *part,
+            _ => false,
+        }
+    };
+    match ["Windows", "Mac OS X", "Linux"].map(holds) {
+        [true, false, false] => Some("cfg!(windows)"),
+        [false, true, false] => Some("cfg!(target_os = \"macos\")"),
+        [false, false, true] => Some("cfg!(target_os = \"linux\")"),
+        _ => None,
+    }
+}
+
+/// A number that is a byte, as one that has no sign.
+fn byte(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Int(n) => Some((*n as u8).to_string()),
+        ExprKind::Cast(of) => byte(of),
+        _ => None,
     }
 }

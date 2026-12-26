@@ -62,7 +62,10 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "enum.value_of" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
-        | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
+        | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
+        | "fs.append_bytes" | "fs.create_dirs" | "fs.create_dir" | "fs.create_dir_all" | "fs.remove"
+        | "fs.remove_any" | "fs.remove_there" | "fs.list" | "fs.entries" | "fs.size" | "fs.read_link"
+        | "fs.is_same" | "fs.canonicalize" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
@@ -367,6 +370,81 @@ pub fn find(it: &Program) -> Failures {
     }
     out.fails = out.thrown.keys().cloned().collect();
     out
+}
+
+/// What a cast says that fails.
+pub const OTHER_CLASS: &str = "an object of another class";
+
+/// The program without the tests before a value is taken out of a family of unlike values, where
+/// nobody sees which failure it is: it fails there, too, if it is of another kind.
+pub fn without_tests(p: &Closed, f: &Facts) -> Option<Closed> {
+    let of_family = |c: &str| p.classes.get(c).is_some_and(|c| c.source.is_some());
+    let test = |s: &Stmt| -> bool {
+        let StmtKind::If { c, t, e } = &s.kind else { return false };
+        let [Stmt { kind: StmtKind::Throw(Expr { kind: ExprKind::New { ctor, args }, .. }), .. }] = &t[..]
+        else {
+            return false;
+        };
+        let says = matches!(&args[..], [Expr { kind: ExprKind::Str(s), .. }] if s == OTHER_CLASS);
+        let mut found = false;
+        walk_expr(
+            c,
+            &mut |e| {
+                if let ExprKind::Is { class: Type::Class(c, _), .. } = &e.kind {
+                    found |= of_family(c) && p.supers(c).all(of_family);
+                }
+            },
+            &mut |_| {},
+        );
+        e.is_empty() && ctor == "library" && says && found
+    };
+    let has = |m: &Method| {
+        let found = std::cell::Cell::new(false);
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            found.set(found.get() || test(s));
+        });
+        found.get()
+    };
+    let with: Vec<&MethodKey> = p.methods.iter().filter(|(_, m)| has(m)).map(|(k, _)| k).collect();
+    if with.is_empty() {
+        return None;
+    }
+    let class = p.failures.get("Cast")?;
+    let known = find(&Program { p, f, group: &|k| k.clone() });
+    let sees = |k: &MethodKey| known.observed.get(k).is_some_and(|o| observes(p, class, o));
+    let mut out = p.clone();
+    let mut changed = false;
+    for k in with.into_iter().filter(|k| !sees(k) && !sees(&functions())) {
+        let body = out.methods.get_mut(k).and_then(|m| m.body.as_mut())?;
+        let mut inside = false;
+        walk(body, &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, last, .. } = &s.kind {
+                let all = catches.iter().flat_map(|c| &c.classes);
+                inside |=
+                    !last.is_empty() || all.into_iter().any(|c| p.extends(class, c) || p.extends(c, class));
+            }
+        });
+        if inside {
+            continue;
+        }
+        let mut drop = |body: &mut Vec<Stmt>| body.retain(|s| !test(s));
+        drop(body);
+        bodies(body, &mut drop);
+        changed = true;
+    }
+    changed.then_some(out)
+}
+
+/// Every list of statements in these.
+fn bodies(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    for s in body {
+        let mut each = |b: &mut Vec<Stmt>| {
+            f(b);
+            bodies(b, f);
+        };
+        own_bodies(s, &mut each);
+        inner_bodies(s, &mut each);
+    }
 }
 
 /// The methods whose failures of the machine become values: those that a handler sees where it

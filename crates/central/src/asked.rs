@@ -31,7 +31,7 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
                 _ => return,
             };
             let never = matches!(of.kind, ExprKind::Null);
-            if never || of.id != 0 && pure(of) && !f.null(f.of(of)) {
+            if never || of.id != 0 && pure(of) && (!f.null(f.of(of)) || f.there.contains(&of.id)) {
                 e.kind = ExprKind::Bool((*op == BinOp::Ne) != never);
                 found = true;
             }

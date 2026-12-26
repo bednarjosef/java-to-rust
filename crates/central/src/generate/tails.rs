@@ -25,13 +25,15 @@ pub fn tails(text: &str) -> Option<String> {
 
 fn once(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
-    let mut look = Look { edits: Edits::new(text), found: false };
+    let mut look = Look { edits: Edits::new(text), opened: Vec::new(), found: false };
     all_functions(&file).for_each(|f| look.visit_block(f.3));
     look.found.then(|| look.edits.rendered(&(0..text.len())))
 }
 
 struct Look<'t> {
     edits: Edits<'t>,
+    /// Where the blocks begin that are gone.
+    opened: Vec<usize>,
     found: bool,
 }
 
@@ -62,6 +64,10 @@ impl End<'_> {
                 let end = semi.map_or(at(e).end, |s| at(&s).end);
                 cuts.push((at(e).start..end, ""));
             }
+            Some(Stmt::Expr(e, semi)) if self.gives(e).is_some() => {
+                self.expr(e, cuts);
+                cuts.extend(semi.map(|s| (at(&s), "")));
+            }
             Some(Stmt::Expr(e, _)) => self.expr(e, cuts),
             _ => {}
         }
@@ -91,8 +97,18 @@ impl End<'_> {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(value) = self.gives(e) {
+                    cuts.push((at(e).start..at(value).start, ""));
+                }
+            }
         }
+    }
+
+    /// The value that `e` leaves the block with.
+    fn gives<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let (End::Block(own), Expr::Break(b)) = (self, e) else { return None };
+        b.expr.as_deref().filter(|_| b.label.as_ref().is_some_and(|l| l.ident == own.ident))
     }
 
     fn is_all(&self, b: &Block) -> bool {
@@ -152,8 +168,9 @@ impl Look<'_> {
         cuts.into_iter().for_each(|(part, with)| self.edits.put(part, with));
     }
 
-    /// The block without its name and its braces, where nothing leaves it.
-    fn opened(&mut self, b: &syn::ExprBlock, rest: &[Stmt]) {
+    /// The block without its name and its braces, where nothing leaves it; `value`: it gives the
+    /// value of the block around it.
+    fn opened(&mut self, b: &syn::ExprBlock, value: bool, rest: &[Stmt]) {
         let Some(label) = &b.label else { return };
         let mut after = HashSet::new();
         rest.iter().for_each(|s| names_in(s.to_token_stream(), &mut after));
@@ -164,9 +181,10 @@ impl Look<'_> {
         }
         let braces = b.block.brace_token.span;
         let last = match b.block.stmts.last() {
-            Some(Stmt::Expr(e, None)) if !ends_itself(e) => ";",
+            Some(Stmt::Expr(e, None)) if !value && !ends_itself(e) => ";",
             _ => "",
         };
+        self.opened.push(at(label).start);
         self.edits.put(at(label).start..braces.open().byte_range().end, "");
         self.edits.put(braces.close().byte_range(), last);
         self.found = true;
@@ -275,8 +293,9 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (i, s) in b.stmts.iter().enumerate() {
             match s {
-                Stmt::Expr(Expr::Block(inner), _) if inner.label.is_some() => {
-                    self.opened(inner, &b.stmts[i + 1..]);
+                Stmt::Expr(Expr::Block(inner), semi) if inner.label.is_some() => {
+                    let rest = &b.stmts[i + 1..];
+                    self.opened(inner, rest.is_empty() && semi.is_none(), rest);
                 }
                 Stmt::Expr(Expr::If(test), _)
                     if test.then_branch.stmts.is_empty()
@@ -297,6 +316,11 @@ impl<'a> Visit<'a> for Look<'_> {
         if let Some(label) = &b.label {
             let mut cuts = Vec::new();
             End::Block(&label.name).block(&b.block, &mut cuts);
+            let mut leaves = Leaves(&label.name, 0);
+            leaves.visit_block(&b.block);
+            if leaves.1 == 0 && !self.opened.contains(&at(label).start) {
+                cuts.push((at(label).start..b.block.brace_token.span.open().byte_range().start, ""));
+            }
             self.cut(cuts);
         }
         visit::visit_expr_block(self, b);
@@ -339,6 +363,13 @@ impl Look<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_ends_with_its_value() {
+        let text = "fn f() -> i32 {\nlet n = 'value: {\nlet a = 1;\ng();\nbreak 'value a;\n};\nif n > 7 {\n'value: {\ng();\nbreak 'value 7;\n}\n} else {\n'value: {\nif n > 1 {\nbreak 'value 3;\n}\nif n > 0 {\nbreak 'value 2;\n} else {\nn\n}\n}\n}\n}\n";
+        let new = "fn f() -> i32 {\nlet n = {\nlet a = 1;\ng();\na\n};\nif n > 7 {\n\ng();\n7\n\n} else {\n'value: {\nif n > 1 {\nbreak 'value 3;\n}\nif n > 0 {\n2\n} else {\nn\n}\n}\n}\n}\n";
+        assert_eq!(tails(text).as_deref(), Some(new));
+    }
 
     #[test]
     fn what_ends_anyway_is_not_said() {

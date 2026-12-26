@@ -17,8 +17,10 @@ mod afresh;
 mod again;
 mod ahead;
 mod aliases;
+mod alone;
 mod always;
 mod among;
+mod any_kind;
 mod apart;
 mod asked;
 mod begun;
@@ -29,6 +31,7 @@ mod cached;
 mod characters;
 mod chosen;
 mod collections;
+mod collectors;
 mod common;
 mod constants;
 mod construct;
@@ -41,6 +44,7 @@ mod endings;
 mod ends;
 mod entries;
 mod enums;
+mod erased;
 mod even;
 mod facts;
 mod failures;
@@ -53,6 +57,8 @@ mod generate;
 mod given;
 mod grown;
 mod handed;
+mod heads;
+mod held;
 mod infer;
 pub mod ir;
 mod iterators;
@@ -64,6 +70,7 @@ mod kinds;
 mod laid;
 mod layout;
 pub mod left;
+mod lent;
 mod letters;
 mod loose;
 mod made;
@@ -77,6 +84,7 @@ mod other;
 mod parts;
 mod passed;
 mod patterns;
+mod phantom;
 mod plan;
 mod pointers;
 mod polish;
@@ -84,11 +92,13 @@ mod positions;
 mod printing;
 mod ranges;
 mod same;
+mod selfsame;
 mod sentinels;
 mod settings;
 mod settled;
 mod shadowed;
 mod shifted;
+mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
@@ -381,6 +391,12 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    held::improve(&mut program);
+    heads::improve(&mut program);
+    collectors::improve(&mut program);
+    phantom::improve(&mut program);
+    erased::improve(&mut program);
+    any_kind::improve(&mut program);
     characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
@@ -578,6 +594,15 @@ fn accepted(
                     let known = known_names.get_or_init(|| tries.known(&closed, &facts));
                     return if tries.follow(known, &mut next, methods) { Answer::Later } else { Answer::No };
                 }
+                Ask::Arrays(node) => {
+                    let tied: Vec<_> = facts.tied(node).cloned().collect();
+                    first.program.tied.extend(tied.iter().cloned());
+                    (!tied.is_empty()).then(|| {
+                        let mut with = closed.clone();
+                        with.tied.extend(tied);
+                        with
+                    })
+                }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(first.get(), &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
@@ -629,6 +654,7 @@ fn accepted(
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     for (name, run) in [
         ("statics", constants::improve as fn(&mut _)),
+        ("alone", alone::improve),
         ("drained", drained::improve),
         ("ahead", ahead::improve),
         ("made", made::improve),
@@ -643,6 +669,10 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty()
         && let Some(with) = left::tried("collections", || collections::improve(&closed, &facts)).flatten()
     {
+        facts = infer::infer(&with);
+        closed = with;
+    }
+    if let Some(with) = shortcuts::improve(&closed, &facts) {
         facts = infer::infer(&with);
         closed = with;
     }
@@ -668,7 +698,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 12] = [
+    let passes: [Pass; 13] = [
+        ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
         ("twice", twice::improve),
@@ -694,6 +725,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
+    passed_step("  passed, layout, asked, parts");
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
     let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");

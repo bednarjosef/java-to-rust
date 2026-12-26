@@ -15,6 +15,21 @@ final class LibraryCalls {
         this.at = at;
     }
 
+    /** Whether {@link #lowered} knows the call, so that no method of {@link Methods} has to stand for it. */
+    static boolean takes(MethodSymbol method, JCExpression on, List<JCExpression> given) {
+        return switch (method.name.toString()) {
+            case "regionMatches" -> on != null && steady(on) && given.subList(given.size() - 4, given.size()).stream().allMatch(LibraryCalls::steady);
+            case "isValidCodePoint" -> steady(given.getFirst());
+            case "setAll" -> filled(given);
+            default -> false;
+        };
+    }
+
+    /** Whether {@code Arrays.setAll(a, i -> ..)} is a loop over the array. */
+    static boolean filled(List<JCExpression> given) {
+        return given.getLast() instanceof JCLambda each && each.body instanceof JCExpression && steady(given.getFirst());
+    }
+
     /** What the call is, with the receiver first in {@code args}, if it has one; or null where it is nothing special. */
     String lowered(ClassSymbol owner, String name, JCExpression site, List<String> args, List<JCExpression> given, Type result) {
         return switch (owner.getQualifiedName().toString()) {
@@ -31,6 +46,9 @@ final class LibraryCalls {
     /** What the JVM says of itself and of the machine. */
     private static final List<String> KNOWN = List.of("java.", "os.", "user.", "file.", "path.", "line.", "native.", "sun.", "jdk.", "std");
 
+    /** What only old ones said. */
+    private static final Set<String> GONE = Set.of("java.ext.dirs", "java.endorsed.dirs", "sun.boot.class.path");
+
     /** A property that only an option of the JVM sets is never there. */
     private String property(List<String> args, List<JCExpression> given, Type result) {
         if (!(given.getFirst().type.constValue() instanceof String name) || to.all.reached.sets()) {
@@ -45,7 +63,10 @@ final class LibraryCalls {
         if (known != null) {
             return to.literal(known, result, at);
         }
-        if (KNOWN.stream().anyMatch(name::startsWith)) {
+        if (Set.of("user.dir", "user.home", "java.io.tmpdir", "os.name").contains(name)) {
+            return to.op(to.type(result), at, "sys.known", args.subList(0, 1));
+        }
+        if (KNOWN.stream().anyMatch(name::startsWith) && !GONE.contains(name)) {
             return null;
         }
         return given.size() == 2 ? args.get(1) : to.expr(to.type(result), at, "\"Null\"");
@@ -83,11 +104,11 @@ final class LibraryCalls {
         List<String> tests = new ArrayList<>();
         String end = binary("Add", number, from, count);
         String last = binary("Add", number, start, count);
-        if (!(plain.get(0).type.constValue() instanceof Integer)) {
+        if (!(plain.get(0).type.constValue() instanceof Integer i && i >= 0)) {
             tests.add(binary("Ge", null, from, to.literal(0, number, at)));
         }
         tests.add(binary("Le", null, end, length(text)));
-        if (!(plain.get(2).type.constValue() instanceof Integer)) {
+        if (!(plain.get(2).type.constValue() instanceof Integer i && i >= 0)) {
             tests.add(binary("Ge", null, start, to.literal(0, number, at)));
         }
         if (!whole) {

@@ -9,15 +9,19 @@ mod body;
 pub mod cases;
 pub mod certain;
 mod chains;
+pub mod changed;
+mod compared;
 pub mod direct;
 pub mod edits;
 mod exceptions;
 mod expr;
 pub mod first;
 pub mod flat;
+pub mod function_names;
 mod given;
 pub mod guards;
 pub mod hashes;
+mod hidden;
 pub mod holders;
 pub mod ids;
 mod items;
@@ -139,6 +143,8 @@ pub struct Local {
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
     pub param: Option<usize>,
+    /// The parameter it is of a function that is a value, with the kind of that.
+    pub given: Option<(u32, usize)>,
     /// A parameter that its callers give away.
     pub owned: bool,
     /// It is a `usize`.
@@ -175,6 +181,7 @@ impl Local {
             parts: Vec::new(),
             fields: None,
             param: None,
+            given: None,
             owned: false,
             size: false,
             natural: false,
@@ -310,6 +317,10 @@ pub struct Gen<'a> {
     /// The names that the messages of caught failures have where they were taken out of them, and
     /// whether the message can be missing.
     pub messages: HashMap<String, (String, bool)>,
+    /// The kinds of failures that the variable of a `catch` can hold.
+    pub caught: HashMap<String, Vec<String>>,
+    /// Those of these variables that the program has one use for, and once at the most.
+    pub asked_once: HashSet<String>,
     /// The program shows the text of a failure, which begins with its class.
     pub errors_shown: bool,
     /// The expressions being written, and which failures of each have a form that was chosen for
@@ -361,6 +372,8 @@ pub struct Gen<'a> {
     this_changed: bool,
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
+    /// Whether the program compares exceptions.
+    kinds_compared: bool,
     names_used: HashSet<String>,
     /// The parameters that lend what the method made itself, each with the local that keeps it, and
     /// whether that one gets several values.
@@ -375,6 +388,8 @@ pub struct Gen<'a> {
     names_functions: bool,
     /// The next function that is written is what a local begins with: nothing else says its type.
     alone: bool,
+    /// The function that is written next goes straight to a call, which says what it takes.
+    given_away: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -393,6 +408,8 @@ pub struct Gen<'a> {
     top: bool,
     /// Those statements.
     pre: String,
+    /// What comes after the statement, where something can.
+    post: Option<String>,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
     /// The functions that it calls: what a pattern names is not called the same.
@@ -407,6 +424,10 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// The new arrays that something is asked of at once: no place says their type.
+    untold: HashSet<u32>,
+    /// The array that the copy at hand is of, if it is given up right after that.
+    given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
@@ -462,12 +483,18 @@ pub fn snake(name: &str) -> String {
         "" => "unnamed".into(),
         "type" => "kind".into(),
         "move" => "mv".into(),
+        "in" => "input".into(),
+        "ref" => "reference".into(),
+        "match" => "matched".into(),
+        "mod" => "module".into(),
+        "fn" => "function".into(),
+        "use" => "usage".into(),
         "self" => "this_".into(),
-        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
-        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
-        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
-        | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "for"
+        | "if" | "impl" | "let" | "loop" | "mut" | "pub" | "return" | "static" | "struct" | "super"
+        | "trait" | "true" | "unsafe" | "where" | "while" | "async" | "await" | "dyn" | "box" | "final"
+        | "macro" | "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen"
+        | "world" => format!("{out}_"),
         _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
         _ => out,
     }
@@ -479,12 +506,33 @@ fn words_of(ty: &str) -> String {
     words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
 }
 
+/// The words for what the type variables of a class stand for: `StringInt` for `Table<Str,I32>`.
+pub fn arguments(name: &str) -> String {
+    let inside = name.split_once('<').map_or("", |x| x.1);
+    inside
+        .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
+        .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
+        .filter(|w| w.len() > 1 && *w != "Boxed")
+        .map(|w| match w {
+            "Str" => "String".to_string(),
+            "I32" => "Int".to_string(),
+            "I64" => "Long".to_string(),
+            "F64" => "Double".to_string(),
+            _ => camel(w),
+        })
+        .collect()
+}
+
 pub fn camel(name: &str) -> String {
     let shouted = name.chars().all(|c| !c.is_lowercase());
     let mut out = String::new();
     for word in name.split(|c: char| !c.is_alphanumeric()) {
         let mut chars = word.chars();
         if let Some(c) = chars.next() {
+            // `JDK1_2` is no `JDK12`.
+            if c.is_ascii_digit() && out.ends_with(|c: char| c.is_ascii_digit()) {
+                out.push('_');
+            }
             out.extend(c.to_uppercase());
             if shouted {
                 out.extend(chars.flat_map(char::to_lowercase));
@@ -493,7 +541,12 @@ pub fn camel(name: &str) -> String {
             }
         }
     }
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("N{out}") } else { out }
+    match out.as_str() {
+        // A word of Rust's own.
+        "Self" => "Itself".to_string(),
+        text if text.is_empty() || text.starts_with(|c: char| c.is_ascii_digit()) => format!("N{out}"),
+        _ => out,
+    }
 }
 
 pub fn shout(name: &str) -> String {
@@ -560,6 +613,8 @@ impl<'a> Gen<'a> {
             error_names: BTreeSet::new(),
             errors_shown: false,
             messages: HashMap::new(),
+            caught: HashMap::new(),
+            asked_once: HashSet::new(),
             doing: Vec::new(),
             chosen: Default::default(),
             sources: Default::default(),
@@ -592,8 +647,10 @@ impl<'a> Gen<'a> {
             without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
+            kinds_compared: false,
             handed: 0,
             alone: false,
+            given_away: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -604,6 +661,7 @@ impl<'a> Gen<'a> {
             beside: false,
             top: false,
             pre: String::new(),
+            post: None,
             reads: HashSet::new(),
             called: HashSet::new(),
             assignments: HashMap::new(),
@@ -615,6 +673,8 @@ impl<'a> Gen<'a> {
             worth: None,
             offered: None,
             emptied: Vec::new(),
+            untold: HashSet::new(),
+            given_up: None,
             parting: HashSet::new(),
         };
         g.name_families();
@@ -660,24 +720,9 @@ impl<'a> Gen<'a> {
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
             let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
-            let arguments = || -> String {
-                let inside = family.name.split_once('<').map_or("", |x| x.1);
-                inside
-                    .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
-                    .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
-                    .filter(|w| w.len() > 1 && *w != "Boxed")
-                    .map(|w| match w {
-                        "Str" => "String".to_string(),
-                        "I32" => "Int".to_string(),
-                        "I64" => "Long".to_string(),
-                        "F64" => "Double".to_string(),
-                        _ => camel(w),
-                    })
-                    .collect()
-            };
             let mut name = base.clone();
             if taken(&name) || used.contains_key(&name) {
-                name = format!("{base}{}", arguments());
+                name = format!("{base}{}", arguments(&family.name));
             }
             if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.
@@ -1056,7 +1101,10 @@ impl<'a> Gen<'a> {
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
-        let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
+        let node = self.f.root(t.node);
+        let changed = |i| self.d.mutable_given.contains(&(node, i));
+        let changed: Vec<bool> = (0..params.len()).map(changed).collect();
+        let params: Vec<String> = params.iter().zip(changed).map(|(p, c)| self.param_ty(*p, c)).collect();
         let nothing = *self.f.shape(*ret) == Shape::Void;
         let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
         let ret = if self.function_fails(self.f.root(t.node)) {

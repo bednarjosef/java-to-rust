@@ -489,6 +489,7 @@ pub enum ExprKind {
     /// | `int.quotient`, `float.quotient` | the quotient as a float, or a failure where the divisor is 0 |
     /// | `float.in_domain` | the function that the first operand names, or a failure where it has no value |
     /// | `text.laid_out` | a value in a field: what fills it, the side it is on, flags, width, places and form |
+    /// | `math.mul_high`, `math.mul_high_unsigned` | the upper half of the product, which has twice as many bits |
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |
     /// | `sys.env` | a variable of the environment, or none |

@@ -52,7 +52,7 @@ const MORE: &[&str] = &[
 const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 
 /// What clippy proposes without being sure of it, and what the build settles.
-const MAYBE: &[&str] = &["ptr_arg"];
+const MAYBE: &[&str] = &["ptr_arg", "question_mark"];
 
 /// Names stand in the text that they fill in, also where other parts of it are more than names.
 const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
@@ -96,12 +96,18 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
 }
 
-/// The code without the ways to what every program knows by its name.
-fn known_names(code: &str) -> String {
+/// The code without the ways to what every program knows by its name, or `main` does.
+fn known_names(code: &str, main: &str) -> String {
     let mut code = code.to_string();
     for (module, name) in [("string", "String"), ("string", "ToString"), ("vec", "Vec"), ("option", "Option")]
     {
         code = code.replace(&format!("std::{module}::{name}::"), &format!("{name}::"));
+    }
+    if let Some((_, rest)) = code.split_once("support::")
+        && let Some((name, _)) = rest.split_once("::")
+        && main.lines().any(|l| l.starts_with("use support::") && crate::generate::mentions(l, name))
+    {
+        code = code.replace(&format!("support::{name}::"), &format!("{name}::"));
     }
     code
 }
@@ -161,7 +167,10 @@ const OF_SLICES: [&str; 20] = [
 /// `let costs = vec![3, 1, 2];` as an array, where the program only looks into it and lends it.
 fn arrays(main: &str) -> Vec<Change> {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = Vec::new();
+    // `count(&[])` for `count(&Vec::new())`
+    let empty = main.match_indices("&Vec::new()").map(|(at, new)| (at + 1, at + new.len()));
+    let mut out: Vec<Change> =
+        empty.map(|(from, to)| Change(vec![(true, from, to, "[]".to_string())])).collect();
     for (at, _) in main.match_indices(" = vec![") {
         let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
         let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
@@ -229,6 +238,8 @@ fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bo
         "assign_op_pattern" => settled(new),
         // `|a, b| a.max(b)` says more than `std::cmp::Ord::max`.
         "redundant_closure" | "redundant_closure_for_method_calls" => !new.contains("std::cmp::"),
+        // `x; list; i;` for a test that nothing is done with: it can still fail.
+        "unnecessary_operation" => !new.trim_end_matches(';').contains(';'),
         // `if a != b` is as good as `if a == b`.
         "if_not_else" => text[part].starts_with("if !"),
         // The type of a field has its name.
@@ -467,6 +478,9 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
 fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     let report = report(directory, texts, externs)?;
     let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
+    // An `else` after a `return` can go, and so can the `return` before an `else`, but not both.
+    let mut elses = Vec::new();
+    let mut returns = false;
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
         if d["level"] == "error" {
@@ -491,7 +505,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
                 let main = file.ends_with("main.rs");
                 let known = main || file.ends_with("support.rs");
-                let text = known_names(s["suggested_replacement"].as_str()?);
+                let text = known_names(s["suggested_replacement"].as_str()?, &texts.main);
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
             let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
@@ -502,6 +516,14 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             if !parts.iter().all(whole) {
                 continue;
             }
+            // A name that nothing uses is only a test.
+            if lint == "unused_variables"
+                && let [(main, start, ..)] = &parts[..]
+                && let text = if *main { &texts.main } else { texts.support.as_ref()? }
+                && let Some((from, to, test)) = crate::trim::without_name(text, *start)
+            {
+                parts = vec![(*main, from, to, test)];
+            }
             // `0..=(n as usize)`: nothing binds less than a range does.
             parts.iter_mut().filter(|p| lint == "range_plus_one" && p.3.ends_with(')')).for_each(|p| {
                 if let Some(at) = p.3.find("..=(").map(|at| at + "..=".len())
@@ -511,9 +533,22 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                     p.3.remove(at);
                 }
             });
+            // What a function takes is known where it goes.
+            parts.iter_mut().filter(|_| lint == "manual_is_ascii_check").for_each(|p| {
+                for kind in [": char", ": &char"] {
+                    p.3 = p.3.strip_suffix(kind).unwrap_or(&p.3).to_string();
+                }
+            });
             changes.push(Change(parts));
+            returns |= lint == "needless_return";
+            if lint == "redundant_else" {
+                elses.push(out.changes.len() - 1);
+            }
             break;
         }
+    }
+    for i in elses.into_iter().rev().filter(|_| returns) {
+        out.changes.remove(i);
     }
     Some(out)
 }

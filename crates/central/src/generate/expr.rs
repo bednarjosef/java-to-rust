@@ -28,6 +28,7 @@ enum Filled {
 }
 
 use super::exceptions::Fate;
+use super::numbers::undecided;
 use super::unchanged::Held;
 use super::*;
 use crate::positions::Numbers;
@@ -50,9 +51,22 @@ pub fn compared(code: &str, prec: u8) -> String {
     if code.starts_with('*') { format!("({code})") } else { tight(code, prec, ATOM) }
 }
 
+/// The bits of the number `e`, written as `code`, as a number of the type `unsigned`.
+pub fn bits_of(e: &Expr, code: &(String, u8), unsigned: &str) -> String {
+    match e.kind {
+        ExprKind::Int(-1) => format!("{unsigned}::MAX"),
+        ExprKind::Int(n) if n < 0 => format!("({n}_{}) as {unsigned}", unsigned.replace('u', "i")),
+        _ => format!("{} as {unsigned}", tight(&code.0, code.1, AS)),
+    }
+}
+
 /// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
 /// arguments of a type.
 pub fn ends_as_type(code: &str, prec: u8) -> bool {
+    let mut code = code;
+    while let Some(at) = code.strip_suffix("~*/").and_then(|c| c.rfind("/*~")) {
+        code = &code[..at];
+    }
     prec == AS
         || prec < AS
             && code.rsplit_once(" as ").is_some_and(|(_, last)| {
@@ -290,6 +304,13 @@ impl Gen<'_> {
                 self.local(n, write)
             }
             ExprKind::This => self.this_val(ty, write),
+            ExprKind::Field { obj, class, .. }
+                if !matches!(obj.kind, ExprKind::This)
+                    && self.p.classes.get(class).is_some_and(|c| !c.absent)
+                    && !self.p.created.iter().any(|c| self.p.extends(c, class)) =>
+            {
+                self.of_nobody(Some(obj), ty)
+            }
             ExprKind::Field { obj, class, name } => {
                 let v = self.field(e, obj, class, name, write);
                 match first_apart(&v.code).filter(|_| top) {
@@ -473,7 +494,20 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
-        let v = self.element_at(a, at, fate, get, write);
+        let v = if a.code.starts_with("self.") && self.writes_this(index) {
+            // `self.rows[self.next()]`: the object changes before anything of it is lent.
+            let name = self.free_name("at");
+            let v = self.element_at(a, name.clone(), fate, get, write);
+            let (loan, mode) = match v.mode {
+                Mode::Place if self.is_copy(v.ty) => ("", Mode::Own),
+                Mode::Place if write => ("&mut ", Mode::Mut),
+                Mode::Place => ("&", Mode::Ref),
+                mode => ("", mode),
+            };
+            Val { code: format!("{{ let {name} = {at}; {loan}{} }}", v.code), prec: BLOCK, mode, ..v }
+        } else {
+            self.element_at(a, at, fate, get, write)
+        };
         if !self.holds_parts(items) {
             return v;
         }
@@ -645,6 +679,7 @@ impl Gen<'_> {
                     let key = (self.group.clone(), i.to_string());
                     self.d.changed |= self.d.mutable_params.insert(key);
                 }
+                None if let Some(given) = l.given => self.d.changed |= self.d.mutable_given.insert(given),
                 None => self.d.changed |= self.d.exclusive_locals.insert(key),
             },
             // What an `Option` holds is lent again from a place that can change.
@@ -1032,8 +1067,13 @@ impl Gen<'_> {
     }
 
     pub fn static_name(&mut self, class: &str, name: &str) -> String {
-        let more = snake(&self.p.classes[class].short.clone());
-        self.function_name("statics", &format!("{class}.{name}"), &snake(name), &more)
+        // One for each kind of a class.
+        let (own, kinds) = name.split_once('<').unwrap_or((name, ""));
+        let more = match kinds {
+            "" => snake(&self.p.classes[class].short.clone()),
+            _ => snake(&arguments(name)),
+        };
+        self.function_name("statics", &format!("{class}.{name}"), &snake(own), &more)
     }
 
     /// Where a static is in what the program shares: `width`, or `grid.width` in a part of it.
@@ -1647,6 +1687,9 @@ impl Gen<'_> {
                     self.own_param(n);
                 } else {
                     self.note_copy(v.ty);
+                    if boxed && !v.boxed && self.pointer_to(v.ty) == "Rc" {
+                        self.share_instead(&v, e);
+                    }
                 }
                 let texts = self.is_text(inner);
                 let slice = matches!(self.f.shape(inner), Shape::List | Shape::Array);
@@ -1678,10 +1721,34 @@ impl Gen<'_> {
                     (false, _, true) => ".to_vec()",
                     _ => ".clone()",
                 };
-                return self.wrap_null(format!("{base}{how}"), ATOM, (v.null, false), (null, boxed), v.ty);
+                // `text[1..].to_string()`, for what lends `&text[1..]`.
+                let lent = base.strip_prefix("(&").and_then(|b| b.strip_suffix(')'));
+                let lent = lent.filter(|b| !opt && !b.starts_with("mut ") && receiver(b) == *b);
+                let code = format!("{}{how}", lent.unwrap_or(&base));
+                return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
             }
         };
         self.wrap_null(code, prec, (v.null, v.boxed), (null, boxed), v.ty)
+    }
+
+    /// The object is kept, and only a loan of it is at hand: what lends it can give its `Rc` instead, and
+    /// nothing is copied.
+    fn share_instead(&mut self, v: &Val, e: Option<&Expr>) {
+        let repair = match e.map(|e| &e.kind) {
+            Some(ExprKind::Local(n))
+                if self
+                    .locals
+                    .get(n)
+                    .is_some_and(|l| l.param.is_none() && !l.item && l.declared && l.mode == Mode::Ref) =>
+            {
+                Some(Repair::Own(self.method.clone(), n.clone()))
+            }
+            Some(ExprKind::Local(_)) => None,
+            _ => self.lending_call(&v.code),
+        };
+        if let Some(repair) = repair.filter(|r| !self.d.has(r)) {
+            self.d.repair(repair);
+        }
     }
 
     /// The program copies a value of the type: what it leads to must not be copied with it.
@@ -1890,7 +1957,12 @@ impl Gen<'_> {
     /// What a call that changes the world is given of it: a value of its own, as nothing can be lent
     /// of the world meanwhile.
     pub fn apart_from_world(&mut self, v: Val) -> Val {
-        if v.mode == Mode::Own || self.is_copy(v.ty) || !mentions(&v.code, "world") {
+        if mentions(&v.code, "world") { self.own_now(v) } else { v }
+    }
+
+    /// The value as it is now, whatever becomes of where it is from.
+    fn own_now(&mut self, v: Val) -> Val {
+        if v.mode == Mode::Own || self.is_copy(v.ty) {
             return v;
         }
         if !self.is_value(v.ty) {
@@ -1933,6 +2005,11 @@ impl Gen<'_> {
         if changing {
             v = self.apart_from_world(v);
         }
+        // A small constant one, which would go as a copy where others of its kind go.
+        if *self.f.shape(to) == Shape::Array && self.is_copy(v.ty) && !v.null {
+            let code = format!("&{}", tight(&v.code, v.prec, UNARY));
+            return if null { format!("Some({code})") } else { code };
+        }
         if v.null && null && self.is_counted(v.ty) {
             return self.lend_counted(e, v);
         }
@@ -1947,6 +2024,13 @@ impl Gen<'_> {
         code
     }
 
+    /// A loan of a text as it is now, where what is worked out after it can change it.
+    fn lend_copy(&mut self, e: &Expr, to: Ty) -> String {
+        let v = self.val(e, false);
+        let v = self.own_now(v);
+        self.adapt_ref(&v, self.f.null(to))
+    }
+
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
         if null && v.code == "None" || null == v.null && v.mode == Mode::Mut && fresh(&v.code) {
             return v.code;
@@ -1959,7 +2043,14 @@ impl Gen<'_> {
         let code = match v.mode {
             Mode::Mut | Mode::Ref if v.null => format!("{base}.as_deref_mut()"),
             Mode::Mut | Mode::Ref => v.code.clone(),
-            _ if v.null => format!("{base}.{}()", if v.boxed { "as_deref_mut" } else { "as_mut" }),
+            _ if v.null => {
+                // An array keeps its length, and goes as a slice.
+                let slice = *self.f.shape(v.ty) == Shape::Array
+                    && !self.f.grows(v.ty)
+                    && self.f.length(v.ty).is_none()
+                    && !self.pooled_node(v.ty);
+                format!("{base}.{}()", if v.boxed || slice { "as_deref_mut" } else { "as_mut" })
+            }
             _ => format!("&mut {}", tight(&v.code, v.prec, UNARY)),
         };
         if null && !v.null { format!("Some({code})") } else { code }
@@ -2099,22 +2190,10 @@ impl Gen<'_> {
             ExprKind::Int(_) if at.is_int() && !a.0.contains("::") => format!("_{}", super::prim(at)),
             _ => String::new(),
         };
-        if matches!(op, BinOp::Div | BinOp::Rem)
-            && at.is_int()
-            && !matches!(r.kind, ExprKind::Int(n) if n != 0)
+        if at.is_int()
+            && let Some(code) = self.divided(op, &(format!("{}{}", a.0, kind(l)), a.1), &b, r)
         {
-            let class = self.failure_class("Arithmetic");
-            match self.fate(&class, true) {
-                Fate::Bare => {}
-                Fate::End => self.panics = true,
-                fate => {
-                    let whole = if op == BinOp::Div { "checked_div" } else { "checked_rem" };
-                    let a = tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM);
-                    let quotient = format!("{a}.{whole}({})", b.0);
-                    let code = self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into()));
-                    return self.own_val(code, ATOM, ty);
-                }
-            }
+            return self.own_val(code, ATOM, ty);
         }
         let method =
             |name: &str| format!("{}.{name}({})", tight(&format!("{}{}", a.0, kind(l)), a.1, ATOM), b.0);
@@ -2174,12 +2253,8 @@ impl Gen<'_> {
             _ => b.clone(),
         };
         if op == BinOp::UShr {
-            let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let bits = match l.kind {
-                ExprKind::Int(-1) => format!("{unsigned}::MAX"),
-                ExprKind::Int(n) if n < 0 => format!("({n}_{signed}) as {unsigned}"),
-                _ => format!("{} as {unsigned}", tight(&a.0, a.1, AS)),
-            };
+            let signed = if *at == Type::I64 { "i64" } else { "i32" };
+            let bits = bits_of(l, &a, &signed.replace('i', "u"));
             let code = format!("{bits} >> {}", tight(&b.0, b.1, 71));
             let code = self.operation(code, r);
             return self.own_val(format!("({code}) as {signed}"), AS, ty);
@@ -2187,12 +2262,24 @@ impl Gen<'_> {
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
         }
+        // Two literals would be numbers with more digits.
+        let short = *at == Type::F32 && undecided(l) && undecided(r);
+        let a = if short { (self.operand(l), ATOM) } else { a };
+        // `a - -b`, for all that is no number of its own.
+        let (op, b) = match b.0.strip_prefix('-').filter(|b| !b.starts_with(|c: char| c.is_ascii_digit())) {
+            Some(rest) if op == BinOp::Sub && (b.1 == UNARY || b.1 == 80 && !b.0.contains(" as ")) => {
+                (BinOp::Add, (rest.to_string(), b.1))
+            }
+            _ => (op, b),
+        };
         let level = level(op);
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
         let generic = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Shl) && ends_as_type(&a.0, a.1);
         let left = if generic { ATOM } else { left };
-        let code = format!("{} {} {}", tight(&a.0, a.1, left), sign(op), tight(&b.0, b.1, level + 1));
+        // A statement that begins with a block ends with it.
+        let first = if a.0.starts_with('{') { format!("({})", a.0) } else { tight(&a.0, a.1, left) };
+        let code = format!("{first} {} {}", sign(op), tight(&b.0, b.1, level + 1));
         let code = if at.is_int() && wrapping(op).is_some() { self.operation(code, r) } else { code };
         self.own_val(code, level, ty)
     }
@@ -2339,12 +2426,6 @@ impl Gen<'_> {
                     ty,
                 );
             }
-            // A float becomes an `int` first, which is then cut.
-            let v = if from.is_float() && matches!(to, Type::I8 | Type::I16) {
-                (format!("{} as i32", tight(&v.0, v.1, AS)), AS)
-            } else {
-                v
-            };
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
@@ -2750,8 +2831,9 @@ impl Gen<'_> {
             };
         };
         let v = self.val(e, false);
-        let all = self.family(class).members.clone();
-        let members = self.members_of(class);
+        let all =
+            if self.is_exception(class) { self.failures_in(e) } else { self.family(class).members.clone() };
+        let members: Vec<String> = all.iter().filter(|m| self.p.extends(m, class)).cloned().collect();
         if members.is_empty() {
             return ("false".into(), ATOM);
         }
@@ -3004,7 +3086,7 @@ impl Gen<'_> {
         }
     }
 
-    fn has_name(&self, n: &str) -> bool {
+    pub fn has_name(&self, n: &str) -> bool {
         let is = |l: &Local, n: &str| {
             let named = |l: &Local| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == n;
             named(l) || l.fields.as_ref().is_some_and(|f| f.values().any(named))
@@ -3014,8 +3096,97 @@ impl Gen<'_> {
             || self.aliases.iter().any(|(_, l)| is(l, n))
     }
 
+    /// A division of whole numbers by `r`, written `b`, where something sees that it is by zero.
+    pub fn divided(&mut self, op: BinOp, a: &(String, u8), b: &(String, u8), r: &Expr) -> Option<String> {
+        let whole = match op {
+            BinOp::Div => "checked_div",
+            BinOp::Rem => "checked_rem",
+            _ => return None,
+        };
+        if matches!(r.kind, ExprKind::Int(n) if n != 0) {
+            return None;
+        }
+        let class = self.failure_class("Arithmetic");
+        match self.fate(&class, true) {
+            Fate::Bare => None,
+            Fate::End => {
+                self.panics = true;
+                None
+            }
+            fate => {
+                let quotient = format!("{}.{whole}({})", tight(&a.0, a.1, ATOM), b.0);
+                Some(self.or_failure(quotient, fate, &class, Some("\"/ by zero\"".into())))
+            }
+        }
+    }
+
+    /// What asks an object of a class for something that nobody ever makes one of: it fails, since
+    /// the object is missing.
+    fn of_nobody(&mut self, object: Option<&Expr>, ty: Ty) -> Val {
+        self.panics = true;
+        let Some(object) = object.filter(|r| self.f.null(self.f.of(r))) else {
+            return self.own_val("unreachable!()", ATOM, ty);
+        };
+        let v = self.val(object, false);
+        if is_none(&v.code) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let v = self.needed(v, object, false);
+        let v = self.solid(v, false);
+        // The handle of an object is a value, even where no object is.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+            return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+        }
+        // There are such objects, but none of this class.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let star = if v.mode == Mode::Own { "" } else { "*" };
+        self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty)
+    }
+
+    /// An array of a field for a call that only looks at it but changes the object: it is out of the
+    /// field meanwhile, where the call never comes back to that.
+    fn lifted(&mut self, call: &Expr, a: &Expr, i: usize, to: Ty, top: bool) -> Option<String> {
+        let ExprKind::Field { obj, class, name } = &a.kind else { return None };
+        let lift = Repair::Lift(a.id);
+        let t = self.f.of(a);
+        if !top || self.post.is_none() || !self.f.is_lent(to) || self.f.null(t) || !self.can_be_taken(t) {
+            return None;
+        }
+        // All that the call does but for reading the field.
+        let mut rest = call.clone();
+        if let ExprKind::Call { args, .. } = &mut rest.kind {
+            args[i].kind = ExprKind::Null;
+        }
+        let line = call.line;
+        let rest = [Stmt { line, kind: StmtKind::Expr(rest) }];
+        let steady = matches!(obj.kind, ExprKind::This) || self.steady(obj, &rest);
+        let place = (class.clone(), name.clone());
+        if !steady || self.plan.touches.touched(self.p, &rest, &place) || !self.unseen_failures(&rest) {
+            return None;
+        }
+        if !self.d.has(&lift) {
+            let mark = self.mark(lift);
+            return Some(format!("{mark}{}", self.lend(a, to, false)));
+        }
+        let v = self.container(a, true);
+        let taken = self.free_name(&snake(name));
+        self.names_used.insert(taken.clone());
+        let (take, back) = super::body::taken_out(&v.code);
+        self.pre.push_str(&format!("let {taken} = {take};\n"));
+        self.post.as_mut().expect("asked above").push_str(&format!("{back} = {taken};\n"));
+        Some(format!("&{taken}"))
+    }
+
+    /// Whether arrays of the type have one owner each, who can have an empty one for a while.
+    fn can_be_taken(&self, t: Ty) -> bool {
+        let short = |n: usize| n <= 32 && matches!(self.f.shape(self.f.arg(t, 0)), Shape::Prim(_));
+        *self.f.shape(t) == Shape::Array && self.f.length(t).is_none_or(short) && !self.pooled_node(t)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn call(
+    pub fn call(
         &mut self,
         e: &Expr,
         class: &str,
@@ -3057,32 +3228,12 @@ impl Gen<'_> {
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
-            // No object of the class is ever made: what the call fails with is that it is missing.
-            self.panics = true;
-            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
-                return self.own_val("unreachable!()", ATOM, ty);
-            };
-            if !args.iter().all(crate::infer::pure) {
+            if recv.is_some_and(|r| self.f.null(self.f.of(r))) && !args.iter().all(crate::infer::pure) {
                 let code = self
                     .error("a call on an object that is always missing, with arguments that do something");
                 return self.own_val(code, ATOM, ty);
             }
-            let v = self.val(recv, false);
-            if is_none(&v.code) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let v = self.needed(v, recv, false);
-            let v = self.solid(v, false);
-            // The handle of an object is a value, even where no object is.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
-                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
-            }
-            // There are such objects, but none of this class.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let star = if v.mode == Mode::Own { "" } else { "*" };
-            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
+            return self.of_nobody(recv, ty);
         };
         // The object is of the only class that has the method, whatever interface asks for it.
         let known = recv.is_some_and(|r| {
@@ -3109,6 +3260,21 @@ impl Gen<'_> {
             return self.op(e, &op.clone(), std::slice::from_ref(r), false);
         }
         let group = self.group_of(&key);
+        // The text of an object that needs nothing else is what is written for it anywhere.
+        if let (Some(r), "toString/0", false) = (recv, method, direct)
+            && let Shape::Class(c) = self.f.shape(self.f.of(r)).clone()
+            && self.displays(&c, &group, &owners)
+        {
+            let v = self.val(r, false);
+            let v = self.needed(v, r, false);
+            let v = self.solid(v, false);
+            let prec = v.prec;
+            if let super::text::Piece::Code(code, _) = self.class_piece(v, &c) {
+                let made = code.ends_with(".to_string()");
+                let code = if made { code } else { format!("{}.to_string()", tight(&code, prec, ATOM)) };
+                return self.own_val(code, ATOM, ty);
+            }
+        }
         let name = if owners.len() == 1 && (direct || !self.plan.for_all(class, method)) {
             self.want(Wanted::Method(key.clone()));
             self.method_name(&key)
@@ -3123,7 +3289,9 @@ impl Gen<'_> {
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let code = if self.lent_param(&key, &group, i) {
+            let code = if let Some(lifted) = self.lifted(e, a, i, to, top) {
+                lifted
+            } else if self.lent_param(&key, &group, i) {
                 lends = true;
                 let Shape::Class(c) = self.f.shape(to).clone() else { unreachable!("asked by lent_param") };
                 match self.lent_object(a, false) {
@@ -3138,7 +3306,12 @@ impl Gen<'_> {
             } else {
                 let exclusive = self.d.mutable_params.contains(&at);
                 let changing = level == 2 || args[i + 1..].iter().any(|a| self.changes_world(a));
-                self.lend_beside(a, to, exclusive, changing)
+                let stale = !exclusive
+                    && self.is_text(to)
+                    && args[i + 1..]
+                        .iter()
+                        .any(|b| self.changes_things(b) && self.plan.touches.ordered(self.p, a, b));
+                if stale { self.lend_copy(a, to) } else { self.lend_beside(a, to, exclusive, changing) }
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
@@ -3493,6 +3666,14 @@ impl Gen<'_> {
             let counted = boxed && self.pointer_to(ty) == "Rc";
             let turn: Turn = match (self.f.null(ty) != null, text) {
                 (false, false) if !boxed => |code| code.to_string(),
+                (false, true)
+                    if self.f.null(ty) && !self.f.dynamic(ty) && crate::dissolve::takes_fields(&key.1) =>
+                {
+                    |code| match code {
+                        "None" => code.to_string(),
+                        _ => format!("{}.map(str::to_string)", receiver(code)),
+                    }
+                }
                 _ if !crate::dissolve::takes_fields(&key.1)
                     || self.f.null(ty)
                     || text && self.f.dynamic(ty) =>
@@ -3545,7 +3726,7 @@ impl Gen<'_> {
             MethodKind::Ctor | MethodKind::Instance if self.family(&k.0).members.contains(&k.0) => {
                 snake(&self.variant(&k.0))
             }
-            _ => snake(&class.short),
+            _ => snake(class.short.strip_suffix("Methods").unwrap_or(&class.short)),
         };
         let class_short = class_short.trim_end_matches('_').to_string();
         let key = format!("{}.{}", k.0, k.1);
@@ -3559,9 +3740,15 @@ impl Gen<'_> {
         };
         let overloads = self.overloads(k);
         let least = overloads.iter().map(|o| self.p.methods[o].params.len()).min().unwrap_or(0);
+        let of_type = overloads
+            .iter()
+            .filter(|o| *o != k && !matches!(kind, MethodKind::Ctor))
+            .find_map(|o| by_type(&self.p.methods[k].params, &self.p.methods[o].params));
         let overloads = overloads.len();
-        // Overloads are told apart by what they take that the shortest one does not.
-        let more = if overloads > 1 && params > 0 {
+        // Overloads are told apart by what they take that the shortest one does not, or by its type.
+        let more = if let Some(kind) = of_type {
+            kind
+        } else if overloads > 1 && params > 0 {
             let m = &self.p.methods[k];
             with(&m.params[if m.params.len() > least { least } else { 0 }..])
         } else {
@@ -3608,7 +3795,8 @@ impl Gen<'_> {
             }
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
-                let base = if several { format!("{class_short}_{}", snake(&short)) } else { snake(&short) };
+                let short = spoken(&short, params);
+                let base = if several { format!("{class_short}_{short}") } else { short };
                 let name = self.function_name(&scope, &key, &base, &more);
                 self.by_id_of(name, &k.0, &scope)
             }
@@ -3618,7 +3806,9 @@ impl Gen<'_> {
     pub fn dispatch_name(&mut self, class: &str, method: &str) -> String {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
-        let name = self.function_name(&scope, &format!("dispatch {method}"), &snake(short), "of");
+        let params = method.split(['/', ':']).nth(1).map_or(0, |n| usize::from(n != "0"));
+        let short = spoken(short, params);
+        let name = self.function_name(&scope, &format!("dispatch {method}"), &short, "of");
         self.by_id_of(name, class, &scope)
     }
 
@@ -3654,25 +3844,32 @@ impl Gen<'_> {
             self.panics = true;
             return n;
         }
-        let code = self.prim(size).0;
+        let mut code = self.prim(size).0;
         let told = self.is_told(&class) && crate::infer::pure(size);
+        // A part of it can fail itself, and not within the text of this failure.
+        let failing = told && code.contains('?') && !matches!(fate, Fate::Bare);
+        let name = self.free_name("size");
+        let whole = failing.then(|| std::mem::replace(&mut code, name.clone()));
         let message = match (told, &size.kind) {
             (true, ExprKind::Int(n)) => format!("\"{n}\""),
             (true, _) => format!("({code}).to_string()"),
             _ => "\"a negative size\"".to_string(),
         };
         let size = format!("usize::try_from({code}).ok()");
-        self.or_failure(size, fate, &class, Some(message))
+        let out = self.or_failure(size, fate, &class, Some(message));
+        whole.map_or(out.clone(), |whole| format!("{{ let {name} = {whole}; {out} }}"))
     }
 
     /// `id`: of the whole array.
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
-        if let [Expr { kind: ExprKind::Int(0), .. }] = dims
+        if let [Expr { kind: ExprKind::Int(0), .. }, others @ ..] = dims
+            && others.iter().all(crate::infer::pure)
             && self.f.length(ty).is_none()
         {
-            // A list of characters is often only written out, which does not say what is in it.
-            let chars = matches!(self.f.shape(self.f.arg(ty, 0)), Shape::Prim(Type::Char));
-            return if chars { "Vec::<char>::new()" } else { "Vec::new()" }.to_string();
+            if self.untold.contains(&id) {
+                return format!("Vec::{}::new()", self.container_ty(ty).trim_start_matches("Vec"));
+            }
+            return "Vec::new()".to_string();
         }
         let elem = self.f.arg(ty, 0);
         let n = self.array_size(&dims[0]);
@@ -4475,6 +4672,11 @@ fn fresh(code: &str) -> bool {
     code.ends_with(')') || code.starts_with("if ")
 }
 
+/// What a method is called: in Rust, `to_string` takes nothing but the object.
+fn spoken(short: &str, params: usize) -> String {
+    if params > 0 && short == "toString" { "to_text".to_string() } else { snake(short) }
+}
+
 /// What a function that takes these is called: `with_name_speed`, as long as that says something.
 fn with(params: &[Param]) -> String {
     if params.len() > 3 {
@@ -4483,6 +4685,49 @@ fn with(params: &[Param]) -> String {
     let names: Vec<String> =
         params.iter().map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect();
     format!("with_{}", names.join("_"))
+}
+
+/// The word that tells a function from another that takes things of the same names: that for the
+/// first that has another type there.
+fn by_type(params: &[Param], others: &[Param]) -> Option<String> {
+    if params.len() != others.len() || params.iter().zip(others).any(|(a, b)| a.name != b.name) {
+        return None;
+    }
+    params.iter().zip(others).map(|(a, b)| (type_word(&a.ty), type_word(&b.ty))).find(|(a, b)| a != b)?.0
+}
+
+/// What a type is called in the name of a function: `max_f64`, `sort_strs`.
+fn type_word(ty: &Type) -> Option<String> {
+    let word = match ty {
+        Type::Bool => "bool",
+        Type::I8 => "i8",
+        Type::I16 => "i16",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::Char => "char",
+        Type::F32 => "f32",
+        Type::F64 => "f64",
+        Type::Str => "str",
+        Type::Builder => "string",
+        // It is always called without one.
+        Type::Null => "none",
+        Type::List(_) => "list",
+        Type::Set(_) => "set",
+        Type::Map(..) => "map",
+        Type::Deque(_) => "queue",
+        Type::Boxed(of) | Type::Opt(of) => return type_word(of),
+        Type::Array(of) => {
+            return match &**of {
+                Type::Array(of) => Some(format!("{}_rows", type_word(of)?)),
+                of => Some(format!("{}s", type_word(of)?)),
+            };
+        }
+        Type::Class(class, _) => {
+            return Some(snake(class.rsplit(['.', '$']).next()?).trim_end_matches('_').to_string());
+        }
+        _ => return None,
+    };
+    Some(word.to_string())
 }
 
 /// How many arguments are too many for a function to take, as clippy has it.
@@ -4511,6 +4756,7 @@ fn found_if(test: &str, a: &str, b: &str) -> Option<String> {
 
 /// `if test { a } else { b }`, where `b` can be such an expression itself.
 pub fn two_ways(test: &str, a: &str, b: &str) -> String {
+    let test = super::body::headed(test);
     if b.starts_with("if ") && whole_if(b) {
         return format!("if {test} {{ {a} }} else {b}");
     }

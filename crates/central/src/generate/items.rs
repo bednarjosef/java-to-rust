@@ -190,6 +190,10 @@ impl Gen<'_> {
             }
             Wanted::Hash(i) => {
                 let name = self.names[&i].clone();
+                if let Some(text) = self.hash_of_compared(i) {
+                    self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{text}}}\n}}\n"));
+                    return;
+                }
                 self.want(Wanted::HashCode(i));
                 self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nstate.write_i32(self.hash_code());\n}}\n}}\n"));
             }
@@ -324,6 +328,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.given_up = None;
         self.pre.clear();
         self.top = false;
         self.pair = false;
@@ -343,7 +348,9 @@ impl Gen<'_> {
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, called, assignments) = (&mut self.reads, &mut self.called, &mut self.assignments);
+        self.untold.clear();
+        let (reads, called, assignments, untold) =
+            (&mut self.reads, &mut self.called, &mut self.assignments, &mut self.untold);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -357,6 +364,10 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Op(_, args) => {
+                    let new = args.first().filter(|a| matches!(a.kind, ExprKind::NewArray(_)));
+                    untold.extend(new.map(|a| a.id));
                 }
                 ExprKind::Call { recv: None, method, .. } => {
                     called.insert(snake(method.split('/').next().unwrap_or(method)));
@@ -1197,19 +1208,14 @@ impl Gen<'_> {
                 arms.push((pattern, code));
             }
         }
-        if !all && matches!(method, "equals/1" | "hashCode/0") {
-            // Every object has the method.
-            self.error(format!(
-                "{} of a class that leaves it to Object, among others that have their own",
-                method.split('/').next().unwrap_or(method)
-            ));
-        }
-        if !all {
-            // Every object has these, also one whose class leaves them as they are.
-            if ["equals/1", "hashCode/0"].contains(&method) {
-                self.error(format!(
-                    "{method} of a class that leaves it to Object, next to one that does not"
-                ));
+        if !all && method == "hashCode/0" {
+            // Any number does for an object that is equal to itself only.
+            let number = if family.storage == Storage::Pooled { "self.0 as i32," } else { "0," };
+            arms.push(("_".into(), number.into()));
+        } else if !all {
+            if method == "equals/1" {
+                // Every object has it.
+                self.error("equals of a class that leaves it to Object, among others that have their own");
             }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
@@ -1255,7 +1261,7 @@ impl Gen<'_> {
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
-            return "f.write_str(self.name())".into();
+            return format!("f.write_str(self.{}())", self.constant_named(i));
         };
         let key = (first.clone(), method.to_string());
         self.start(&key);
@@ -1274,7 +1280,18 @@ impl Gen<'_> {
             vec![if copy { format!("{star}{other}") } else { other.to_string() }]
         };
         let text = self.arms(i, method, &owners, all, &names, false);
-        text.trim_end().trim_end_matches(',').to_string()
+        let text = text.trim_end().trim_end_matches(',').to_string();
+        if self.by_count(&key.0, &self.group) && !text.contains("match self") {
+            // The trait lends the object, and what it calls here may keep it: one just like it does.
+            self.d.copied.insert(self.plan.families[i].name.clone());
+            if let Ok(tokens) = text.parse() {
+                let mut edits = super::edits::Edits::new(&text);
+                super::syntax::renamed(tokens, "self", "this", &mut edits);
+                let text = edits.rendered(&(0..text.len()));
+                return format!("let this = Rc::new(self.clone());\n{text}");
+            }
+        }
+        text
     }
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
@@ -1559,9 +1576,28 @@ impl Gen<'_> {
 
     // ---- the program
 
+    /// Whether a value of the type has numbers in it that Rust has no `Eq` for.
     fn fractions_in(&self, t: Ty) -> bool {
-        let n = self.f.node(t);
-        matches!(n.shape, Shape::Prim(Type::F32 | Type::F64)) || n.args.iter().any(|a| self.fractions_in(*a))
+        fn within(g: &Gen<'_>, t: Ty, seen: &mut HashSet<String>) -> bool {
+            let n = g.f.node(t);
+            if let Shape::Class(c) = &n.shape {
+                let family = g.family(c);
+                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                // One that has an equality of its own has all of it.
+                return !g.is_exception(c)
+                    && !family.members.is_empty()
+                    && family.storage == Storage::Value
+                    && seen.insert(family.name.clone())
+                    && (records() || g.compares_all(family))
+                    && family.members.iter().any(|m| {
+                        let mut fields = g.p.classes[m].fields.iter();
+                        fields.any(|f| within(g, g.f.fields[&(m.clone(), f.name.clone())], seen))
+                    });
+            }
+            matches!(n.shape, Shape::Prim(Type::F32 | Type::F64))
+                || n.args.iter().any(|a| within(g, *a, seen))
+        }
+        within(self, t, &mut HashSet::new())
     }
 
     /// Whether a failure of the program holds an object of the family.
@@ -1655,7 +1691,10 @@ impl Gen<'_> {
                     .iter()
                     .map(|c| format!("{name}::{} => {},\n", camel(c), super::text::literal(c)))
                     .collect();
-                own.push_str(&format!("fn name(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"));
+                let named = self.constant_named(i);
+                own.push_str(&format!(
+                    "fn {named}(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"
+                ));
             }
             own.push_str(&self.section(Section::Type(i)));
             if !own.is_empty() {
@@ -2153,6 +2192,7 @@ impl Gen<'_> {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
         let uses = self.uses(&code);
+        let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
         format!("{uses}{code}")
     }
 
@@ -2208,6 +2248,10 @@ impl Gen<'_> {
             (false, true) => out.push_str("use std::fmt::Write;\n"),
             _ => {}
         }
+        if code.contains(".write_all(") {
+            let bare = !write && !mentions(code, "Write");
+            out.push_str(if bare { "use std::io::Write;\n" } else { "use std::io::Write as _;\n" });
+        }
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
@@ -2251,8 +2295,11 @@ impl Gen<'_> {
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");
         }
-        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
-        if self.f.uses_library("Path") && !paths.is_empty() {
+        let paths: Vec<&str> = ["MAIN_SEPARATOR_STR", "Path", "PathBuf"]
+            .into_iter()
+            .filter(|w| mentions(code, w) && (self.f.uses_library("Path") || w.starts_with("MAIN")))
+            .collect();
+        if !paths.is_empty() {
             out.push_str(&format!("use std::path::{};\n", list(&paths)));
         }
         if self.f.uses_library("Json") && mentions(code, "Value") {
