@@ -31,6 +31,10 @@ how the result came about, and `--help` lists the rest. Where something is an `O
 should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
 it on, back to the one where nothing is there.
 
+For work on the steps that make the Rust read well, `CENTRAL_STEP=one_name target/debug/central main.rs`
+prints what one of them makes of a Rust program, without rustc's word on it (the names are in `step` of
+[`lib.rs`](../crates/central/src/lib.rs)).
+
 ## What a front end gives
 
 One JSON object, the `Program` of [`ir.rs`](../crates/central/src/ir.rs), which is the whole
@@ -220,7 +224,12 @@ one walk ([`visit.rs`](../crates/central/src/visit.rs)) and change the text itse
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
-field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
+field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
+goes: the parameters that a function never reads, at every place that calls it, functions that do nothing,
+and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
+one name, where `let unit = target;` gave it a second one
+([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and `target2` is `target` where nothing needs
+the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
@@ -228,11 +237,16 @@ once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of
 as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`. A struct whose fields nearly all
-begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
+begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
+so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
 ([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
 `bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
-functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)), and
+so does what an object shares with others, `let data = &units[id].data;`, or a clone of the `Rc` where
+that is needed for longer than the units can be lent; if
+many functions go such a way, it is a method, `self.body(order)`
+([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
 until something else needs the list
 ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
@@ -255,8 +269,11 @@ choice within a test is one more test, and a turn or a block that ends by itself
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
 `level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
-that each fails after, and they go through the others without it
-([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
+that each fails after, and they go through the others without it, or with it in those of their blocks
+where it is fine, if its places have nothing to do with each other
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). At the end, each long arm of a `match` in a
+function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
+the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
 suggestion that the program does not build with is found by the function that the error is in, all such
 functions at once.
 

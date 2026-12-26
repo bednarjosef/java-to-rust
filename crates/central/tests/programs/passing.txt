@@ -759,6 +759,7 @@ whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
 whole-program/ListPositions
+whole-program/ListedAndReadAtOnce
 whole-program/ListenersOfUnits
 whole-program/ListsAndSets
 whole-program/ListsFromMaps
@@ -794,6 +795,7 @@ whole-program/MadeWhereMissing
 whole-program/MadeWhole
 whole-program/MakersAndMade
 whole-program/MakersWithRoom
+whole-program/ManyFieldsMostlyBlank
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
@@ -850,6 +852,7 @@ whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
+whole-program/OrdersOfAWorkshop
 whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
 whole-program/OrdersWithRuns
@@ -882,6 +885,7 @@ whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
 whole-program/PlacesToLook
 whole-program/PlansInUse
+whole-program/PlansKeptUntilTheyChange
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
@@ -892,11 +896,13 @@ whole-program/PrintsThenFails
 whole-program/PutTogetherByMethods
 whole-program/QueriesOfWorld
 whole-program/QueuesOfSharedObjects
+whole-program/QuietHooks
 whole-program/RangesAndCollectors
 whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
+whole-program/RecipesByName
 whole-program/RecordsFromRows
 whole-program/RecordsInBytes
 whole-program/RecordsInTables

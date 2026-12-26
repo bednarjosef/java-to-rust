@@ -1,26 +1,100 @@
-//! What has a name already gets no second one, and what both ways of a choice begin with comes
-//! before it.
+//! What has a name already gets no second one, as in `let tower = target;` or `let limit = MOST;`,
+//! and what both ways of a choice begin with comes before it.
 
 use super::edits::{At, Edits, at};
+use super::one_name::Uses;
 use super::plainly::is_quiet;
 use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
 use crate::visit::{self, Visit};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{Block, Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names.
 pub fn repeated(text: &str) -> Option<String> {
-    let first = once(text)?;
-    let mut last = first;
-    // What goes before one choice can be what the one around begins with.
-    for _ in 0..3 {
-        match once(&last) {
-            Some(new) => last = new,
-            None => break,
+    let mut now: Option<String> = None;
+    for step in [first_names, once] {
+        // What goes before one choice can be what the one around begins with.
+        for _ in 0..4 {
+            let Some(new) = step(now.as_deref().unwrap_or(text)) else { break };
+            now = Some(new);
         }
     }
-    Some(last)
+    now
+}
+
+/// The program with the first name of a value where another one stands for it.
+fn first_names(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    for (_, _, sig, block) in all_functions(&file) {
+        let mut bound = Bound(HashMap::new());
+        bound.visit_signature(sig);
+        bound.visit_block(block);
+        let mut seconds = Seconds { bound: bound.0, edits: &mut edits, touched: HashSet::new() };
+        seconds.visit_block(block);
+        found |= !seconds.touched.is_empty();
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// Whether the name is one of a constant, and not of a type or function.
+fn is_constant(name: &str) -> bool {
+    name.len() > 1 && !name.contains(char::is_lowercase)
+}
+
+struct Seconds<'e, 't> {
+    /// The names that the function gives, as [`Bound`] has them.
+    bound: HashMap<String, (usize, bool)>,
+    edits: &'e mut Edits<'t>,
+    /// The names that something has been done to; what else there is to do to them comes later.
+    touched: HashSet<String>,
+}
+
+impl Seconds<'_, '_> {
+    fn second(&mut self, l: &syn::Local, then: &[Stmt]) {
+        let (Pat::Ident(second), Some(init)) = (&l.pat, &l.init) else { return };
+        let (Expr::Path(first), None) = (&*init.expr, &init.diverge) else { return };
+        let Some(first) = first.path.get_ident() else { return };
+        let (of, name) = (second.ident.to_string(), first.to_string());
+        if second.mutability.is_some()
+            || second.by_ref.is_some()
+            || second.subpat.is_some()
+            || self.bound.get(&name).map_or(!is_constant(&name), |b| b.1)
+            || [&of, &name].iter().any(|n| self.touched.contains(*n))
+        {
+            return;
+        }
+        if of != name {
+            let mut uses = Uses { of: &second.ident, first, all: Vec::new(), other: 0, again: false };
+            then.iter().for_each(|s| uses.visit_stmt(s));
+            let there: usize = then.iter().map(|s| times_alone(s.to_token_stream(), &second.ident)).sum();
+            if uses.again || uses.all.len() + uses.other != there {
+                return;
+            }
+            for (at, text) in uses.all {
+                self.edits.put(at, text);
+            }
+        }
+        self.edits.without(at(l));
+        self.touched.extend([of, name]);
+    }
+}
+
+impl<'a> Visit<'a> for Seconds<'_, '_> {
+    fn visit_block(&mut self, b: &'a syn::Block) {
+        for (i, s) in b.stmts.iter().enumerate() {
+            if let Stmt::Local(l) = s {
+                self.second(l, &b.stmts[i + 1..]);
+            }
+        }
+        visit::visit_block(self, b);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
 }
 
 fn once(text: &str) -> Option<String> {
@@ -150,35 +224,29 @@ impl Look<'_> {
         self.bound.get(to).is_some_and(|b| !b.1) && !again.0.contains_key(from) && !again.0.contains_key(to)
     }
 
-    /// `let parent = node;`, and what is known of a place by what it was just given:
-    /// `node.left = Some(n); let left = node.left.unwrap();`.
+    /// What is known of a place by what it was just given: `node.left = Some(n); let left =
+    /// node.left.unwrap();`.
     fn known(&self, before: Option<&Stmt>, s: &Stmt, then: &[Stmt]) -> Option<Change> {
         let (name, value) = named(s)?;
-        let given = match unwrapped(value) {
-            Some(place) => {
-                let Some(Stmt::Expr(Expr::Assign(a), Some(_))) = before else { return None };
-                if !is_place(place) || self.at(&a.left) != self.at(place) {
-                    return None;
-                }
-                match &*a.right {
-                    Expr::Call(some) if is_name(&some.func, "Some") => some.args.first()?,
-                    // `let left = other.left.unwrap(); node.left = Some(left);`
-                    from => {
-                        let first = format!("let {name} = {}.unwrap();\n", self.at(from));
-                        let line = self.line(s);
-                        return (is_place(from) || matches!(from, Expr::MethodCall(_) | Expr::Call(_))).then(
-                            || {
-                                Change::Parts(vec![
-                                    (at(a).start..at(a).start, first),
-                                    (at(from), format!("Some({name})")),
-                                    (line, String::new()),
-                                ])
-                            },
-                        );
-                    }
-                }
+        let place = unwrapped(value)?;
+        let Some(Stmt::Expr(Expr::Assign(a), Some(_))) = before else { return None };
+        if !is_place(place) || self.at(&a.left) != self.at(place) {
+            return None;
+        }
+        let given = match &*a.right {
+            Expr::Call(some) if is_name(&some.func, "Some") => some.args.first()?,
+            // `let left = other.left.unwrap(); node.left = Some(left);`
+            from => {
+                let first = format!("let {name} = {}.unwrap();\n", self.at(from));
+                let line = self.line(s);
+                return (is_place(from) || matches!(from, Expr::MethodCall(_) | Expr::Call(_))).then(|| {
+                    Change::Parts(vec![
+                        (at(a).start..at(a).start, first),
+                        (at(from), format!("Some({name})")),
+                        (line, String::new()),
+                    ])
+                });
             }
-            None => value,
         };
         let Expr::Path(p) = given else { return None };
         let to = p.path.get_ident()?.to_string();
@@ -338,5 +406,47 @@ mod tests {
             "let Some(x) = b.left else {\nreturn Some(n);\n};\nSome(x)",
             "if b.left.is_none() {\nreturn Some(n);\n}\nb.left",
         );
+    }
+
+    fn becomes_whole(text: &str, new: &str) {
+        let plain = |text: &str| text.split_whitespace().collect::<String>();
+        let found = repeated(text).unwrap_or_else(|| text.to_string());
+        assert_eq!(plain(&found), plain(new), "{found}");
+    }
+
+    #[test]
+    fn second_names() {
+        becomes_whole(
+            "fn aim(units: &[Unit], target: usize) -> Shot {
+                 let unit = target;
+                 let kind = KIND_SHOT;
+                 let level = units[unit].level;
+                 println!(\"{unit} {:>3} {unit:>4}\", unit + 1);
+                 let again = unit;
+                 Shot { unit, kind, level: level + again }
+             }",
+            "fn aim(units: &[Unit], target: usize) -> Shot {
+                 let level = units[target].level;
+                 println!(\"{target} {:>3} {target:>4}\", target + 1);
+                 Shot { unit: target, kind: KIND_SHOT, level: level + target }
+             }",
+        );
+    }
+
+    #[test]
+    fn names_of_their_own() {
+        // What the first name stands for changes, or it stands for something else later.
+        let text = "fn sum(mut at: usize, to: usize, all: &[usize]) -> usize {
+                 let from = at;
+                 at += to;
+                 let end = to;
+                 let sum: usize = all.iter().map(|to| to + end).sum();
+                 let mut left = to;
+                 left -= from;
+                 sum + at + left
+             }";
+        becomes_whole(text, text);
+        let text = "fn main() { let _flush = Flush; run(); }";
+        becomes_whole(text, text);
     }
 }

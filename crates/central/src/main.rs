@@ -118,6 +118,13 @@ impl Task {
     }
 
     fn perform(self) -> Result<ExitCode, Refusal> {
+        // For work on the porter: `CENTRAL_STEP=direct central main.rs` prints what that step makes of it.
+        if let (Ok(step), [one]) = (std::env::var("CENTRAL_STEP"), &self.paths[..]) {
+            let text = std::fs::read_to_string(one).map_err(|e| format!("{one}: {e}"))?;
+            let support = std::fs::read_to_string(Path::new(one).with_file_name("support.rs")).ok();
+            print!("{}", central::step(&step, &text, support.as_deref()).unwrap_or(text));
+            return Ok(ExitCode::SUCCESS);
+        }
         let core = match &self.paths[..] {
             [one] if one == "-" => std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?,
             [one] if one.ends_with(".json") => {

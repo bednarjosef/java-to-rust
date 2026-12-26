@@ -3,6 +3,7 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+mod apart;
 mod stepped;
 
 use crate::afresh::Links;
@@ -15,11 +16,13 @@ use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker, maybe,
     methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
-    spared, stacks, steady, stripped, syntax, tails, twins, uncopied, unfolded, unlocked, usual, whole,
+    spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied, unfolded, unlocked, unused,
+    usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
+use crate::pieces::Laid;
 use crate::plan::{Decisions, Found, Plan, Repair, User};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
@@ -30,7 +33,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
@@ -236,6 +239,11 @@ pub fn settle(
     passed_step("methods of the parts that they are about");
     let main = oracle.narrowed(main, &support, &pools)?;
     passed_step("functions that take what they need");
+    let used = |main: String, support: &Option<String>| {
+        oracle.where_fine(main, support, &|main, refused| unused::unused(main, support.as_deref(), refused))
+    };
+    let main = used(main, &support)?;
+    passed_step("what nothing uses");
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
@@ -247,7 +255,7 @@ pub fn settle(
     let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     // What a part of a thing gets a name for is asked of the thing's own name.
-    let (main, support) = oracle.stepped(main, support, &[repeated, elements])?;
+    let (main, support) = oracle.stepped(main, support, &[(&[repeated, elements], false)])?;
     let main = oracle.uncopied(main, &support)?;
     passed_step("loans instead of copies");
     let main = oracle.outright(main, &support)?;
@@ -262,6 +270,8 @@ pub fn settle(
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
+    let shared_lent: Step = &|main, support| Some((steady::shared(main, true, &HashSet::new())?, support));
+    let shared: Step = &|main, support| Some((steady::shared(main, false, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
@@ -283,12 +293,16 @@ pub fn settle(
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
+    let ways = |main: &str, what| Some(through::through(main, what, &HashSet::new())?.0);
+    let ways_to: Step = &|main, support| Some((ways(main, through::What::Values)?, support));
+    let ways_lent: Step = &|main, support| Some((ways(main, through::What::Loans)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
     let spared: Step = &|main, support| Some((spared::spared(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+    let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
     let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
     let steps = [
         spared,
@@ -304,6 +318,8 @@ pub fn settle(
         guards,
         elements,
         lent,
+        shared_lent,
+        shared,
         cases,
         changed,
         flat,
@@ -319,20 +335,15 @@ pub fn settle(
         stripped,
         repeated,
         plain,
-        maybe,
-        pieces,
-        names,
-        fields,
-        maybe,
-        cloned,
-        kept,
-        defaults,
-        plain,
-        released,
-        one_name,
-        lone,
     ];
-    let (main, support) = oracle.stepped(main, support, &steps)?;
+    // Each place that these change is a matter of its own.
+    let singly = [ways_to, ways_lent, maybe];
+    let last =
+        [pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name, lone];
+    let (main, support) =
+        oracle.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+    let main = used(main, &support)?;
+    let main = oracle.apart(main, &support)?;
     let main = named::plain(&main).unwrap_or(main);
     let main = plainly::without_gaps(&main).unwrap_or(main);
     passed_step("names and constructors");
@@ -1052,7 +1063,7 @@ impl Oracle<'_> {
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
         let twins: Step = &|main, support| Some((twins::merged(main)?, support));
-        let (main, support) = self.stepped(main, support, &[alike, twins, quick])?;
+        let (main, support) = self.stepped(main, support, &[(&[alike, twins, quick], false)])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");
@@ -1322,35 +1333,14 @@ impl Checker {
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         passed_step("  a text for rustc");
         let mut runs = Vec::new();
+        let if_built = [if built { "--emit=mir" } else { "--emit=metadata" }];
         for (i, draft) in drafts.iter().enumerate() {
             let kept = kept.as_ref().map(|d| d.join(key(draft, built)));
             if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
                 runs.push(Err(report));
                 continue;
             }
-            let directory = self.directory.join(i.to_string());
-            let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
-            std::fs::create_dir_all(&directory).map_err(fail)?;
-            let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
-            std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
-                .map_err(fail)?;
-            let mut run = Command::new("rustc");
-            if let [one] = drafts {
-                with_threads(&mut run, one.written.main.len());
-            }
-            remembers(&mut run, draft.written.main.len(), &directory);
-            let run = run
-                .args(crate::kinds::externs(&draft.written.main)?)
-                .args(["--edition", "2024", "--error-format=json"])
-                .arg(if built { "--emit=mir" } else { "--emit=metadata" })
-                .args(["-C", "overflow-checks=off", "--out-dir"])
-                .arg(&directory)
-                .arg(directory.join("main.rs"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+            let (run, laid) = self.run(i, draft, drafts.len() == 1, &if_built)?;
             runs.push(Ok((run, laid, kept)));
         }
         let mut out = Vec::new();
@@ -1392,6 +1382,46 @@ impl Checker {
         let errors: Vec<String> = out.iter().map(|c| c.errors.len().to_string()).collect();
         passed_step(&format!("  {} errors from rustc", errors.join(", ")));
         Ok(out)
+    }
+
+    /// What rustc says of the values in the text that have another type than they should, with the types
+    /// in full, by their places.
+    fn types(&self, main: &str, support: &Option<String>) -> Result<Vec<(usize, String)>, Refusal> {
+        let written = Written { main: main.to_string(), ..Written::default() };
+        let draft = Draft { written, support: support.clone(), ..Draft::default() };
+        let (run, laid) = self.run(0, &draft, true, &["--emit=metadata", "--diagnostic-width=5000"])?;
+        let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        let checked = read(&laid.back(&String::from_utf8_lossy(&run.stderr)));
+        passed_step("  types from rustc");
+        Ok(checked.errors.into_iter().filter_map(|e| Some((e.about?.0, e.says))).collect())
+    }
+
+    /// Has rustc look at a draft in a directory of its own, `n`.
+    fn run(&self, n: usize, draft: &Draft, alone: bool, more: &[&str]) -> Result<(Child, Laid), Refusal> {
+        let directory = self.directory.join(n.to_string());
+        let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        std::fs::create_dir_all(&directory).map_err(fail)?;
+        let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
+        std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
+            .map_err(fail)?;
+        let mut run = Command::new("rustc");
+        if alone {
+            with_threads(&mut run, draft.written.main.len());
+        }
+        remembers(&mut run, draft.written.main.len(), &directory);
+        let run = run
+            .args(crate::kinds::externs(&draft.written.main)?)
+            .args(["--edition", "2024", "--error-format=json"])
+            .args(more)
+            .args(["-C", "overflow-checks=off", "--out-dir"])
+            .arg(&directory)
+            .arg(directory.join("main.rs"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        Ok((run, laid))
     }
 }
 

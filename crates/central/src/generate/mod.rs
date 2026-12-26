@@ -3,6 +3,7 @@
 
 pub mod added;
 pub mod alike;
+pub mod apart;
 mod arguments;
 pub mod arms;
 pub mod attempted;
@@ -86,6 +87,7 @@ mod tables;
 pub mod tails;
 mod text;
 mod threads;
+pub mod through;
 pub mod together;
 mod tries;
 pub mod twins;
@@ -94,7 +96,9 @@ mod types;
 mod unchanged;
 pub mod uncopied;
 pub mod unfolded;
+pub mod units;
 pub mod unlocked;
+pub mod unused;
 pub mod usual;
 pub mod whole;
 
