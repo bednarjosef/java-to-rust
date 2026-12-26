@@ -12,6 +12,10 @@ public final class PathMethods {
         return URI.file("file://", path.toAbsolutePath().toString(), Files.isDirectory(path));
     }
 
+    public static FileSystem getFileSystem(Path path) {
+        return FileSystem.USUAL;
+    }
+
     public static Path of(URI uri) {
         return Path.of(uri.path());
     }

@@ -1637,15 +1637,6 @@ final class ClassLowering {
         if (sym.owner.getQualifiedName().contentEquals("java.nio.file.Files") && file(m, sym) instanceof String done) {
             return done;
         }
-        if (sym.owner.getQualifiedName().contentEquals("java.nio.file.FileSystem") && site != null && usual(site)) {
-            // The program can have no other files than those of the machine: what makes others is refused.
-            if (sym.name.contentEquals("getSeparator")) {
-                return op("\"Str\"", m, "path.separator", List.of());
-            }
-            if (sym.name.contentEquals("getPath")) {
-                return op(type(m.type), m, "path.of", arguments(m.args, sym, meth.type, m.varargsElement, m));
-            }
-        }
         if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream") && m.args.size() == 2) {
             return streamed(m, TreeInfo.skipParens(m.args.head), m.type);
         }
@@ -1662,13 +1653,6 @@ final class ClassLowering {
         Type siteType = sym.isStatic() ? null : site == null || isSuper ? around.type : site.type;
         return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, sym, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
-    }
-
-    /** Whether this only asks for the files of the machine: {@code FileSystems.getDefault()} or {@code path.getFileSystem()}. */
-    private static boolean usual(JCExpression files) {
-        return TreeInfo.skipParens(files) instanceof JCMethodInvocation m && m.args.isEmpty() && TreeInfo.symbol(m.meth) instanceof MethodSymbol s
-                && (s.name.contentEquals("getDefault") && s.owner.getQualifiedName().contentEquals("java.nio.file.FileSystems")
-                || s.name.contentEquals("getFileSystem") && m.meth instanceof JCFieldAccess of && LibraryCalls.steady(of.selected));
     }
 
     /** What writes a file, by how it is to be opened, and what makes a new directory; or null for anything else. */

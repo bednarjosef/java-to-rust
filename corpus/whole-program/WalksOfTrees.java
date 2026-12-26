@@ -1,5 +1,6 @@
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -102,6 +103,10 @@ public class WalksOfTrees {
                 + (Path.of("usr").getRoot() == null) + " " + names(whole));
         System.out.println(whole.toString().replace(whole.getFileSystem().getSeparator(), File.pathSeparator) + " "
                 + FileSystems.getDefault().getPath("a", "b", "c"));
+        FileSystem usual = FileSystems.getDefault();
+        for (Path root : usual.getRootDirectories()) {
+            System.out.println(root + " " + (whole.getFileSystem() == usual) + " " + usual.provider().getScheme());
+        }
         remove(dir);
         System.out.println(Files.exists(dir));
     }

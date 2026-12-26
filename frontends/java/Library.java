@@ -228,6 +228,11 @@ final class Library {
                 String text = Files.readString(file.toPath());
                 texts.add(text);
                 IMPORT.matcher(text).results().forEach(m -> work.add(files.get(m.group(1))));
+                files.forEach((name, other) -> {
+                    if (other.getParent().equals(file.toPath().getParent()) && text.matches("(?s).*\\b" + simple(name) + "\\b.*")) {
+                        work.add(other);
+                    }
+                });
             }
             reach(work, needed, found);
         }
