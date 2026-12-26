@@ -422,6 +422,10 @@ fn made_simple(p: &mut Closed) {
         pass("dissolved", p, dissolved);
     }
     pass("later", p, crate::later::begin_empty);
+    // What went by now may have left something without what it needs.
+    if pass("stops", p, crate::always::stop_at_nothing) {
+        pass("dissolved", p, dissolved);
+    }
 }
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
@@ -696,6 +700,12 @@ fn class_of(e: &Expr) -> Option<&Expr> {
         ExprKind::Op(op, _) if op == "class_of" => Some(e),
         _ => None,
     }
+}
+
+/// Whether the type is one kind of a class, by what the type variable stands for: `Shelf<T>`.
+fn kind_of(ty: &Type, v: &str) -> bool {
+    let says = |t: &Type| matches!(t, Type::Var(x) if x == v);
+    matches!(ty, Type::Class(_, args) if args.iter().any(says)) || ty.parts().iter().any(|t| kind_of(t, v))
 }
 
 /// `Pair<?, ?>`, for a value that is known to be a `Pair<String, Integer>`: that.
@@ -1520,7 +1530,9 @@ impl<'a> Specializer<'a> {
                     }
                     let found = |g: &Self, v: &str| {
                         let found = m.params.iter().zip(&args).find_map(|(p, a)| g.find(&p.ty, v, &a.ty));
-                        g.widest(found.unwrap_or(Type::Any))
+                        let found = found.unwrap_or(Type::Any);
+                        // A `Shelf<Book>` is no `Shelf<Thing>`.
+                        if m.params.iter().any(|p| kind_of(&p.ty, v)) { found } else { g.widest(found) }
                     };
                     for v in m.tparams.iter().skip(targs.len()) {
                         targs.push(found(self, v));

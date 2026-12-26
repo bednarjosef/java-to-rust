@@ -798,6 +798,14 @@ impl Infer<'_> {
                 let known = self.f.errors.len();
                 self.same(a, b);
                 for (x, y) in p.methods[&first].params.iter().zip(&p.methods[&other].params) {
+                    // Two `equals` that are only ever given objects of their own classes.
+                    if let ("equals/1", Type::Class(x, _), Type::Class(y, _)) =
+                        (method.as_str(), &x.ty, &y.ty)
+                        && !p.extends(x, y)
+                        && !p.extends(y, x)
+                    {
+                        continue;
+                    }
                     let a = self.f.locals[&(first.clone(), x.name.clone())];
                     let b = self.f.locals[&(other.clone(), y.name.clone())];
                     self.same(a, b);
