@@ -128,6 +128,7 @@ mod support;
 mod tested;
 mod texts;
 mod there;
+mod thread_names;
 mod threads;
 mod thrown;
 mod tidy;

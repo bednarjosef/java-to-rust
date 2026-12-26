@@ -503,6 +503,7 @@ pub enum ExprKind {
     /// | `math.ln_1p`, `math.exp_m1`, `math.mul_add`, `math.copysign`, `math.next_up`, `math.next_down` | the functions of IEEE floats under these names |
     /// | `input.line` | the next line, or none at the end |
     /// | `sys.env` | a variable of the environment, or none |
+    /// | `thread.name` | what the thread is called that asks |
     Op(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Match {

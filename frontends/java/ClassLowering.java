@@ -1453,6 +1453,10 @@ final class ClassLowering {
             m.args.forEach(a -> args.add(isChars(a.type) ? op("\"Str\"", m, "text", List.of(value(a))) : value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
         }
+        if (sym.name.contentEquals("getName") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("currentThread")) {
+            return op("\"Str\"", m, "thread.name", List.of());
+        }
         if (sym.name.contentEquals("interrupt") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
                 && TreeInfo.name(c.meth).contentEquals("currentThread")) {
             // It asks itself to stop where it stops already.
@@ -2318,7 +2322,7 @@ final class ClassLowering {
             args.add(name.endsWith("Boolean") ? expr("\"Bool\"", n, Json.tuple("Bool", "false"))
                     : literal(0, name.endsWith("Long") ? JavaFrontend.symbols.longType : JavaFrontend.symbols.intType, n));
         }
-        if (operation.equals("thread.with") && args.size() == 2 && LibraryCalls.steady(n.args.get(1)) || operation.equals("thread.with") && args.size() == 1) {
+        if (operation.equals("thread.with") && args.size() == 2 && !JavaFrontend.names && LibraryCalls.steady(n.args.get(1))) {
             // Nothing asks for its name.
             args = args.subList(0, 1);
         }

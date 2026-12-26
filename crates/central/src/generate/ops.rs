@@ -6448,6 +6448,7 @@ impl Gen<'_> {
                 self.own_val(code, prec, ty)
             }
             "task.spawn" => out!("{}", self.spawned(e, &args[0])),
+            "thread.name" => out!("thread::current().name().unwrap().to_string()"),
             "task.join" => {
                 let t = self.f.of(&args[0]);
                 out!("{}.join().unwrap()", self.own(&args[0], t))
