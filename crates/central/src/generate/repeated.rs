@@ -29,19 +29,10 @@ fn first_names(text: &str) -> Option<String> {
     let mut edits = Edits::new(text);
     let mut found = false;
     for (_, _, sig, block) in all_functions(&file) {
-        let mut bound = Bound(Vec::new());
-        sig.inputs.iter().for_each(|i| bound.visit_fn_arg(i));
+        let mut bound = Bound(HashMap::new());
+        bound.visit_signature(sig);
         bound.visit_block(block);
-        let names = |changing: bool| -> HashSet<String> {
-            let found = bound.0.iter().filter(|p| p.mutability.is_some() == changing);
-            found.map(|p| p.ident.to_string()).collect()
-        };
-        let mut seconds = Seconds {
-            steady: names(false),
-            changing: names(true),
-            edits: &mut edits,
-            touched: HashSet::new(),
-        };
+        let mut seconds = Seconds { bound: bound.0, edits: &mut edits, touched: HashSet::new() };
         seconds.visit_block(block);
         found |= !seconds.touched.is_empty();
     }
@@ -54,9 +45,8 @@ fn is_constant(name: &str) -> bool {
 }
 
 struct Seconds<'e, 't> {
-    /// The names of the function's variables that change, and of those that do not.
-    changing: HashSet<String>,
-    steady: HashSet<String>,
+    /// The names that the function gives, as [`Bound`] has them.
+    bound: HashMap<String, (usize, bool)>,
     edits: &'e mut Edits<'t>,
     /// The names that something has been done to; what else there is to do to them comes later.
     touched: HashSet<String>,
@@ -71,8 +61,7 @@ impl Seconds<'_, '_> {
         if second.mutability.is_some()
             || second.by_ref.is_some()
             || second.subpat.is_some()
-            || self.changing.contains(&name)
-            || !self.steady.contains(&name) && !is_constant(&name)
+            || self.bound.get(&name).map_or(!is_constant(&name), |b| b.1)
             || [&of, &name].iter().any(|n| self.touched.contains(*n))
         {
             return;

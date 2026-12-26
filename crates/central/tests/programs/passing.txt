@@ -853,6 +853,7 @@ whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
 whole-program/PlacesToLook
 whole-program/PlansInUse
+whole-program/PlansKeptUntilTheyChange
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
 whole-program/PositionsThatMayBeMissing
@@ -869,6 +870,7 @@ whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
+whole-program/RecipesByName
 whole-program/RecordsFromRows
 whole-program/RecordsInBytes
 whole-program/RecordsInTables

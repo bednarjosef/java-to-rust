@@ -34,7 +34,7 @@ fn without_numbers(text: &str) -> Option<String> {
     let mut found = false;
     for (_, _, sig, block) in all_functions(&file) {
         let mut bound = Bound(Vec::new());
-        sig.inputs.iter().for_each(|i| bound.visit_fn_arg(i));
+        bound.visit_signature(sig);
         bound.visit_block(block);
         let bound = bound.0.iter().map(|p| p.ident.to_string()).collect();
         let mut numbers = Numbers { bound, fields: &fields, edits: &mut edits, touched: HashSet::new() };
