@@ -82,26 +82,28 @@ pub fn alone(p: &Closed) -> Vec<Among> {
             _ => {}
         });
     }
+    let held = p.created.iter().filter(|c| used.contains(*c) && can_be_alone(p, c));
+    held.map(|c| Among { enums: [c.clone()].into(), interfaces: above(p, c) }).collect()
+}
+
+/// Whether the class can be a struct of its own that the enum for its interface holds.
+pub fn can_be_alone(p: &Closed, name: &str) -> bool {
     let plain = |c: &String| {
         let c = &p.classes[c];
         !c.absent
             && !c.fields.iter().any(|f| !f.is_static)
             && matches!(c.kind, ClassKind::Interface | ClassKind::Class)
     };
-    let fits = |name: &&String| {
-        let c = &p.classes[*name];
-        let above = above(p, name);
-        let kin = |k: &&String| *k != *name;
-        matches!(c.kind, ClassKind::Class | ClassKind::Record)
-            && !c.absent
-            && !above.is_empty()
-            && above.iter().all(plain)
-            && c.fields.iter().any(|f| !f.is_static)
-            && !p.created.iter().filter(kin).any(|k| p.extends(k, name))
-            && p.created.iter().filter(kin).any(|k| above.iter().any(|a| p.extends(k, a)))
-    };
-    let held = p.created.iter().filter(|c| used.contains(*c)).filter(fits);
-    held.map(|c| Among { enums: [c.clone()].into(), interfaces: above(p, c) }).collect()
+    let c = &p.classes[name];
+    let above = above(p, name);
+    let kin = |k: &&String| *k != name;
+    matches!(c.kind, ClassKind::Class | ClassKind::Record)
+        && !c.absent
+        && !above.is_empty()
+        && above.iter().all(plain)
+        && c.fields.iter().any(|f| !f.is_static)
+        && !p.created.iter().filter(kin).any(|k| p.extends(k, name))
+        && p.created.iter().filter(kin).any(|k| above.iter().any(|a| p.extends(k, a)))
 }
 
 /// The classes that `class` extends or implements, directly or not.

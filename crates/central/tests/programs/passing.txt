@@ -980,6 +980,7 @@ whole-program/ValuesThatAreThere
 whole-program/ValuesThroughFunctions
 whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
+whole-program/WaitingEvents
 whole-program/WaitingLines
 whole-program/WalkedAsStream
 whole-program/WalkedOn
