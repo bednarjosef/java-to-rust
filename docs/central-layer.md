@@ -46,6 +46,7 @@ interface; its types are the reference. Python's:
 | `overflow` | what `+` does past the end of a number's range | `"Trap"`: `int` is `I64`, and the program stops where 64 bits do not do |
 | `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
 | `entry` | the class and the method to start with | the module's own statements, as `main/0` |
+| `command` | the arguments that the program lets its library read from the command line | what `argparse` is told |
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
 | `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
@@ -74,6 +75,9 @@ Single methods that few programs call are there as well: `IntegerMethods.java` h
 its like as static methods, and a call of the library's becomes a call of ours. Where a program reads
 character by character, its `BufferedReader` is ours, but one that a method makes itself and asks only for
 lines is the lines of the text.
+Python's `random` and `statistics` are such modules, in
+[`frontends/python/library`](../frontends/python/library): `random` gives the numbers that Python gives for
+the same seed.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
@@ -421,6 +425,54 @@ language of the program ([`frontends/java/library`](../frontends/java/library)).
 Threads that run on where their method ends, those that wait for an object from outside of its class,
 and those that could wait for one another's locks for ever, stay open.
 
+## What the Python front end takes
+
+Programs as people write them, with annotations or without: functions with defaults, named arguments and
+`*rest`, functions inside of functions, lambdas, generators, `lru_cache`; classes with inheritance, properties,
+class and static methods and operators of their own, `@dataclass` with `field(..)`, `NamedTuple`, `Enum`,
+`ABC`; comprehensions, slices, unpacking, chained comparisons, `:=`, `match`, `with open(..)`, exceptions
+of the program's own; f-strings with formats; and of the library `argparse`, `collections`, `copy`, `functools`, `heapq`,
+`itertools`, `math`, `operator`, `random`, `re`, `statistics`, `string`, `sys` and `time`, as far as programs
+commonly use them. The modules of a program that lie beside its first file are read with it.
+
+**Types** come from how the program uses its values. It is read again and again, and each reading knows what
+the ones before have found, until nothing new is found:
+
+- What two places share, such as an argument and its parameter, has one type. An `int` that meets a `float` is
+  one, and a value that can be `None` is optional.
+- A function that is called with values of several types is read once for each. Readings that come to the same
+  are one function.
+- A list that stands for several things of fixed kinds, `[name, 3]`, is a tuple.
+- What still has no type, or two that nothing covers, is refused with its line: a list of numbers and texts, a
+  function that nobody calls and that has no annotations is left out.
+
+**What the program says in Python's way, Core says plainly.** [`modules.py`](../frontends/python/modules.py) makes
+one tree of all modules, [`plain.py`](../frontends/python/plain.py) writes generators as functions that give a list,
+or, if they never end, as classes with a method for the next value, a memo as a map that is handed on, and
+`nonlocal` as a class that holds the state; [`settled.py`](../frontends/python/settled.py) takes out parameters that
+nobody gives, as in `main(argv=None)`; [`managed.py`](../frontends/python/managed.py) writes `with` over the
+program's own managers as `try` and `finally`; [`heaps.py`](../frontends/python/heaps.py) finds the lists that are only used
+as heaps, which are `BinaryHeap`s; [`command.py`](../frontends/python/command.py) reads what `argparse` is told,
+which becomes a struct for the crate `clap`.
+
+**Where Python means something else than Rust**, the port follows Python: `//` and `%` round down, negative
+positions count from the end, a default of a parameter is made once, a function that is kept sees what its variables
+hold later, `and` and `or` give one of their values, `dict`s keep the order of their keys, and `round` goes to the even
+neighbour. These differ:
+
+- An `int` has 64 bits. The program stops where they do not do; it never goes on with a wrong number.
+- A file that is written gets its text at the end of its `with`.
+- The help and the errors of a command line are those of `clap`.
+- `sum` of floats does not make up for the digits that are lost on the way, and the order of a `set` is another.
+- `str.center` puts a space that is left over on the right, as `f"{text:^9}"` does; Python's own puts it on the
+  left where the width is odd.
+
+**Refused** are `eval`, `getattr` with a name that is not a constant, changing classes at run time, containers of
+values with nothing in common, `async`, multiple inheritance, and modules that are neither the program's nor among
+those above. So is a program whose types do not settle after a number of readings. Programs that show what is still
+missing, such as `datetime`, `csv`, `json`, `fractions`, decorators of the program's own and integers of any size,
+are in `corpus/python/next`.
+
 ## An example
 
 ```python
@@ -466,14 +518,19 @@ target/debug/central program.json --crate out/    # writes a Cargo project
 ## Adding a language
 
 1. Write a program that prints Core for one source file, and takes `--batch DIR FILE...` to write
-   `DIR/NAME.json`, or `DIR/NAME.err` with the reason, for many.
+   `DIR/NAME.json`, or `DIR/NAME.err` with the reason, for many. Take the parser that the language brings
+   along: Java's front end is one file on javac's trees, Python's one on `ast`.
 2. Put test programs into `corpus/LANGUAGE/`, and tell
    [`scripts/central-check.py`](../scripts/central-check.py) of the set, the files' ending, and how
    to run the front end (`SETS`, `ENDINGS`, `language`, `lower_new`). The check runs each
    program in its own language and compares what the Rust does, by meaning: numbers by value,
    and the text of containers whatever its quotes.
-3. Start with functions, numbers, texts, lists and maps, and refuse the rest.
-4. An operation that is missing is first put together from those that are there. One that Rust has a
+3. Start with functions, numbers, texts, lists and maps, and refuse the rest. With types in the source this
+   is most of the work done. Without them the inference is the larger half: keep it apart from the lowering,
+   and let the lowering ask it for the type of a place, so that both can run until nothing changes.
+4. What the language only writes in a shorter way, take apart on its own tree before the lowering, so that
+   the lowering has one form of each thing.
+5. An operation that is missing is first put together from those that are there. One that Rust has a
    better word for is added to the central layer, under a name that says what it does and not whose
    it is.
 
