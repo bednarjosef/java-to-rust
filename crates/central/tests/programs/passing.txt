@@ -548,6 +548,7 @@ threads/ThreadedLoopBoundThroughBorrow
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
+whole-program/AddedUnlessThere
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver

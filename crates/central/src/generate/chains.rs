@@ -419,6 +419,7 @@ pub fn gives(code: &str, word: &str) -> bool {
         if after.starts_with('.') {
             return !before.ends_with(['*', '&']);
         }
+        let before = before.strip_suffix("(*").map_or(before, |b| &before[..=b.len()]);
         if !after.starts_with([')', ',']) || !before.ends_with(['(', ' ']) {
             return false;
         }
