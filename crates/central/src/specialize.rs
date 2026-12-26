@@ -89,12 +89,14 @@ impl Clone for Ran {
     }
 }
 
-/// As long as this is there, nobody changes the program.
-pub struct Unchanged<'a>(&'a Closed);
+/// As long as this is there, nobody changes the program. It has the program if it is the first one.
+pub struct Unchanged<'a>(Option<&'a Closed>);
 
 impl Drop for Unchanged<'_> {
     fn drop(&mut self) {
-        *self.0.ran.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(p) = self.0 {
+            *p.ran.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 }
 
@@ -601,8 +603,10 @@ impl Closed {
 
     /// Remembers what calls can run, as long as the program stays as it is.
     pub fn unchanged(&self) -> Unchanged<'_> {
-        self.ran.0.write().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
-        Unchanged(self)
+        let mut ran = self.ran.0.write().unwrap_or_else(PoisonError::into_inner);
+        let first = ran.is_none();
+        ran.get_or_insert_default();
+        Unchanged(first.then_some(self))
     }
 
     /// The implementations that a call of `method` on a `class` can run, by the object's class.

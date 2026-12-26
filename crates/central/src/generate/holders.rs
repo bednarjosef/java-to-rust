@@ -28,6 +28,7 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
         syn::Item::Struct(s) if s.generics.params.is_empty() => Some(s.ident.to_string()),
         _ => None,
     });
+    let known = known_ids(&file, text, pools);
     for class in holders {
         if refused.contains(&class)
             || class == "World"
@@ -35,7 +36,7 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
         {
             continue;
         }
-        let lists = lists_of(&file, text, pools, &class);
+        let lists = lists_of(&known, &class);
         // Its objects are not copied, as their nodes would be with them.
         if lists.is_empty() || copied(&file, text, &class) {
             continue;
@@ -56,15 +57,21 @@ fn copied(file: &syn::File, text: &str, class: &str) -> bool {
     })
 }
 
-/// The lists that a type could hold: those whose ids are in its fields, or in those of such objects,
-/// and nowhere else.
-fn lists_of<'a>(file: &syn::File, text: &str, pools: &'a [Pool], class: &str) -> Vec<&'a Pool> {
+/// The lists that the fields of each type have ids of.
+fn known_ids<'a>(file: &syn::File, text: &str, pools: &'a [Pool]) -> HashMap<String, Vec<&'a Pool>> {
     let mut knows: HashMap<String, Vec<&Pool>> = HashMap::new();
     for (of, fields) in all_fields(file) {
         let of = of.split("::").next().unwrap_or(&of).to_string();
-        let ids = |p: &&Pool| fields.iter().any(|f| has_name(&text[at(&f.ty)], &p.id));
-        knows.entry(of).or_default().extend(pools.iter().filter(ids));
+        let words = |f: &syn::Field| text[at(&f.ty)].split(|c: char| !c.is_alphanumeric() && c != '_');
+        let words: HashSet<&str> = fields.iter().flat_map(words).collect();
+        knows.entry(of).or_default().extend(pools.iter().filter(|p| words.contains(p.id.as_str())));
     }
+    knows
+}
+
+/// The lists that a type could hold: those whose ids are in its fields, or in those of such objects,
+/// and nowhere else.
+fn lists_of<'a>(knows: &HashMap<String, Vec<&'a Pool>>, class: &str) -> Vec<&'a Pool> {
     let mut lists: Vec<&Pool> = Vec::new();
     let mut left = vec![class];
     while let Some(of) = left.pop() {

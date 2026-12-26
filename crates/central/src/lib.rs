@@ -732,13 +732,17 @@ fn accepted(
             closed = with;
             facts = infer::infer(&closed);
         }
+        let unchanged = closed.unchanged();
         facts.positions = positions::find(&closed, &facts);
-        if let Some(with) = simplify::decided(&closed, &facts.positions) {
+        let decided = simplify::decided(&closed, &facts.positions);
+        drop(unchanged);
+        if let Some(with) = decided {
             closed = with;
             if !large {
                 continue;
             }
         }
+        let unchanged = closed.unchanged();
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
@@ -779,6 +783,15 @@ fn accepted(
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
                 Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
+            if next.is_some() && options.explain {
+                let why = match ask {
+                    Ask::Arrays(_) => "containers are in a pool".to_string(),
+                    Ask::Pool(family, _) => format!("{} would be in a pool", family.unwrap_or("a container")),
+                    Ask::Unread(_) | Ask::Unasked(..) => "nothing reads some of its fields".to_string(),
+                    Ask::Whole => String::new(),
+                };
+                eprintln!("the program is another one, as {why}");
+            }
             match ask {
                 Ask::Unread(fields) if next.is_some() => {
                     let fields = fields.to_vec();
@@ -790,10 +803,14 @@ fn accepted(
                 }
                 _ => {}
             }
+            if next.is_some() && !matches!(ask, Ask::Pool(..)) {
+                tries.changed();
+            }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
         let done =
             left::guarded(|| oracle::settle(program, written, &facts, options, &mut known, &mut write));
+        drop(unchanged);
         known.retain(|r| {
             let (repair, kind): (fn(u32) -> Repair, u32) = match r {
                 Repair::PoolNode(kind) => (Repair::PoolNode, *kind),
@@ -811,6 +828,7 @@ fn accepted(
                 of_places.collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
             if spelled::improve(&mut closed, &records) {
                 first.less.push(Box::new(move |p| _ = spelled::improve(p, &records)));
+                tries.changed();
                 continue;
             }
         }
