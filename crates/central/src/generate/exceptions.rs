@@ -614,7 +614,8 @@ impl Gen<'_> {
             && let ExprKind::Local(of) = &args[0].kind
             && let Some((code, null)) = self.messages.get(of).cloned()
         {
-            return Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed: false };
+            let mode = if self.asked_once.contains(of) { Mode::Own } else { Mode::Place };
+            return Val { code, prec: ATOM, mode, ty, null, boxed: false };
         }
         let v = self.val(&args[0], name == "exc.add_suppressed");
         let v = self.solid(v, name == "exc.add_suppressed");
@@ -633,7 +634,10 @@ impl Gen<'_> {
                 let more = self.own_as(&args[1], false, true).0;
                 self.own_val(format!("{base}.suppressed_mut().push({more})"), ATOM, ty)
             }
-            "exc.message" if !self.d.kinds => Val { ty, ..v },
+            "exc.message" if !self.d.kinds => {
+                let once = matches!(&args[0].kind, ExprKind::Local(of) if self.asked_once.contains(of));
+                Val { ty, mode: if once { Mode::Own } else { v.mode }, ..v }
+            }
             "exc.message" => Val {
                 mode: Mode::Ref,
                 null: self.bare_messages(),

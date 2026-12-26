@@ -3588,6 +3588,14 @@ impl Gen<'_> {
             let counted = boxed && self.pointer_to(ty) == "Rc";
             let turn: Turn = match (self.f.null(ty) != null, text) {
                 (false, false) if !boxed => |code| code.to_string(),
+                (false, true)
+                    if self.f.null(ty) && !self.f.dynamic(ty) && crate::dissolve::takes_fields(&key.1) =>
+                {
+                    |code| match code {
+                        "None" => code.to_string(),
+                        _ => format!("{}.map(str::to_string)", receiver(code)),
+                    }
+                }
                 _ if !crate::dissolve::takes_fields(&key.1)
                     || self.f.null(ty)
                     || text && self.f.dynamic(ty) =>

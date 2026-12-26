@@ -315,6 +315,8 @@ pub struct Gen<'a> {
     pub messages: HashMap<String, (String, bool)>,
     /// The kinds of failures that the variable of a `catch` can hold.
     pub caught: HashMap<String, Vec<String>>,
+    /// Those of these variables that the program has one use for, and once at the most.
+    pub asked_once: HashSet<String>,
     /// The program shows the text of a failure, which begins with its class.
     pub errors_shown: bool,
     /// The expressions being written, and which failures of each have a form that was chosen for
@@ -583,6 +585,7 @@ impl<'a> Gen<'a> {
             errors_shown: false,
             messages: HashMap::new(),
             caught: HashMap::new(),
+            asked_once: HashSet::new(),
             doing: Vec::new(),
             chosen: Default::default(),
             sources: Default::default(),

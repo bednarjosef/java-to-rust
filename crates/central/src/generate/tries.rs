@@ -5,7 +5,7 @@ use super::body::{Ret, Tail, diverges};
 use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A way out of a part of a function, but with a value or a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,7 +280,11 @@ impl Gen<'_> {
             self.messages.insert(c.name.clone(), (name.clone(), *null));
         }
         self.caught.insert(c.name.clone(), mine.to_vec());
+        if asked_once(&c.body, &c.name) {
+            self.asked_once.insert(c.name.clone());
+        }
         let handler = self.block(&c.body, tail);
+        self.asked_once.remove(&c.name);
         self.caught.remove(&c.name);
         self.messages.remove(&c.name);
         self.locals = locals;
@@ -940,6 +944,31 @@ impl Gen<'_> {
         }
         self.try_(&[], &whole, catches, last, tail)
     }
+}
+
+/// Whether `body` names the exception once, where it runs once at the most: it can be moved then.
+fn asked_once(body: &[Stmt], name: &str) -> bool {
+    let times = |body: &[Stmt]| {
+        let mut n = 0;
+        let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(m) if m == name);
+        walk(body, &mut |e| n += usize::from(is(e)), &mut |_| {});
+        n
+    };
+    let again = Cell::new(false);
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Lambda { body, .. } = &e.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+        &mut |s| {
+            if let StmtKind::Loop { body, .. } | StmtKind::Each { body, .. } = &s.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+    );
+    times(body) == 1 && !again.get()
 }
 
 /// Whether all that `body` does with the exception `name` is to ask for its message.
