@@ -193,7 +193,9 @@ of an object that is asked for again and again gets a name
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
-([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
+([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. Kinds that the program mostly works
+with one at a time are structs that the enum holds, `enum Order { Mill(Mill), Bake(Bake) }`, and each has
+those fields itself if they stay as they are ([`among.rs`](../crates/central/src/among.rs)). An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no

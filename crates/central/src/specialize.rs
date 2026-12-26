@@ -555,10 +555,15 @@ impl Closed {
 
     /// Whether the class itself says that its objects have the method.
     pub fn declares(&self, class: &str, method: &str) -> bool {
+        self.declares_itself(class, method)
+            || self.methods.contains_key(&(class.to_string(), method.to_string()))
+    }
+
+    /// The same, but for a method that it was given by one of the passes.
+    pub fn declares_itself(&self, class: &str, method: &str) -> bool {
         // A version for some types is under the method's name and theirs.
         let of = method.split_once('<').map_or(method, |(of, _)| of);
         self.declared.contains(&(class.to_string(), of.to_string()))
-            || self.methods.contains_key(&(class.to_string(), method.to_string()))
     }
 
     /// The classes of the objects that a variable of the class can hold.

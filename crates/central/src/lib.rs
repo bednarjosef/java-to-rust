@@ -581,6 +581,8 @@ fn is_nicer(one: &Output, other: &Output) -> bool {
 /// The program with a struct of its own for each class that is used by itself, and that is also one
 /// of the kinds of objects of an interface.
 fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
+    let by_itself = among::by_itself(p);
+    let p = by_itself.as_ref().unwrap_or(p);
     let mut open = vec![among::alone(p)];
     if open[0].is_empty() {
         return None;
