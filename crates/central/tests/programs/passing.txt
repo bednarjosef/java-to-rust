@@ -639,6 +639,7 @@ whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn
+whole-program/EqualOrMissing
 whole-program/EqualWhereSaid
 whole-program/EscapesInText
 whole-program/EventsAndStates
@@ -870,6 +871,7 @@ whole-program/RunningEffects
 whole-program/SaidPlainly
 whole-program/SameBoxes
 whole-program/SameFromTheStart
+whole-program/SameKindAsOther
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
 whole-program/SameUnitAgain

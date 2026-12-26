@@ -365,12 +365,43 @@ impl Gen<'_> {
             };
         }
         let one = self.f.of(a);
-        if let Some(class) = self.own_equals(one) {
+        if let Some(class) = self.says_equals(one) {
             let v = self.val(a, false);
-            let it = tight(&v.code, v.prec, ATOM);
-            let v = self.val(b, false);
-            let equals = self.asks_equals(&class, &it, &tight(&v.code, v.prec, ATOM), v.null);
-            return if not { (format!("!{equals}"), UNARY) } else { (equals, ATOM) };
+            let v = if self.p.needed.contains(&a.id) { self.solid(v, false) } else { v };
+            let other = self.val(b, false);
+            let (mut left, mut right) = (tight(&v.code, v.prec, ATOM), tight(&other.code, other.prec, ATOM));
+            if !v.null {
+                let equals = self.asks_equals(&class, &left, &right, other.null);
+                return if not { (format!("!{equals}"), UNARY) } else { (equals, ATOM) };
+            }
+            let mut lets = String::new();
+            // What the second changes was read before, if it is not in a variable.
+            let before = !crate::infer::pure(b) && !matches!(a.kind, ExprKind::Local(_));
+            for (e, code, base) in [(a, &mut left, "one"), (b, &mut right, "other")] {
+                if !crate::infer::pure(e) || before && base == "one" {
+                    let name = self.free_name(base);
+                    lets.push_str(&format!("let {name} = {code};\n"));
+                    *code = name;
+                }
+            }
+            let equals = if other.null {
+                let equals = self.asks_equals(&class, "one", "other", false);
+                format!(
+                    "match ({left}, {right}) {{\n(Some(one), Some(other)) => {equals},\n\
+                     (one, other) => one == other,\n}}"
+                )
+            } else {
+                let equals = self.asks_equals(&class, "it", &right, false);
+                format!("{left}.is_some_and(|it| {equals})")
+            };
+            let (code, prec) = match (not, other.null) {
+                (true, _) => {
+                    (format!("!{}", tight(&equals, if other.null { BLOCK } else { ATOM }, UNARY)), UNARY)
+                }
+                (false, true) => (equals, BLOCK),
+                (false, false) => (equals, ATOM),
+            };
+            return if lets.is_empty() { (code, prec) } else { (format!("{{\n{lets}{code}\n}}"), BLOCK) };
         }
         if let Some(equality) = self.equal_elements(a, b, false, not) {
             return equality;
@@ -418,8 +449,13 @@ impl Gen<'_> {
 
     /// The class of objects that are places in a pool, and equal where their own `equals` says so.
     fn own_equals(&self, t: Ty) -> Option<String> {
+        self.says_equals(t).filter(|_| !self.f.null(t))
+    }
+
+    /// The same, for one that may be missing too.
+    fn says_equals(&self, t: Ty) -> Option<String> {
         let Shape::Class(c) = self.f.shape(t) else { return None };
-        (self.pooled(c) && !self.f.null(t) && self.asks_contents(c)).then(|| c.clone())
+        (self.pooled(c) && self.asks_contents(c)).then(|| c.clone())
     }
 
     /// Whether some object of the class is equal to another one: one whose `equals` is
@@ -776,15 +812,26 @@ impl Gen<'_> {
         };
         let (class, other) = (class(a)?, class(b)?);
         let family = self.family(&class).clone();
-        if self.family_index(&class) != self.family_index(&other)
-            || !matches!(family.form, Form::Flat | Form::Enum)
-            || self.pooled(&class)
+        if self.family_index(&class) != self.family_index(&other) {
+            return None;
+        }
+        // There is one kind of them only.
+        if family.members.len() == 1
+            && [a, b].iter().all(|e| crate::infer::pure(e) && !self.val(e, false).null)
         {
+            return Some((if not { "false" } else { "true" }.into(), ATOM));
+        }
+        if !matches!(family.form, Form::Flat | Form::Enum) {
             return None;
         }
         let flat = family.form == Form::Flat;
         let mut kinds = Vec::new();
         for e in [a, b] {
+            if self.pooled(&class) {
+                let object = self.object(e, &class, false);
+                kinds.push(if flat { format!("{object}.kind") } else { format!("&{object}") });
+                continue;
+            }
             let v = self.val(e, false);
             if v.null {
                 return None;
@@ -3170,15 +3217,22 @@ impl Gen<'_> {
 
     /// `|it| it == x`, and what has to be done before the search: to make what is sought.
     fn sought(&mut self, x: &Expr, elem: Ty) -> (String, String) {
-        let Some(class) = self.own_equals(elem) else { return (String::new(), self.equals_element(x, elem)) };
+        let Some(class) = self.says_equals(elem) else {
+            return (String::new(), self.equals_element(x, elem));
+        };
         let v = self.val(x, false);
+        if v.null && self.f.null(elem) {
+            return (String::new(), self.equals_element(x, elem));
+        }
         let (mut lets, mut other) = (String::new(), tight(&v.code, v.prec, ATOM));
         if !crate::infer::pure(x) {
             let name = self.free_name("other");
             lets = format!("let {name} = {};\n", v.code);
             other = name;
         }
-        (lets, format!("|it| {}", self.asks_equals(&class, "it", &other, v.null)))
+        let test = self.asks_equals(&class, "it", &other, v.null);
+        let test = if self.f.null(elem) { format!("it.is_some_and(|it| {test})") } else { test };
+        (lets, format!("|it| {test}"))
     }
 
     /// `|it| it == x`, for elements that are lent to it.
@@ -3591,7 +3645,7 @@ impl Gen<'_> {
                         let v = out!("{b}.contains{}({k})", if map { "_key" } else { "" });
                         in_block(&lets, v)
                     }
-                    _ if self.is_copy(elem) && !self.f.null(elem) && self.own_equals(elem).is_none() => {
+                    _ if self.is_copy(elem) && !self.f.null(elem) && self.says_equals(elem).is_none() => {
                         self.need_eq(elem);
                         let text = *self.f.shape(elem) == Shape::Str && self.f.dynamic(self.f.of(&args[1]));
                         let k = match text {
