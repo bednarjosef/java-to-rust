@@ -25,6 +25,7 @@ pub fn simplify(p: &mut Closed) {
         let m = &p.methods[k];
         let of = Of::method(k, &itself);
         let constructor = m.kind == MethodKind::Ctor;
+        crate::laid::returns(body);
         crate::cached::cached(body);
         crate::again::again(&m.params, body);
         crate::early::early(body);

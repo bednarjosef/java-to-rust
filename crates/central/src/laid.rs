@@ -26,11 +26,16 @@ pub fn laid(p: &Closed, body: &mut Vec<Stmt>) {
             _ => {}
         }
         inner_bodies(&mut s, &mut |b| laid(p, b));
-        let StmtKind::Expr(e) = &s.kind else {
-            out.push(s);
-            continue;
+        let several = match &s.kind {
+            StmtKind::Expr(e) => assigned(p, e).or_else(|| one_of_two(e)),
+            StmtKind::Let { name, ty, init: Some(e) } => kept(e).map(|(mut before, value)| {
+                let kind = StmtKind::Let { name: name.clone(), ty: ty.clone(), init: Some(value) };
+                before.push(Stmt { line: s.line, kind });
+                before
+            }),
+            _ => None,
         };
-        match assigned(p, e).or_else(|| one_of_two(e)) {
+        match several {
             Some(several) => out.extend(several),
             None => out.push(s),
         }
@@ -41,35 +46,185 @@ pub fn laid(p: &Closed, body: &mut Vec<Stmt>) {
 /// `a = b = c`: the places, the first first, and what they get.
 fn chain(e: &Expr) -> Option<(Vec<&Expr>, &Expr)> {
     let (mut places, mut at) = (Vec::new(), e);
-    while let ExprKind::Assign { target, value } = &at.kind {
-        places.push(&**target);
-        at = value;
+    loop {
+        match &at.kind {
+            ExprKind::Assign { target, value } => {
+                places.push(&**target);
+                at = value;
+            }
+            ExprKind::Cast(of) if of.ty.is_prim() && matches!(of.kind, ExprKind::Assign { .. }) => at = of,
+            _ => break,
+        }
     }
     (places.len() > 1).then_some((places, at))
 }
 
+/// `a = b = c` as `b = c` and `a = b`, or as `b = 0` and `a = 0`.
 fn assigned(p: &Closed, e: &Expr) -> Option<Vec<Stmt>> {
     let (places, value) = chain(e)?;
     // Simple places read well as they are, each from the one before.
     if places.iter().all(|t| pure(t) || matches!(&t.kind, ExprKind::Local(_))) {
         return None;
     }
-    let constant = match &value.kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Null | ExprKind::Str(_) => true,
-        ExprKind::Local(n) => !places.iter().any(|t| matches!(&t.kind, ExprKind::Local(m) if m == n)),
-        _ => false,
-    };
-    // Where the places are found must not depend on what the others get.
+    // Where the places are found must not depend on what the others get, or on what the value does.
     let roots: Vec<&str> = places.iter().filter_map(|t| root(t)).collect();
-    if !constant || roots.len() < places.len() || places.iter().any(|t| !settled(p, t, &roots, true)) {
+    if roots.len() < places.len() || places.iter().any(|t| !settled(p, t, &roots, true)) {
         return None;
     }
-    let one = |target: &Expr| {
-        let kind = ExprKind::Assign { target: Box::new(target.clone()), value: Box::new(value.clone()) };
-        let e = Expr { id: 0, ty: target.ty.clone(), line: e.line, kind };
-        Stmt { line: e.line, kind: StmtKind::Expr(e) }
+    let same = match &value.kind {
+        ExprKind::Local(n) => !places.iter().any(|t| matches!(&t.kind, ExprKind::Local(m) if m == n)),
+        _ => constant(value),
     };
-    Some(places.into_iter().map(one).collect())
+    let copied = places.iter().all(|t| t.ty.is_prim());
+    if !same && (!copied || !quiet(value)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    last_first(e, same, &mut out);
+    // What does not depend on the others comes in the order it is written in.
+    if same && places.iter().all(|t| t.ty == value.ty) {
+        out.reverse();
+    }
+    Some(out)
+}
+
+/// `return x = f();` as what it does and what it gives, and `if (..) { ..; return x; } return x;` with
+/// one end for both.
+pub fn returns(body: &mut Vec<Stmt>) {
+    crate::dissolve::each_list(body, &mut |list| {
+        if let Some(Stmt { kind: StmtKind::Return(Some(e)), .. }) = list.last()
+            && returned(e)
+            && let Some(several) = given_back(e)
+        {
+            list.pop();
+            list.extend(several);
+        }
+        // Both ways of the last choice end the same.
+        if let Some(Stmt { kind: StmtKind::If { t, e, .. }, .. }) = list.last_mut()
+            && let (Some(a), Some(b)) = (t.last(), e.last())
+            && same_end(a, b)
+        {
+            t.pop();
+            let end = e.pop();
+            list.extend(end);
+        } else if let [.., Stmt { kind: StmtKind::If { t, e, .. }, .. }, end] = &mut list[..]
+            && e.is_empty()
+            && t.len() > 1
+            && same_end(&t[t.len() - 1], end)
+        {
+            t.pop();
+        }
+        // A choice that does nothing on its first way, on the other.
+        if let [.., Stmt { kind: StmtKind::If { c, t, e }, .. }, _] = &mut list[..]
+            && t.is_empty()
+            && !e.is_empty()
+        {
+            std::mem::swap(t, e);
+            *c = crate::tidy::not(c);
+        }
+    });
+}
+
+/// `return x;` twice.
+fn same_end(a: &Stmt, b: &Stmt) -> bool {
+    matches!((&a.kind, &b.kind), (StmtKind::Return(Some(a)), StmtKind::Return(Some(b)))
+        if crate::fill::same(a, b))
+}
+
+/// Whether a `return` of the value assigns something first: `return memo[n] = f(n - 1) + f(n - 2)`.
+fn returned(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Assign { .. } => true,
+        ExprKind::Cast(e) => returned(e),
+        ExprKind::Cond { t, e, .. } => returned(t) || returned(e),
+        _ => false,
+    }
+}
+
+/// `memo[n] = f(n)` and `return memo[n]`; for a choice, one of two such ends.
+fn given_back(e: &Expr) -> Option<Vec<Stmt>> {
+    let one = |kind| Stmt { line: e.line, kind };
+    if let ExprKind::Cond { c, t, e: other } = &e.kind {
+        let kind = StmtKind::If { c: (**c).clone(), t: given_back(t)?, e: given_back(other)? };
+        return Some(vec![one(kind)]);
+    }
+    let (mut before, value) = kept(e).or_else(|| (!returned(e)).then(|| (Vec::new(), e.clone())))?;
+    before.push(one(StmtKind::Return(Some(value))));
+    Some(before)
+}
+
+/// `x = v` as the value of something: the assignment on its own, and `x`.
+fn kept(e: &Expr) -> Option<(Vec<Stmt>, Expr)> {
+    match &e.kind {
+        ExprKind::Assign { target, value } if !returned(value) => {
+            let mut names = Vec::new();
+            walk_expr(
+                target,
+                &mut |x| names.extend(root(x).filter(|_| !matches!(x.kind, ExprKind::Index { .. }))),
+                &mut |_| {},
+            );
+            let mut still = quiet(target) && !matches!(target.kind, ExprKind::Local(_));
+            let mut see = |x: &Expr| {
+                if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &x.kind {
+                    still &= root(target).is_some_and(|n| !names.contains(&n));
+                }
+            };
+            walk_expr(value, &mut see, &mut |_| {});
+            let s = Stmt { line: e.line, kind: StmtKind::Expr(Expr { id: 0, ..e.clone() }) };
+            still.then(|| (vec![s], (**target).clone()))
+        }
+        ExprKind::Cast(of) => {
+            let (before, value) = kept(of)?;
+            Some((before, Expr { kind: ExprKind::Cast(Box::new(value)), ..e.clone() }))
+        }
+        _ => None,
+    }
+}
+
+/// The assignments in `e`, the last first, and what stands for its value once they are done.
+/// `same`: the value itself does.
+fn last_first(e: &Expr, same: bool, out: &mut Vec<Stmt>) -> Expr {
+    match &e.kind {
+        ExprKind::Assign { target, value } => {
+            let value = last_first(value, same, out);
+            let gives = if same { value.clone() } else { (**target).clone() };
+            let kind = ExprKind::Assign { target: target.clone(), value: Box::new(value) };
+            let e = Expr { id: 0, ty: target.ty.clone(), line: e.line, kind };
+            out.push(Stmt { line: e.line, kind: StmtKind::Expr(e) });
+            gives
+        }
+        ExprKind::Cast(of) if matches!(of.kind, ExprKind::Assign { .. }) => {
+            Expr { kind: ExprKind::Cast(Box::new(last_first(of, same, out))), ..e.clone() }
+        }
+        _ => e.clone(),
+    }
+}
+
+fn constant(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Null
+        | ExprKind::Str(_)
+        | ExprKind::Enum { .. } => true,
+        ExprKind::Cast(of) | ExprKind::Unary { e: of, .. } => e.ty.is_prim() && constant(of),
+        _ => false,
+    }
+}
+
+/// Whether working out the value changes nothing.
+fn quiet(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Index { array, index } => quiet(array) && quiet(index),
+        ExprKind::Field { obj, .. } => quiet(obj),
+        ExprKind::Binary { l, r, .. } => quiet(l) && quiet(r),
+        ExprKind::Cast(e) | ExprKind::Unary { e, .. } => quiet(e),
+        ExprKind::Cond { c, t, e } => quiet(c) && quiet(t) && quiet(e),
+        ExprKind::Op(name, args) if name == "list.get" || name == "str.char_at" => args.iter().all(quiet),
+        _ => pure(e),
+    }
 }
 
 /// The name of the local or field that a place is in.

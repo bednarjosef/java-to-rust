@@ -648,6 +648,7 @@ whole-program/FunctionsThatFill
 whole-program/FuturesOfAPool
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
+whole-program/GivenBackAndKept
 whole-program/GivenBackOrMissing
 whole-program/HandedIterators
 whole-program/HandedOnEverywhere
@@ -818,6 +819,7 @@ whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SettingsInLines
+whole-program/SeveralAtOnce
 whole-program/SharedNotes
 whole-program/ShelfOfMakers
 whole-program/SignsOfComparisons
