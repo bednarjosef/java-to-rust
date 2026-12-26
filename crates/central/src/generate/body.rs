@@ -1841,15 +1841,22 @@ impl Gen<'_> {
 
     /// What every way out of a fallible function without a value ends with.
     pub fn throw(&mut self, e: &Expr, tail: bool) -> String {
-        self.top = true;
-        let v = self.val(e, false);
-        self.top = false;
-        let error = self.to_own(v, Some(e), false, true).0;
         let fate = match &e.ty {
             Type::Class(..) if crate::failures::of_cast(e) => self.cast_fate(),
             Type::Class(c, _) => self.fate(c, false),
             _ => Fate::End,
         };
+        if fate == Fate::End
+            && let Some(code) = self.panic_text(e)
+        {
+            // Nobody gets the failure, so that it need not keep what it tells.
+            self.panics = true;
+            return format!("panic!({code}){}", if tail { "" } else { ";" });
+        }
+        self.top = true;
+        let v = self.val(e, false);
+        self.top = false;
+        let error = self.to_own(v, Some(e), false, true).0;
         self.raise(error, Some(e), fate, tail)
     }
 
@@ -2626,7 +2633,25 @@ impl Gen<'_> {
         };
         let from = tight(&v.code, v.prec, ATOM);
         let (pattern, items) = if others > reads {
-            (format!("({rust}, {word}{c})"), format!("{from}.chars().enumerate()"))
+            // A place in a text is one of its bytes.
+            let mut place = false;
+            walk(
+                body,
+                &mut |e| {
+                    if let ExprKind::Op(op, args) = &e.kind
+                        && op.starts_with("str.")
+                        && op != "str.char_at"
+                    {
+                        let named = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+                        args.iter()
+                            .skip(1)
+                            .for_each(|a| walk_expr(a, &mut |e| place |= named(e), &mut |_| {}));
+                    }
+                },
+                &mut |_| {},
+            );
+            let each = if place { "char_indices()" } else { "chars().enumerate()" };
+            (format!("({rust}, {word}{c})"), format!("{from}.{each}"))
         } else {
             (format!("{word}{c}"), format!("{from}.chars(){}", if back { ".rev()" } else { "" }))
         };

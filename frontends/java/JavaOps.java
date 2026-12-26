@@ -111,7 +111,7 @@ final class JavaOps {
         types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
-        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
+        types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer", "java.lang.Appendable");
         types("Str", "java.lang.String", "java.lang.CharSequence");
         types("Any", "java.lang.Object", "java.io.Serializable", "java.lang.Record", "java.lang.Number",
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
@@ -135,6 +135,7 @@ final class JavaOps {
             isIntToByteExact/1=int.fits_i8 isIntToShortExact/1=int.fits_i16 isIntToCharExact/1=int.fits_u16
             isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
             isLongToIntExact/1=int.fits_i32""");
+        ops("java.nio.charset.UnsupportedCharsetException java.nio.charset.IllegalCharsetNameException", "getCharsetName/0=exc.message");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");

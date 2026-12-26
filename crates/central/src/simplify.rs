@@ -34,10 +34,12 @@ pub fn simplify(p: &mut Closed) {
         crate::early::early(body);
         crate::shifted::shifted(body);
         crate::subjects::subjects(body, &fixed);
+        crate::tested::known(body);
         rewrite_stmts(body, &mut |e| expr(p, &strict, of, e));
         chains(if missing { &p.needed } else { &none }, body);
         crate::tested::usual(body);
         crate::tested::ends(body);
+        crate::tested::starts(body);
         if !constructor {
             crate::tested::tested(&changing, body);
         }
@@ -1132,13 +1134,16 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             let op = if matches!(things.ty, Type::Set(_)) { "set.first" } else { "list.first" };
             Some(ExprKind::Op(op.into(), vec![things]))
         }
-        // `new int[][] {null}[0]`
+        // `new int[] {x, y}[0]`
         ExprKind::Index { array, index }
             if let (ExprKind::Items(items), ExprKind::Int(at)) = (&array.kind, &index.kind)
-                && items.iter().all(pure)
-                && matches!(items.get(*at as usize), Some(Expr { kind: ExprKind::Null, .. })) =>
+                && *at >= 0
+                && (*at as usize) < items.len()
+                && items.iter().enumerate().all(|(i, x)| i == *at as usize || crate::infer::pure(x)) =>
         {
-            Some(ExprKind::Null)
+            let ExprKind::Int(at) = index.kind else { unreachable!("it was one") };
+            let ExprKind::Items(items) = &mut array.kind else { unreachable!("it was one") };
+            Some(items.swap_remove(at as usize).kind)
         }
         // All of a text from a place on, and all of it.
         ExprKind::Op(name, args)
@@ -1203,6 +1208,13 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 ) =>
         {
             Some(ExprKind::Bool(true))
+        }
+        ExprKind::Op(name, args)
+            if name == "equals"
+                && let [Expr { kind: ExprKind::Str(a), .. }, Expr { kind: ExprKind::Str(b), .. }] =
+                    &args[..] =>
+        {
+            Some(ExprKind::Bool(a == b))
         }
         // `Objects.equals(x, null)`
         ExprKind::Op(name, args)

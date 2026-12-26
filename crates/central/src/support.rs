@@ -81,6 +81,8 @@ const PARTS: &[Part] = &[
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("EqualMap", &["EqualMap"], &[], file!("equal_map")),
+    part("EqualSet", &["EqualSet"], &["EqualMap"], file!("equal_set")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
 ];
 
@@ -186,6 +188,8 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("fmt", "std::fmt"),
         ("Display", "std::fmt::Display"),
         ("Hash", "std::hash::Hash"),
+        ("IndexMap", "indexmap::IndexMap"),
+        ("RawEntryMut", "indexmap::map::raw_entry_v1::{RawEntryApiV1, RawEntryMut}"),
         ("Hasher", "std::hash::Hasher"),
         ("BuildHasherDefault", "std::hash::BuildHasherDefault"),
         ("PhantomData", "std::marker::PhantomData"),

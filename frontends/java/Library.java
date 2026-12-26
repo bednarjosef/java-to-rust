@@ -37,6 +37,9 @@ final class Library {
     /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
     private static final String PLAIN = "java.lang.Object";
 
+    /** Where in the program something was: what is asked for by {@code getStackTrace()}. */
+    private static final String TRACE = "java.lang.StackTraceElement";
+
     /** The files, by the name of the class they stand for. */
     private final Map<String, Path> files = new TreeMap<>();
     /** Single methods of classes that are the library's. */
@@ -64,7 +67,10 @@ final class Library {
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
             "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("),
             "FileInputStream", Pattern.compile("\\bFiles\\.newInputStream\\("),
-            "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("));
+            "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("),
+            "CharsetDecoder", Pattern.compile("\\.newDecoder\\(\\)"),
+            "CharsetEncoder", Pattern.compile("\\.newEncoder\\(\\)"),
+            "StackTraceElement", Pattern.compile("\\b(getStackTrace|fillInStackTrace)\\(\\)"));
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
@@ -257,6 +263,7 @@ final class Library {
             }
         }
         boolean objects = here.contains(PLAIN);
+        boolean traces = here.contains(TRACE);
         Set<String> named = new HashSet<>();
         new com.sun.tools.javac.tree.TreeTranslator() {
             /** The superclass that the name means, where one here stands for it. */
@@ -281,6 +288,29 @@ final class Library {
                     c.extending = base(c.extending);
                 }
                 super.visitClassDef(c);
+                if (traces) {
+                    c.defs = com.sun.tools.javac.util.List.from(c.defs.stream().filter(d -> !traced(d)).toList());
+                }
+            }
+
+            /** {@code trace()[0]}: the program needs one. */
+            @Override
+            public void visitIndexed(JCArrayAccess a) {
+                if (traces && a.indexed instanceof JCMethodInvocation m && called(m).equals("getStackTrace")) {
+                    result = a;
+                    return;
+                }
+                super.visitIndexed(a);
+            }
+
+            @Override
+            public void visitExec(JCExpressionStatement s) {
+                boolean set = traces && s.expr instanceof JCMethodInvocation m
+                        && (called(m).equals("fillInStackTrace") && m.args.isEmpty() || called(m).equals("setStackTrace") && harmless(m.args, Set.of()));
+                super.visitExec(s);
+                if (set) {
+                    result = tree.at(s.pos).Skip();
+                }
             }
 
             @Override
@@ -306,7 +336,16 @@ final class Library {
             @Override
             public void visitApply(JCMethodInvocation m) {
                 super.visitApply(m);
-                String name = m.meth instanceof JCFieldAccess of ? of.name.toString() : m.meth instanceof JCIdent id ? id.name.toString() : "";
+                String name = called(m);
+                if (traces && name.equals("getStackTrace") && m.args.isEmpty()) {
+                    result = apply(m.pos, qualified(tree, PREFIX + TRACE + ".none", m.pos));
+                    return;
+                }
+                if (traces && name.equals("fillInStackTrace") && m.args.isEmpty()) {
+                    result = m.meth instanceof JCFieldAccess of && !of.selected.toString().equals("super") ? of.selected
+                            : tree.at(m.pos).Ident(JavaFrontend.table.fromString("this"));
+                    return;
+                }
                 if (m.meth instanceof JCFieldAccess of && m.args.isEmpty() && here.contains("java.lang.Texts")
                         && (name.equals("stripIndent") || name.equals("translateEscapes"))) {
                     result = apply(m.pos, qualified(tree, PREFIX + "java.lang.Texts." + name, m.pos), of.selected);
@@ -329,13 +368,18 @@ final class Library {
                 }
                 if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
                         && !m.args.isEmpty() && here.contains("java.io.FileInputStream") && name.equals("newInputStream")) {
-                    result = make(m.pos, "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
+                    result = make(m.pos, IO + "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
                     return;
                 }
                 if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
                         && m.args.size() == 1 && here.contains("java.io.FileReader") && name.equals("newBufferedReader")) {
-                    result = make(m.pos, "BufferedReader",
-                            make(m.pos, "FileReader", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile")))));
+                    result = make(m.pos, IO + "BufferedReader",
+                            make(m.pos, IO + "FileReader", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile")))));
+                    return;
+                }
+                if (m.meth instanceof JCFieldAccess of && m.args.isEmpty() && here.contains("java.nio.charset.CharsetDecoder")
+                        && (name.equals("newDecoder") || name.equals("newEncoder"))) {
+                    result = make(m.pos, "java.nio.charset.Charset" + name.substring(3), of.selected);
                     return;
                 }
                 if (name.equals("getResourceAsStream") && m.args.size() == 1 && here.contains("java.io.InputStream")) {
@@ -364,8 +408,8 @@ final class Library {
                 }
             }
 
-            private JCExpression make(int pos, String stream, JCExpression from) {
-                return tree.at(pos).NewClass(null, com.sun.tools.javac.util.List.nil(), qualified(tree, PREFIX + IO + stream, pos),
+            private JCExpression make(int pos, String name, JCExpression from) {
+                return tree.at(pos).NewClass(null, com.sun.tools.javac.util.List.nil(), qualified(tree, PREFIX + name, pos),
                         com.sun.tools.javac.util.List.of(from), null);
             }
 
@@ -403,6 +447,65 @@ final class Library {
             int at = defs.head instanceof JCPackageDecl ? 1 : 0;
             unit.defs = at == 1 ? defs.tail.prependList(more.toList()).prepend(defs.head) : defs.prependList(more.toList());
         }
+    }
+
+    private static String called(JCMethodInvocation m) {
+        return m.meth instanceof JCFieldAccess of ? of.name.toString() : m.meth instanceof JCIdent id ? id.name.toString() : "";
+    }
+
+    /** A {@code fillInStackTrace()} of the program's own, which does nothing else than that. */
+    private static boolean traced(JCTree def) {
+        if (!(def instanceof JCMethodDecl m && m.name.contentEquals("fillInStackTrace") && m.params.isEmpty() && m.body != null)) {
+            return false;
+        }
+        Set<String> locals = new HashSet<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                locals.add(v.name.toString());
+                super.visitVarDef(v);
+            }
+        }.scan(m.body);
+        return harmless(List.of(m.body), locals);
+    }
+
+    /** Whether the code changes only what the locals have, and calls nothing that could do more. */
+    private static boolean harmless(List<? extends JCTree> code, Set<String> locals) {
+        boolean[] only = {true};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private void changes(JCExpression e) {
+                only[0] &= e instanceof JCIdent id && locals.contains(id.name.toString());
+            }
+
+            @Override
+            public void visitAssign(JCAssign a) {
+                changes(a.lhs);
+                super.visitAssign(a);
+            }
+
+            @Override
+            public void visitAssignop(JCAssignOp a) {
+                changes(a.lhs);
+                super.visitAssignop(a);
+            }
+
+            @Override
+            public void visitUnary(JCUnary u) {
+                if (u.getTag().isIncOrDecUnaryOp()) {
+                    changes(u.arg);
+                }
+                super.visitUnary(u);
+            }
+
+            @Override
+            public void visitApply(JCMethodInvocation m) {
+                String name = called(m);
+                only[0] &= name.startsWith("get") || name.endsWith("StackTrace") || Set.of("none", "equals", "size", "length", "toArray").contains(name)
+                        || m.meth instanceof JCFieldAccess of && of.selected instanceof JCIdent id && locals.contains(id.name.toString());
+                super.visitApply(m);
+            }
+        }.scan(com.sun.tools.javac.util.List.from(code));
+        return only[0];
     }
 
     /** What stands for one of the three streams that every program has. */

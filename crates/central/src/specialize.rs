@@ -532,6 +532,16 @@ impl Closed {
         self.made(class).filter_map(|c| Some((c.clone(), self.implementation(c, method)?))).collect()
     }
 
+    /// The classes whose code such a call can run, each once.
+    pub fn owners<'a>(&'a self, class: &'a str, method: &str) -> Vec<&'a str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for of in self.made(class) {
+            out.extend(self.runs(of, method).filter(|o| seen.insert(o)));
+        }
+        out
+    }
+
     pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {
         self.classes.get(class).into_iter().flat_map(|c| &c.supers).filter_map(|s| match s {
             Type::Class(n, _) => Some(n.as_str()),

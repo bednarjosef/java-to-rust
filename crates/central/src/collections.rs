@@ -39,6 +39,7 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
         out.clone_from(p);
     }
     if !lists.is_empty() {
+        singles(p, f, &lists, &mut out);
         let missing =
             |e: &Expr| hands_on(e) && f.exprs.get(e.id as usize).copied().flatten().is_none_or(|t| f.null(t));
         let of = Of {
@@ -54,6 +55,76 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     }
     crate::simplify::simplify(&mut out);
     Some(out)
+}
+
+/// A set of one element, or none, that is made for a place that gets lists too, is such a list.
+fn singles(p: &Closed, f: &Facts, lists: &HashSet<u32>, out: &mut Closed) {
+    let is_list = |t: &Type| matches!(t, Type::List(_));
+    let made = |e: &mut Expr| {
+        let of_lists = |e: &Expr| {
+            let t = f.exprs.get(e.id as usize).copied().flatten();
+            t.is_some_and(|t| lists.contains(&f.root(t.node)))
+        };
+        if let ExprKind::Op(op, args) = &mut e.kind
+            && op == "set.of"
+            && matches!(&args[..], [] | [Expr { kind: ExprKind::Items(_), .. }])
+            && args.iter().all(|a| matches!(&a.kind, ExprKind::Items(items) if items.len() < 2))
+            && let Type::Set(of) = &e.ty
+        {
+            let ty = Type::List(of.clone());
+            if of_lists(e) {
+                e.ty = ty;
+                if let ExprKind::Op(op, _) = &mut e.kind {
+                    *op = "list.of".into();
+                }
+            }
+        }
+    };
+    fn each(e: &mut Expr, made: &impl Fn(&mut Expr)) {
+        match &mut e.kind {
+            ExprKind::Cond { t, e, .. } => {
+                each(t, made);
+                each(e, made);
+            }
+            _ => made(e),
+        }
+    }
+    fn given(s: &mut Stmt, made: &impl Fn(&mut Expr)) {
+        if let StmtKind::Return(Some(e)) = &mut s.kind {
+            each(e, made);
+        }
+        own_bodies(s, &mut |body| body.iter_mut().for_each(|s| given(s, made)));
+    }
+    let mut at_places = |e: &mut Expr| {
+        let to = crate::there::targets(p, e);
+        match &mut e.kind {
+            ExprKind::Call { args, .. } | ExprKind::New { args, .. } if !to.is_empty() => {
+                for (i, a) in args.iter_mut().enumerate() {
+                    let takes = |k| p.methods.get(k).and_then(|m| m.params.get(i));
+                    if to.iter().all(|k| takes(k).is_some_and(|q| is_list(&q.ty))) {
+                        each(a, &made);
+                    }
+                }
+            }
+            ExprKind::Assign { target, value, .. } if is_list(&target.ty) => each(value, &made),
+            _ => {}
+        }
+    };
+    for m in out.methods.values_mut() {
+        let gives = is_list(&m.ret);
+        let Some(body) = &mut m.body else { continue };
+        rewrite_stmts(body, &mut at_places);
+        if gives {
+            body.iter_mut().for_each(|s| given(s, &made));
+        }
+        crate::unrelated::every(body, &mut |s| {
+            if let StmtKind::Let { init: Some(e), ty, .. } = &mut s.kind
+                && is_list(ty)
+            {
+                each(e, &made);
+            }
+        });
+    }
 }
 
 /// Whether the value is one that something else had before, and not one that is made here.

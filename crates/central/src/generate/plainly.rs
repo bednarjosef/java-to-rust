@@ -294,6 +294,43 @@ impl Look<'_> {
         Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
     }
 
+    /// `if at == Some(0)`, for `if let Some(n) = at && n == 0`, where nothing else asks for `n`.
+    fn known(&self, cond: &Expr, body: &Block) -> Option<String> {
+        let mut all = Vec::new();
+        parts(cond, true, &mut all);
+        let mut said: Vec<&str> = all.iter().map(|e| self.at(*e)).collect();
+        for (n, part) in all.iter().enumerate() {
+            let Expr::Let(l) = part else { continue };
+            let Pat::TupleStruct(some) = &*l.pat else { continue };
+            let Some(Pat::Ident(name)) = some.elems.first().filter(|_| some.path.is_ident("Some")) else {
+                continue;
+            };
+            if name.by_ref.is_some() || times(cond.to_token_stream(), &name.ident) != 2 {
+                continue;
+            }
+            let number =
+                |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_) | syn::Lit::Char(_)));
+            let test = |e: &&Expr| match e {
+                Expr::Binary(b) if matches!(b.op, BinOp::Eq(_)) && number(&b.right) => {
+                    super::syntax::is_name(&b.left, &name.ident.to_string()).then(|| at(&*b.right))
+                }
+                _ => None,
+            };
+            let Some((m, value)) = all.iter().enumerate().skip(n + 1).find_map(|(m, e)| Some((m, test(e)?)))
+            else {
+                continue;
+            };
+            if times(body.to_token_stream(), &name.ident) > 0 {
+                continue;
+            }
+            let new = format!("{} == Some({})", self.at(&*l.expr), &self.text[value]);
+            said[n] = &new;
+            said.remove(m);
+            return Some(said.join(" && "));
+        }
+        None
+    }
+
     /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
     fn asserted(&self, i: &syn::ExprIf) -> Option<String> {
         let mac = match &i.then_branch.stmts[..] {
@@ -945,7 +982,13 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
-            Expr::If(i) => self.chosen(i),
+            Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
+                Some(new) => {
+                    self.found.push((at(&*i.cond), new));
+                    return;
+                }
+                None => self.chosen(i),
+            },
             Expr::MethodCall(m) => self.called(m),
             Expr::Unary(u) => self.none(u),
             Expr::Match(m) => match self.arms(m) {
@@ -1039,6 +1082,17 @@ mod tests {
         becomes("g((!s || x > 1) && s);", "g(x > 1 && s);");
         becomes("g(x > 1 && (0 & 1 == 0 || y > 2));", "g(x > 1);");
         stays("g(h() || h());");
+    }
+
+    #[test]
+    fn what_is_known_inside_is_compared_as_a_whole() {
+        becomes("if let Some(n) = at && n == 0 && s {\ng(x);\n}", "if at == Some(0) && s {\ng(x);\n}");
+        becomes(
+            "if s && let Some(c) = next() && y > 1 && c == 'a' {\ng(x);\n}",
+            "if s && next() == Some('a') && y > 1 {\ng(x);\n}",
+        );
+        stays("if let Some(n) = at && n == 0 {\ng(n);\n}");
+        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}\"));\n}");
     }
 
     #[test]

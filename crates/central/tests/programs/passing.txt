@@ -477,6 +477,7 @@ features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextReadBeforeItChanges
 features/TextStillGrowing
+features/TextsOfFailures
 features/TextsOfOneCharacter
 features/ThenGoesOn
 features/ThreeLevelConstructors
@@ -561,6 +562,7 @@ whole-program/AbsentKeysLookedUp
 whole-program/ActionsOfKinds
 whole-program/AddedLists
 whole-program/AddedUnlessThere
+whole-program/AddressesResolved
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
@@ -588,6 +590,7 @@ whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
+whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
 whole-program/ByOwner
@@ -633,6 +636,7 @@ whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CountersInTheirLoops
+whole-program/CountsInTries
 whole-program/CovariantStringJoiner
 whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
@@ -643,6 +647,7 @@ whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
 whole-program/EmptyRows
+whole-program/EncodingsNamed
 whole-program/EndOfText
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
@@ -650,7 +655,9 @@ whole-program/EnumConstantSuperCalls
 whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
+whole-program/EnumsThatCheck
 whole-program/EqualByWhatIsIn
+whole-program/EqualOrMissing
 whole-program/EqualToItselfAlone
 whole-program/EqualWhereSaid
 whole-program/EscapesInText
@@ -683,6 +690,7 @@ whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FormsOfNumbers
 whole-program/FoundAtStart
+whole-program/FoundByName
 whole-program/FoundOrNoUse
 whole-program/FramesFilled
 whole-program/FunctionsInPlace
@@ -726,10 +734,13 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysThatMayMiss
+whole-program/KeysThatSayEqual
 whole-program/KeysWithMaps
 whole-program/KeysWithOwnEquals
 whole-program/KindOfItsOwn
 whole-program/KindsAsked
+whole-program/KindsHandedOn
 whole-program/KindsInPlay
 whole-program/KindsOfCharacters
 whole-program/KindsOfPaths
@@ -787,6 +798,7 @@ whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
 whole-program/MatrixPowers
+whole-program/MaybeOfAnotherClass
 whole-program/MaybeSetsForLists
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
@@ -905,6 +917,7 @@ whole-program/RunningEffects
 whole-program/SaidPlainly
 whole-program/SameBoxes
 whole-program/SameFromTheStart
+whole-program/SameKindAsOther
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
 whole-program/SameUnitAgain
@@ -919,6 +932,7 @@ whole-program/SeveralAtOnce
 whole-program/SharedNotes
 whole-program/ShelfOfMakers
 whole-program/SignsOfComparisons
+whole-program/SinglesForLists
 whole-program/SingletonIteration
 whole-program/SinkOfChars
 whole-program/SkipListValues
@@ -935,6 +949,7 @@ whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
 whole-program/StartsAndRests
+whole-program/StartsAnyCase
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StaticsMadeOfStatics
@@ -962,6 +977,7 @@ whole-program/TextEncodings
 whole-program/TextLayout
 whole-program/TextsInMaps
 whole-program/TextsOfObjects
+whole-program/TextsOfTwoKinds
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween
@@ -991,6 +1007,7 @@ whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WhatAllKindsHave
+whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj
 whole-program/WidenedOnTheWay
 whole-program/WithOneThingChanged
