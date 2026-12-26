@@ -228,7 +228,10 @@ impl Gen<'_> {
             return false;
         }
         let class = self.failure_class("Null");
-        !matches!(self.fate(&class, true), Fate::End | Fate::Bare)
+        self.doing.push(e.id);
+        let fate = self.fate(&class, true);
+        self.doing.pop();
+        !matches!(fate, Fate::End | Fate::Bare)
     }
 
     /// The one kind of index that is left to Rust where a guard sees it: what its panic says is

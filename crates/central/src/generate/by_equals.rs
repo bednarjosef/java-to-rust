@@ -68,7 +68,9 @@ impl Gen<'_> {
         }
         let key = node.args[0];
         let Shape::Class(c) = self.f.shape(key) else { return None };
-        if !self.pooled(c) || node.made.contains(&Made::Tree) || !self.asks_contents(c) {
+        // One that finds its keys by which they are asks none of them.
+        let asks = !node.made.contains(&Made::Tree) && !node.made.contains(&Made::Identity);
+        if !self.pooled(c) || !asks || !self.asks_contents(c) {
             return None;
         }
         let keys = self.known.keys.get_or_init(|| keys(self.p, self.f));

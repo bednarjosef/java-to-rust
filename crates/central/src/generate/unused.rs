@@ -586,12 +586,18 @@ impl<'a> Program<'a> {
         match e {
             Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
             Expr::Field(f) => quiet(&f.base),
-            Expr::Index(i) => quiet(&i.expr) && quiet(&i.index),
+            // A place that is not there ends the program, and so does a division by 0.
+            Expr::Index(i) => quiet(&i.expr) && matches!(&*i.index, Expr::Lit(_)),
             Expr::Reference(r) => quiet(&r.expr),
             Expr::Unary(u) => quiet(&u.expr),
             Expr::Cast(c) => quiet(&c.expr),
             Expr::Paren(p) => quiet(&p.expr),
-            Expr::Binary(b) => !super::syntax::is_assignment(&b.op) && quiet(&b.left) && quiet(&b.right),
+            Expr::Binary(b) => {
+                let divides = matches!(b.op, syn::BinOp::Div(_) | syn::BinOp::Rem(_));
+                !super::syntax::is_assignment(&b.op)
+                    && quiet(&b.left)
+                    && if divides { matches!(&*b.right, Expr::Lit(_)) } else { quiet(&b.right) }
+            }
             Expr::Tuple(t) => t.elems.iter().all(quiet),
             Expr::Array(a) => a.elems.iter().all(quiet),
             Expr::Range(r) => r.start.iter().chain(&r.end).all(|e| quiet(e)),
