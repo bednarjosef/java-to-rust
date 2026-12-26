@@ -621,6 +621,7 @@ whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CountersInTheirLoops
+whole-program/CountsInTries
 whole-program/CovariantStringJoiner
 whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
