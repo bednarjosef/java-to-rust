@@ -660,6 +660,7 @@ fn look_at<'a>(
     let mut others: HashSet<&str> = HashSet::new();
     let mut under: Vec<MethodKey> = Vec::new();
     let mut fails = false;
+    let mut gone_through: Kinds = 0;
     let mut assigns = |e: &'a Expr| {
         if let ExprKind::Assign { target, value } = &e.kind
             && let ExprKind::Local(n) = &target.kind
@@ -677,6 +678,7 @@ fn look_at<'a>(
             own.insert(name);
         }
         StmtKind::Throw(_) => fails = true,
+        StmtKind::Each { over, .. } => gone_through |= within(&over.ty),
         _ => {}
     });
     own.retain(|n| !others.contains(n));
@@ -685,6 +687,7 @@ fn look_at<'a>(
     let (mut told, mut compared): (HashSet<&Type>, HashSet<&Type>) = (HashSet::new(), HashSet::new());
     let deeds = &mut out.deeds;
     deeds.acts |= fails;
+    deeds.looks |= gone_through;
     walk(
         body,
         &mut |e| match &e.kind {

@@ -164,6 +164,43 @@ pub fn conflicts(place: &str, arg: &str) -> bool {
     whole(arg, root) || indexed && same || !place.contains('.')
 }
 
+/// Whether finding the object or array `e` takes nothing but fields and elements, none of which can be the
+/// place `target` that gets another value: `grid[0]` for `grid[0][at]`.
+fn only_leads(e: &Expr, target: &Expr) -> bool {
+    let mut leads = true;
+    let mut step = |e: &Expr| {
+        leads &= match (&e.kind, &target.kind) {
+            (ExprKind::Field { class, name, .. }, ExprKind::Field { class: of, name: given, .. }) => {
+                (class, name) != (of, given)
+            }
+            (ExprKind::Index { array, .. }, ExprKind::Index { array: of, .. }) => array.ty != of.ty,
+            (
+                ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Static { .. }
+                | ExprKind::Cast(_)
+                | ExprKind::Local(_)
+                | ExprKind::This
+                | ExprKind::Enum { .. }
+                | ExprKind::Int(_)
+                | ExprKind::Char(_)
+                | ExprKind::Str(_)
+                | ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Is { .. }
+                | ExprKind::Cond { .. },
+                _,
+            ) => true,
+            (ExprKind::Op(op, args), _) => {
+                crate::touches::reads(op) && !args.iter().any(|a| matches!(a.ty, Type::Array(_)))
+            }
+            _ => false,
+        };
+    };
+    walk_expr(e, &mut step, &mut |_| {});
+    leads
+}
+
 /// The name that the library has for a number.
 fn known_number(text: &str, kind: &str) -> Option<(String, u8)> {
     use std::f64::consts::*;
@@ -3161,7 +3198,12 @@ impl Gen<'_> {
             );
             crate::infer::pure(e) && !moves
         };
-        let again = |e: &Expr| crate::infer::pure(e) || !self.plan.touches.ordered(self.p, e, whole);
+        let touches = &self.plan.touches;
+        let again = |e: &Expr| {
+            crate::infer::pure(e)
+                || !touches.ordered(self.p, e, whole)
+                || only_leads(e, target) && !touches.ordered(self.p, e, value)
+        };
         let array = match &target.kind {
             ExprKind::Index { array, .. } => array,
             ExprKind::Field { obj, .. } => obj,
