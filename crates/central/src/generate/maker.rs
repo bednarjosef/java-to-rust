@@ -151,7 +151,7 @@ fn long(
             end = i + 1;
         }
     }
-    if empty.fields.len() + end - made <= LONG {
+    if values_in(empty) + end - made <= LONG {
         return None;
     }
     let first = First::of(text, &stmts[made + 1..end], &name, &changing(&main.block));
@@ -282,7 +282,7 @@ impl<'a> First<'a> {
                 && let words = words_in(value)
                 && !words.contains(name)
                 && words.is_disjoint(changing)
-                && !values.contains_key(&field)
+                && !values.keys().any(|k| within(k, &field) || within(&field, k))
             {
                 values.insert(field, text[at(value)].to_string());
             } else {
@@ -294,14 +294,39 @@ impl<'a> First<'a> {
     }
 
     fn fields(&self, text: &str, empty: &syn::ExprStruct) -> Option<String> {
+        self.fields_of(text, empty, "")
+    }
+
+    /// The fields of the part `of`, or of all.
+    fn fields_of(&self, text: &str, empty: &syn::ExprStruct, of: &str) -> Option<String> {
         let one = |field: &syn::FieldValue| {
             let syn::Member::Named(n) = &field.member else { return None };
             let n = n.to_string();
-            let value = self.values.get(&n).map_or(&text[at(&field.expr)], String::as_str);
+            let start = format!("{of}{n}.");
+            if self.values.keys().any(|k| k.starts_with(&start)) {
+                let Expr::Struct(part) = &field.expr else { return None };
+                let fields = self.fields_of(text, part, &start)?;
+                return Some(format!("{n}: {} {{ {fields} }}", &text[at(&part.path)]));
+            }
+            let value = self.values.get(&format!("{of}{n}")).map_or(&text[at(&field.expr)], String::as_str);
             Some(if value == n { n } else { format!("{n}: {value}") })
         };
         Some(empty.fields.iter().map(one).collect::<Option<Vec<_>>>()?.join(", "))
     }
+}
+
+/// Whether the one place is the other, or in it.
+fn within(place: &str, other: &str) -> bool {
+    place.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// How many values there are to an object and its parts.
+fn values_in(made: &syn::ExprStruct) -> usize {
+    let in_field = |f: &syn::FieldValue| match &f.expr {
+        Expr::Struct(part) => values_in(part),
+        _ => 1,
+    };
+    made.fields.iter().map(in_field).sum()
 }
 
 fn words_in(node: &impl quote::ToTokens) -> HashSet<String> {
@@ -451,11 +476,18 @@ fn written(
     Some(format!("fn new({}) -> {result} {{\n{}{rest}\n}}", params.join(", "), start.before))
 }
 
-/// The field of the object that the statement gives a value, and the value.
+/// The field of the object that the statement gives a value, `clock.minute` for one of a part of it,
+/// and the value.
 fn given<'a>(s: &'a Stmt, name: &str) -> Option<(String, &'a Expr)> {
     let Stmt::Expr(Expr::Assign(a), Some(_)) = s else { return None };
     let Expr::Field(f) = &*a.left else { return None };
     let syn::Member::Named(n) = &f.member else { return None };
+    if let Expr::Field(part) = &*f.base
+        && is_name(&part.base, name)
+        && let syn::Member::Named(of) = &part.member
+    {
+        return Some((format!("{of}.{n}"), &*a.right));
+    }
     is_name(&f.base, name).then(|| (n.to_string(), &*a.right))
 }
 
