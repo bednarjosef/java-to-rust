@@ -73,6 +73,7 @@ pub mod stacks;
 pub mod steady;
 pub mod steps;
 mod streams;
+pub mod stripped;
 pub mod syntax;
 mod tables;
 pub mod tails;

@@ -27,6 +27,7 @@ mod begun;
 mod bodies;
 mod bounds;
 mod bridges;
+mod builders;
 mod built;
 mod cached;
 mod characters;
@@ -52,6 +53,7 @@ mod facts;
 mod failures;
 mod files;
 mod fill;
+mod flags;
 mod formats;
 mod functional;
 mod gathered;
@@ -141,6 +143,7 @@ mod views;
 mod walked;
 mod walks;
 mod whole;
+mod why;
 mod widened;
 mod wrappers;
 
@@ -421,6 +424,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    flags::improve(&mut program);
     held::improve(&mut program);
     heads::improve(&mut program);
     collectors::improve(&mut program);
@@ -590,7 +594,7 @@ fn accepted(
     }
     let mut closed = first.clone();
     let mut first = First { program: first, less: Vec::new() };
-    let (mut known, mut wanted) = (HashSet::new(), Vec::new());
+    let mut known = HashSet::new();
     let mut followed = false;
     // What is known of kinds of values, which have other numbers each time.
     let mut of_kinds: Vec<OfKind> = Vec::new();
@@ -661,9 +665,8 @@ fn accepted(
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
-        let done = left::guarded(|| {
-            oracle::settle(program, written, &facts, options, &mut known, &mut wanted, &mut write)
-        });
+        let done =
+            left::guarded(|| oracle::settle(program, written, &facts, options, &mut known, &mut write));
         known.retain(|r| {
             let (repair, kind): (fn(u32) -> Repair, u32) = match r {
                 Repair::PoolNode(kind) => (Repair::PoolNode, *kind),

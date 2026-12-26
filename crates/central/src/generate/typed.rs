@@ -5,7 +5,7 @@ use super::edits::at;
 use super::syntax::{all_functions, arguments, type_name};
 use hashbrown::HashMap;
 use syn::visit::{self, Visit};
-use syn::{Expr, Pat, Type};
+use syn::{BinOp, Expr, Pat, Type};
 
 pub struct Types {
     fields: HashMap<String, HashMap<String, Type>>,
@@ -124,6 +124,15 @@ impl Types {
                 self.field(&of, &name.to_string())?.clone()
             }
             Expr::Index(i) => element(&self.look(&i.expr, locals, deep)?)?,
+            Expr::Cast(c) => (*c.ty).clone(),
+            Expr::Unary(u) => self.look(&u.expr, locals, deep)?,
+            Expr::Binary(b) => match b.op {
+                BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => {
+                    // A number that is written out has the type of the other one.
+                    self.look(&b.left, locals, deep).or_else(|| self.look(&b.right, locals, deep))?
+                }
+                _ => return None,
+            },
             Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
             Expr::Array(a) => {
                 let (n, inside) = (a.elems.len(), a.elems.first().and_then(|e| self.look(e, locals, deep)));
@@ -151,6 +160,12 @@ impl Types {
                     return Some(plain(own(ty, &of)));
                 }
                 match m.method.to_string().as_str() {
+                    "max" | "min" | "abs" | "clamp" | "pow" | "signum" | "rem_euclid" | "div_euclid"
+                    | "sqrt" | "floor" | "ceil" | "round"
+                        if is_number(&on) =>
+                    {
+                        on
+                    }
                     "as_deref" if part(&on, 0).and_then(|t| type_name(&t)).is_some_and(|n| n == "String") => {
                         syn::parse_quote!(Option<&str>)
                     }
@@ -197,6 +212,13 @@ fn plain(ty: Type) -> Type {
         }
         _ => ty,
     }
+}
+
+/// Whether it is one of Rust's own types for numbers.
+pub fn is_number(ty: &Type) -> bool {
+    const ALL: [&str; 12] =
+        ["f32", "f64", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"];
+    type_name(ty).is_some_and(|n| ALL.contains(&n.as_str()))
 }
 
 fn named(name: &str) -> Option<Type> {

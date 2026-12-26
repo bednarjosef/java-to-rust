@@ -59,6 +59,33 @@ public class SaidPlainly {
         return sum;
     }
 
+    static int reach(int level, int radius) {
+        int reach = Math.max(level, 3);
+        reach += radius;
+        if (reach > 5) {
+            reach = level * 2;
+            reach -= radius - 1;
+        }
+        return reach * reach;
+    }
+
+    static String first(List<String> all, String start) {
+        for (String one : all) {
+            if (one.startsWith(start)) {
+                return one;
+            }
+        }
+        return null;
+    }
+
+    static String best(List<String> all, String start) {
+        String found = first(all, start);
+        if (found == null) {
+            found = first(all, start.substring(0, 1));
+        }
+        return found;
+    }
+
     static List<String> names(String all, boolean more) {
         List<String> out = new ArrayList<>();
         out.add("first");
@@ -94,6 +121,8 @@ public class SaidPlainly {
         System.out.println(only(List.of("Hidden")) + " " + only(List.of("Hidden", "Shown")));
         System.out.println(side(1, 4, false) + " " + side(4, 4, false) + " " + side(6, 4, true));
         System.out.println(dealt(new int[] {3, 4, 5}));
+        System.out.println(reach(1, 1) + " " + reach(7, 2) + " " + reach(4, -1));
+        System.out.println(best(List.of("one", "two", "three"), "th") + " " + best(List.of("one", "two"), "th"));
         System.out.println(names("a, b", true) + " " + names("a, b", false));
         System.out.println(open(true, 3) + " " + open(true, 1) + " " + open(false, 9) + " " + open(false, 77));
         System.out.println(half(20) + " " + half(100));

@@ -27,7 +27,9 @@ target/release/central Program.java --run              # builds it and runs it
 ```
 
 `--survey` counts what stands in the way of a large program without translating it, `--explain` says
-how the result came about, and `--help` lists the rest.
+how the result came about, and `--help` lists the rest. Where something is an `Option` in the Rust and
+should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
+it on, back to the one where nothing is there.
 
 ## What a front end gives
 
@@ -95,7 +97,8 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with.
+used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
+always does ([`flags.rs`](../crates/central/src/flags.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
@@ -120,7 +123,9 @@ What an object is given right after it was made, by one call after the other, it
 A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
-([`built.rs`](../crates/central/src/built.rs)). An object that looks through a text for a pattern, match
+([`built.rs`](../crates/central/src/built.rs)). A builder that gets its values over several statements,
+and then only hands on what it has, is the object from the start
+([`builders.rs`](../crates/central/src/builders.rs)): `card.cost = 3;`. An object that looks through a text for a pattern, match
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
@@ -218,12 +223,15 @@ statements in a row that are about one element of a list have it as `let unit = 
 until something else needs the list
 ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
-([`looked.rs`](../crates/central/src/generate/looked.rs)), and what is made of a value that may be missing
+([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
+that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
+([`stripped.rs`](../crates/central/src/generate/stripped.rs)); and what is made of a value that may be missing
 is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/generate/maybe.rs)). The
 objects that live in such a list are made like any others, and one function puts them there:
 `self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
-`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)). Constructors that fill
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); one that has most of
+what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
 in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
 and functions that have become the same are one ([`twins.rs`](../crates/central/src/generate/twins.rs)). A
 choice within a test is one more test, and a turn or a block that ends by itself does not say so

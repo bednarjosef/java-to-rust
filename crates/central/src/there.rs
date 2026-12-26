@@ -85,7 +85,35 @@ pub fn find(p: &Closed) -> There {
         }
     }
     out.values.extend(found);
+    handed_on(p, &mut out.values);
     out
+}
+
+/// What a method was called on that is written out where it was called: it had to be there for the
+/// call, also where the method only hands it on, as `new Subject(this)` does.
+fn handed_on(p: &Closed, out: &mut HashSet<ExprId>) {
+    let out = std::cell::RefCell::new(out);
+    let see = |e: &Expr| {
+        if p.needed.contains(&e.id) && !e.ty.is_prim() {
+            out.borrow_mut().insert(e.id);
+        }
+    };
+    for m in p.methods.values() {
+        let body = m.body.as_deref().unwrap_or_default();
+        let mut parts = |e: &Expr| match &e.kind {
+            ExprKind::New { args, .. } | ExprKind::Call { args, .. } => args.iter().for_each(see),
+            ExprKind::Assign { value, .. } => see(value),
+            _ => {}
+        };
+        walk(body, &mut parts, &mut |s| {
+            // One that the method asks about can be what tells that there are no more.
+            if let StmtKind::Let { name, init: Some(e), .. } = &s.kind
+                && !tests(body, name)
+            {
+                see(e);
+            }
+        });
+    }
 }
 
 /// Whether the statements ask if the local has a value: what they say if it has none is worth keeping.

@@ -98,7 +98,7 @@ pub struct Node {
 pub struct Facts {
     pub nodes: Vec<Node>,
     edges: Vec<Vec<Q>>,
-    on: Vec<bool>,
+    pub on: Vec<bool>,
     pub exprs: Vec<Option<Ty>>,
     pub locals: HashMap<(MethodKey, String), Ty>,
     pub fields: HashMap<(String, String), Ty>,
@@ -216,6 +216,7 @@ struct Infer<'a> {
     writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
     lent: HashSet<crate::lent::Place>,
+    why: Option<Box<crate::why::Why>>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -273,6 +274,7 @@ pub fn infer(p: &Closed) -> Facts {
         writes: Vec::new(),
         there: crate::there::find(p),
         lent: crate::lent::find(p),
+        why: crate::why::Why::asked(),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -358,6 +360,9 @@ pub fn infer(p: &Closed) -> Facts {
     }
     i.kept();
     i.solve();
+    if let Some(why) = &i.why {
+        why.write(&i.f);
+    }
     i.f.sort_keys();
     let settled = crate::settled::find(p, &i.f, &i.writes);
     (i.f.settled, i.f.given_first, i.f.begun) = (settled.nodes, settled.fields, settled.begun);
@@ -615,12 +620,18 @@ impl Infer<'_> {
 
     fn mark(&mut self, q: Q) {
         self.f.on[q as usize] = true;
+        if let Some(why) = &mut self.why {
+            why.begins(q, &self.method, self.line);
+        }
     }
 
     fn edge(&mut self, from: Q, to: Q) {
         // What is certain at 0 stays so whatever it is compared or joined with.
         if from != to && to != 0 {
             self.f.edges[from as usize].push(to);
+            if let Some(why) = &mut self.why {
+                why.leads(from, to, &self.method, self.line);
+            }
         }
     }
 
@@ -629,6 +640,9 @@ impl Infer<'_> {
         while let Some(q) = work.pop() {
             for to in std::mem::take(&mut self.f.edges[q as usize]) {
                 if !std::mem::replace(&mut self.f.on[to as usize], true) {
+                    if let Some(why) = &mut self.why {
+                        why.found(q, to);
+                    }
                     work.push(to);
                 }
             }
