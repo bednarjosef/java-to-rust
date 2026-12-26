@@ -625,6 +625,7 @@ whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn
+whole-program/EqualWhereSaid
 whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney

@@ -378,6 +378,9 @@ pub struct Gen<'a> {
     loose: BTreeSet<String>,
     this: This,
     this_class: String,
+    /// The classes of what the operation that is written looks for in a container, as the program has
+    /// them: several kinds of objects can be of one type in Rust.
+    looked_for: Vec<String>,
     ret: body::Ret,
     around: Vec<Around>,
     /// The locals of the scope of threads that is being written.
@@ -658,6 +661,7 @@ impl<'a> Gen<'a> {
             loose: BTreeSet::new(),
             this: This::None,
             this_class: String::new(),
+            looked_for: Vec::new(),
             ret: body::Ret::Nothing,
             around: Vec::new(),
             inside: HashSet::new(),

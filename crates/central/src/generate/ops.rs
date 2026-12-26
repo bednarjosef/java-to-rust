@@ -418,10 +418,27 @@ impl Gen<'_> {
     /// The class of objects that are places in a pool, and equal where their own `equals` says so.
     fn own_equals(&self, t: Ty) -> Option<String> {
         let Shape::Class(c) = self.f.shape(t) else { return None };
-        let family = self.family(c);
-        let own = |m: &String| self.p.implementation(m, "equals/1").is_some();
-        (family.storage == Storage::Pooled && !self.f.null(t) && family.members.iter().any(own))
-            .then(|| c.clone())
+        (self.pooled(c) && !self.f.null(t) && self.asks_contents(c)).then(|| c.clone())
+    }
+
+    /// Whether some object of the class is equal to another one: one whose `equals` is
+    /// `return this == other;` is not.
+    fn asks_contents(&self, class: &str) -> bool {
+        let same = |m: &Method| {
+            let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref() else {
+                return false;
+            };
+            let ExprKind::Binary { op: BinOp::Eq, l, r } = &e.kind else { return false };
+            let given = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == m.params[0].name);
+            let this = |e: &Expr| matches!(e.kind, ExprKind::This);
+            this(l) && given(r) || given(l) && this(r)
+        };
+        let key = |owner| (owner, "equals/1".to_string());
+        let of_class = |m: &&String| self.p.extends(m, class);
+        let asks = |m: &String| {
+            self.p.implementation(m, "equals/1").is_some_and(|o| !same(&self.p.methods[&key(o)]))
+        };
+        self.family(class).members.iter().filter(of_class).any(asks)
     }
 
     /// `it.equals(other, world)`, for two places in a pool.
@@ -952,8 +969,13 @@ impl Gen<'_> {
             let family = self.family(c).clone();
             if family.storage == Storage::Pooled && !self.contents_apart(t) {
                 // They are compared by their places in the pool.
-                let equal = family.members.iter().find_map(|m| self.p.implementation(m, "equals/1"));
-                if what != "Ord" && equal.is_some() {
+                let index = self.plan.family_of.get(c);
+                let mut looked_for: Vec<String> = self.looked_for.clone();
+                looked_for.retain(|c| self.plan.family_of.get(c) == index);
+                if looked_for.is_empty() {
+                    looked_for.push(c.clone());
+                }
+                if what != "Ord" && looked_for.iter().any(|c| self.asks_contents(c)) {
                     self.error(format!(
                         "looking for objects of {}, which several places share, by their equals",
                         family.name
@@ -2780,6 +2802,13 @@ impl Gen<'_> {
 
     /// An operation for what it does.
     pub fn op_effect(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
+        let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
+        let code = self.op_effect_as_is(e, name, args);
+        self.looked_for = around;
+        code
+    }
+
+    fn op_effect_as_is(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
         let top = std::mem::take(&mut self.top);
         match name {
             _ if super::body::frozen(self.f, e) => {
@@ -3450,6 +3479,13 @@ impl Gen<'_> {
 
     #[allow(clippy::too_many_lines)]
     pub fn op(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
+        let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
+        let v = self.op_as_is(e, name, args, write);
+        self.looked_for = around;
+        v
+    }
+
+    fn op_as_is(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
         let top = std::mem::take(&mut self.top);
         let ty = self.f.of(e);
         macro_rules! out {
@@ -7197,4 +7233,31 @@ fn begun(code: String) -> String {
         end if code.starts_with('{') && end < code.len() => format!("({}){}", &code[..end], &code[end..]),
         _ => code,
     }
+}
+
+/// The classes of what an operation looks for in a container, or of the keys and elements of the one
+/// that it makes. None where it could be something else.
+fn looked_for(e: &Expr, name: &str, args: &[Expr]) -> Vec<String> {
+    fn classes(t: &Type, out: &mut Vec<String>) {
+        if let Type::Class(c, _) = t {
+            out.push(c.clone());
+        }
+        t.parts().iter().for_each(|t| classes(t, out));
+    }
+    let within = |t: &Type, out: &mut Vec<String>| match t {
+        t if t.vague() => {}
+        Type::Map(k, _) => classes(k, out),
+        Type::Set(of) | Type::List(of) | Type::Deque(of) | Type::Array(of) => classes(of, out),
+        _ => {}
+    };
+    let mut out = Vec::new();
+    match name.split_once('.') {
+        _ if name == "equals" => args.iter().for_each(|a| classes(&a.ty, &mut out)),
+        Some(("map" | "set" | "list" | "deque" | "array", what)) => {
+            let made = matches!(what, "of" | "empty") || what.starts_with("new") || args.is_empty();
+            within(if made { &e.ty } else { &args[0].ty }, &mut out);
+        }
+        _ => {}
+    }
+    out
 }
