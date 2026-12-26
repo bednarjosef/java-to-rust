@@ -3,6 +3,7 @@
 //! decisions are near the complaint, and the cheapest of them moves to its next form. Every form
 //! means the same, so what rustc accepts in the end is right whichever way it got there.
 
+mod apart;
 mod stepped;
 
 use crate::afresh::Links;
@@ -21,6 +22,7 @@ use crate::generate::{
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
 use crate::left::{self, Open, Place};
+use crate::pieces::Laid;
 use crate::plan::{Decisions, Found, Plan, Repair, User};
 use crate::polish::Texts;
 use crate::specialize::{Closed, MethodKey};
@@ -31,7 +33,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// More rounds than any program needs; each moves some decision, and there are finitely many.
@@ -265,6 +267,8 @@ pub fn settle(
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
+    let shared_lent: Step = &|main, support| Some((steady::shared(main, true, &HashSet::new())?, support));
+    let shared: Step = &|main, support| Some((steady::shared(main, false, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
@@ -294,6 +298,7 @@ pub fn settle(
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+    let mostly: Step = &|main, support| Some((usual::mostly(main)?, support));
     let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
     let steps = [
         spared,
@@ -309,6 +314,8 @@ pub fn settle(
         guards,
         elements,
         lent,
+        shared_lent,
+        shared,
         cases,
         changed,
         flat,
@@ -327,10 +334,11 @@ pub fn settle(
     ];
     // Each place that these change is a matter of its own.
     let singly = [ways_to, ways_lent, maybe];
-    let last = [pieces, names, fields, maybe, cloned, kept, defaults, plain, released, one_name];
+    let last = [pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name];
     let (main, support) =
         oracle.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
     let main = used(main, &support)?;
+    let main = oracle.apart(main, &support)?;
     let main = named::plain(&main).unwrap_or(main);
     let main = plainly::without_gaps(&main).unwrap_or(main);
     passed_step("names and constructors");
@@ -1289,35 +1297,14 @@ impl Checker {
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
         passed_step("  a text for rustc");
         let mut runs = Vec::new();
+        let if_built = [if built { "--emit=mir" } else { "--emit=metadata" }];
         for (i, draft) in drafts.iter().enumerate() {
             let kept = kept.as_ref().map(|d| d.join(key(draft, built)));
             if let Some(report) = kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
                 runs.push(Err(report));
                 continue;
             }
-            let directory = self.directory.join(i.to_string());
-            let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
-            std::fs::create_dir_all(&directory).map_err(fail)?;
-            let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
-            std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
-                .map_err(fail)?;
-            let mut run = Command::new("rustc");
-            if let [one] = drafts {
-                with_threads(&mut run, one.written.main.len());
-            }
-            remembers(&mut run, draft.written.main.len(), &directory);
-            let run = run
-                .args(crate::kinds::externs(&draft.written.main)?)
-                .args(["--edition", "2024", "--error-format=json"])
-                .arg(if built { "--emit=mir" } else { "--emit=metadata" })
-                .args(["-C", "overflow-checks=off", "--out-dir"])
-                .arg(&directory)
-                .arg(directory.join("main.rs"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+            let (run, laid) = self.run(i, draft, drafts.len() == 1, &if_built)?;
             runs.push(Ok((run, laid, kept)));
         }
         let mut out = Vec::new();
@@ -1359,6 +1346,46 @@ impl Checker {
         let errors: Vec<String> = out.iter().map(|c| c.errors.len().to_string()).collect();
         passed_step(&format!("  {} errors from rustc", errors.join(", ")));
         Ok(out)
+    }
+
+    /// What rustc says of the values in the text that have another type than they should, with the types
+    /// in full, by their places.
+    fn types(&self, main: &str, support: &Option<String>) -> Result<Vec<(usize, String)>, Refusal> {
+        let written = Written { main: main.to_string(), ..Written::default() };
+        let draft = Draft { written, support: support.clone(), ..Draft::default() };
+        let (run, laid) = self.run(0, &draft, true, &["--emit=metadata", "--diagnostic-width=5000"])?;
+        let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        let checked = read(&laid.back(&String::from_utf8_lossy(&run.stderr)));
+        passed_step("  types from rustc");
+        Ok(checked.errors.into_iter().filter_map(|e| Some((e.about?.0, e.says))).collect())
+    }
+
+    /// Has rustc look at a draft in a directory of its own, `n`.
+    fn run(&self, n: usize, draft: &Draft, alone: bool, more: &[&str]) -> Result<(Child, Laid), Refusal> {
+        let directory = self.directory.join(n.to_string());
+        let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
+        std::fs::create_dir_all(&directory).map_err(fail)?;
+        let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
+        std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
+            .map_err(fail)?;
+        let mut run = Command::new("rustc");
+        if alone {
+            with_threads(&mut run, draft.written.main.len());
+        }
+        remembers(&mut run, draft.written.main.len(), &directory);
+        let run = run
+            .args(crate::kinds::externs(&draft.written.main)?)
+            .args(["--edition", "2024", "--error-format=json"])
+            .args(more)
+            .args(["-C", "overflow-checks=off", "--out-dir"])
+            .arg(&directory)
+            .arg(directory.join("main.rs"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("rustc, which checks the program: {e}"))?;
+        Ok((run, laid))
     }
 }
 

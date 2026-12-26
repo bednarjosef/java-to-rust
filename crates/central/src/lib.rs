@@ -364,19 +364,25 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        direct, one_name, otherwise, plainly, repeated, shorter, steady, tails, through, unused,
+        apart, direct, maybe, one_name, otherwise, plainly, repeated, shorter, steady, tails, through,
+        unused, usual,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
     match name {
+        "asked" => apart::asked(text, &apart::parts(text)),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
         "lent" => steady::lent(text, &none),
+        "maybe" => maybe::maybe(text),
+        "mostly" => usual::mostly(text),
         "one_name" => one_name::one_name(text),
         "otherwise" => otherwise::otherwise(text),
         "plainly" => plainly::plainly(text),
         "repeated" => repeated::repeated(text),
         "shorter" => shorter::shorter(text),
+        "shared" => steady::shared(text, false, &none),
+        "shared_lent" => steady::shared(text, true, &none),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
         "through" => ways(through::What::Values),

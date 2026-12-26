@@ -229,11 +229,14 @@ once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of
 as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`. A struct whose fields nearly all
-begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
+begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
+so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
 ([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
 `bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
-functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); if
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)), and
+so does what an object shares with others, `let data = &units[id].data;`, or a clone of the `Rc` where
+that is needed for longer than the units can be lent; if
 many functions go such a way, it is a method, `self.body(order)`
 ([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
@@ -258,7 +261,9 @@ plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x 
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
-([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). At the end, each long arm of a `match` in a
+function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
+the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
 suggestion that the program does not build with is found by the function that the error is in, all such
 functions at once.
 

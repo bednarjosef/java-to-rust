@@ -3,6 +3,7 @@
 
 pub mod added;
 pub mod alike;
+pub mod apart;
 mod arguments;
 pub mod arms;
 pub mod attempted;

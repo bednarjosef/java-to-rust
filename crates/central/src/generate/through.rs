@@ -370,6 +370,9 @@ const ASKS: [&str; 10] = [
     "to_string",
 ];
 
+/// What lends a part of what it is asked of, whatever that is.
+const LENDS: [&str; 8] = ["as_deref", "as_ref", "as_slice", "as_str", "first", "get", "iter", "last"];
+
 struct Uses<'a, 'l> {
     look: &'l Look<'l>,
     locals: &'l Locals<'l>,
@@ -395,6 +398,9 @@ impl<'a> Uses<'a, '_> {
                     }
                     if ASKS.contains(&name.as_str()) || ty.as_ref().is_some_and(|t| self.look.is_copied(t)) {
                         return Some(Use::Read);
+                    }
+                    if LENDS.contains(&name.as_str()) {
+                        return Some(Use::Lent);
                     }
                     let changes = self.look.takes.get(&(type_name(&ty?)?, name));
                     return changes.map(|c| if *c { Use::LentToChange } else { Use::Lent });
@@ -483,7 +489,8 @@ struct World { views: Vec<View>, units: Vec<Unit> }
             "{WORLD}impl World {{\n{reads}}}\n\
              fn go(world: &mut World, a: UnitId) {{ world.views[world.units[a].view].x = 1; }}\n\
              fn say(world: &World, a: UnitId) {{ println!(\"{{}}\", world.views[world.units[a].view].name); }}\n\
-             fn lent(world: &World, a: UnitId) {{ let view = &world.views[world.units[a].view]; show(view); }}\n"
+             fn lent(world: &World, a: UnitId) {{ let view = &world.views[world.units[a].view]; show(view); }}\n\
+             fn part(world: &World, a: UnitId) {{ log(world.views[world.units[a].view].name.as_str()); }}\n"
         );
         let new = step(&text, What::Values);
         let method = "fn view(&self, id: UnitId) -> &View {\n&self.views[self.units[id].view]\n}";
@@ -495,6 +502,7 @@ struct World { views: Vec<View>, units: Vec<Unit> }
         assert!(new.contains("let view = &world.views["), "{new}");
         let more = step(&new, What::Loans);
         assert!(more.contains("let view = world.view(a); show(view);"), "{more}");
+        assert!(more.contains("log(world.view(a).name.as_str());"), "{more}");
         assert_eq!(more.matches(method).count(), 1);
         assert_eq!(step(&more, What::Values), more);
     }

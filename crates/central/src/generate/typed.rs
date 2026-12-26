@@ -269,6 +269,12 @@ impl<'a> Locals<'a> {
         self.all.iter().any(|l| l.name == name && l.from <= place && place < l.to)
     }
 
+    /// Where what the name stands for at a place gets the name; that of a parameter is 0.
+    pub fn begins(&self, name: &str, place: usize) -> usize {
+        let known = self.all.iter().rfind(|l| l.name == name && l.from <= place && place < l.to);
+        known.map_or(0, |l| l.from)
+    }
+
     pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {
         let mut locals = Locals { of: of.to_string(), all: Vec::new(), put: Vec::new() };
         for input in &sig.inputs {
