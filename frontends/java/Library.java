@@ -27,7 +27,9 @@ final class Library {
     static final String PREFIX = "library.";
     /** Stands beside iterators of the program's own. Nothing names it either. */
     private static final String WALK = "java.util.ListWalk";
-    private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<");
+    private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<"
+            // One that is given back or handed on.
+            + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\b)\\w+\\s*[(,)]");
     /** What {@code new Object()} makes: an object that is only itself. Nothing else names the class. */
     private static final String PLAIN = "java.lang.Object";
 

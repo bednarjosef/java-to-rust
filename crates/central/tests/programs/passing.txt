@@ -522,6 +522,7 @@ whole-program/FunctionsThatChange
 whole-program/FunctionsThatFail
 whole-program/FunctionsThatFill
 whole-program/GatheredByHand
+whole-program/HandedIterators
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
