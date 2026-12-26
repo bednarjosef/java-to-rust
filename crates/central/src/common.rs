@@ -12,13 +12,14 @@ pub const KINDS: usize = 4;
 
 /// Moves such fields to what the kinds have in common; says whether there were any.
 pub fn common(p: &mut Closed) -> bool {
-    let whole = crate::touches::taken_whole(p);
+    let told = crate::touches::told_whole(p);
     let mut any = false;
     for root in roots(p) {
         let kinds: Vec<String> = p.made(&root).cloned().collect();
         let records = kinds.iter().any(|k| p.classes[k].kind == ClassKind::Record);
-        // A record is compared, and told, by all that it has, in the order of its parts.
-        if records && whole.as_ref().is_none_or(|w| kinds.iter().chain([&root]).any(|k| w.contains(k))) {
+        // A record is told by all that it has, in the order of its parts.
+        if records && told.as_ref().is_none_or(|t| kinds.iter().chain([&root]).any(|k| t.contains(k))) {
+            crate::explained(&format!("the kinds of {root} have nothing in common, since a text has them"));
             continue;
         }
         for (field, methods) in shared(p, &root, &kinds) {

@@ -246,7 +246,9 @@ pub fn settle(
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
-    let main = oracle.but_refused((main, support.clone()), repeated)?.0;
+    let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+    // What a part of a thing gets a name for is asked of the thing's own name.
+    let (main, support) = oracle.stepped(main, support, &[repeated, elements])?;
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
@@ -258,7 +260,6 @@ pub fn settle(
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
-    let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
