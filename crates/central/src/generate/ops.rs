@@ -1329,6 +1329,10 @@ impl Gen<'_> {
                 let code = self.val(e, false).code;
                 (code.strip_suffix(" as i32").unwrap_or(&code).to_string(), ATOM)
             }
+            ExprKind::Op(name, _) if name == "str.compare_ignore_case" => {
+                let code = self.val(e, false).code;
+                (code.strip_suffix(" as i32").unwrap_or(&code).to_string(), ATOM)
+            }
             ExprKind::Unary { op: UnOp::Neg, e } => {
                 let v = self.ordering(e);
                 (format!("{}.reverse()", tight(&v.0, v.1, ATOM)), ATOM)
@@ -7133,7 +7137,8 @@ pub fn same_value(a: &Expr, b: &Expr) -> bool {
             ExprKind::Index { array, index } => format!("{}[{}]", text(array)?, text(index)?),
             ExprKind::Op(name, args)
                 if crate::infer::pure(e)
-                    || matches!(name.as_str(), "list.get" | "str.char_at" | "compare" | "same_value") =>
+                    || matches!(name.as_str(), "list.get" | "str.char_at" | "compare" | "same_value")
+                    || name.starts_with("key.new") =>
             {
                 let args: Option<Vec<String>> = args.iter().map(text).collect();
                 format!("{name}({})", args?.join(","))

@@ -130,6 +130,11 @@ after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(te
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 
+A sorted map or set with an order of its own holds its keys in a record that has this order
+([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
+`ByLength`. An array that the program looks at as a list, `Arrays.asList(names)`, is that list
+([`listed.rs`](../crates/central/src/listed.rs)).
+
 **What is written out is known before the program runs**
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
 `const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,

@@ -93,6 +93,7 @@ mod one_kind;
 mod only;
 mod opened;
 mod oracle;
+mod ordered;
 mod other;
 mod outset;
 mod parts;
@@ -761,11 +762,12 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 15] = [
+    let passes: [Pass; 16] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
         ("twice", twice::improve),
+        ("ordered", ordered::improve),
         ("given", given::improve),
         ("entries", entries::looked_up),
         ("keyed", keyed::walked),

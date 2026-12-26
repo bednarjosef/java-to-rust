@@ -27,8 +27,10 @@ pub fn entries(p: &mut Closed) {
         let mut names = crate::tidy::names(&m.params, body);
         // What is under a key can be nothing at all, but a number is needed here.
         let number = |_: &Expr, e: &Expr| e.ty.is_prim();
+        name_keys(body, &quiet);
         rewrite_stmts(body, &mut |e| _ = or_else(e, &number));
         Entries { quiet: &quiet }.list(body, &mut names);
+        make_keys(body);
     }
 }
 
@@ -64,6 +66,43 @@ fn quiet(p: &Closed) -> HashSet<(String, String)> {
         }
     }
     out
+}
+
+/// `new Point(x, y)`, where it only is a key: another one that is made of the same is the same key.
+const KEY: &str = "key.new";
+
+/// Calls `f` on what is a key in the expression.
+fn key(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    if let ExprKind::Op(name, args) = &mut e.kind
+        && (name.starts_with("map.") || matches!(name.as_str(), "has" | "set.add" | "set.remove"))
+        && args.len() > 1
+    {
+        f(&mut args[1]);
+    }
+}
+
+fn name_keys(body: &mut Vec<Stmt>, quiet: &HashSet<(String, String)>) {
+    rewrite_stmts(body, &mut |e| {
+        key(e, &mut |e| {
+            if let (ExprKind::New { ctor, args }, Type::Class(class, _)) = (&mut e.kind, &e.ty)
+                && quiet.contains(&(class.clone(), ctor.clone()))
+                && args.iter().all(|a| same_value(a, a))
+            {
+                e.kind = ExprKind::Op(format!("{KEY} {class} {ctor}"), std::mem::take(args));
+            }
+        });
+    });
+}
+
+fn make_keys(body: &mut Vec<Stmt>) {
+    rewrite_stmts(body, &mut |e| {
+        if let ExprKind::Op(name, args) = &mut e.kind
+            && name.starts_with(KEY)
+        {
+            let ctor = name.rsplit(' ').next().unwrap_or_default().to_string();
+            e.kind = ExprKind::New { ctor, args: std::mem::take(args) };
+        }
+    });
 }
 
 struct Entries<'a> {
@@ -683,10 +722,12 @@ fn or_return(body: &mut Vec<Stmt>, at: usize, sure: &dyn Fn(&Expr, &Expr) -> boo
 /// The program with `x = map.get(k); if (x != null) { .. }` for `if (map.containsKey(k)) { .. }`
 /// that goes on to look up the same key, where all that the map holds is there.
 pub fn looked_up(p: &Closed, f: &Facts) -> Option<Closed> {
+    let quiet = quiet(p);
     let asks = |m: &&MethodKey| {
         let mut found = false;
         let body = p.methods[*m].body.as_deref().unwrap_or_default();
-        let mut asks = |e: &Expr| found |= entry("map.has", e).is_some() || Seen::of(e).is_some();
+        let has = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == "map.has");
+        let mut asks = |e: &Expr| found |= has(e) || Seen::of(e).is_some();
         walk(body, &mut asks, &mut |_| {});
         found
     };
@@ -702,8 +743,10 @@ pub fn looked_up(p: &Closed, f: &Facts) -> Option<Closed> {
         let body = m.body.as_mut().expect("it asks for something");
         let mut names = crate::tidy::names(&m.params, body);
         let full = |map: &Expr, _: &Expr| map.id != 0 && !f.null(f.arg(f.of(map), 1));
+        name_keys(body, &quiet);
         rewrite_stmts(body, &mut |e| changed |= or_else(e, &full));
         LookUps { p, f, touches: &touches, names: &mut names, changed: &mut changed }.list(body);
+        make_keys(body);
     }
     changed.then(|| {
         crate::simplify::simplify(&mut out);
