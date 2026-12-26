@@ -60,9 +60,16 @@ final class ClassLowering {
             JavaFrontend.problem(place(at), what);
             return expr("\"Null\"", at, "\"Null\"");
         }
-        return op(type.hasTag(TypeTag.BOT) ? JavaFrontend.symbols.voidType : type, at, "todo",
+        String marker = op(type.hasTag(TypeTag.BOT) ? JavaFrontend.symbols.voidType : type, at, "todo",
                 List.of(expr("\"Str\"", at, Json.tuple("Str", Json.string(JavaFrontend.brief(what))))));
+        if (type.tsym != null && type.tsym.getQualifiedName().contentEquals("java.util.stream.Collector")) {
+            collectors.put(marker, what);
+        }
+        return marker;
     }
+
+    /** The markers that stand for collectors: what collects into one of them is a marker as a whole. */
+    private final Map<String, String> collectors = new HashMap<>();
 
     /** Says that the program goes without something that no expression stands for. */
     void leftOut(JCTree at, String what) {
@@ -1399,6 +1406,13 @@ final class ClassLowering {
                 && !given.stream().allMatch(e -> e.type.hasTag(TypeTag.ARRAY))) {
             return unsupported(at, "Objects.deepEquals of what need not be arrays");
         }
+        if (operation.equals("stream.collect")) {
+            for (var open : collectors.entrySet()) {
+                if (args.getFirst().contains(open.getKey())) {
+                    return unsupported(at, open.getValue());
+                }
+            }
+        }
         if (operation.startsWith("big.") && self.getQualifiedName().toString().startsWith(Library.PREFIX)) {
             // The classes of the library here look at what they divide by.
             operation = operation.equals("big.div") ? "big.quotient" : operation.equals("big.rem") ? "big.rest" : operation;
@@ -1445,6 +1459,12 @@ final class ClassLowering {
         }
         if (name.equals("codePointAt")) {
             return convert(op(character, at, operation, with), character, code, at);
+        }
+        var numbers = sym.type.getParameterTypes();
+        if (operation.startsWith("math.") && numbers.size() == 2 && numbers.head.hasTag(TypeTag.LONG) && numbers.last().hasTag(TypeTag.INT)) {
+            // `Math.floorMod(long, int)` and its kin.
+            with.set(1, convert(with.get(1), code, numbers.head, at));
+            return result.hasTag(TypeTag.INT) ? convert(op(numbers.head, at, operation, with), numbers.head, code, at) : op(result, at, operation, with);
         }
         if (operation.endsWith("+1")) {
             operation = operation.substring(0, operation.length() - 2);

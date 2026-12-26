@@ -276,6 +276,7 @@ public class JavaFrontend {
         });
         if (parsed) {
             task.analyze();
+            library.methods.use(units);
         }
         // What javac says of code that can run stands in the way; the rest of the program may name
         // classes that are not there.
@@ -804,7 +805,8 @@ final class Lowering {
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
-                "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
+                "failures", Json.object(failures.toArray(String[]::new)),
+                "messages", Json.object("Arithmetic", Json.string("/ by zero")), "names", Json.object(kinds.toArray(String[]::new)),
                 "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
                         Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
                                 "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),

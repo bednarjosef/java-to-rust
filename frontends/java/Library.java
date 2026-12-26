@@ -33,6 +33,8 @@ final class Library {
 
     /** The files, by the name of the class they stand for. */
     private final Map<String, Path> files = new TreeMap<>();
+    /** Single methods of classes that are the library's. */
+    final Methods methods = new Methods();
     private final Path plain;
     private final Path walk;
     private final Pattern names;
@@ -55,8 +57,14 @@ final class Library {
     Library(Path directory) {
         if (directory != null) {
             try (Stream<Path> walk = Files.walk(directory)) {
-                walk.filter(p -> p.toString().endsWith(".java")).forEach(p -> files.put(
-                        directory.relativize(p).toString().replace(".java", "").replace(File.separatorChar, '.'), p));
+                walk.filter(p -> p.toString().endsWith(".java")).forEach(p -> {
+                    String name = directory.relativize(p).toString().replace(".java", "").replace(File.separatorChar, '.');
+                    if (Methods.has(name)) {
+                        methods.add(name, p);
+                    } else {
+                        files.put(name, p);
+                    }
+                });
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -140,7 +148,13 @@ final class Library {
                 });
             }
         }
-        return needed.stream().map(Path::toFile).toList();
+        List<File> all = new ArrayList<>(needed.stream().map(Path::toFile).toList());
+        List<String> texts = new ArrayList<>();
+        for (File f : program) {
+            texts.add(Files.readString(f.toPath()));
+        }
+        all.addAll(methods.needed(texts));
+        return all;
     }
 
     /** Makes the program's files name the classes here instead of the library's. */
