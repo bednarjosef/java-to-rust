@@ -2037,23 +2037,27 @@ final class ClassLowering {
         return !acts[0];
     }
 
-    /** The classes of the program that objects of the class have fields of, or null where one has more than its own. */
+    /** The classes of the program that objects of the class have fields of. */
     private static List<ClassSymbol> parts(ClassSymbol c, Lowering all) {
         List<ClassSymbol> out = new ArrayList<>();
         for (ClassSymbol s = c; all.classes.containsKey(s); s = (ClassSymbol) JavaFrontend.types.supertype(s.type).tsym) {
-            if (all.usesOuter(s) || !all.captures(s).isEmpty()) {
-                return null;
-            }
             out.addFirst(s);
         }
         return out;
     }
 
-    /** Whether {@code Object.clone} copies all objects that the class can have. */
-    private boolean copied(ClassSymbol c) {
-        Type cloneable = JavaFrontend.symbols.cloneableType;
-        return JavaFrontend.types.isSubtype(c.type, cloneable)
-                && all.reached.created.stream().filter(d -> d.isSubClass(c, JavaFrontend.types)).allMatch(d -> parts(d, all) != null);
+    /** Whether {@code Object.clone} copies the objects of the class. */
+    private static boolean copied(ClassSymbol c) {
+        return JavaFrontend.types.isSubtype(c.type, JavaFrontend.symbols.cloneableType);
+    }
+
+    /** A copy of the field, which is of the class {@code part}, from the object that the local {@code of} has. */
+    private String copy(ClassSymbol part, String field, String of, JCTree at) {
+        String name = Json.string(field);
+        String owner = Json.string(all.name(part));
+        String from = expr(of, at, Json.node("Field", "obj", expr(type(self.type), at, Json.tuple("Local", Json.string("of"))), "class", owner, "name", name));
+        String to = expr(of, at, Json.node("Field", "obj", expr(type(self.type), at, "\"This\""), "class", owner, "name", name));
+        return stmt(at, Json.tuple("Expr", expr(of, at, Json.node("Assign", "target", to, "value", from))));
     }
 
     /** What {@code Object.clone} does for the class: a new object with what is in the fields of this one. */
@@ -2063,18 +2067,13 @@ final class ClassLowering {
         }
         List<String> made = null;
         if (all.reached.created.contains(self)) {
-            String of = Json.string("of");
             String type = type(self.type);
             List<String> body = new ArrayList<>();
             for (ClassSymbol part : parts(self, all)) {
+                ownFields(part).forEach(h -> body.add(copy(part, h, hiddenType(part, h), tree)));
                 for (JCTree def : all.classes.get(part).defs) {
                     if (def instanceof JCVariableDecl v && !v.sym.isStatic() && all.reached.uses(v.sym)) {
-                        String at = type(JavaFrontend.types.memberType(self.type, v.sym));
-                        String name = Json.string(v.name.toString());
-                        String owner = Json.string(all.name(part));
-                        String from = expr(at, v, Json.node("Field", "obj", expr(type, v, Json.tuple("Local", of)), "class", owner, "name", name));
-                        String to = expr(at, v, Json.node("Field", "obj", expr(type, v, "\"This\""), "class", owner, "name", name));
-                        body.add(stmt(v, Json.tuple("Expr", expr(at, v, Json.node("Assign", "target", to, "value", from)))));
+                        body.add(copy(part, v.name.toString(), type(JavaFrontend.types.memberType(self.type, v.sym)), v));
                     }
                 }
             }
@@ -2725,12 +2724,12 @@ final class ClassLowering {
     }
 
     /** The hidden parameters that the class has fields for: a class above may have them already. */
-    List<String> ownFields() {
+    List<String> ownFields(ClassSymbol c) {
         List<String> out = new ArrayList<>();
-        if (all.usesOuter(self) && keeper(self, null) == self) {
-            out.add(outer(self));
+        if (all.usesOuter(c) && keeper(c, null) == c) {
+            out.add(outer(c));
         }
-        all.captures(self).stream().filter(v -> keeper(self, v) == self).forEach(v -> out.add(v.name.toString()));
+        all.captures(c).stream().filter(v -> keeper(c, v) == c).forEach(v -> out.add(v.name.toString()));
         return out;
     }
 
@@ -2744,10 +2743,14 @@ final class ClassLowering {
     }
 
     String hiddenType(String name) {
-        if (all.usesOuter(self) && name.equals(outer(self))) {
-            return type(Lowering.enclosingClass(self).type);
+        return hiddenType(self, name);
+    }
+
+    private String hiddenType(ClassSymbol c, String name) {
+        if (all.usesOuter(c) && name.equals(outer(c))) {
+            return type(Lowering.enclosingClass(c).type);
         }
-        return all.captures(self).stream().filter(v -> v.name.contentEquals(name)).map(v -> type(v.type)).findFirst().orElseThrow();
+        return all.captures(c).stream().filter(v -> v.name.contentEquals(name)).map(v -> type(v.type)).findFirst().orElseThrow();
     }
 
     /** The loop over a class of the program that is an Iterable; {@code body} gets the type and the value of each element. */
@@ -3301,7 +3304,7 @@ final class ClassLowering {
         List<String> constants = new ArrayList<>();
         List<String> instanceCode = new ArrayList<>();
         boolean isEnum = self.isEnum();
-        for (String h : ownFields()) {
+        for (String h : ownFields(self)) {
             fields.add(Json.object("name", Json.string(h), "ty", hiddenType(h), "static", "false", "final", "true", "init", "null", "line", "0"));
         }
         for (JCTree def : tree.defs) {
@@ -3374,7 +3377,7 @@ final class ClassLowering {
                     early = delegates || called.equals("super") ? i + 1 : 0;
                 }
                 if (!delegates) {
-                    for (String h : ownFields()) {
+                    for (String h : ownFields(self)) {
                         body.add(assignField(h, hiddenType(h), h));
                     }
                 }

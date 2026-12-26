@@ -123,6 +123,7 @@ features/ConstructorReturnThroughFinally
 features/ConstructorReturns
 features/ControlFlow
 features/ConversionNamesThatClash
+features/CopiedInside
 features/CountedByHand
 features/CountedDown
 features/CountedInConstructors
