@@ -617,6 +617,7 @@ whole-program/ExactNumbers
 whole-program/FailingStreams
 whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues
+whole-program/FailuresTakenApart
 whole-program/FailuresThatAreKept
 whole-program/FieldInitializedFromANullConstant
 whole-program/FieldNamedKind
