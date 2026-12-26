@@ -1238,6 +1238,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 Some(ExprKind::Logic { and: true, l, r: Box::new(make(Type::Bool, e.line, no)) })
             }
         }
+        // No class of these has an `equals` of its own: the objects are values, or only themselves.
+        ExprKind::Call { class, recv: Some(of), method, args, direct: false, .. }
+            if method == "equals/1"
+                && p.made(class).next().is_some()
+                && p.made(class).all(|c| p.implementation(c, method).is_none()) =>
+        {
+            Some(ExprKind::Op("equals".into(), vec![take(of), take(&mut args[0])]))
+        }
         // `getClass() != other.getClass()`: `equals` is also given what is of another class.
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r }
             if within != Of::Other
@@ -1473,6 +1481,19 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             }
             _ => None,
         },
+        ExprKind::Op(name, args)
+            if matches!(
+                name.as_str(),
+                "text" | "sb.push" | "out.print" | "out.println" | "err.print" | "err.println"
+            ) =>
+        {
+            args.iter_mut().for_each(as_texts);
+            None
+        }
+        ExprKind::Concat(parts) if parts.iter().any(|x| x.ty == Type::Any) => {
+            parts.iter_mut().for_each(as_texts);
+            None
+        }
         // `"" + c`
         ExprKind::Concat(parts) if parts.len() == 2 => {
             let empty = |e: &Expr| matches!(&e.kind, ExprKind::Str(s) if s.is_empty());
@@ -1484,6 +1505,12 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             None
         }
         ExprKind::Match { subject, arms } => {
+            // One of them is what a method is always given: `match Rounding::Up { .. }`.
+            if let Some(i) = arms.iter().position(|a| fits(subject, a) != Some(false))
+                && fits(subject, &arms[i]) == Some(true)
+            {
+                *arms = vec![Arm { pats: vec![Pat::Default], ..arms.swap_remove(i) }];
+            }
             let on = &subject.ty;
             arms.retain(|a| {
                 let never = |x: &Pat| matches!(x, Pat::Type { class, .. } | Pat::Record { class, .. } if is(p, on, class) == Some(false));
@@ -1502,6 +1529,45 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
     if let Some(kind) = kind {
         e.kind = kind;
     }
+}
+
+/// Whether the arm is the one for the constant; `None` where that shows only when the program runs.
+fn fits(constant: &Expr, arm: &Arm) -> Option<bool> {
+    let ExprKind::Enum { class, name } = &constant.kind else { return None };
+    let is = |x: &Pat| match x {
+        Pat::Default => Some(true),
+        Pat::Null => Some(false),
+        Pat::Const(Expr { kind: ExprKind::Enum { class: c, name: n }, .. }) => Some(c == class && n == name),
+        _ => None,
+    };
+    let all: Option<Vec<bool>> = arm.pats.iter().map(is).collect();
+    match all?.contains(&true) {
+        true => arm.guard.is_none().then_some(true),
+        false => Some(false),
+    }
+}
+
+/// Makes a choice between two kinds of values, of which only the text is wanted, one between their
+/// texts: `sb.append(n > 1 ? n : "")`.
+fn as_texts(e: &mut Expr) {
+    let whole = |e: &Expr| {
+        let mut e = e;
+        while let ExprKind::Cast(inner) = &e.kind
+            && matches!(e.ty, Type::Any | Type::Boxed(_))
+        {
+            e = inner;
+        }
+        (e.ty.is_prim() || matches!(e.kind, ExprKind::Str(_))).then(|| e.clone())
+    };
+    let (Type::Any, ExprKind::Cond { t, e: other, .. }) = (&e.ty, &mut e.kind) else { return };
+    let (Some(a), Some(b)) = (whole(t), whole(other)) else { return };
+    for (place, value) in [(t, a), (other, b)] {
+        **place = match value.ty {
+            Type::Str => value,
+            _ => make(Type::Str, value.line, ExprKind::Op("text".into(), vec![value])),
+        };
+    }
+    e.ty = Type::Str;
 }
 
 /// The collection that `e` is the first of, if it is one that something has.
