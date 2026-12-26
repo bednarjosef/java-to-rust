@@ -34,23 +34,32 @@ impl Gen<'_> {
         }
         let s = self.p.statics.iter().find(|s| s.class == key.0 && s.name == key.1)?;
         let init = s.init.as_ref()?;
-        let mut given = self.plan.does.values().any(|d| d.assigns.contains(key));
-        for code in self.p.statics.iter().filter(|s| s.ty == Type::Void) {
-            let mut see = |e: &Expr| {
-                if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
-                    && let ExprKind::Static { class, name } = &target.kind
-                {
-                    given |= (class, name) == (&key.0, &key.1);
-                }
-            };
-            code.init.iter().for_each(|e| walk_expr(e, &mut see, &mut |_| {}));
-        }
+        let given = self.plan.does.values().any(|d| d.assigns.contains(key)) || self.given_at_start(key);
+        let mut counts = false;
+        walk_expr(init, &mut |e| counts |= sets(e).is_some(), &mut |_| {});
         let ty = self.f.statics[key];
         let made = [Stmt { line: init.line, kind: StmtKind::Expr(init.clone()) }];
-        if given || !self.lasts(ty, &mut Vec::new()) || self.plan.touches.tells(self.p, &made) {
+        if given || counts || !self.lasts(ty, &mut Vec::new()) || self.plan.touches.tells(self.p, &made) {
             return None;
         }
         Some(if self.is_written_out(init) { Held::Written } else { Held::WorkedOut })
+    }
+
+    /// Whether the first value of a static, or what a class does at the start, sets this one:
+    /// `static final int RED = next++;`
+    pub fn given_at_start(&self, key: &(String, String)) -> bool {
+        let given = self.given_at_start.get_or_init(|| {
+            let mut given = HashSet::new();
+            for init in self.p.statics.iter().filter_map(|s| s.init.as_ref()) {
+                walk_expr(
+                    init,
+                    &mut |e| given.extend(sets(e).map(|(c, n)| (c.clone(), n.clone()))),
+                    &mut |_| {},
+                );
+            }
+            given
+        });
+        given.contains(key)
     }
 
     /// Whether values of the type never change after the start, and several threads could have them.
@@ -156,6 +165,12 @@ fn walked(text: &str) -> bool {
         before = &before[..i];
     }
     before.ends_with(" in ")
+}
+
+/// The static that the expression itself gives another value.
+fn sets(e: &Expr) -> Option<(&String, &String)> {
+    let (ExprKind::Assign { target, .. } | ExprKind::Update { target, .. }) = &e.kind else { return None };
+    if let ExprKind::Static { class, name } = &target.kind { Some((class, name)) } else { None }
 }
 
 #[cfg(test)]

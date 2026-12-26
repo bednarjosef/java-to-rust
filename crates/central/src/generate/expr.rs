@@ -1238,8 +1238,9 @@ impl Gen<'_> {
     fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
         let init = &*self.with_constants(s.init.as_ref()?);
+        let key = (class.to_string(), name.to_string());
         if !s.is_final
-            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
+            && (self.plan.does.values().any(|d| d.assigns.contains(&key)) || self.given_at_start(&key))
         {
             return None;
         }
@@ -3998,7 +3999,13 @@ impl Gen<'_> {
             }
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
-                let short = spoken(&short, params);
+                let ordered = self.p.implementation(&k.0, "compareTo/1").is_some();
+                let short = match (spoken(&short, params), params) {
+                    // Whatever has an order has methods of these names, and Rust takes those.
+                    (s, 1) if ordered && s == "max" => "larger".to_string(),
+                    (s, 1) if ordered && s == "min" => "smaller".to_string(),
+                    (s, _) => s,
+                };
                 // Of those that one type has for its kinds, what they do comes first:
                 // `update_tower(..)`, but `tower_height()`.
                 let does = params > 0 || self.p.methods[k].ret == Type::Void;

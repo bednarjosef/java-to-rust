@@ -449,6 +449,7 @@ features/StaticInit
 features/StaticObjectFields
 features/StaticUpdates
 features/StaticsNamedAlikeButCase
+features/StaticsThatCountUp
 features/StdNamedClasses
 features/StepsInTests
 features/StringArrayElementEqualsLoopVar

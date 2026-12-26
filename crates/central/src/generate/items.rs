@@ -116,7 +116,7 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let call = format!("{name}(");
         after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
     };
-    let mut first = String::new();
+    let mut first: Vec<(String, String)> = Vec::new();
     let mut left = String::new();
     // What gets its value later, and whether code has run that could change any.
     let mut late: Vec<&str> = Vec::new();
@@ -138,19 +138,42 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
         let whole = open && !mentions(&own, "world") && read.iter().chain([&name.as_str()]).all(known);
         if !whole {
+            open &= !mentions(&own, "world");
             late.push(name);
             left.push_str(&later.code);
             continue;
         }
-        for (field, _, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str())) {
+        for (field, ty, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str()))
+        {
             let new = if field == name { &own } else { &*value };
             if new != field {
-                first.push_str(&format!("let {field} = {new};\n"));
+                // A number that is asked for something says of which kind it is.
+                let number = new.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit());
+                let asked = format!("world.{field}.");
+                let typed = number && after.iter().any(|l| l.code.contains(&asked));
+                let kind = if typed { format!(": {ty}") } else { String::new() };
+                first.push((field.clone(), format!("{field}{kind} = {new};\n")));
             }
             value.clone_from(field);
         }
     }
-    (first, fields, left)
+    let whole: String = first.iter().map(|(_, code)| format!("let {code}")).collect();
+    let lets = first.iter().map(|(name, code)| {
+        let changes = is_set(&whole, name) || whole.contains(&format!("&mut {name}"));
+        format!("let {}{code}", if changes { "mut " } else { "" })
+    });
+    (lets.collect(), fields, left)
+}
+
+/// Whether the code gives the variable another value: `next += 1`.
+fn is_set(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let after = code[at + name.len()..].trim_start();
+        let after = after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+        let before = &code[..at];
+        let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+        whole && !before.ends_with("let ") && after.starts_with("= ")
+    })
 }
 
 impl Gen<'_> {
