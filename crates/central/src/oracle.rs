@@ -13,7 +13,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
-    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
+    function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker, maybe,
     methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
     spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
@@ -276,6 +276,7 @@ pub fn settle(
     let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
     let released: Step = &|main, support| Some((locks::released(main)?, support));
     let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
+    let lone: Step = &|main, support| Some((lone::lone(main)?, support));
     let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
@@ -327,6 +328,7 @@ pub fn settle(
         plain,
         released,
         one_name,
+        lone,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);

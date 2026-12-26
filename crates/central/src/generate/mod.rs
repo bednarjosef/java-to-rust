@@ -39,6 +39,7 @@ mod lent;
 mod library;
 mod literal;
 pub mod locks;
+pub mod lone;
 pub mod looked;
 pub mod lookups;
 mod made;
