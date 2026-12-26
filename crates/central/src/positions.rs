@@ -153,7 +153,7 @@ pub trait Numbers {
     /// `e` as `plus - minus + by`, if all of its terms are short.
     fn sum<'e>(&self, e: &'e Expr) -> Option<Sum<'e>> {
         match &e.kind {
-            ExprKind::Int(n) if n.abs() <= 1 << 24 => Some(Sum { by: *n, ..Sum::default() }),
+            ExprKind::Int(n) if n.unsigned_abs() <= 1 << 24 => Some(Sum { by: *n, ..Sum::default() }),
             ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub), l, r } => {
                 let mut a = self.sum(l)?;
                 let b = self.sum(r)?;
@@ -1055,7 +1055,7 @@ impl<'a> Find<'a> {
                 }
                 let by = match (op, &value.kind) {
                     (BinOp::Add, ExprKind::Int(n)) => Some(*n),
-                    (BinOp::Sub, ExprKind::Int(n)) => Some(-n),
+                    (BinOp::Sub, ExprKind::Int(n)) => n.checked_neg(),
                     _ => None,
                 };
                 return match by.and_then(|by| Some((by, key(target)?))) {
