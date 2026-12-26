@@ -1683,6 +1683,7 @@ impl Gen<'_> {
                 if let Some(ExprKind::Local(n)) = e.map(|e| &e.kind)
                     && self.locals.get(n).is_some_and(|l| l.param.is_some() && !l.owned)
                     && (counted || !self.narrow.contains_key(n))
+                    && !self.lends_words(n)
                 {
                     self.own_param(n);
                 } else {
@@ -1862,6 +1863,13 @@ impl Gen<'_> {
             Shape::Class(c) if !self.is_exception(c) => self.pointer(c),
             _ => "Box",
         }
+    }
+
+    /// Whether the parameter is given words of the program: they are lent, and what is kept is a text
+    /// made from them.
+    fn lends_words(&self, n: &str) -> bool {
+        let at = self.locals.get(n).and_then(|l| l.param).map(|i| (self.method.clone(), i));
+        at.is_some_and(|at| self.plan.said.contains(&at))
     }
 
     /// The parameter is kept: its callers give it away instead of lending it.

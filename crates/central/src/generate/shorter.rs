@@ -51,7 +51,7 @@ struct Look<'t> {
 }
 
 /// The only expression in a block that does nothing else.
-fn only(b: &Block) -> Option<&Expr> {
+pub fn only(b: &Block) -> Option<&Expr> {
     match &b.stmts[..] {
         [Stmt::Expr(e, None)] => Some(e),
         _ => None,
@@ -118,8 +118,19 @@ fn maker(e: &Expr) -> Option<&Expr> {
 
 /// Whether it is one of the library's containers or texts with nothing in it.
 pub fn is_empty(e: &Expr) -> bool {
-    const OF: [&str; 9] =
-        ["Vec", "String", "VecDeque", "BTreeMap", "BTreeSet", "FxHashMap", "FxHashSet", "HashMap", "HashSet"];
+    const OF: [&str; 11] = [
+        "Vec",
+        "String",
+        "VecDeque",
+        "BTreeMap",
+        "BTreeSet",
+        "FxHashMap",
+        "FxHashSet",
+        "HashMap",
+        "HashSet",
+        "IndexMap",
+        "IndexSet",
+    ];
     let Some(Expr::Path(p)) = maker(e) else { return false };
     p.path.segments.first().is_some_and(|s| OF.iter().any(|o| s.ident == o))
 }

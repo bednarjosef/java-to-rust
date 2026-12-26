@@ -142,6 +142,10 @@ fn ends(text: &str) -> Vec<(usize, Option<(usize, usize)>)> {
                 at = text[at..].find('\n').map_or(text.len(), |n| at + n);
                 continue;
             }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = text[at + 2..].find("*/").map_or(text.len(), |n| at + 2 + n + 2);
+                continue;
+            }
             b'"' => {
                 at += 1;
                 while bytes.get(at).is_some_and(|&c| c != b'"') {
@@ -194,7 +198,8 @@ fn ends(text: &str) -> Vec<(usize, Option<(usize, usize)>)> {
         }
         at += 1;
     }
-    out
+    // A text that was not understood stays whole.
+    if depth == 0 { out } else { Vec::new() }
 }
 
 /// The lines of the text, and where each begins.
@@ -226,7 +231,7 @@ mod tests {
     #[test]
     fn a_text_ends_between_items_and_functions() {
         let text = "use a::B;\nimpl A {\n    fn a() -> char { '}' }\n    fn b() {}\n}\n\
-                    impl T for A {\n    fn c() {}\n    fn d() {}\n}\nconst S: &str = r#\"}\n\"#;\nfn e<'a>() {}\n";
+                    impl T for A {/*~1~*//*~2~*/\n    fn c() {}\n    fn d() {}\n}\nconst S: &str = r#\"}\n\"#;\nfn e<'a>() {}\n";
         let said = |(at, head): (usize, Option<(usize, usize)>)| {
             (text[at..].lines().next().unwrap_or_default().trim(), head.map(|(a, b)| &text[a..b]))
         };
@@ -236,7 +241,7 @@ mod tests {
             [
                 ("impl A {", None),
                 ("fn b() {}", Some("impl A {")),
-                ("impl T for A {", None),
+                ("impl T for A {/*~1~*//*~2~*/", None),
                 ("const S: &str = r#\"}", None),
                 ("fn e<'a>() {}", None),
                 ("", None),

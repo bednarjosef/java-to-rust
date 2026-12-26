@@ -10,9 +10,9 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, changed, direct, first, flat, function_names, guards, hashes, holders,
-    lookups, maker, methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, twins,
-    unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
+    holders, lookups, maker, maybe, methods, named, outright, parted, root, shorter, stacks, steady, syntax,
+    tails, twins, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -274,6 +274,9 @@ pub fn settle(
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
     let changed: Step = &|main, support| Some((changed::changed(main)?, support));
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+    let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+    let fields: Step = &|main, support| Some((fields::named(main)?, support));
+    let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let steps = [
         certain,
         made,
@@ -291,7 +294,11 @@ pub fn settle(
         shorter,
         tails,
         lookups,
+        maybe,
         names,
+        fields,
+        maybe,
+        defaults,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
