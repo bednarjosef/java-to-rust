@@ -775,7 +775,7 @@ impl<'a> Gen<'a> {
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
         let place = if self.line > 0 {
-            format!("{}: ", self.p.place(&self.method.0, self.line))
+            format!("{}: ", self.p.place_in(&self.method, self.line))
         } else {
             String::new()
         };

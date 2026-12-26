@@ -123,6 +123,7 @@ features/ConstructorReturnThroughFinally
 features/ConstructorReturns
 features/ControlFlow
 features/ConversionNamesThatClash
+features/CopiedInside
 features/CountedByHand
 features/CountedDown
 features/CountedInConstructors
@@ -322,6 +323,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NestedSwitchKinds
+features/NeverMissing
 features/NeverNothing
 features/NodesInArrays
 features/NothingThere
@@ -363,6 +365,7 @@ features/ObjectHeldPrimitives
 features/ObjectLevelInheritance
 features/Objects
 features/ObjectsMadeInLambdaBodies
+features/OnlyOneBelow
 features/OrderOfChanges
 features/OverflowAnalysis
 features/OverloadedPrimitives
@@ -459,6 +462,7 @@ features/SwitchesThatReturn
 features/SynchronizedInFinally
 features/TableWithOwnRows
 features/TailReturns
+features/TextFromTheStart
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextReadBeforeItChanges
@@ -595,12 +599,14 @@ whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
 whole-program/CopiedObjects
+whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
+whole-program/EitherWay
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
@@ -763,6 +769,7 @@ whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnChains
+whole-program/OwnHashes
 whole-program/OwnLists
 whole-program/OwnTable
 whole-program/ParameterNullMessages
@@ -879,6 +886,7 @@ whole-program/ValuesThroughFunctions
 whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
+whole-program/WalkedAsStream
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj

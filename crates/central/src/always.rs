@@ -3,7 +3,7 @@
 //! that each constructor gives an object before anything can look at it, a parameter that no call
 //! leaves out, what a method gives back.
 
-use crate::dissolve::{Targets, each_expr, given_again, is_fixed, made_empty};
+use crate::dissolve::{Targets, each_expr, is_fixed, made_empty};
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
@@ -11,13 +11,16 @@ use hashbrown::{HashMap, HashSet};
 
 type Fields = HashSet<(String, String)>;
 
-/// Forgets that the program needs what it always has.
+/// Forgets that the program needs what it always has, and does not ask whether it is there.
 pub fn always(p: &mut Closed) {
+    let mut known = Known::new(p);
+    while known.lose(p) {}
+    if known.answer(p) {
+        crate::simplify::simplify(p);
+    }
     if p.needed.is_empty() {
         return;
     }
-    let mut known = Known::new(p);
-    while known.lose(p) {}
     let mut sure: HashSet<ExprId> = HashSet::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
@@ -66,8 +69,6 @@ struct Known {
     params: HashSet<(MethodKey, usize)>,
     results: HashSet<MethodKey>,
     targets: Targets,
-    /// The names that a method gives another value.
-    again: HashMap<MethodKey, HashSet<String>>,
 }
 
 impl Known {
@@ -113,8 +114,7 @@ impl Known {
                 }
             });
         }
-        let again = p.methods.iter().filter_map(|(k, m)| Some((k.clone(), given_again(m.body.as_ref()?))));
-        Known { fields: fields(p), params, results, targets, again: again.collect() }
+        Known { fields: fields(p), params, results, targets }
     }
 
     /// Whether the value is an object in any case.
@@ -143,20 +143,64 @@ impl Known {
 
     /// The locals of the method that have something in them.
     fn locals<'a>(&self, k: &MethodKey, m: &'a Method) -> HashSet<&'a str> {
-        let again = &self.again[k];
+        let body = m.body.as_deref().unwrap_or_default();
         let given = m.params.iter().enumerate().filter(|(i, _)| self.params.contains(&(k.clone(), *i)));
         let mut out: HashSet<&str> = given.map(|(_, q)| q.name.as_str()).collect();
-        out.retain(|n| !again.contains(*n));
-        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| match &s.kind {
-            StmtKind::Let { name, init: Some(e), .. } if !again.contains(name) && self.is_there(e, &out) => {
+        let mut values: Vec<(&str, &Expr)> = Vec::new();
+        walk(body, &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Let { name, init, .. } => {
                 out.insert(name);
+                values.extend(init.iter().map(|e| (name.as_str(), e)));
             }
-            StmtKind::Try { catches, .. } => {
-                out.extend(catches.iter().map(|c| c.name.as_str()).filter(|n| !again.contains(*n)));
-            }
+            StmtKind::Try { catches, .. } => out.extend(catches.iter().map(|c| c.name.as_str())),
             _ => {}
         });
-        out
+        walk(
+            body,
+            &mut |e| {
+                if let ExprKind::Assign { target, value } = &e.kind
+                    && let ExprKind::Local(n) = &target.kind
+                {
+                    values.push((n, value));
+                }
+            },
+            &mut |_| {},
+        );
+        // What one of its values may leave missing is not there, nor is what gets its value from that.
+        loop {
+            let lost = values.iter().find(|(n, e)| out.contains(n) && !self.is_there(e, &out));
+            let Some((name, _)) = lost else { return out };
+            out.remove(*name);
+        }
+    }
+
+    /// Answers the questions whether something is missing that never is; says whether there were any.
+    fn answer(&self, p: &mut Closed) -> bool {
+        let mut asked: HashMap<MethodKey, HashSet<Place>> = HashMap::new();
+        for (k, m) in &p.methods {
+            let Some(body) = &m.body else { continue };
+            let mut found: Vec<&Expr> = Vec::new();
+            walk(body, &mut |e| found.extend(asks(e)), &mut |_| {});
+            if found.is_empty() {
+                continue;
+            }
+            let locals = self.locals(k, m);
+            let there: HashSet<Place> =
+                found.iter().filter(|e| self.is_there(e, &locals)).filter_map(|e| place(e)).collect();
+            if !there.is_empty() {
+                asked.insert(k.clone(), there);
+            }
+        }
+        for (k, places) in &asked {
+            let body = p.methods.get_mut(k).and_then(|m| m.body.as_mut()).expect("it asks for something");
+            rewrite_stmts(body, &mut |e| {
+                let there = asks(e).and_then(place).is_some_and(|of| places.contains(&of));
+                if there && let ExprKind::Binary { op, .. } = &e.kind {
+                    e.kind = ExprKind::Bool(*op == BinOp::Ne);
+                }
+            });
+        }
+        !asked.is_empty()
     }
 
     /// Drops what something in the program shows to be missing at times; says whether there was any.
@@ -202,6 +246,34 @@ impl Known {
         params.iter().for_each(|q| changed |= self.params.remove(q));
         results.iter().for_each(|k| changed |= self.results.remove(k));
         changed
+    }
+}
+
+/// A name or a field of an object with a name.
+type Place = Vec<String>;
+
+fn place(e: &Expr) -> Option<Place> {
+    match &e.kind {
+        ExprKind::This => Some(vec!["this".into()]),
+        ExprKind::Local(n) => Some(vec![n.clone()]),
+        ExprKind::Field { obj, class, name } => {
+            let mut of = place(obj)?;
+            of.extend([class.clone(), name.clone()]);
+            Some(of)
+        }
+        _ => None,
+    }
+}
+
+/// What the expression asks for being missing or there.
+fn asks(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => match (&l.kind, &r.kind) {
+            (ExprKind::Null, _) => Some(r),
+            (_, ExprKind::Null) => Some(l),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

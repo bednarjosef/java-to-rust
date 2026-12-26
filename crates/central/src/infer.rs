@@ -866,7 +866,7 @@ impl Infer<'_> {
             && !matches!((x, y), (Shape::Class(_), Shape::Class(_)))
         {
             let message = format!("one variable holds both {} and {}", describe(x), describe(y));
-            let place = self.p.place(&self.method.0, self.line);
+            let place = self.p.place_in(&self.method, self.line);
             let text = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
             self.refuse(text, message, self.line);
         }
@@ -2738,7 +2738,7 @@ impl Infer<'_> {
     /// What collecting elements `a` with the collector `c` gives.
     fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
         let ExprKind::Op(name, args) = &c.kind else {
-            let place = self.p.place(&self.method.0, c.line);
+            let place = self.p.place_in(&self.method, c.line);
             let what = "a collector that is not named where it is used".to_string();
             self.refuse(format!("{place}: {what}"), what, c.line);
             return self.fresh(&Type::Any);

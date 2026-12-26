@@ -31,6 +31,20 @@ public abstract class AbstractCollection<E> implements Collection<E>, Iterable<E
         return all;
     }
 
+    /** What is in it, if there is one. */
+    public static <E> List<E> allIn(AbstractCollection<E> of) {
+        return of == null ? null : of.all();
+    }
+
+    /** What is in each of them. */
+    public static <E> List<List<E>> allOf(List<? extends AbstractCollection<E>> rows) {
+        List<List<E>> all = new ArrayList<>();
+        for (AbstractCollection<E> row : rows) {
+            all.add(row == null ? null : row.all());
+        }
+        return all;
+    }
+
     @Override
     public boolean isEmpty() {
         return size() == 0;

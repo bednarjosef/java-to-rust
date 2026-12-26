@@ -4466,6 +4466,16 @@ impl Gen<'_> {
                     let code = self.filled(ty, &items);
                     return self.made(code, ty);
                 }
+                let from = self.f.of(&args[0]);
+                if *self.f.shape(from) == Shape::Set && self.container_ty(from) == self.container_ty(ty) {
+                    let s = self.container(&args[0], false);
+                    let code = if s.mode == Mode::Own {
+                        s.code
+                    } else {
+                        format!("{}.clone()", tight(&s.code, s.prec, ATOM))
+                    };
+                    return self.made(code, ty);
+                }
                 let from = self.stream_of(&args[0]);
                 let code = self.owned_items(from, elem);
                 self.made(format!("{code}.collect()"), ty)

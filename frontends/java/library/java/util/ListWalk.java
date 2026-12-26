@@ -6,6 +6,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.NoSuchElementException;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /** Goes through a list, for programs that have iterators of their own beside it. */
 public final class ListWalk<T> implements Iterator<T> {
@@ -23,6 +25,15 @@ public final class ListWalk<T> implements Iterator<T> {
 
     public static <T> Iterator<T> of(Iterable<T> items) {
         return items.iterator();
+    }
+
+    /** The iterator of a stream that ends. */
+    public static <T> Iterator<T> of(Stream<T> items) {
+        return new ListWalk<>(items.toList());
+    }
+
+    public static Iterator<Integer> of(IntStream items) {
+        return new ListWalk<>(items.boxed().toList());
     }
 
     /** The iterator of a collection that only the variable which gets it asks: the front end's own. */

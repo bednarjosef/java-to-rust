@@ -836,11 +836,14 @@ fn take_step(e: &mut Expr, name: &str) -> Option<Expr> {
 /// Makes a new text with what the next statement puts into it: `sb = new StringBuilder();
 /// sb.append("Hello ").append(name);`, as long as that is short.
 fn starts_with(made: &mut Stmt, next: &Stmt) -> bool {
-    let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Op(op, args), line, .. }), .. } =
-        &mut made.kind
-    else {
-        return false;
+    let (of, init) = match &mut made.kind {
+        StmtKind::Let { name, init: Some(init), .. } => (ExprKind::Local(name.clone()), init),
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)) => {
+            (target.kind.clone(), &mut **value)
+        }
+        _ => return false,
     };
+    let Expr { kind: ExprKind::Op(op, args), line, .. } = init else { return false };
     let StmtKind::Expr(next) = &next.kind else { return false };
     let mut parts: Vec<Expr> = match (op.as_str(), &args[..]) {
         ("sb.new", _) => Vec::new(),
@@ -859,10 +862,26 @@ fn starts_with(made: &mut Stmt, next: &Stmt) -> bool {
     }
     let long: usize = parts.iter().map(|q| if let ExprKind::Str(s) = &q.kind { s.len() } else { 0 }).sum();
     let mut plain = parts.len() > first && parts.len() <= 6 && long <= 50;
-    plain &= matches!(&at.kind, ExprKind::Local(n) if n == name);
+    plain &= match (&at.kind, &of) {
+        (ExprKind::Local(n), ExprKind::Local(name)) => n == name,
+        (ExprKind::Field { obj, name: n, .. }, ExprKind::Field { name, .. }) => {
+            n == name && matches!(obj.kind, ExprKind::This)
+        }
+        _ => false,
+    };
     for part in &parts {
         plain &= !matches!(part.ty, Type::Array(_) | Type::Any | Type::Builder);
-        walk_expr(part, &mut |e| plain &= !matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+        walk_expr(
+            part,
+            &mut |e| {
+                plain &= match (&e.kind, &of) {
+                    (ExprKind::Local(n), ExprKind::Local(name)) => n != name,
+                    (ExprKind::This, ExprKind::Field { .. }) => false,
+                    _ => true,
+                }
+            },
+            &mut |_| {},
+        );
     }
     if !plain {
         return false;

@@ -166,10 +166,19 @@ pub fn made_empty(name: &str) -> bool {
     )
 }
 
+/// Whether the operation makes a container of what is in another, and asks nothing of the values but
+/// their hash codes.
+fn copies(name: &str) -> bool {
+    let ordered = name.ends_with("_tree") || name.starts_with("heap.") || name.starts_with("array.");
+    let (_, what) = name.split_once('.').unwrap_or(("", name));
+    what.starts_with("copy") && !ordered || what == "frozen_copy" || name == "array.clone"
+}
+
 /// Whether working the value out does nothing but look at what there is and make a container of it.
 fn only_made(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Op(op, args) if made_empty(op) => args.iter().all(only_made),
+        ExprKind::Op(op, args) if copies(op) => args.iter().all(pure),
         ExprKind::Cond { c, t, e } => pure(c) && only_made(t) && only_made(e),
         _ => pure(e),
     }
@@ -647,6 +656,7 @@ fn is_short(m: &Method, value: &Expr) -> bool {
         {
             false
         }
+        ExprKind::Call { recv: Some(of), .. } if matches!(of.kind, ExprKind::Local(_)) => true,
         // The same thing made of the same constants has a name for a reason.
         ExprKind::New { args, .. } | ExprKind::Call { args, .. } => args
             .iter()
@@ -2202,14 +2212,26 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
                 kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                 ..
             }) = &s.kind
-                && let ExprKind::Field { obj, .. } = &target.kind
+                && let ExprKind::Field { obj, class, name } = &target.kind
                 && idle(obj, &wanted)
                 && (pure(value) || matches!(obj.kind, ExprKind::This))
             {
                 given.insert(&raw const **target);
+                if hands_on(value, class, name) {
+                    given.insert(&raw const **value);
+                }
             }
         });
     }
+    each_expr(p, &mut |e| {
+        if let (ExprKind::New { ctor, args }, Type::Class(c, _)) = (&e.kind, &e.ty)
+            && takes_fields(ctor)
+            && let Some(m) = p.methods.get(&(c.clone(), ctor.clone()))
+        {
+            let same = m.params.iter().zip(args).filter(|(q, a)| hands_on(a, c, &q.name));
+            given.extend(same.map(|(_, a)| std::ptr::from_ref(a)));
+        }
+    });
     each_expr(p, &mut |e| {
         if let ExprKind::Field { class, name, .. } = &e.kind
             && !given.contains(&std::ptr::from_ref(e))
@@ -2257,6 +2279,11 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
         });
     }
     true
+}
+
+/// Whether the value is what the field of another object of the class has.
+fn hands_on(value: &Expr, class: &str, name: &str) -> bool {
+    matches!(&value.kind, ExprKind::Field { obj, class: c, name: n } if c == class && n == name && pure(obj))
 }
 
 fn in_pattern(p: &Pat, gone: &mut HashSet<(String, String)>) {

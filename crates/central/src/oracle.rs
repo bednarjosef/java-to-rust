@@ -289,6 +289,7 @@ pub fn settle(
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
+    let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
     let steps = [
         added,
         certain,
@@ -315,6 +316,7 @@ pub fn settle(
         names,
         fields,
         maybe,
+        cloned,
         kept,
         defaults,
         plain,

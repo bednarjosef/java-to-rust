@@ -3830,11 +3830,12 @@ impl Gen<'_> {
         match kind {
             MethodKind::Ctor => {
                 let scope = self.type_name(&k.0);
-                let base = if self.family(&k.0).members.len() > 1 {
-                    format!("new_{class_short}")
-                } else {
-                    "new".to_string()
-                };
+                let one = self.family(&k.0).members.len() < 2;
+                if crate::construct::copies(&self.p.methods[k]) {
+                    let name = if one { "copy_of".to_string() } else { format!("copy_of_{class_short}") };
+                    return self.function_name(&scope, &key, &name, &class_short);
+                }
+                let base = if one { "new".to_string() } else { format!("new_{class_short}") };
                 // One that starts with what another object has is called after what it changes.
                 if base == "new" && k.1.contains(":base,") {
                     let name = with(&self.p.methods[k].params[1..]);
