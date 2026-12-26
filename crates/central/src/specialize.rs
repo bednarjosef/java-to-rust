@@ -22,6 +22,7 @@ pub struct Closed {
     pub failures: BTreeMap<String, String>,
     pub messages: BTreeMap<String, String>,
     pub manner: Manner,
+    pub command: Option<Command>,
     /// Whether arithmetic past the end of its type's range stops the program.
     pub traps: bool,
     pub names: BTreeMap<String, String>,
@@ -311,6 +312,7 @@ fn close_with(
             names: program.names.clone(),
             resources: program.resources.clone(),
             manner: program.manner,
+            command: program.command.clone(),
             traps: program.overflow == Overflow::Trap,
             ..Closed::default()
         },
