@@ -573,6 +573,7 @@ whole-program/MissingElements
 whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MovedEntries
+whole-program/NamedAtTheirStart
 whole-program/NamedInTests
 whole-program/NamesInSets
 whole-program/Narrowed
