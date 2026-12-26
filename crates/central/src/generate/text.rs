@@ -538,6 +538,12 @@ impl Gen<'_> {
                 let owner = self.family(c).members.clone().into_iter();
                 let owner = owner.filter_map(|m| self.p.implementation(&m, "toString/0")).next();
                 let key = (owner.expect("the owner of its text"), "toString/0".to_string());
+                // The text can be missing itself.
+                let call = match (self.f.null(self.f.returns[&key]), self.lends(&key)) {
+                    (false, _) => call,
+                    (true, true) => format!("{call}.unwrap_or(\"null\")"),
+                    (true, false) => format!("{call}.as_deref().unwrap_or(\"null\")"),
+                };
                 if self.by_loan(c, &self.group_of(&key), None) {
                     self.world(1);
                     let (name, prec) = (self.type_name(c), v.prec);
@@ -783,6 +789,12 @@ impl Gen<'_> {
                 && parts[i + 1..]
                     .iter()
                     .any(|q| !crate::infer::pure(q) && self.plan.touches.ordered(self.p, p, q))
+            {
+                now(code, spec);
+            } else if let [Piece::Code(code, spec)] = &mut out[from..]
+                && mentions(code, "world")
+                && parts[i + 1..].iter().any(|q| self.gives_world(q))
+                && syn::parse_str(code).is_ok_and(|e| lends_world(&e))
             {
                 now(code, spec);
             }
@@ -1457,6 +1469,24 @@ fn now(code: &mut String, spec: &mut String) {
     } else {
         *code = format!("format!(\"{{:{spec}}}\", {code})");
         spec.clear();
+    }
+}
+
+/// Whether the code gives a loan of what the functions share.
+fn lends_world(e: &syn::Expr) -> bool {
+    use syn::Expr::*;
+    match e {
+        Reference(e) => lends_world(&e.expr),
+        Field(e) => lends_world(&e.base),
+        Index(e) => lends_world(&e.expr),
+        Paren(e) => lends_world(&e.expr),
+        Path(e) => e.path.is_ident("world"),
+        Block(e) => matches!(e.block.stmts.last(), Some(syn::Stmt::Expr(e, None)) if lends_world(e)),
+        MethodCall(e) => {
+            let lends = ["as_str", "as_deref", "as_ref", "unwrap", "unwrap_or", "expect"];
+            lends.iter().any(|name| e.method == name) && lends_world(&e.receiver)
+        }
+        _ => false,
     }
 }
 
