@@ -1921,7 +1921,7 @@ impl Gen<'_> {
         match self.f.shape(t) {
             Shape::Class(c) if !self.is_exception(c) => Some(Repair::Pool(self.family(c).name.clone())),
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
-                if self.d.changes(self.f, t) {
+                if self.d.one(self.f, t) {
                     Some(Repair::PoolNode(self.f.root(t.node)))
                 } else {
                     self.f

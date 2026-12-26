@@ -786,6 +786,7 @@ whole-program/ListedAndReadAtOnce
 whole-program/ListenersOfUnits
 whole-program/ListsAndSets
 whole-program/ListsFromMaps
+whole-program/ListsInABag
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/ListsLent
@@ -952,6 +953,7 @@ whole-program/SameFromTheStart
 whole-program/SameKindAsOther
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
+whole-program/SameStackAfterwards
 whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
