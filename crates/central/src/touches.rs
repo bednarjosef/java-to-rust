@@ -11,6 +11,64 @@ use hashbrown::{HashMap, HashSet};
 /// What the library calls on the program's objects without the program saying so.
 pub const UNSAID: [&str; 5] = ["toString/0", "equals/1", "hashCode/0", "compareTo/1", "literal/0"];
 
+/// Which containers there can be: a bit for each kind. Two of other kinds are never the same one.
+type Kinds = u32;
+
+/// What changes when something is taken from an iterator: nothing else has it.
+const ITERATORS: Kinds = 1;
+
+/// The kinds of containers that a value of the type can be. What a variable of a library's type says
+/// of its elements need not be all of the truth, so that lists and tables of objects are of one kind,
+/// and so are arrays of them, which a list can stand for.
+fn kinds(t: &Type) -> Kinds {
+    let element = |t: &Type, boxed: bool| match t {
+        Type::Boxed(t) if boxed => 1 << (8 + prim(t)),
+        Type::Str => 1 << 24,
+        t if t.is_prim() => 1 << (if boxed { 8 } else { 16 } + prim(t)),
+        Type::Array(_) | Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..) => 1 << 25 | 1 << 26,
+        Type::Any | Type::Var(_) | Type::Boxed(_) => Kinds::MAX,
+        _ => 1 << 25,
+    };
+    match t {
+        Type::Array(t) => element(t, false),
+        Type::List(t) | Type::Deque(t) | Type::Set(t) => element(t, true),
+        Type::Map(k, v) => element(k, true) | element(v, true) | 1 << 25,
+        Type::Iter(_) | Type::Stream(_) => ITERATORS,
+        Type::Builder => 1 << 1,
+        Type::Random => 1 << 2,
+        Type::Input => 1 << 3,
+        _ => Kinds::MAX,
+    }
+}
+
+/// A number below 8 for a type that is not an object.
+fn prim(t: &Type) -> u32 {
+    match t {
+        Type::Bool => 0,
+        Type::I8 => 1,
+        Type::I16 => 2,
+        Type::I32 | Type::Size | Type::Index => 3,
+        Type::I64 => 4,
+        Type::Char => 5,
+        Type::F32 => 6,
+        _ => 7,
+    }
+}
+
+/// The kinds of all containers in a value of the type, itself included.
+fn within(t: &Type) -> Kinds {
+    let own = match t {
+        Type::Class(..) | Type::Fn(..) | Type::Str | Type::Void | Type::Null | Type::Boxed(_) => 0,
+        t if t.is_prim() => 0,
+        Type::Opt(_) | Type::Entry(..) | Type::Tuple(_) => 0,
+        t => kinds(t),
+    };
+    match t {
+        Type::Class(..) | Type::Fn(..) => own,
+        t => t.parts().iter().fold(own, |all, t| all | within(t)),
+    }
+}
+
 /// What a piece of the program does, what it calls included.
 #[derive(Default, Clone)]
 pub struct Deeds {
@@ -20,27 +78,33 @@ pub struct Deeds {
     given: Places,
     /// Those whose container it changes.
     changed: Places,
-    /// It changes a container that it does not have from a field.
-    changes_any: bool,
-    /// It looks into containers.
-    looks: bool,
+    /// The kinds of the containers that it changes and does not have from a field.
+    loose: Kinds,
+    /// The kinds of all containers that it changes.
+    changes: Kinds,
+    /// The kinds of those that it looks into.
+    looks: Kinds,
     /// It does something that others can tell: it changes something, prints or fails.
     acts: bool,
     /// It prints.
     prints: bool,
     /// It asks or changes something outside of the program, such as the time or what is read next.
     outside: bool,
+    /// The classes that it makes objects of, each as a place without a name.
+    makes: Places,
 }
 
 impl Deeds {
     /// Adds what the other does, and says whether that is anything new.
     fn join(&mut self, other: &Deeds) -> bool {
-        let flags = |d: &Deeds| (d.changes_any, d.looks, d.acts, d.prints, d.outside);
+        let flags = |d: &Deeds| (d.loose, d.changes, d.looks, d.acts, d.prints, d.outside);
         let before = flags(self);
         let mut new = self.places.join(&other.places);
         new |= self.given.join(&other.given);
         new |= self.changed.join(&other.changed);
-        self.changes_any |= other.changes_any;
+        new |= self.makes.join(&other.makes);
+        self.loose |= other.loose;
+        self.changes |= other.changes;
         self.looks |= other.looks;
         self.acts |= other.acts;
         self.prints |= other.prints;
@@ -60,14 +124,15 @@ impl Deeds {
 
     /// Whether it can change what is in a container.
     pub fn changes_elements(&self) -> bool {
-        self.changes_any || !self.changed.is_empty()
+        self.changes != 0
     }
 
     /// Whether `other` can see what this changes. A container is the same one after a change: only
     /// what looks into it can tell.
     fn shows_in(&self, other: &Deeds) -> bool {
         self.given.meets(&other.places)
-            || other.looks && (self.changes_any || self.changed.meets(&other.places))
+            || self.loose & other.looks != 0
+            || other.looks != 0 && self.changed.meets(&other.places)
     }
 }
 
@@ -75,23 +140,34 @@ impl Deeds {
 struct Found {
     deeds: Deeds,
     calls: HashSet<MethodKey>,
-    /// It runs a function that is kept in a value, which can be any of the program's.
-    any: bool,
+    /// It runs functions that are kept in values: what stands for all those of such a type.
+    kept: HashSet<MethodKey>,
 }
 
-/// What stands for all functions that are kept in values.
-fn functions() -> MethodKey {
-    (String::new(), "functions".to_string())
+/// What stands for all functions that are kept in values and take and give the same as one of the
+/// type, as far as numbers go: what a variable says of objects need not be all of the truth.
+fn functions(t: &Type) -> MethodKey {
+    let short = |t: &Type| match t {
+        t if t.is_prim() => format!("{t:?}"),
+        _ => "_".to_string(),
+    };
+    let name = match t {
+        Type::Fn(params, result) => {
+            let params: Vec<String> = params.iter().map(short).collect();
+            format!("functions ({}) {}", params.join(" "), if **result == Type::Void { "" } else { "_" })
+        }
+        _ => "functions".to_string(),
+    };
+    (String::new(), name)
 }
 
 impl Found {
-    /// Adds what running `e` does, if it is a function.
-    fn keep(&mut self, p: &Closed, e: &Expr) {
-        let ExprKind::Lambda { body, .. } = &e.kind else { return };
+    /// Adds what running the body of a function does.
+    fn keep(&mut self, p: &Closed, body: &[Stmt]) {
         let found = look(p, body);
         self.deeds.join(&found.deeds);
         self.calls.extend(found.calls);
-        self.any |= found.any;
+        self.kept.extend(found.kept);
     }
 }
 
@@ -103,15 +179,18 @@ impl Touches {
     pub fn find(p: &Closed) -> Touches {
         let (mut does, mut calls) = (HashMap::new(), HashMap::new());
         let mut add = |k: MethodKey, mut found: Found| {
-            if found.any {
-                found.calls.insert(functions());
-            }
+            found.calls.extend(found.kept);
             does.insert(k.clone(), found.deeds);
             calls.insert(k, found.calls);
         };
         let parts = for_subclasses(p);
-        // What the functions kept in values do, together.
-        let mut kept = Found::default();
+        // What the functions kept in values do, all of a type together.
+        let mut kept: HashMap<MethodKey, Found> = HashMap::new();
+        let mut keep = |e: &Expr| {
+            if let ExprKind::Lambda { body, .. } = &e.kind {
+                kept.entry(functions(&e.ty)).or_default().keep(p, body);
+            }
+        };
         for (k, m) in &p.methods {
             let body = m.body.as_deref().unwrap_or_default();
             let mut found = look(p, body);
@@ -120,12 +199,21 @@ impl Touches {
                 found.deeds.given = given_to_others(body);
             }
             add(k.clone(), found);
-            walk(body, &mut |e| kept.keep(p, e), &mut |_| {});
+            walk(body, &mut keep, &mut |_| {});
         }
         for e in p.statics.iter().filter_map(|s| s.init.as_ref()) {
-            walk_expr(e, &mut |e| kept.keep(p, e), &mut |_| {});
+            walk_expr(e, &mut keep, &mut |_| {});
         }
-        add(functions(), kept);
+        // Where the type says nothing, it can be any of them, and any call can run one of no type.
+        let any = functions(&Type::Any);
+        let untyped = (String::new(), "functions of no type".to_string());
+        add(untyped.clone(), kept.remove(&any).unwrap_or_default());
+        let all = kept.keys().cloned().chain([untyped.clone()]).collect();
+        add(any, Found { calls: all, ..Found::default() });
+        for (k, mut found) in kept {
+            found.calls.insert(untyped.clone());
+            add(k, found);
+        }
         add(unsaid(), Found { calls: p.unsaid().cloned().collect(), ..Found::default() });
         spread(&mut does, &calls, Deeds::join);
         Touches(does)
@@ -171,9 +259,14 @@ impl Touches {
             || b.shows_in(&a)
             || a.given.meets(&b.given)
             || a.changed.meets(&b.changed)
-            || a.changes_any && b.changes_elements()
-            || b.changes_any && a.changes_elements()
+            || a.loose & b.changes != 0
+            || b.loose & a.changes != 0
             || shows && (b.outside || b.prints)
+    }
+
+    /// Whether running `body` can make an object of one of the classes.
+    pub fn makes(&self, p: &Closed, body: &[Stmt], of: &dyn Fn(&str) -> bool) -> bool {
+        self.deeds(p, body).makes.any(|(class, _)| of(class))
     }
 
     /// Whether running `body` can change what working out `e` gives.
@@ -224,8 +317,7 @@ impl Touches {
 
     fn deeds(&self, p: &Closed, body: &[Stmt]) -> Deeds {
         let mut f = look(p, body);
-        let any = f.any.then(functions);
-        for c in f.calls.iter().chain(&any) {
+        for c in f.calls.iter().chain(&f.kept) {
             if let Some(more) = self.0.get(c) {
                 f.deeds.join(more);
             }
@@ -318,7 +410,8 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
         _ => {}
     });
     out.calls.extend(under);
-    let mut unsaid = false;
+    // What it makes texts of, and what the library compares for it.
+    let (mut told, mut compared): (HashSet<&Type>, HashSet<&Type>) = (HashSet::new(), HashSet::new());
     let deeds = &mut out.deeds;
     deeds.acts |= fails;
     walk(
@@ -331,7 +424,7 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                 deeds.places.insert((class.clone(), name.clone()));
                 statics.push((class.clone(), name.clone()));
             }
-            ExprKind::Index { .. } => deeds.looks = true,
+            ExprKind::Index { array, .. } => deeds.looks |= kinds(&array.ty),
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
                 ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
                     deeds.given.insert((class.clone(), name.clone()));
@@ -351,35 +444,77 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
             ExprKind::New { ctor, .. } => {
                 if let Type::Class(c, _) = &e.ty {
                     out.calls.insert((c.clone(), ctor.clone()));
+                    deeds.makes.insert((c.clone(), String::new()));
                 }
             }
-            ExprKind::Concat(_) => unsaid = true,
+            ExprKind::Concat(args) => told.extend(args.iter().map(|a| &a.ty).filter(|t| holds_objects(t))),
             ExprKind::Op(name, args) => {
                 let function =
                     |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
-                out.any |= name == "call" || args.iter().any(function);
-                deeds.looks = true;
+                out.kept.extend(args.iter().filter(|a| function(a)).map(|a| functions(&a.ty)));
+                if let ("call", Some(f)) = (name.as_str(), args.first()) {
+                    out.kept.insert(functions(&f.ty));
+                }
+                deeds.looks |= args.iter().fold(0, |all, a| all | within(&a.ty));
                 let prints = name.starts_with("out.") || name.starts_with("err.");
                 deeds.prints |= prints;
                 // What it prints stays as it is.
                 deeds.acts |= prints;
-                if !reads(name) && !prints {
+                if ["fs.", "json.read", "sys.", "time."].iter().any(|n| name.starts_with(n)) {
+                    (deeds.acts, deeds.outside) = (true, true);
+                } else if name == crate::made::MADE {
+                    deeds.acts = true;
+                } else if !reads(name) && !prints {
                     match args.first() {
+                        // Taking something away through an iterator changes what it goes through.
+                        Some(a) if matches!(name.as_str(), "iter.remove" | "iter.set") => {
+                            change_of(a, Kinds::MAX, &HashSet::new(), deeds);
+                        }
                         Some(a) if !a.ty.is_prim() => change(a, &own, deeds),
                         _ => (deeds.acts, deeds.outside) = (true, true),
                     }
                 }
-                if !silent(name) && args.iter().any(|a| holds_objects(&a.ty)) {
-                    unsaid = true;
+                if !silent(name) {
+                    compared.extend(args.iter().map(|a| &a.ty).filter(|t| holds_objects(t)));
                 }
             }
             _ => {}
         },
         &mut |_| {},
     );
-    if unsaid {
-        out.calls.insert(self::unsaid());
+    let all = run_for(p, told, &["toString/0", "literal/0"]);
+    match all.zip(run_for(p, compared, &UNSAID)) {
+        Some((texts, others)) => out.calls.extend(texts.into_iter().chain(others)),
+        None => _ = out.calls.insert(self::unsaid()),
     }
+}
+
+/// Those of the methods that the library runs for values of these types, and for what is in them.
+/// `None` where they can be of any type.
+fn run_for(p: &Closed, types: HashSet<&Type>, methods: &[&'static str]) -> Option<HashSet<MethodKey>> {
+    let mut out = HashSet::new();
+    let mut work: Vec<Type> = types.into_iter().cloned().collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some(t) = work.pop() {
+        work.extend(t.parts());
+        match t {
+            Type::Any | Type::Var(_) => return None,
+            Type::Class(c, _) if !seen.contains(&c) => {
+                if p.made(&c).next().is_none() && p.has_objects(&c) {
+                    return None;
+                }
+                for method in methods {
+                    out.extend(p.targets(&c, method).into_iter().map(|(_, o)| (o, method.to_string())));
+                }
+                // A record is compared, and told, by its parts.
+                let records = p.made(&c).filter(|c| p.classes[*c].kind == ClassKind::Record);
+                work.extend(records.flat_map(|c| &p.classes[c].fields).map(|f| f.ty.clone()));
+                seen.insert(c);
+            }
+            _ => {}
+        }
+    }
+    Some(out)
 }
 
 /// Whether `one` gives another value to a local that `other` reads.
@@ -428,15 +563,22 @@ pub fn assigned(e: &Expr) -> HashSet<String> {
 
 /// Notes that the container is changed.
 fn change(e: &Expr, own: &HashSet<&str>, deeds: &mut Deeds) {
+    change_of(e, kinds(&e.ty), own, deeds);
+}
+
+/// The same for one of these kinds that is in `e`, if not `e` itself.
+fn change_of(e: &Expr, of: Kinds, own: &HashSet<&str>, deeds: &mut Deeds) {
     match &e.kind {
         ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
             deeds.changed.insert((class.clone(), name.clone()));
+            deeds.changes |= of;
             deeds.acts = true;
         }
-        ExprKind::Index { array, .. } => change(array, own, deeds),
+        ExprKind::Index { array, .. } => change_of(array, of, own, deeds),
         ExprKind::Local(n) if own.contains(n.as_str()) => {}
         _ => {
-            deeds.changes_any = true;
+            deeds.loose |= of;
+            deeds.changes |= of;
             deeds.acts = true;
         }
     }
@@ -457,12 +599,13 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 64] = [
+    const READERS: [&str; 67] = [
         "array.copy",
         "array.empty",
         "array.len",
         "array.text",
         "array.to_list",
+        "big.",
         "char.",
         "class.",
         "cmp.",
@@ -479,6 +622,7 @@ pub fn reads(op: &str) -> bool {
         "int.",
         "into.",
         "iter.has_next",
+        "json.",
         "list.binary_search",
         "list.contains",
         "list.copy",
@@ -512,6 +656,7 @@ pub fn reads(op: &str) -> bool {
         "num.",
         "opt.",
         "regex.",
+        "self.place",
         "set.ceiling",
         "set.first",
         "set.floor",

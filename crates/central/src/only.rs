@@ -230,6 +230,12 @@ pub fn and_holders(p: &Closed, classes: &HashSet<String>) -> HashSet<String> {
 /// The program without the lone objects that are `wanted`, nor the one that `main` works with, as that
 /// is what holds the others then.
 pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option<Closed> {
+    let whole = {
+        let mut p = p.clone();
+        crate::made::undone(&mut p);
+        p
+    };
+    let p = &whole;
     let root = class_of(p);
     let all = only(p);
     let mut out: Option<Closed> = None;
@@ -264,6 +270,7 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
         }
         turn += 1;
     }
+    crate::made::improve(&mut out);
     Some(out)
 }
 

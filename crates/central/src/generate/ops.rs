@@ -6024,6 +6024,17 @@ impl Gen<'_> {
             "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.env" => Val { null: true, ..out!("std::env::var({}).ok()", self.text_of(&args[0])) },
             "sys.newline" => out!("\"\\n\""),
+            crate::made::MADE => out!("()"),
+            crate::made::PLACE => {
+                let class = self.this_class.clone();
+                if !self.pooled(&class) {
+                    self.d.repair(Repair::Pool(self.family(&class).name.clone()));
+                }
+                self.world(1);
+                let name = self.type_name(&class);
+                let (pool, id) = (self.pool(&name), self.id_name(&name));
+                out!("{id}(world.{pool}.len())")
+            }
             "rand.new" | "rand.seeded" => {
                 self.helpers.insert("Random");
                 if name == "rand.new" {

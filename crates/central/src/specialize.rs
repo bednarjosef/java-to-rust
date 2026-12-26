@@ -397,13 +397,16 @@ impl Closed {
             || self.methods.contains_key(&(class.to_string(), method.to_string()))
     }
 
+    /// The classes of the objects that a variable of the class can hold.
+    pub fn made<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a String> {
+        let known = self.kin.as_ref().and_then(|k| k.made.get(class));
+        let own = self.kin.is_none().then(|| self.created.iter().filter(|c| self.extends(c, class)));
+        known.into_iter().flatten().chain(own.into_iter().flatten())
+    }
+
     /// The implementations that a call of `method` on a `class` can run, by the object's class.
     pub fn targets(&self, class: &str, method: &str) -> Vec<(String, String)> {
-        let one = |c: &String| Some((c.clone(), self.implementation(c, method)?));
-        match &self.kin {
-            Some(kin) => kin.made.get(class).into_iter().flatten().filter_map(one).collect(),
-            None => self.created.iter().filter(|c| self.extends(c, class)).filter_map(one).collect(),
-        }
+        self.made(class).filter_map(|c| Some((c.clone(), self.implementation(c, method)?))).collect()
     }
 
     pub fn supers<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> {

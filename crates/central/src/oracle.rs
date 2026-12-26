@@ -520,7 +520,20 @@ impl Oracle<'_> {
                 };
                 let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
                 at.dedup();
-                at.join("\n      and: ")
+                // What has been tried there already, or cannot be.
+                let tried = |line: &String| {
+                    let marks = marks_in(line).into_iter().filter_map(|n| draft.written.marks.get(n));
+                    let how = |r: &Repair| match () {
+                        () if draft.repairs.contains(r) => "tried",
+                        () if banned.contains(r) => "refused",
+                        () => "open",
+                    };
+                    marks.map(|r| format!("\n      {}: {r:?}", how(r))).collect::<String>()
+                };
+                at.iter()
+                    .map(|line| format!("{line}{}", tried(line)))
+                    .collect::<Vec<_>>()
+                    .join("\n      and: ")
             };
             // How often each thing is said: one loan that lasts too long can be in the way of all of a function.
             let mut said: HashMap<(&str, Option<Repair>), usize> = HashMap::new();
@@ -1645,6 +1658,12 @@ fn declared<'a>(
     }
     let named = |name: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
     lists.iter().rev().find(|(name, _)| named(name)).or(lists.last()).map(|(_, r)| *r)
+}
+
+/// The numbers of the marks in a line.
+fn marks_in(line: &str) -> Vec<usize> {
+    let after = line.split("/*~").skip(1);
+    after.filter_map(|m| m.split_once("~*/")?.0.trim_end_matches('!').parse().ok()).collect()
 }
 
 fn function_around(text: &str, at: usize) -> (usize, usize) {
