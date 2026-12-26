@@ -2796,11 +2796,12 @@ impl Gen<'_> {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
                     ok &= !self.resized(body, self.f.root(t.node), &args[0]);
                 }
-                ExprKind::Op(name, args)
-                    if name == "array.len" && matches!(args[0].kind, ExprKind::Index { .. }) =>
-                {
+                ExprKind::Op(name, args) if name == "array.len" => {
                     let Some(t) = self.f.exprs[args[0].id as usize] else { return };
-                    ok &= !self.resized(body, self.f.root(t.node), &args[0]);
+                    // An array has its length for ever, but for one that is a list now.
+                    if matches!(args[0].kind, ExprKind::Index { .. }) || self.f.grows(t) {
+                        ok &= !self.resized(body, self.f.root(t.node), &args[0]);
+                    }
                 }
                 _ if x.ty.is_int() && is_element(x) => ok &= !self.plan.touches.changes(self.p, body, x),
                 // `setValue` puts another one there.

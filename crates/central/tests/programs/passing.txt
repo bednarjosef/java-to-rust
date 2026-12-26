@@ -405,6 +405,7 @@ features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
 features/QuestionsWithNames
+features/QueuesThatGrow
 features/QuietInitializerCalls
 features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops

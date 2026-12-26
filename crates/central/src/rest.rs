@@ -10,20 +10,25 @@ use hashbrown::HashSet;
 /// Makes such loops ones that count.
 pub fn improve(p: &mut Closed) {
     let mut next = p.exprs;
+    let mut grows = false;
+    crate::dissolve::each_expr(p, &mut |e| {
+        grows |= matches!(&e.kind, ExprKind::Op(op, _) if op == "array.push");
+    });
     for m in p.methods.values_mut() {
         let given: HashSet<String> = m.params.iter().map(|q| q.name.clone()).collect();
         if let Some(body) = &mut m.body {
-            within(body, given, &mut next);
+            within(body, given, grows, &mut next);
         }
     }
     p.exprs = next;
 }
 
-/// `own`: the variables that are there for these statements only.
-fn within(body: &mut [Stmt], mut own: HashSet<String>, next: &mut ExprId) {
+/// `own`: the variables that are there for these statements only. `grows`: whether there are arrays that
+/// have become lists.
+fn within(body: &mut [Stmt], mut own: HashSet<String>, grows: bool, next: &mut ExprId) {
     for at in 0..body.len() {
-        if let Some((name, line)) = counts(&body[at], &body[at + 1..]).filter(|(name, _)| own.contains(name))
-        {
+        let counted = counts(&body[at], &body[at + 1..], grows);
+        if let Some((name, line)) = counted.filter(|(name, _)| own.contains(name)) {
             let mut id = || {
                 *next += 1;
                 *next
@@ -63,8 +68,8 @@ fn within(body: &mut [Stmt], mut own: HashSet<String>, next: &mut ExprId) {
         match &mut body[at].kind {
             StmtKind::Let { name, .. } => _ = own.insert(name.clone()),
             _ => {
-                own_bodies(&mut body[at], &mut |b| within(b, HashSet::new(), next));
-                inner_bodies(&mut body[at], &mut |b| within(b, HashSet::new(), next));
+                own_bodies(&mut body[at], &mut |b| within(b, HashSet::new(), grows, next));
+                inner_bodies(&mut body[at], &mut |b| within(b, HashSet::new(), grows, next));
             }
         }
     }
@@ -72,14 +77,14 @@ fn within(body: &mut [Stmt], mut own: HashSet<String>, next: &mut ExprId) {
 
 /// The variable that the loop counts up by one, at the end of each round, if nothing asks for it later;
 /// and its line.
-fn counts(s: &Stmt, later: &[Stmt]) -> Option<(String, u32)> {
+fn counts(s: &Stmt, later: &[Stmt], grows: bool) -> Option<(String, u32)> {
     let StmtKind::Loop { label, cond: Some(cond), update, body, after: false } = &s.kind else { return None };
     let ExprKind::Binary { op: BinOp::Lt | BinOp::Le, l, r } = &cond.kind else { return None };
     let ExprKind::Local(name) = &l.kind else { return None };
     let fine = update.is_empty()
         && l.ty == Type::I32
         && !later.iter().any(|s| mentions(s, name))
-        && stays(r, body)
+        && stays(r, body, grows)
         && goes_on(body, label.as_deref())
         && stepping(body, name).is_some();
     fine.then(|| (name.clone(), s.line))
@@ -92,14 +97,20 @@ fn mentions(s: &Stmt, name: &str) -> bool {
 }
 
 /// Whether the bound of a loop is the same after each round.
-fn stays(bound: &Expr, body: &[Stmt]) -> bool {
+fn stays(bound: &Expr, body: &[Stmt], grows: bool) -> bool {
     match &bound.kind {
         ExprKind::Int(_) => true,
         ExprKind::Local(n) => bound.ty.is_prim() && !assigns(body, n),
         ExprKind::Op(op, args) => match &args[..] {
-            [Expr { kind: ExprKind::Local(n), .. }] => {
+            [Expr { kind: ExprKind::Local(n), ty, .. }] => {
                 !assigns(body, n)
-                    && (matches!(op.as_str(), "array.len" | "str.len") || op == "len" && read(body, n))
+                    && match op.as_str() {
+                        // The characters of a builder change.
+                        "str.len" => *ty == Type::Str,
+                        "array.len" => !grows || read(body, n),
+                        "len" => read(body, n),
+                        _ => false,
+                    }
             }
             _ => false,
         },
@@ -107,7 +118,8 @@ fn stays(bound: &Expr, body: &[Stmt]) -> bool {
     }
 }
 
-/// Whether the statements only read the elements of the list, and ask how many there are.
+/// Whether the statements only ask for the elements of the list and how many there are, or put others
+/// into their places.
 fn read(body: &[Stmt], list: &str) -> bool {
     let (mut all, mut reads) = (0, 0);
     let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == list);
@@ -116,9 +128,12 @@ fn read(body: &[Stmt], list: &str) -> bool {
         &mut |e| {
             all += usize::from(is(e));
             if let ExprKind::Op(op, args) = &e.kind
-                && matches!(op.as_str(), "list.get" | "len" | "is_empty")
+                && matches!(op.as_str(), "list.get" | "list.set" | "len" | "is_empty" | "array.len")
             {
                 reads += usize::from(is(&args[0]));
+            }
+            if let ExprKind::Index { array, .. } = &e.kind {
+                reads += usize::from(is(array));
             }
         },
         &mut |_| {},
@@ -238,8 +253,22 @@ pub fn never_beyond(m: &Method, name: &str, list: &Expr) -> bool {
         && !elsewhere
         && made == 1
         && !assigns(body, of)
-        && (!lists || read(body, of))
+        && if lists { read(body, of) } else { !resized(body, of) }
         && most(body, name, of).is_some_and(|m| m.0 == 0)
+}
+
+/// Whether the statements make the array longer or shorter, which is a list then.
+fn resized(body: &[Stmt], array: &str) -> bool {
+    let mut found = false;
+    walk(
+        body,
+        &mut |e| {
+            found |= matches!(&e.kind, ExprKind::Op(op, args) if crate::plan::resizes(op)
+                && matches!(&args[0].kind, ExprKind::Local(n) if n == array));
+        },
+        &mut |_| {},
+    );
+    found
 }
 
 /// How many steps are made without a test before, at the most, and whether there are loops that make
