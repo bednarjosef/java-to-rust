@@ -1222,6 +1222,8 @@ impl<'a> Gen<'a> {
                     self.id_name(&name)
                 } else if self.is_shared(c) {
                     format!("Rc<{name}>")
+                } else if self.plan.holds_loan(c) {
+                    format!("{name}<'_>")
                 } else {
                     name
                 }
@@ -1452,6 +1454,7 @@ impl<'a> Gen<'a> {
             fields,
             pools,
             single,
+            borrowed: self.plan.borrowed.clone(),
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -1473,6 +1476,8 @@ pub struct Written {
     pub pools: Vec<ids::Pool>,
     /// The structs whose objects cannot be copied, by their names, and the families that they are of.
     pub single: HashMap<String, String>,
+    /// The fields that hold a loan of what their objects are made with.
+    pub borrowed: BTreeSet<(String, String)>,
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {

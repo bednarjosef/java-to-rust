@@ -1068,6 +1068,13 @@ impl Gen<'_> {
         }
         let (ty, null) = self.repr_of_field(class, name);
         let form = self.family(class).form;
+        if self.plan.lends(class, name) {
+            if write {
+                self.repair(Repair::Held(class.to_string(), name.to_string()));
+            }
+            let code = format!("{}.{}", self.object(obj, class, false), self.field_name(class, name));
+            return Val { code, prec: ATOM, mode: Mode::Ref, ty, null, boxed: false };
+        }
         if self.is_exception(class) {
             let base = self.object(obj, class, false);
             self.want(Wanted::Accessor(class.to_string(), name.to_string()));
@@ -1568,6 +1575,9 @@ impl Gen<'_> {
     }
 
     pub fn field_boxed(&self, class: &str, name: &str) -> bool {
+        if self.plan.lends(class, name) {
+            return false;
+        }
         self.plan.boxed.contains(&(class.to_string(), name.to_string())) || {
             let t = self.f.fields[&(class.to_string(), name.to_string())];
             let null = self.f.null(t) || self.plan.optional.contains(&(class.to_string(), name.to_string()));
@@ -1970,7 +1980,7 @@ impl Gen<'_> {
         if !self.plan.recursive(c) {
             let family = self.family(c);
             if self.d.share
-                && !family.begun
+                && family.young
                 && family.storage == Storage::Value
                 && family.form == Form::Struct
                 && family.classes.iter().any(|c| self.holds_much(c, 0))
@@ -3994,6 +4004,7 @@ impl Gen<'_> {
         // It gets behind its pointer once it is filled in.
         let young = self.f.young.made.contains(&e.id);
         let m = self.p.methods.get(&key).unwrap_or_else(|| panic!("{class} has no {ctor}"));
+        let lent = self.lent_to(&key);
         let mut codes: Vec<(String, String)> = Vec::new();
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
@@ -4005,6 +4016,9 @@ impl Gen<'_> {
                     self.world_of(&key) == 2 || args[i + 1..].iter().any(|a| self.changes_world(a));
                 self.lend_beside(a, to, self.d.mutable_params.contains(&at), changing)
             };
+            let held = lent.iter().find(|(of, _)| *of == i).map(|(_, field)| field.clone());
+            let mark = held.map(|field| self.mark(Repair::Held(class.clone(), field))).unwrap_or_default();
+            let code = mark + &code;
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
         if let Some(mut fields) = self.literal_form(&key) {
@@ -4058,6 +4072,23 @@ impl Gen<'_> {
         self.own_val(code, prec, ty)
     }
 
+    /// The parameters of a constructor that the object holds a loan of, each with the field.
+    fn lent_to(&self, ctor: &MethodKey) -> Vec<(usize, String)> {
+        if !self.plan.borrowed.iter().any(|(c, _)| *c == ctor.0) {
+            return Vec::new();
+        }
+        let m = &self.p.methods[ctor];
+        let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
+        let lent = plan.parts.iter().filter_map(|part| {
+            let crate::construct::Part::Field(name, Expr { kind: ExprKind::Local(n), .. }) = part else {
+                return None;
+            };
+            let i = m.params.iter().position(|p| p.name == *n)?;
+            self.plan.lends(&ctor.0, name).then(|| (i, name.to_string()))
+        });
+        lent.collect()
+    }
+
     /// The fields that a constructor fills with its parameters, if that is all it does. Such an
     /// object is written as a struct where it is made: always for records and variants.
     fn literal_form(&mut self, key: &MethodKey) -> Option<Vec<(String, Filled)>> {
@@ -4102,7 +4133,8 @@ impl Gen<'_> {
             let (to, null) = self.repr_of_field(&owner, name);
             // What the field needs that the value does not have: only where nothing but the literal
             // is a place for it.
-            let text = *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to);
+            let lent = self.plan.lends(&owner, name);
+            let text = !lent && *self.f.shape(ty) == Shape::Str && self.f.dynamic(ty) != self.f.dynamic(to);
             let boxed = self.field_boxed(&owner, name)
                 && !self.in_box(ty, self.f.null(ty))
                 && !matches!(self.f.shape(ty), Shape::Class(c) if self.is_shared(c));
@@ -4131,7 +4163,7 @@ impl Gen<'_> {
                 (false, true) => |code| format!("{}.to_string()", receiver(code)),
                 (true, true) => |code| format!("Some({}.to_string())", receiver(code)),
             };
-            if !self.is_copy(ty) {
+            if !lent && !self.is_copy(ty) {
                 self.d.changed |= self.d.owned_params.insert(at);
             }
             out.push((name.to_string(), Filled::With(i, turn)));

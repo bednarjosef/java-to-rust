@@ -238,8 +238,15 @@ those fields itself if they stay as they are ([`among.rs`](../crates/central/src
 objects are told apart by which one they are stay in the enum. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
-are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
-change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. Only those that several places hold and change go to a list of their own, and are
+are behind an `Rc`; that the method that makes one fills it in first, itself or with the methods of the
+object, before anyone else has it, is no
+change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. What an object is
+given to look at, it borrows if it is itself never kept
+([`borrowed.rs`](../crates/central/src/borrowed.rs)), such as a tokenizer its text, a cursor its list or
+a printer its tree: `struct Words<'a> { line: &'a str, at: usize }`. A method can give such an object, and
+its head says what is lent where Rust does not know it: `fn longer<'a>(a: &'a Row, b: &'a Row) -> Steps<'a>`.
+That is so if the class is only ever in locals, parameters, results and fields of other such objects, keeps what its constructor is given as it is,
+and somebody goes on using that; what is new or handed over for good, it owns. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own, and
 none of that is beside the kind.
 One that is given to another object and then used again is found there instead
