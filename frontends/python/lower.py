@@ -652,7 +652,7 @@ class Lowering(Calls):
         """`type(e).__name__`"""
         c = self.con(e)
         if self.class_of(e):
-            return self.op(self.long_type(), "class.name", e)
+            return self.op(self.long_type(), "class.name", self.op(T(), "class_of", e))
         if c is None:
             return self.unknown(node)
         return self.word({"none": "NoneType", "fn": "function"}.get(c, c))
@@ -736,7 +736,9 @@ class Lowering(Calls):
     def e_Tuple(self, node):
         parts = []
         hint = self.hints.get(id(node))
-        if not node.elts or any(isinstance(x, ast.Starred) for x in node.elts) or hint is not None and self.con(hint) == "list":
+        # One that is asked for the element at any place.
+        row = (self.function.uid, id(node), "tuple") in self.types.lists
+        if row or not node.elts or any(isinstance(x, ast.Starred) for x in node.elts) or hint is not None and self.con(hint) == "list":
             t = self.container(node, "list", ["item"])
             self.types.flags(self.types.round(T("list")), t)
             if any(isinstance(x, ast.Starred) for x in node.elts):
@@ -1029,6 +1031,14 @@ class Lowering(Calls):
         if name in ("Eq", "Ne"):
             e = self.op(BOOL, "equals", l, r)
             return self.negate(e) if name == "Ne" else e
+        if a == "set":
+            # Whether one has all that the other one has.
+            within = self.op(BOOL, "set.within", *((l, r) if name in ("Lt", "Le") else (r, l)))
+            if name in ("Le", "Ge"):
+                return within
+            if not self.simple(l) or not self.simple(r):
+                raise Refused(node, f"{ast.unparse(node)}: give the sets names first")
+            return self.logic(True, within, self.negate(self.op(BOOL, "equals", l, r)))
         return self.binary(name, self.op(INT, "compare", l, r), self.int(0))
 
     def by_parts(self, l, r, node):
@@ -1161,7 +1171,7 @@ class Lowering(Calls):
         t = e["t"]
         while t.up is not None and t.key is None:
             t = t.up
-        if t.key is None:
+        if t.key is None or t.key in self.types.lists:
             raise Refused(node, f"{show(e['t'])} as a sequence; make it a list")
         self.types.lists.add(t.key)
         raise Again()

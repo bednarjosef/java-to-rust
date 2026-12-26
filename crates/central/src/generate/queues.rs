@@ -37,7 +37,6 @@ impl Gen<'_> {
                                 .iter()
                                 .any(|m| self.p.implementation(m, "compareTo/1").is_some())
                 }
-                Shape::Entry => self.partly_ordered(elem) == Some(true),
                 _ => false,
             };
         let of = match self.f.shape(elem).clone() {

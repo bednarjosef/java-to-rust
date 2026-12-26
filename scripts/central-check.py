@@ -74,12 +74,15 @@ def label(file):
 
 
 def sources(file):
+    """The files of the program; `Name.py` can have modules in the directory `name`."""
+    if file.suffix == ".py":
+        return [file, *sorted(file.with_name(file.stem.lower()).rglob("*.py"))]
     return sorted(file.rglob("*.java")) if file.is_dir() else [file]
 
 
 def inputs(file):
-    """What decides what Java prints: the sources, and what else a program of many files has."""
-    return sorted(f for f in file.rglob("*") if f.is_file()) if file.is_dir() else [file]
+    """What decides what the original prints: the sources, and what else a program of many files has."""
+    return sorted(f for f in file.rglob("*") if f.is_file()) if file.is_dir() else sources(file)
 
 
 def digest(*parts):
@@ -170,10 +173,12 @@ def crates(work):
     # Cargo may keep each crate in a directory of its own.
     out, places = [], set()
     for message in map(json.loads, r.stdout.splitlines()):
-        files = message.get("filenames", [])
+        if message["reason"] != "compiler-artifact":
+            continue
+        files = message["filenames"]
         places |= {pathlib.Path(f).parent for f in files}
         # The package `md-5` makes the crate `md5`.
-        if message.get("package_id", "").rpartition("#")[2].partition("@")[0] in names:
+        if message["package_id"].rpartition("#")[2].partition("@")[0] in names:
             crate = message["target"]["name"]
             out += [x for f in files if f.endswith(".rlib") for x in ("--extern", f"{crate}={f}")]
     out += [x for p in sorted(places) for x in ("-L", f"dependency={p}")]
@@ -186,7 +191,8 @@ def printed(file, work):
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
-    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in inputs(file))).hexdigest()[:32]
+    told = [t for t in (file.with_suffix(".args"), file.with_suffix(".input")) if t.exists()]
+    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in (*inputs(file), *told))).hexdigest()[:32]
     if not key.exists():
         command = [sys.executable, file] if language(file) == "Python" else java(file, work)
         if command is None:
@@ -435,7 +441,7 @@ def main():
     front = OUT / "front-end"
     front.mkdir(parents=True, exist_ok=True)
     versions = {"Java": digest(*sorted((ROOT / "frontends/java").rglob("*.java"))),
-                "Python": digest(sys.version, *sorted((ROOT / "frontends/python").rglob("*.py")))}
+                "Python": digest(sys.version, *sorted((ROOT / "frontends/python").glob("*.py")))}
     compiled = front / "version"
     if not compiled.exists() or compiled.read_text() != versions["Java"]:
         made = run(["javac", *EXPORTS, "-nowarn", "-d", front, *sorted((ROOT / "frontends/java").glob("*.java"))])

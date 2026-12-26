@@ -465,6 +465,8 @@ pub struct Gen<'a> {
     alone: bool,
     /// The function that is written next goes straight to a call, which says what it takes.
     given_away: bool,
+    /// The next closure is the first of several that get their type from it.
+    first_given: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -739,6 +741,7 @@ impl<'a> Gen<'a> {
             handed: 0,
             alone: false,
             given_away: false,
+            first_given: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),

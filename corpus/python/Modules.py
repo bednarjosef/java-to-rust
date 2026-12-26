@@ -1,8 +1,8 @@
 """Several files."""
-import shapes
-import shapes as sh
-from tools.text import title, LIMIT
-from tools import count
+from modules import shapes
+import modules.shapes as sh
+from modules.tools.text import title, LIMIT
+from modules.tools import count
 from statistics import mean, stdev
 
 

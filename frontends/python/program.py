@@ -427,10 +427,12 @@ class Declared:
             elif isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
                 name = s.targets[0].id
                 if isinstance(s.value, ast.Name) and s.value.id in c.methods:
-                    # `__rmul__ = __mul__`
-                    again = copy.deepcopy(c.methods[s.value.id].node)
-                    again.name = name
-                    self.method(c, again)
+                    # `__rmul__ = __mul__`. What is found out about it is kept by its nodes, so that they
+                    # stay the same when the program is read again.
+                    if not hasattr(s, "again"):
+                        s.again = copy.deepcopy(c.methods[s.value.id].node)
+                        s.again.name = name
+                    self.method(c, s.again)
                     continue
                 if c.kind == "enum":
                     c.members.append((name, s.value))
@@ -492,7 +494,9 @@ class Declared:
         m.property, m.abstract, m.stops = is_property, is_abstract, stops
         c.methods[s.name] = m
         if s.name == "__lt__" and kind == "instance" and len(s.args.args) == 2 and "__cmp__" not in c.methods:
-            c.methods["__cmp__"] = Function(three_way(s), c, "instance")
+            if not hasattr(s, "three_way"):
+                s.three_way = three_way(s)
+            c.methods["__cmp__"] = Function(s.three_way, c, "instance")
 
     @staticmethod
     def declining(s):

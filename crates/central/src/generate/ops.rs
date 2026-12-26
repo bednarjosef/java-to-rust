@@ -1880,6 +1880,7 @@ impl Gen<'_> {
         let ty = self.f.of(e);
         let alone = std::mem::take(&mut self.alone) && !self.f.is_pointer(ty);
         let given = std::mem::take(&mut self.given_away);
+        let first = std::mem::take(&mut self.first_given);
         let node = self.f.root(ty.node);
         let types = self.f.node(ty).args.clone();
         let saved = (self.locals.clone(), self.narrow.clone(), self.aliases.clone(), self.this.clone());
@@ -1958,7 +1959,8 @@ impl Gen<'_> {
             let kind = self.param_ty(*t, changed);
             let used = super::body::uses(body, &p.name);
             // What a function takes is known where it goes, if that is a call or a plain function.
-            let kind = if given || self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
+            let kind =
+                if !first && (given || self.f.is_pointer(ty)) { String::new() } else { format!(": {kind}") };
             let word = if used { self.mut_word(&p.name) } else { "_" };
             names.push(format!("{word}{rust}{kind}"));
         }
@@ -3270,7 +3272,9 @@ impl Gen<'_> {
                 format!("{base}.truncate({n})")
             }
             "sys.exit" => {
-                let n = self.prim(&args[0]).0;
+                let (code, prec) = self.prim(&args[0]);
+                let whole = args[0].ty == Type::I64 && !matches!(args[0].kind, ExprKind::Int(_));
+                let n = if whole { format!("{} as i32", tight(&code, prec, AS)) } else { code };
                 format!("{}({n})", self.exit())
             }
             "todo" => self.todo(e),
@@ -3338,6 +3342,21 @@ impl Gen<'_> {
         } else {
             format!("{base}.entry({key}).or_insert({first})")
         }
+    }
+
+    /// `(key, value)` for each two of the items.
+    pub fn pairs(&mut self, items: &[&Expr], kt: Ty, vt: Ty) -> Vec<String> {
+        let functions = *self.f.shape(vt) == Shape::Fn;
+        let pair = |(i, p): (usize, &[&Expr])| {
+            let key = self.own(p[0], kt);
+            // The others have the type of the first one.
+            self.first_given = functions && i == 0 && matches!(p[1].kind, ExprKind::Lambda { .. });
+            let value = self.own(p[1], vt);
+            let first = functions && i == 0;
+            let value = if first { super::given::as_type(&value, &self.ty(vt)) } else { value };
+            format!("({key}, {value})")
+        };
+        items.chunks(2).enumerate().map(pair).collect()
     }
 
     /// A map or a set with these elements.
@@ -4999,14 +5018,7 @@ impl Gen<'_> {
                     Some(ExprKind::Items(items)) => items.iter().collect(),
                     _ => args.iter().collect(),
                 };
-                let mut pairs: Vec<String> = items
-                    .chunks(2)
-                    .map(|p| format!("({}, {})", self.own(p[0], kt), self.own(p[1], vt)))
-                    .collect();
-                if *self.f.shape(vt) == Shape::Fn && !items.is_empty() {
-                    let value = super::given::as_type(&self.own(items[1], vt), &self.ty(vt));
-                    pairs[0] = format!("({}, {value})", self.own(items[0], kt));
-                }
+                let pairs = self.pairs(&items, kt, vt);
                 let code = self.filled(ty, &pairs);
                 self.made(code, ty)
             }
@@ -6810,11 +6822,11 @@ impl Gen<'_> {
             "math.copysign" => out!("{}.copysign({})", number!(0), self.prim(&args[1]).0),
             "int.signum" => out!("{}.signum()", number!(0)),
             "int.bit_count" => {
-                let code = format!("{}.count_ones() as i32", number!(0));
+                let code = format!("{}.count_ones() as {}", number!(0), prim(&e.ty));
                 self.own_val(code, AS, ty)
             }
             "int.trailing_zeros" | "int.leading_zeros" => {
-                let code = format!("{}.{}() as i32", number!(0), &name[4..]);
+                let code = format!("{}.{}() as {}", number!(0), &name[4..], prim(&e.ty));
                 self.own_val(code, AS, ty)
             }
             "int.rotate_left" | "int.rotate_right" => {
@@ -7325,7 +7337,7 @@ impl Gen<'_> {
                 let code = format!("{}.line()", tight(&v.code, v.prec, ATOM));
                 Val { null: true, ..self.own_val(code, ATOM, ty) }
             }
-            _ if name.starts_with("input.") => {
+            _ if name.starts_with("input.") && !name.starts_with("input.read_") => {
                 let v = self.container(&args[0], true);
                 let code = format!("{}.{}()", tight(&v.code, v.prec, ATOM), &name[6..]);
                 if name.starts_with("input.next") {

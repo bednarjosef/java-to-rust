@@ -60,6 +60,11 @@ class Types:
     def start(self):
         self.memo.clear()
 
+    @property
+    def found(self):
+        """How much is known from the times that the program was read before."""
+        return len(self.optional) + len(self.floats) + len(self.lists) + len(self.split)
+
     def new(self, key, con=None, args=()):
         """The type of what `key` names, the same one each time the program is read."""
         if key not in self.memo:

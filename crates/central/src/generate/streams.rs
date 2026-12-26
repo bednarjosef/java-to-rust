@@ -620,10 +620,34 @@ impl Gen<'_> {
                 let s = self.stream(&args[0]);
                 let s = self.settled(s, &args[1]);
                 let around = self.flattened.len();
+                let outer: Vec<(String, bool)> = self
+                    .locals
+                    .iter()
+                    .filter(|(n, l)| {
+                        let own = l.mode == Mode::Own && !self.is_copy(l.ty);
+                        (own || l.mode == Mode::Mut)
+                            && !self.flattened.contains(n)
+                            && super::ops::is_name(&l.rust)
+                    })
+                    .map(|(_, l)| (l.rust.clone(), l.mode == Mode::Mut))
+                    .chain([("world".to_string(), true)])
+                    .collect();
                 if let ExprKind::Lambda { params, .. } = &args[1].kind {
                     self.flattened.extend(params.iter().map(|p| p.name.clone()));
                 }
-                let (p, made) = self.over(&args[1], &s, false, Inline::Stream);
+                let (p, mut made) = self.over(&args[1], &s, false, Inline::Stream);
+                // The closures in it take what they use along: of what is outside, a loan.
+                if made.code.contains("move |") {
+                    let mut lets: Vec<String> = outer
+                        .iter()
+                        .filter(|(n, _)| mentions(&made.code, n))
+                        .map(|(n, lent)| format!("let {n} = &{}{n};\n", if *lent { "*" } else { "" }))
+                        .collect();
+                    lets.sort();
+                    if !lets.is_empty() {
+                        made.code = format!("{{\n{}{}\n}}", lets.concat(), made.code);
+                    }
+                }
                 self.flattened.truncate(around);
                 let whole = made.code.strip_suffix(".into_iter()").is_some_and(|of| of == p);
                 Items {

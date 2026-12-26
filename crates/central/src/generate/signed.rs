@@ -575,10 +575,7 @@ impl Gen<'_> {
             "map.linked_of" => {
                 self.need_key(ty);
                 let (k, v) = (self.f.arg(ty, 0), self.f.arg(ty, 1));
-                let pairs: Vec<String> = args
-                    .chunks(2)
-                    .map(|p| format!("({}, {})", self.own(&p[0], k), self.own(&p[1], v)))
-                    .collect();
+                let pairs = self.pairs(&args.iter().collect::<Vec<_>>(), k, v);
                 self.holding(&pairs, ty)
             }
             "set.common" | "set.union" | "set.without" | "set.either" => {

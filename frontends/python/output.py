@@ -492,7 +492,7 @@ class Output(Lowering):
                 body.append(self.assign(self.field(this, c, n), self.default(c.defaults[n], a, c.node)))
         after = c.methods.get("__post_init__")
         if after:
-            self.enter(after)
+            self.enter(self.d.ready(after))
             self.this = lambda: this
             self.scope[after.node.args.args[0].arg] = self.this
             body += self.block(after.node.body)

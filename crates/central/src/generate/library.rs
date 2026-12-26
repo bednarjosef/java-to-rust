@@ -419,7 +419,12 @@ impl Gen<'_> {
                 )
             }
             "fs.exists" | "fs.is_dir" | "fs.is_file" | "fs.is_symlink" => {
-                let v = self.on(&args[0]);
+                let text = *self.f.shape(self.f.of(&args[0])) == Shape::Str;
+                let v = if text {
+                    format!("std::path::Path::new({})", self.path_of(&args[0]))
+                } else {
+                    self.on(&args[0])
+                };
                 own(self, format!("{v}.{}()", &name[3..]))
             }
             "input.read_all" => self.or_io("std::io::read_to_string(std::io::stdin())".into(), ty),

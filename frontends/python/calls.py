@@ -842,6 +842,14 @@ class Calls(Library):
 
     str_ljust, str_rjust, str_center = _justify("<"), _justify(">"), _justify("^")
 
+    def int_bit_length(self, e, node, effect):
+        self.one(node, 0)
+        return self.binary("Sub", self.int(64), self.op(INT, "int.leading_zeros", self.op(INT, "math.abs", e)), INT)
+
+    def int_bit_count(self, e, node, effect):
+        self.one(node, 0)
+        return self.op(INT, "int.bit_count", self.op(INT, "math.abs", e))
+
     def str_zfill(self, e, node, effect):
         n, = self.one(node)
         return self.op(self.long_type(), "str.zero_filled", self.long(e), self.whole(n))

@@ -157,10 +157,16 @@ class Library(Commands):
         else:
             args, n = args[:1], args[1] if len(args) > 1 else None
             if not (isinstance(n, ast.Constant) and n.value in (2, 3)) or how == "permutations" and n.value != 2:
-                s = self.iterate(args[0])
-                count = self.whole(n) if n is not None else None
+                if n is None:
+                    if how == "combinations":
+                        raise Refused(node, "combinations of no number of elements")
+                    # All of them, in every order.
+                    e = self.held(self.whole_list(args[0], self.new(node, "all of it", "list", [self.new(node, "one of it")]), node), node)
+                    s, count = self.op(self.stream_type(node, self.item(e)), "stream", e), self.op(INT, "len", e)
+                else:
+                    s, count = self.iterate(args[0]), self.whole(n)
                 t = self.types.round(self.new(node, "chosen", "list", [self.item(s)]))
-                return self.op(self.stream_type(node, t), f"stream.{how}", s, *([count] if count else []))
+                return self.op(self.stream_type(node, t), f"stream.{how}", s, count)
         for i, a in enumerate(args):
             if not (isinstance(a, (ast.Name, ast.Attribute, ast.Constant)) or self.is_range(a)):
                 e = self.whole_list(a, self.new(a, "all of it", "list", [self.new(a, "one of it")]), node)

@@ -121,7 +121,9 @@ class Linker:
                 package = package.rpartition(".")[0]
             of = ".".join(p for p in ((package if s.level else ""), s.module) if p)
             one = self.module(of, s) if of else None
-            inner = self.module(f"{of}.{a.name}" if of else a.name, s) if a.name != "*" and (one or s.level) else None
+            # A directory is a package also without a file of its own.
+            whole = one or s.level or of and (self.file.parent / of.replace(".", "/")).is_dir()
+            inner = self.module(f"{of}.{a.name}" if of else a.name, s) if a.name != "*" and whole else None
             if inner and not (one and a.name in one.names):
                 m.modules[a.asname or a.name] = inner
                 m.names.pop(a.asname or a.name, None)

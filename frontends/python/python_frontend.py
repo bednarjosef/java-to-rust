@@ -24,13 +24,16 @@ def core(file):
     text = file.read_text()
     tree = linked(file, text)
     types = Types()
-    while True:
+    found = -1
+    while found < types.found:
+        found = types.found
         # An empty dict or `None` can say later what it is: then everything is read again.
         types.start()
         try:
             return Output(Declared(tree, types), file, text).program()
         except Again:
             continue
+    raise Refused(tree, "types that do not settle")
 
 
 def place(e, file):

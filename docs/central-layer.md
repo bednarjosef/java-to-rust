@@ -462,10 +462,14 @@ neighbour. These differ:
 - A file that is written gets its text at the end of its `with`.
 - The help and the errors of a command line are those of `clap`.
 - `sum` of floats does not make up for the digits that are lost on the way, and the order of a `set` is another.
+- `str.center` puts a space that is left over on the right, as `f"{text:^9}"` does; Python's own puts it on the
+  left where the width is odd.
 
 **Refused** are `eval`, `getattr` with a name that is not a constant, changing classes at run time, containers of
 values with nothing in common, `async`, multiple inheritance, and modules that are neither the program's nor among
-those above.
+those above. So is a program whose types do not settle after a number of readings. Programs that show what is still
+missing, such as `datetime`, `csv`, `json`, `fractions`, decorators of the program's own and integers of any size,
+are in `corpus/python/next`.
 
 ## An example
 
