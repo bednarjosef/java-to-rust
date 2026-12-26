@@ -2435,6 +2435,8 @@ fn unread(p: &mut Closed) -> bool {
                     filled.insert(n.clone());
                 }
             }
+            // What a guard is given is there for all who take the lock.
+            StmtKind::Let { init: Some(e), .. } if crate::guards::is_lock(e) => {}
             StmtKind::Let { name, init, .. } => {
                 names.insert(name.clone());
                 if !init.as_ref().is_some_and(made) {

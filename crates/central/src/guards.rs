@@ -1287,6 +1287,11 @@ pub fn unmark(p: &mut Closed) {
     p.methods.values_mut().filter_map(|m| m.body.as_mut()).for_each(go);
 }
 
+/// Whether `e` takes a lock: a local that begins with it stands for what is behind the lock.
+pub fn is_lock(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Op(name, _) if name == LOCK)
+}
+
 /// Whether the statement says so of the block that it begins.
 pub fn is_mark(s: &Stmt) -> bool {
     matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Op(name, _), .. }) if name == MARK)
