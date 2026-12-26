@@ -144,8 +144,9 @@ pub fn names(helpers: &BTreeSet<&'static str>) -> Vec<&'static str> {
 /// The text of `support.rs` for a program whose `main.rs` is `main`.
 pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     // The generator can have asked for a helper in code that it then wrote another way.
+    let words = crate::generate::Words::of(main);
     let named = |p: &Part| {
-        p.names.iter().any(|n| crate::generate::mentions(main, n))
+        p.names.iter().any(|n| words.has(n))
             || p.key == "HashCode" && main.contains(".hash_code()")
             || p.key == "gaussian" && main.contains(".gaussian()")
     };

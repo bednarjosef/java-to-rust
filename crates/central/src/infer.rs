@@ -14,6 +14,7 @@ use crate::ir::*;
 use crate::left::Place;
 use crate::positions::Positions;
 use crate::specialize::{Closed, MethodKey};
+use crate::there::{reads_through, targets};
 use crate::touches::Touches;
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -194,6 +195,24 @@ impl Facts {
 /// What was found out about two classes, by their names.
 type Pairs<T> = std::cell::RefCell<HashMap<String, HashMap<String, T>>>;
 
+/// How a local is known to be there.
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    /// A test has shown it, or what it has got.
+    Shown,
+    /// The program has read through it, which would have failed.
+    Read,
+}
+
+/// The local that is read, if it is one that can be without a value.
+fn local(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Local(n) if !e.ty.is_prim() => Some(n.clone()),
+        ExprKind::Cast(inner) if !e.ty.is_prim() => local(inner),
+        _ => None,
+    }
+}
+
 fn once<T: Clone>(known: &Pairs<T>, x: &str, y: &str, find: impl FnOnce() -> T) -> T {
     if let Some(found) = known.borrow().get(x).and_then(|all| all.get(y)) {
         return found.clone();
@@ -211,7 +230,8 @@ struct Infer<'a> {
     f: Facts,
     method: MethodKey,
     line: u32,
-    known: HashSet<String>,
+    /// The locals that are there where the code is, and how that is known.
+    known: HashMap<String, Known>,
     returns: Vec<Ty>,
     yields: Vec<Ty>,
     /// Streams whose elements come out the same in whatever order they come.
@@ -283,7 +303,7 @@ pub fn infer(p: &Closed) -> Facts {
         f: facts,
         method,
         line: 0,
-        known: HashSet::new(),
+        known: HashMap::new(),
         returns: Vec::new(),
         any_order: HashSet::new(),
         follows: Vec::new(),
@@ -469,6 +489,20 @@ impl Facts {
     pub fn tied(&self, node: u32) -> impl Iterator<Item = &crate::lent::Place> {
         let first = self.first_alike(node);
         self.lent.iter().filter(move |(_, to, _)| self.first_alike(*to) == first).map(|(p, ..)| p)
+    }
+
+    /// Some of the places that have values of the kind, for messages.
+    pub fn places_of(&self, node: u32) -> String {
+        let is = |t: &Ty| self.root(t.node) == self.root(node);
+        let fields = self.fields.iter().filter(|(_, t)| is(t)).map(|((c, x), _)| format!("{c}.{x}"));
+        let locals = self.locals.iter().filter(|(_, t)| is(t));
+        let mut all: Vec<String> = fields.collect();
+        if all.is_empty() {
+            all.extend(locals.map(|(((c, m), n), _)| format!("{n} of {c}.{m}")));
+        }
+        all.sort();
+        all.truncate(4);
+        all.join(", ")
     }
 
     pub fn root(&self, mut n: u32) -> u32 {
@@ -1172,15 +1206,74 @@ impl Infer<'_> {
             | ExprKind::Concat(_)
             | ExprKind::This
             | ExprKind::Enum { .. } => true,
-            ExprKind::Local(n) => self.known.contains(n),
+            ExprKind::Local(n) => self.known.contains_key(n),
             ExprKind::Op(op, _) => op.ends_with(".new"),
             ExprKind::Cast(inner) => inner.ty.is_prim(),
             _ => self.there.sure.contains(&e.id) || self.there.values.contains(&e.id),
         };
         if there && !e.ty.is_prim() {
-            self.known.insert(name.to_string());
+            self.known.insert(name.to_string(), Known::Shown);
         } else {
             self.known.remove(name);
+        }
+    }
+
+    fn learn(&mut self, names: impl IntoIterator<Item = String>) {
+        self.known.extend(names.into_iter().map(|n| (n, Known::Shown)));
+    }
+
+    /// Nothing is known any more of the locals that these can assign.
+    fn forget(&mut self, parts: &[&Expr]) {
+        let mut gone = HashSet::new();
+        for e in parts {
+            walk_expr(
+                e,
+                &mut |e| {
+                    if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+                        && let ExprKind::Local(n) = &target.kind
+                    {
+                        gone.insert(n.as_str());
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        self.known.retain(|n, _| !gone.contains(n.as_str()));
+    }
+
+    /// After `target.name`, the local `target` is there: the program would have failed.
+    fn read_through(&mut self, e: &Expr) {
+        let through = |e: &Expr| -> Option<String> {
+            match &e.kind {
+                ExprKind::Field { obj: of, .. } | ExprKind::Index { array: of, .. } => local(of),
+                _ => None,
+            }
+        };
+        let mut names: Vec<String> = Vec::new();
+        match &e.kind {
+            ExprKind::Field { .. } | ExprKind::Index { .. } => names.extend(through(e)),
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                names.extend(through(target))
+            }
+            ExprKind::Call { recv, args, .. } => {
+                names.extend(recv.as_deref().and_then(local));
+                let to = if self.there.demanded.is_empty() { Vec::new() } else { targets(self.p, e) };
+                let needs = |i: usize| {
+                    !to.is_empty() && to.iter().all(|t| self.there.demanded.contains(&(t.clone(), i)))
+                };
+                names
+                    .extend(args.iter().enumerate().filter(|(i, _)| needs(*i)).filter_map(|(_, a)| local(a)));
+            }
+            ExprKind::Op(op, args) if reads_through(op) => names.extend(args.first().and_then(local)),
+            _ => {}
+        }
+        names.retain(|n| !self.known.contains_key(n));
+        if names.is_empty() {
+            return;
+        }
+        self.known.extend(names.into_iter().map(|n| (n, Known::Read)));
+        if !matches!(e.kind, ExprKind::Field { .. }) {
+            self.forget(&[e]);
         }
     }
 
@@ -1196,10 +1289,10 @@ impl Infer<'_> {
 
     fn scope(&mut self, body: &[Stmt], known: &[String]) -> bool {
         let before = self.known.clone();
-        self.known.extend(known.iter().cloned());
+        self.learn(known.iter().cloned());
         let ends = self.stmts(body);
         // What the body assigned is not known after it either.
-        self.known = before.into_iter().filter(|n| !crate::specialize::assigns(body, n)).collect();
+        self.known = before.into_iter().filter(|(n, _)| !crate::specialize::assigns(body, n)).collect();
         ends
     }
 
@@ -1229,21 +1322,27 @@ impl Infer<'_> {
             StmtKind::If { c, t, e } => {
                 self.expr(c);
                 let before = self.known.clone();
-                self.known.extend(narrows(c, true));
+                self.learn(narrows(c, true));
                 let ends = self.stmts(t);
                 let there = std::mem::replace(&mut self.known, before);
-                self.known.extend(narrows(c, false));
+                self.learn(narrows(c, false));
                 let otherwise = self.stmts(e);
                 if otherwise && !ends {
                     self.known = there;
                 } else if !ends {
                     // What holds on both ways.
-                    self.known.retain(|n| there.contains(n));
+                    self.known.retain(|n, how| match there.get(n) {
+                        Some(Known::Read) => {
+                            *how = Known::Read;
+                            true
+                        }
+                        other => other.is_some(),
+                    });
                 }
                 ends && otherwise && !e.is_empty()
             }
             StmtKind::Loop { cond, update, body, after, .. } => {
-                let names: Vec<String> = self.known.iter().cloned().collect();
+                let names: Vec<String> = self.known.keys().cloned().collect();
                 for n in names {
                     let one = Stmt { line: 0, kind: s.kind.clone() };
                     if crate::specialize::assigns(std::slice::from_ref(&one), &n) {
@@ -1252,9 +1351,12 @@ impl Infer<'_> {
                 }
                 let mut inside = Vec::new();
                 if let Some(c) = cond {
+                    let before = after.then(|| self.known.clone());
                     self.expr(c);
-                    if !after {
-                        inside = narrows(c, true);
+                    // Only what is asked first is known in the body.
+                    match before {
+                        Some(before) => self.known = before,
+                        None => inside = narrows(c, true),
                     }
                 }
                 self.scope(body, &inside);
@@ -1264,7 +1366,7 @@ impl Infer<'_> {
                 if let Some(c) = cond
                     && !breaks(body)
                 {
-                    self.known.extend(narrows(c, false));
+                    self.learn(narrows(c, false));
                 }
                 cond.is_none() && !breaks(body)
             }
@@ -1297,7 +1399,7 @@ impl Infer<'_> {
                     let what = "a loop over an array that it both changes and replaces".to_string();
                     self.refuse(what.clone(), what, over.line);
                 }
-                self.known.retain(|n| !crate::specialize::assigns(body, n));
+                self.known.retain(|n, _| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
                 false
             }
@@ -1383,6 +1485,7 @@ impl Infer<'_> {
             t.node = own.node;
         }
         self.f.exprs[e.id as usize] = Some(t);
+        self.read_through(e);
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
@@ -1425,11 +1528,18 @@ impl Infer<'_> {
                     self.refuse(format!("{what} (in {} {})", self.method.0, self.method.1), what, e.line);
                     return self.fresh(&e.ty);
                 };
-                if self.known.contains(n) {
-                    self.f.narrowed.insert(e.id);
-                    self.present(t)
-                } else {
-                    self.view(t)
+                match self.known.get(n) {
+                    Some(Known::Shown) => {
+                        self.f.narrowed.insert(e.id);
+                        self.present(t)
+                    }
+                    Some(Known::Read) => {
+                        if e.id != 0 && !e.ty.is_prim() {
+                            self.there.values.insert(e.id);
+                        }
+                        self.view(t)
+                    }
+                    None => self.view(t),
                 }
             }
             ExprKind::This | ExprKind::Enum { .. } => self.fresh(&e.ty),
@@ -1508,20 +1618,22 @@ impl Infer<'_> {
             ExprKind::Logic { and, l, r } => {
                 self.expr(l);
                 let before = self.known.clone();
-                self.known.extend(narrows(l, *and));
+                self.learn(narrows(l, *and));
                 self.expr(r);
                 self.known = before;
+                self.forget(&[r]);
                 self.fresh(&e.ty)
             }
             ExprKind::Cond { c, t, e: other } => {
                 self.expr(c);
                 let before = self.known.clone();
-                self.known.extend(narrows(c, true));
+                self.learn(narrows(c, true));
                 let a = self.expr(t);
                 self.known = before.clone();
-                self.known.extend(narrows(c, false));
+                self.learn(narrows(c, false));
                 let b = self.expr(other);
                 self.known = before;
+                self.forget(&[t, other]);
                 let out = self.fresh(&e.ty);
                 for (side, from) in [(t, a), (other, b)] {
                     let sure = self.there.turns.contains(&side.id);
@@ -1600,6 +1712,7 @@ impl Infer<'_> {
                 let known = self.known.clone();
                 self.stmts(body);
                 self.known = known;
+                self.known.retain(|n, _| !crate::specialize::assigns(body, n));
                 self.yields = yields;
                 self.returns.pop();
                 tys.push(ret);
@@ -1623,7 +1736,7 @@ impl Infer<'_> {
                 for a in arms {
                     self.known = before.clone();
                     if let (ExprKind::Local(n), false) = (&subject.kind, has_null) {
-                        self.known.insert(n.clone());
+                        self.known.insert(n.clone(), Known::Shown);
                     }
                     for p in &a.pats {
                         self.pattern(p, on);
@@ -1634,6 +1747,7 @@ impl Infer<'_> {
                     self.stmts(&a.body);
                 }
                 self.known = before;
+                self.known.retain(|n, _| !arms.iter().any(|a| crate::specialize::assigns(&a.body, n)));
                 self.yields.pop();
                 out
             }

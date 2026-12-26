@@ -36,7 +36,8 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
             continue;
         }
         let lists = lists_of(&file, text, pools, &class);
-        if lists.is_empty() {
+        // Its objects are not copied, as their nodes would be with them.
+        if lists.is_empty() || copied(&file, text, &class) {
             continue;
         }
         let Some(plan) = Plan::new(text, &file, &types, class.clone(), lists) else { continue };
@@ -45,6 +46,14 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
         }
     }
     None
+}
+
+/// Whether objects of the class can be copied.
+fn copied(file: &syn::File, text: &str, class: &str) -> bool {
+    file.items.iter().any(|i| match i {
+        syn::Item::Struct(s) if s.ident == class => s.attrs.iter().any(|a| has_name(&text[at(a)], "Clone")),
+        _ => false,
+    })
 }
 
 /// The lists that a type could hold: those whose ids are in its fields, or in those of such objects,
@@ -144,16 +153,9 @@ impl<'a> Plan<'a> {
         }
         let mut plan = Plan { text, file, types, class, lists, functions, renamed: HashMap::new() };
         plan.work_out();
-        // Its objects are not copied, as their nodes would be with them.
-        let copied = file.items.iter().any(|i| match i {
-            syn::Item::Struct(s) if s.ident == plan.class => {
-                s.attrs.iter().any(|a| has_name(&text[at(a)], "Clone"))
-            }
-            _ => false,
-        });
         let strange =
             plan.functions.values().any(|f| f.ids && (f.of_trait || !(f.of == plan.class || plan.moves(f))));
-        if copied || strange {
+        if strange {
             return None;
         }
         let own = |name: &str| types.field(&plan.class, name);
@@ -265,11 +267,14 @@ impl<'a> Plan<'a> {
             }
             calls.insert(key.clone(), uses.calls);
         }
+        let mut callers: HashMap<&Key, Vec<&Key>> = HashMap::new();
+        for (key, called) in &calls {
+            called.iter().for_each(|to| callers.entry(to).or_default().push(key));
+        }
         while let Some(key) = needing.pop() {
             let Some(f) = self.functions.get_mut(&key) else { continue };
             if !std::mem::replace(&mut f.needs, true) {
-                needing
-                    .extend(calls.iter().filter(|(_, called)| called.contains(&key)).map(|(k, _)| k.clone()));
+                needing.extend(callers.get(&key).into_iter().flatten().map(|k| (*k).clone()));
             }
         }
     }

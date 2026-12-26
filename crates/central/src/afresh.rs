@@ -116,7 +116,7 @@ impl Links {
                 | Repair::Reload(k) => {
                     here.insert(k);
                 }
-                Repair::Return(k) | Repair::Place(k, _) => {
+                Repair::Return(k) | Repair::Place(k, _) | Repair::Keep(k) => {
                     around.insert(k);
                 }
                 Repair::Several(_) => return None,

@@ -89,6 +89,36 @@ pub fn mentions(code: &str, word: &str) -> bool {
     })
 }
 
+/// The words of the code that [`mentions`] finds in it.
+pub fn words(code: &str) -> impl Iterator<Item = &str> {
+    let each = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty());
+    each.filter(|word| {
+        let before = &code[..word.as_ptr() as usize - code.as_ptr() as usize];
+        !before.ends_with('.') || before.ends_with("..")
+    })
+}
+
+/// What [`mentions`] says of a code, for who asks for many words.
+pub struct Words<'t> {
+    code: &'t str,
+    all: HashSet<&'t str>,
+}
+
+impl<'t> Words<'t> {
+    pub fn of(code: &'t str) -> Words<'t> {
+        Words { code, all: words(code).collect() }
+    }
+
+    pub fn has(&self, word: &str) -> bool {
+        // One with a sign in it, such as `print!`, is not in the list as a whole.
+        let sign = |c: char| !(c.is_alphanumeric() || c == '_');
+        match word.split(sign).next() {
+            Some(first) if first.len() < word.len() => mentions(self.code, word),
+            _ => self.all.contains(word),
+        }
+    }
+}
+
 /// Whether `code` uses `root` as a whole, not just one of its fields.
 fn whole(code: &str, root: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
@@ -310,7 +340,7 @@ impl Gen<'_> {
             ExprKind::Local(n) => {
                 if self.locals.get(n).is_some_and(|l| l.closure) {
                     // Someone keeps it: it has to live where it can be shared.
-                    self.d.repair(Repair::Own(self.method.clone(), n.clone()));
+                    self.repair(Repair::Own(self.method.clone(), n.clone()));
                 }
                 self.local(n, write)
             }
@@ -318,7 +348,7 @@ impl Gen<'_> {
             ExprKind::Field { obj, class, .. }
                 if !matches!(obj.kind, ExprKind::This)
                     && self.p.classes.get(class).is_some_and(|c| !c.absent)
-                    && !self.p.created.iter().any(|c| self.p.extends(c, class)) =>
+                    && self.p.made(class).next().is_none() =>
             {
                 self.of_nobody(Some(obj), ty)
             }
@@ -760,6 +790,12 @@ impl Gen<'_> {
                 ("self", if self.d.mutable_self.contains(&self.group) { Mode::Mut } else { Mode::Ref })
             }
             This::Copied => ("self", Mode::Place),
+            This::Taken => {
+                if write {
+                    self.d.changed |= self.d.mutable_self.insert(self.group.clone());
+                }
+                ("self", Mode::Place)
+            }
             This::Lent => {
                 return Val {
                     code: "*self".into(),
@@ -930,7 +966,7 @@ impl Gen<'_> {
                 }
                 if self.varied(class, name) {
                     let family = self.family(class).name.clone();
-                    self.d.repair(Repair::Level(family, snake(name)));
+                    self.repair(Repair::Level(family, snake(name)));
                 }
                 let boxed = self.field_boxed(class, name);
                 let mut base = self.object(obj, class, write);
@@ -944,7 +980,7 @@ impl Gen<'_> {
             Form::Enum | Form::Constants => {
                 if write && form == Form::Enum && self.is_copy(ty) {
                     let family = self.family(class).name.clone();
-                    self.d.repair(Repair::Level(family, snake(name)));
+                    self.repair(Repair::Level(family, snake(name)));
                 }
                 if write && form == Form::Enum && !self.is_copy(ty) {
                     let base = self.object(obj, class, true);
@@ -1659,7 +1695,7 @@ impl Gen<'_> {
                         if self.locals.get(n).is_some_and(|l| l.item)
                             && !self.d.has(&Repair::Take(self.method.clone(), n.clone())) =>
                     {
-                        self.d.repair(Repair::Take(self.method.clone(), n.clone()));
+                        self.repair(Repair::Take(self.method.clone(), n.clone()));
                     }
                     // A local that lends it: the local takes it from where it was, if that is possible.
                     Some(ExprKind::Local(n))
@@ -1667,11 +1703,11 @@ impl Gen<'_> {
                             l.param.is_none() && !l.item && l.declared && l.mode != Mode::Own
                         }) && !self.d.has(&Repair::Own(self.method.clone(), n.clone())) =>
                     {
-                        self.d.repair(Repair::Own(self.method.clone(), n.clone()));
+                        self.repair(Repair::Own(self.method.clone(), n.clone()));
                     }
                     _ => {
                         if let Some(r) = self.lending_call(&v.code).or_else(|| self.sharing(v.ty)) {
-                            self.d.repair(r);
+                            self.repair(r);
                         } else {
                             let what = format!("{:?}", self.f.shape(v.ty)).to_lowercase();
                             self.error(format!("a second reference to a {what} that changes"));
@@ -1770,7 +1806,7 @@ impl Gen<'_> {
             _ => self.lending_call(&v.code),
         };
         if let Some(repair) = repair.filter(|r| !self.d.has(r)) {
-            self.d.repair(repair);
+            self.repair(repair);
         }
     }
 
@@ -1779,7 +1815,7 @@ impl Gen<'_> {
         let t = self.inner(t);
         if self.f.takes_turns(t) {
             // Both have the same number from now on.
-            self.d.repair(Repair::Several(self.f.root(t.node)));
+            self.repair(Repair::Several(self.f.root(t.node)));
             return;
         }
         let Shape::Class(c) = self.f.shape(t) else { return };
@@ -1810,7 +1846,7 @@ impl Gen<'_> {
         };
         if self.d.share && family.storage == Storage::Value && family.classes.iter().any(holds) {
             let name = family.name.clone();
-            self.d.repair(Repair::Pool(name));
+            self.repair(Repair::Pool(name));
             return;
         }
         let mut work = vec![c.clone()];
@@ -2005,7 +2041,7 @@ impl Gen<'_> {
         }
         if !self.is_value(v.ty) {
             if let Some(r) = self.sharing(v.ty) {
-                self.d.repair(r);
+                self.repair(r);
             }
             return v;
         }
@@ -2033,7 +2069,7 @@ impl Gen<'_> {
                 && mentions(&v.code, "world")
                 && let Some(r) = self.sharing(v.ty)
             {
-                self.d.repair(r);
+                self.repair(r);
             }
             // Lent to be changed while something else reaches it: it has to be shared.
             let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
@@ -2471,7 +2507,7 @@ impl Gen<'_> {
             return self.own_val(format!("{} as {}", tight(&v.0, v.1, AS), super::prim(&to)), AS, ty);
         }
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
-            let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
+            let all = self.p.made(a).all(|c| self.p.extends(c, b));
             if !all && self.p.untested.contains(&e.id) {
                 // Nothing is tested here: what asks for something of that class finds out.
                 if self.type_name(a) == self.type_name(b) && !self.holds_one(b) {
@@ -3337,7 +3373,7 @@ impl Gen<'_> {
         owners.sort();
         owners.dedup();
         let Some(first) = owners.first().cloned() else {
-            let made: Vec<&String> = self.p.created.iter().filter(|c| self.p.extends(c, class)).collect();
+            let made: Vec<&String> = self.p.made(class).collect();
             if !made.is_empty() {
                 // An enum has the method from its library class.
                 let enums = made.iter().all(|c| self.p.classes[*c].kind == ClassKind::Enum);
@@ -3515,6 +3551,11 @@ impl Gen<'_> {
                 let mark = self.mark(Repair::Place(group.clone(), None));
                 format!("{mark}{place}.{name}")
             }
+            Some(r) if self.takes_object(class, &group) => {
+                let (object, prec) = self.own_in(r, false, false, false);
+                let mark = self.mark(Repair::Keep(group.clone()));
+                format!("{mark}{}.{name}", tight(&object, prec, ATOM))
+            }
             Some(r) => {
                 if self.by_count(class, &group) && self.is_bare_loan(r) {
                     match &r.kind {
@@ -3544,7 +3585,7 @@ impl Gen<'_> {
                     && !self.is_value(v.ty)
                     && let Some(r) = self.sharing(v.ty)
                 {
-                    self.d.repair(r);
+                    self.repair(r);
                 }
                 // The place of an object in a pool goes by value: it is read before the arguments.
                 let shared = mentions(&place, "world");
@@ -3602,6 +3643,17 @@ impl Gen<'_> {
         Val { code, prec, mode, ty: ret, null, boxed }
     }
 
+    /// Whether the method takes its object, which nobody uses after it, instead of a loan of it.
+    pub fn takes_object(&self, class: &str, group: &MethodKey) -> bool {
+        self.p.takes.contains(&(class.to_string(), group.1.clone()))
+            && !self.d.has(&Repair::Keep(group.clone()))
+            && !self.is_exception(class)
+            && !self.pooled(class)
+            && !self.is_shared(class)
+            && !self.family(class).copy
+            && self.family(class).form == Form::Struct
+    }
+
     /// Whether a method gives its caller a loan of something it already has.
     pub fn lends(&self, k: &MethodKey) -> bool {
         let ret = self.f.returns[k];
@@ -3611,6 +3663,7 @@ impl Gen<'_> {
         kind != MethodKind::Ctor
             && !self.p.methods[k].body.as_ref().is_some_and(|b| b.first().is_some_and(open))
             && !self.is_copy(ret)
+            && !self.takes_object(&k.0, &self.group_of(k))
             && !matches!(self.f.shape(ret), Shape::Fn | Shape::Void)
             && !self.d.has(&Repair::Return(self.group_of(k)))
     }
@@ -3770,7 +3823,8 @@ impl Gen<'_> {
             return None;
         }
         // What every such object has is said in one place, unless there is only one to say it.
-        let short = plan.fields.len() == m.params.len() || m.params.len() > MANY && self.made_once(key);
+        let short = plan.fields.len() == m.params.len()
+            || m.params.len() > MANY && self.common.made_once(self.p, key);
         if !short {
             return None;
         }
@@ -3832,24 +3886,6 @@ impl Gen<'_> {
         let given = |f: &Filled| if let Filled::With(i, _) = f { *i } else { usize::MAX };
         out.sort_by_key(|(_, f)| given(f));
         (out.iter().filter(|(_, f)| given(f) < usize::MAX).count() == m.params.len()).then_some(out)
-    }
-
-    /// Whether only one place of the program makes objects with the constructor.
-    fn made_once(&self, key: &MethodKey) -> bool {
-        let mut times = 0;
-        for m in self.p.methods.values() {
-            walk(
-                m.body.as_deref().unwrap_or_default(),
-                &mut |e| {
-                    times += usize::from(
-                        matches!(&e.kind, ExprKind::New { ctor, .. } if *ctor == key.1)
-                            && matches!(&e.ty, Type::Class(c, _) if *c == key.0),
-                    );
-                },
-                &mut |_| {},
-            );
-        }
-        times == 1
     }
 
     /// The name of a method, in its type's `impl` or as a function of its own.
@@ -4407,12 +4443,12 @@ impl Gen<'_> {
         let own = Repair::Own(self.method.clone(), n.to_string());
         let param = self.locals.get(n).is_some_and(|l| l.param.is_some());
         if self.is_value(ty) && !param || self.d.has(&own) {
-            self.d.repair(own);
+            self.repair(own);
         } else if param {
             self.own_param(n);
         } else {
             // Moved in, where it can be; where not, the move asks for more.
-            self.d.repair(own);
+            self.repair(own);
         }
     }
 

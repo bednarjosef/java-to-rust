@@ -100,7 +100,7 @@ enum Names {
 
 /// The program with other texts for some of the functions, but not for those that are `refused`. Each
 /// is given with the type that it is of.
-fn each_function(
+pub fn each_function(
     text: &str,
     file: &syn::File,
     refused: &HashSet<String>,

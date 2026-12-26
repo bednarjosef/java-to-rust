@@ -10,26 +10,27 @@ use hashbrown::{HashMap, HashSet};
 
 type FieldKey = (String, String);
 
-/// Gives such fields an empty text at first.
+/// Gives such fields an empty text at first, and something to those that get a value at once.
 pub fn begin_empty(p: &mut Closed) {
-    let mut fields = given_later(p);
-    if !fields.is_empty() {
+    let mut texts = given_later(p);
+    if !texts.is_empty() {
         let flows = Flows::of(p);
         let asked = flows.asked();
         let missing = flows.missing();
-        fields.retain(|k| {
+        texts.retain(|k| {
             let place = Place::Field(k.0.clone(), k.1.clone());
             !asked.contains(&place) && !missing.contains(&place)
         });
     }
+    let mut fields = crate::filled::at_once(p);
+    fields.extend(texts.into_iter().map(|k| (k, ExprKind::Str(String::new()))));
     if fields.is_empty() {
         return;
     }
     let mut numbers = Numbers::take(p);
     let params: HashMap<MethodKey, Vec<String>> =
         whole(p).map(|(k, m)| (k.clone(), m.params.iter().map(|q| q.name.clone()).collect())).collect();
-    let mut empty =
-        |ty: &Type, line| Expr { id: numbers.id(), ty: ty.clone(), line, kind: ExprKind::Str(String::new()) };
+    let mut make = |ty: &Type, line, kind| Expr { id: numbers.id(), ty: ty.clone(), line, kind };
     for (k, m) in &mut p.methods {
         let body = m.body.get_or_insert_default();
         rewrite_stmts(body, &mut |e| {
@@ -37,8 +38,14 @@ pub fn begin_empty(p: &mut Closed) {
             let Type::Class(c, _) = &e.ty else { return };
             let Some(names) = params.get(&(c.clone(), ctor.clone())) else { return };
             for (name, a) in names.iter().zip(args) {
-                if matches!(a.kind, ExprKind::Null) && fields.contains(&(c.clone(), name.clone())) {
-                    *a = empty(&Type::Str, a.line);
+                if matches!(a.kind, ExprKind::Null)
+                    && let Some(first) = fields.get(&(c.clone(), name.clone()))
+                {
+                    let ty = match first {
+                        ExprKind::Enum { class, .. } => Type::Class(class.clone(), Vec::new()),
+                        _ => Type::Str,
+                    };
+                    *a = make(&ty, a.line, first.clone());
                 }
             }
         });
@@ -54,16 +61,15 @@ pub fn begin_empty(p: &mut Closed) {
         let begins = |s: &&Stmt| matches!(s.kind, StmtKind::Construct { .. } | StmtKind::Fields);
         let mut at = body.iter().rposition(|s| begins(&s)).map_or(0, |i| i + 1);
         let class = &p.classes[&k.0];
-        for f in class.fields.iter().filter(|f| fields.contains(&(k.0.clone(), f.name.clone()))) {
-            if given.contains(&f.name) {
-                continue;
-            }
-            let value = Box::new(empty(&Type::Str, 0));
+        for f in &class.fields {
+            let first = fields.get(&(k.0.clone(), f.name.clone()));
+            let Some(first) = first.filter(|_| !given.contains(&f.name)) else { continue };
+            let value = Box::new(make(&f.ty, 0, first.clone()));
             let this = Type::Class(k.0.clone(), Vec::new());
-            let obj = Box::new(Expr { kind: ExprKind::This, ..empty(&this, 0) });
+            let obj = Box::new(make(&this, 0, ExprKind::This));
             let field = ExprKind::Field { obj, class: k.0.clone(), name: f.name.clone() };
-            let target = Box::new(Expr { kind: field, ..empty(&Type::Str, 0) });
-            let gives = Expr { kind: ExprKind::Assign { target, value }, ..empty(&Type::Str, 0) };
+            let target = Box::new(make(&f.ty, 0, field));
+            let gives = make(&f.ty, 0, ExprKind::Assign { target, value });
             body.insert(at, Stmt { line: 0, kind: StmtKind::Expr(gives) });
             at += 1;
         }

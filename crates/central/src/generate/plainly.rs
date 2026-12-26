@@ -5,11 +5,15 @@
 //! without what the rest of them already says.
 
 use super::edits::{At, Edits, at};
+use super::rounds::each_function;
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, parsed, times, type_name};
+use super::spared::{is_constant, is_one};
+use super::syntax::{
+    all_functions, arguments, bare, is_assignment, is_name, parsed, renamed, times, type_name,
+};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
@@ -19,17 +23,31 @@ const ROUNDS: usize = 6;
 /// How many parts a condition has at most that is turned round for an `assert!`.
 const PARTS: usize = 3;
 
+/// How long an arm is at most that is written without a block around what it does.
+const ARM: usize = 76;
+
+/// Methods of the library that give nothing.
+const SILENT: [&str; 12] = [
+    "clear",
+    "extend",
+    "fill",
+    "push",
+    "push_back",
+    "push_front",
+    "push_str",
+    "retain",
+    "reverse",
+    "sort",
+    "swap",
+    "truncate",
+];
+
+/// Methods of the library that give something, which one of the program can be called like.
+const GIVING: [&str; 8] =
+    ["insert", "pop", "pop_back", "pop_front", "push_within_capacity", "remove", "replace", "take"];
+
 /// The program with what can be said plainly.
 pub fn plainly(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(next);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
@@ -40,21 +58,29 @@ fn once(text: &str) -> Option<String> {
             numbers.insert(c.ident.to_string(), n);
         }
     }
-    let mut edits = Edits::new(text);
-    let mut any = false;
+    let mut silent: HashSet<String> = SILENT.iter().map(ToString::to_string).collect();
+    let mut giving: HashSet<String> = GIVING.iter().map(ToString::to_string).collect();
+    for (_, _, sig, _) in all_functions(&file) {
+        let gives = !matches!(sig.output, syn::ReturnType::Default);
+        if gives { &mut giving } else { &mut silent }.insert(sig.ident.to_string());
+    }
+    silent.retain(|name| !giving.contains(name));
     let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
-    for (of, _, sig, block) in all_functions(&file) {
-        let locals = Locals::new(&of, sig, block);
+    each_function(text, &[(); ROUNDS], &mut |f, ()| {
+        let locals = Locals::new(f.of, f.sig, f.block);
+        let (types, numbers) = (&types, &numbers);
         let found = Vec::new();
-        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, whole_clones, found };
-        look.visit_block(block);
-        look.last(sig, block);
-        any |= !look.found.is_empty();
+        let mut look =
+            Look { text: f.text, types, locals: &locals, numbers, whole_clones, silent: &silent, found };
+        look.visit_block(f.block);
+        look.last(f.sig, f.block);
+        let mut edits = Edits::new(f.text);
+        let any = !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
         }
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+        any.then_some(edits)
+    })
 }
 
 /// The program without the empty lines that statements left behind which are gone.
@@ -123,6 +149,8 @@ struct Look<'t> {
     numbers: &'t HashMap<String, i128>,
     /// The program has no `clone` of its own, which could leave something out.
     whole_clones: bool,
+    /// The functions that give nothing, by their names.
+    silent: &'t HashSet<String>,
     found: Vec<(At, String)>,
 }
 
@@ -181,6 +209,11 @@ fn has_pattern(e: &Expr) -> bool {
         Expr::Paren(p) => has_pattern(&p.expr),
         _ => false,
     }
+}
+
+/// The text as the left side of a comparison: `(n as usize) < size`, as `usize < ..` begins a type.
+pub fn before(text: &str, e: &Expr, op: &str) -> String {
+    if op == "<" && matches!(e, Expr::Cast(_)) { format!("({text})") } else { text.to_string() }
 }
 
 /// How tightly the expression holds together: 0 for `||`, 1 for `&&`, 2 for comparisons, and 3.
@@ -302,7 +335,7 @@ impl Look<'_> {
                     BinOp::Ge(_) => "<",
                     _ => return None,
                 };
-                Some(format!("{} {op} {}", self.at(&*b.left), self.at(&*b.right)))
+                Some(format!("{} {op} {}", before(self.at(&*b.left), &b.left, op), self.at(&*b.right)))
             }
             Expr::MethodCall(m) if m.args.is_empty() => {
                 let other = match m.method.to_string().as_str() {
@@ -352,6 +385,16 @@ impl Look<'_> {
             matches!(&*b.right, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::MethodCall(_));
         (said(&b.left) && place && is_quiet(&b.right))
             .then(|| format!("{} {op} {}", self.at(&*b.right), self.at(&*b.left)))
+    }
+
+    /// `bits.count_ones() as usize`, for `bits.count_ones() as i32 as usize`.
+    fn cast(&self, c: &syn::ExprCast) -> Option<String> {
+        let Expr::Cast(inner) = &*c.expr else { return None };
+        let small = matches!(&*inner.expr, Expr::MethodCall(m)
+            if ["trailing_zeros", "leading_zeros", "count_ones"].iter().any(|n| m.method == n));
+        let number = |t: &syn::Type| matches!(self.at(t), "i32" | "u32" | "i64" | "u64" | "usize");
+        (small && number(&c.ty) && number(&inner.ty))
+            .then(|| format!("{} as {}", self.at(&*inner.expr), self.at(&*c.ty)))
     }
 
     /// `all.iter().all(|x| x > 0)`, for `!all.iter().any(|x| x <= 0)`.
@@ -1002,6 +1045,68 @@ impl Look<'_> {
         (!out.is_empty()).then_some(out)
     }
 
+    /// `if !near { .. }`, for `if near {} else { .. }`.
+    fn only_otherwise(&self, i: &syn::ExprIf) -> Option<String> {
+        let (_, other) = i.else_branch.as_ref()?;
+        let said = self.at(&i.then_branch).trim_matches(['{', '}']).trim().is_empty();
+        if !i.then_branch.stmts.is_empty()
+            || !said
+            || has_pattern(&i.cond)
+            || !matches!(&**other, Expr::Block(b) if b.label.is_none())
+        {
+            return None;
+        }
+        let not = self.holds(&i.cond).unwrap_or_else(|| format!("!{}", self.within(&i.cond, 3)));
+        Some(format!("if {not} {}", self.at(&**other)))
+    }
+
+    /// `wait(STEP)`, for `let step = STEP; wait(step);`.
+    fn constant(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Local(l) = &b.stmts[n] else { return None };
+        let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { return None };
+        let rest = &b.stmts[n + 1..];
+        let plain = name.mutability.is_none() && name.by_ref.is_none() && init.diverge.is_none();
+        if !plain || !is_constant(&init.expr) || !is_one(rest, &name.ident) {
+            return None;
+        }
+        let mut edits = Edits::new(self.text);
+        let own = name.ident.to_string();
+        rest.iter().for_each(|s| renamed(s.to_token_stream(), &own, self.at(&*init.expr), &mut edits));
+        let mut found = vec![(at(l), String::new())];
+        found.extend(edits.into_list());
+        (found.len() > 1).then_some(found)
+    }
+
+    /// `Order::Stop => self.stop()` for `Order::Stop => { self.stop(); }`.
+    fn arm(&self, a: &syn::Arm) -> Option<String> {
+        let Expr::Block(b) = &*a.body else { return None };
+        let [s] = &b.block.stmts[..] else { return None };
+        let e = match s {
+            Stmt::Expr(e, Some(_)) => at(e),
+            Stmt::Macro(m) if m.mac.path.is_ident("println") || m.mac.path.is_ident("print") => at(&m.mac),
+            _ => return None,
+        };
+        let calls = |name: &syn::Ident| self.silent.contains(&name.to_string());
+        let gives_nothing = match s {
+            Stmt::Expr(Expr::Assign(_), _) => true,
+            Stmt::Expr(Expr::Binary(b), _) => is_assignment(&b.op),
+            Stmt::Expr(Expr::MethodCall(m), _) => calls(&m.method),
+            Stmt::Expr(Expr::Call(c), _) => match &*c.func {
+                Expr::Path(p) => p.path.segments.last().is_some_and(|s| calls(&s.ident)),
+                _ => false,
+            },
+            Stmt::Macro(_) => true,
+            _ => false,
+        };
+        let new = &self.text[e];
+        let guard = a.guard.as_ref().map_or(0, |(_, g)| self.at(&**g).len() + 4);
+        let long = self.at(&a.pat).len() + guard + new.len();
+        // What is said about it in the source stays with it.
+        let said = self.text[at(&*a.body)].contains("//");
+        let plain = b.label.is_none() && b.attrs.is_empty() && !said && !new.contains('\n');
+        (gives_nothing && plain && long <= ARM).then(|| new.to_string())
+    }
+
     fn whole_arm(&self, a: &syn::Arm) -> At {
         let all = at(a);
         let comma = self.text[all.end..].starts_with(',');
@@ -1100,7 +1205,7 @@ impl<'a> Visit<'a> for Look<'_> {
                     self.found.push((at(&*i.cond), new));
                     return;
                 }
-                None => self.chosen(i),
+                None => self.chosen(i).or_else(|| self.only_otherwise(i)),
             },
             Expr::MethodCall(m) => self.called(m),
             // `rows.clone()[n]`
@@ -1109,6 +1214,7 @@ impl<'a> Visit<'a> for Look<'_> {
             }
             Expr::Macro(m) => self.alone(&m.mac),
             Expr::Unary(u) => self.none(u),
+            Expr::Cast(c) => self.cast(c),
             Expr::Match(m) => match self.arms(m) {
                 Some(found) => {
                     self.found.extend(found);
@@ -1127,7 +1233,7 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
-            let new = new.or_else(|| self.summed(b, n));
+            let new = new.or_else(|| self.summed(b, n)).or_else(|| self.constant(b, n));
             let new = new.or_else(|| {
                 // A list that is made right before is left to the loop behind it.
                 (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
@@ -1135,6 +1241,14 @@ impl<'a> Visit<'a> for Look<'_> {
             let new = new.or_else(|| if n == 0 { self.extended(b, 0) } else { None });
             let new = new.or_else(|| match s {
                 Stmt::Expr(Expr::If(i), _) => Some(vec![(at(s), self.asserted(i)?)]),
+                // `let time = time;`
+                Stmt::Local(l)
+                    if matches!((&l.pat, &l.init), (Pat::Ident(p), Some(i)) if p.mutability.is_none()
+                        && p.by_ref.is_none()
+                        && matches!(&*i.expr, Expr::Path(of) if of.path.is_ident(&p.ident))) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
                 // `rows[3];`
                 Stmt::Expr(e @ (Expr::Index(_) | Expr::Field(_) | Expr::Path(_) | Expr::Lit(_)), Some(_))
                     if is_quiet(e) =>
@@ -1148,6 +1262,16 @@ impl<'a> Visit<'a> for Look<'_> {
                 return;
             }
             self.visit_stmt(s);
+        }
+    }
+
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        match self.arm(a) {
+            Some(new) => {
+                let comma = if a.comma.is_some() { "" } else { "," };
+                self.found.push((at(&*a.body), format!("{new}{comma}")));
+            }
+            None => visit::visit_arm(self, a),
         }
     }
 
@@ -1223,6 +1347,7 @@ mod tests {
             "assert!(n.iter().all(|x| x == 2), \"no\");",
         );
         becomes("if !s {\npanic!(\"no\")\n}", "assert!(s, \"no\");");
+        becomes("if x as u8 >= 3 {\npanic!(\"no\")\n}", "assert!((x as u8) < 3, \"no\");");
         becomes("if x < 0 || !s {\npanic!(\"no\");\n}", "assert!(x >= 0 && s, \"no\");");
         stays("if x < 0 && s {\npanic!(\"no\");\n}");
         stays("if d < 0.5 {\npanic!(\"no\");\n}");
@@ -1324,6 +1449,27 @@ mod tests {
         assert_eq!(
             super::without_gaps(text).unwrap(),
             "fn f() {\n    g();\nh(\"a\n\nb\");\n}\n\nfn g() {}\n"
+        );
+    }
+
+    #[test]
+    fn nothing_is_not_said_first() {
+        becomes("if x == 3 {\n} else {\ng(y);\n}", "if x != 3 {\ng(y);\n}");
+        becomes("if x == 3 && s {\n} else {\ng(y);\n}", "if !(x == 3 && s) {\ng(y);\n}");
+    }
+
+    #[test]
+    fn a_constant_has_one_name() {
+        becomes("let step = STEP;\ng(step + 1);\nh(\"{step}\");", "g(STEP + 1);\nh(\"{STEP}\");");
+        stays("let step = STEP;\nlet n = Room { step };");
+        stays("let mut step = STEP;\ng(step);");
+    }
+
+    #[test]
+    fn an_arm_that_does_one_thing_has_no_block() {
+        becomes(
+            "match x {\n1 => {\nf(2, 0, s, k, d);\n}\n2 => {\nv.insert(3);\n}\n_ => {\ny += 2;\n}\n}",
+            "match x {\n1 => f(2, 0, s, k, d),\n2 => {\nv.insert(3);\n}\n_ => y += 2,\n}",
         );
     }
 

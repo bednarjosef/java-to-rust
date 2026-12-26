@@ -6,6 +6,8 @@ pub mod alike;
 pub mod apart;
 mod arguments;
 pub mod arms;
+pub mod asides;
+pub mod assured;
 pub mod attempted;
 mod bindings;
 mod body;
@@ -13,6 +15,7 @@ mod by_equals;
 pub mod cases;
 pub mod caught;
 pub mod certain;
+pub mod chained;
 mod chains;
 pub mod changed;
 mod compared;
@@ -73,6 +76,8 @@ mod regexes;
 mod renewed;
 pub mod repeated;
 pub mod root;
+mod rounds;
+mod same;
 mod scopes;
 pub mod shorter;
 mod shown;
@@ -103,10 +108,11 @@ pub mod unlocked;
 pub mod unused;
 pub mod usual;
 pub mod walked;
+pub mod which;
 pub mod whole;
 
 pub use body::frozen;
-pub use expr::{mentions, with};
+pub use expr::{Words, mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
@@ -240,6 +246,8 @@ pub enum This {
     Borrowed,
     /// `self`, copied.
     Copied,
+    /// `self`, which the method takes from its caller.
+    Taken,
     /// `&self`, of a type that is copied elsewhere.
     Lent,
     /// `self` is an index into the pool.
@@ -287,7 +295,7 @@ pub enum MapKind {
 }
 
 /// The names of the functions of a type, or of those that are in none.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Names {
     taken: HashSet<String>,
     /// The names, by what has them.
@@ -312,6 +320,7 @@ pub struct Gen<'a> {
     pub marks: Vec<Repair>,
     mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
+    common: Arc<together::Common>,
     names: HashMap<usize, String>,
     /// The statics that are in a part of what the program shares: the field for that, and what they are
     /// called there.
@@ -628,7 +637,7 @@ impl<'a> Gen<'a> {
     }
 
     fn from(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, start: &Start) -> Gen<'a> {
-        let mut g = Gen {
+        Gen {
             p,
             f,
             d,
@@ -642,10 +651,11 @@ impl<'a> Gen<'a> {
             marks: Vec::new(),
             mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
-            names: HashMap::new(),
-            shares: HashMap::new(),
-            share_types: BTreeMap::new(),
-            taken: HashMap::new(),
+            common: start.common.clone(),
+            names: start.names.families.clone(),
+            shares: start.names.shares.clone(),
+            share_types: start.names.share_types.clone(),
+            taken: start.names.taken.clone(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
             counters: HashMap::new(),
@@ -739,16 +749,16 @@ impl<'a> Gen<'a> {
             parting: HashSet::new(),
             vacated: HashSet::new(),
             took: Vec::new(),
-        };
-        g.name_families();
-        g.name_shares();
-        g
+        }
     }
 
     /// Names the parts of what the program shares after the objects that they were.
     fn name_shares(&mut self) {
         let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
         parts.sort();
+        if parts.is_empty() {
+            return;
+        }
         let left = crate::only::left(self.p);
         for (key, (of, field)) in parts {
             let short = self.p.classes[&of].short.clone();
@@ -808,6 +818,23 @@ impl<'a> Gen<'a> {
             used.insert(name.clone(), i);
             self.names.insert(i, name);
         }
+    }
+
+    /// Takes the decision, and says to someone who wants the explanations what gets several holders here.
+    pub fn repair(&mut self, r: Repair) {
+        let pools = matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Several(_));
+        if pools && !self.d.has(&r) {
+            let what = match &r {
+                Repair::PoolNode(node) | Repair::Several(node) => self.f.places_of(*node),
+                r => format!("{r:?}"),
+            };
+            let place = self.p.place_in(&self.method, self.line);
+            crate::explained(&format!(
+                "several holders: {what}, {place}, in {}.{}",
+                self.method.0, self.method.1
+            ));
+        }
+        self.d.repair(r);
     }
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
@@ -922,14 +949,10 @@ impl<'a> Gen<'a> {
 
     /// This function reads the world, or changes it.
     pub fn world(&mut self, level: u8) {
-        let known = match self.function {
-            Some(node) => self.d.fn_world.entry(node).or_insert(0),
-            None => self.d.world.entry(self.group.clone()).or_insert(0),
+        self.d.changed |= match self.function {
+            Some(node) => self.d.fn_world.raise(&node, level),
+            None => self.d.world.raise(&self.group, level),
         };
-        if *known < level {
-            *known = level;
-            self.d.changed = true;
-        }
     }
 
     pub fn world_of(&self, k: &MethodKey) -> u8 {
@@ -1011,7 +1034,7 @@ impl<'a> Gen<'a> {
             format!("{words}s")
         };
         // The program's own statics are beside it.
-        if self.p.statics.iter().any(|s| snake(&s.name) == name) {
+        if self.common.statics.contains(&name) {
             name.insert_str(0, "all_");
         }
         while self.pools.values().any(|v| *v == name) {
@@ -1326,6 +1349,7 @@ impl<'a> Gen<'a> {
         }
         self.gate();
         self.d.known().wanted = self.seen.iter().cloned().collect();
+        self.d.known().statics = std::mem::take(&mut self.statics_used);
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }

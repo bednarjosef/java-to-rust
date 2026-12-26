@@ -744,14 +744,14 @@ impl Gen<'_> {
         classes.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
         let own = self.section(items::Section::Error);
         // A failure that nothing catches ends the program where it happens, without a kind.
-        let mut named = |k: &String| {
-            let variant = format!("Error::{}", self.kind_variant(k));
-            [rest, &own].iter().any(|t| {
-                t.match_indices(&variant).any(|(i, _)| {
-                    !t[i + variant.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                })
-            })
-        };
+        let there = [rest, &own].into_iter().flat_map(|t| {
+            let after = |(i, of): (usize, &str)| {
+                t[i + of.len()..].split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("")
+            };
+            t.match_indices("Error::").map(after)
+        });
+        let there: HashSet<&str> = there.collect();
+        let mut named = |k: &String| there.contains(self.kind_variant(k).as_str());
         let some: Vec<String> = classes.iter().filter(|k| named(k)).cloned().collect();
         // Whether each has a message decides what `message` gives, which the code before knows.
         let told = |of: &[String]| of.iter().all(|k| self.made_with(k).message == (true, false));

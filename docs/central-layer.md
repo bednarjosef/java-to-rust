@@ -130,8 +130,9 @@ What an object is given right after it was made, by one call after the other, it
 ([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
 A chain of calls that each give the object back is a step at a time
 ([`built.rs`](../crates/central/src/built.rs)), `builder.stop("Mill"); builder.fare(3);`, and what a
-builder, or any other object, hands on when nobody uses it any more goes over to the next holder
-([`spent.rs`](../crates/central/src/spent.rs)): `fn build(self) -> Route { Route { stops: self.stops } }`.
+builder, or any other object, hands on when nobody uses it any more, a list or an object of the
+program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.rs)):
+`fn build(self) -> Machine { Machine { engine: self.engine, stops: self.stops } }`.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor
@@ -175,9 +176,12 @@ An array that a method only looks at says nothing about the others that go there
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
 tell, takes a value that is there, and so does one that looks something up by it that it cannot do
-without. What was looked up to be kept in a list has to be found, unless the program ever asks whether
+without. What was read through is there from then on, until it gets something else. What was looked up
+to be kept in a list has to be found, unless the program ever asks whether
 something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
-later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
+later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)), and a field that
+the first method running on a new object always fills, such as the `kind` of a reader that goes to its
+first token, begins as any other constant ([`filled.rs`](../crates/central/src/filled.rs)).
 The value that a round of a loop leaves for the next one in a variable has a name of its own until then
 ([`latest.rs`](../crates/central/src/latest.rs)): `let row = read(line, last); .. last = Some(row);`.
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
@@ -195,7 +199,12 @@ known by an index into it; where they are of several kinds, what each kind has i
 none of that is beside the kind.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
-given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
+given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). One that all of its
+callers give four or more parts of one object takes the object
+([`entire.rs`](../crates/central/src/entire.rs)): `cost(grid, x, y)`. If half of the calls or more hand
+over the same constants, there is a shorter method for them
+([`usually.rs`](../crates/central/src/usually.rs)), `self.plan(task, by)`, beside
+`self.plan_with_delay(task, delay, false, by, None)`. What an object
 would know twice, such as the action that an inner class is made in and that its superclass keeps
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
@@ -224,30 +233,41 @@ out not to be needed are taken back. In a large program, the first draft also sa
 reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
-what each core found out can be joined. rustc sees such a program in pieces that begin where the text
-says so, and looks again only at those that changed ([`pieces.rs`](../crates/central/src/pieces.rs)). The
-complaints that are left after a few rounds without
+what each core found out can be joined. rustc sees such a program with the bodies left blank that it
+had nothing against before, unless the function names something that has another head now, and
+without such functions that nothing else names
+([`known_bodies.rs`](../crates/central/src/oracle/known_bodies.rs)). It sees all of it before the
+program counts as accepted. The complaints that are left after a few rounds without
 progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
 is still known, so that the rest of the program is written as if it were there.
 
 **The accepted text is made to read well** (`generate/`), by steps that look at the tree of the text by way of
 one walk ([`visit.rs`](../crates/central/src/visit.rs)) and change the text itself: tests of what an object is become patterns
-([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
+([`arms.rs`](../crates/central/src/generate/arms.rs)), patterns that are tried one after the other on the
+same value the arms of a `match` ([`chained.rs`](../crates/central/src/generate/chained.rs)), an object of
+a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
-goes: the parameters that a function never reads, at every place that calls it, functions that do nothing,
+goes: the parameters that a function never reads, at every place that calls it, those that get the same
+constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing,
 and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
 one name, where `let unit = target;` gave it a second one
-([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and `target2` is `target` where nothing needs
+([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
+push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
+`target2` is `target` where nothing needs
 the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
 ([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
-as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). In the same way, code that knows what
+as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is only taken for granted is so
+once, `let target = target.unwrap();`, where it is needed first
+([`assured.rs`](../crates/central/src/generate/assured.rs)). In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
-shot.speed = 0, .. }`. A struct whose fields nearly all
+shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
+Kind::Tower(_))`, is a method, `unit.is_tower()`
+([`which.rs`](../crates/central/src/generate/which.rs)). A struct whose fields nearly all
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
 so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
@@ -285,11 +305,16 @@ plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x 
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
-([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). At the end, each long arm of a `match` in a
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)); one that a step makes something of which is
+not Rust at all does without that step at once. At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
-the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
-suggestion that the program does not build with is found by the function that the error is in, all such
-functions at once.
+the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
+rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
+does not build with is found by the function that the error is in, all such functions at once. Some of the
+steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy
+sees all at first and at the end, and in between what it does not know yet. If all of the text does not
+build in the end though the parts did, what made it so is done again with rustc looking at everything
+each time.
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
