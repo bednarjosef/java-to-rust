@@ -781,6 +781,7 @@ whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
 whole-program/MatrixPowers
+whole-program/MaybeOfAnotherClass
 whole-program/MaybeSetsForLists
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
