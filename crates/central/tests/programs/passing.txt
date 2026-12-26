@@ -689,6 +689,7 @@ whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
+whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LabelledSet
@@ -732,6 +733,7 @@ whole-program/MadeWhole
 whole-program/MakersAndMade
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyVariables
+whole-program/MaybeSetsForLists
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -842,6 +844,7 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetOnlyElsewhere
+whole-program/SetsForLists
 whole-program/SetsOfTexts
 whole-program/SettingsInLines
 whole-program/SharedNotes

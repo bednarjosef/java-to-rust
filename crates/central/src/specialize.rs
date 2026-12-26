@@ -1521,7 +1521,14 @@ impl<'a> Specializer<'a> {
                 }
                 ExprKind::Op(name.clone(), args)
             }
-            ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
+            ExprKind::Op(name, args) => {
+                let args = self.exprs(args, subst, class);
+                // What only shows a set to others is a set, also where any collection would do.
+                if name == "list.view" && matches!((&ty, &args[0].ty), (Type::List(_), Type::Set(_))) {
+                    ty = args[0].ty.clone();
+                }
+                ExprKind::Op(name.clone(), args)
+            }
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
             ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),
             ExprKind::Items(args) => ExprKind::Items(self.exprs(args, subst, class)),

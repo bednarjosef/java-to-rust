@@ -25,10 +25,18 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     if both.is_empty() {
         return None;
     }
-    let sets: HashSet<u32> = both.difference(&lists).copied().collect();
+    let mut sets: HashSet<u32> = both.difference(&lists).copied().collect();
     let mut out = p.clone();
-    if !sets.is_empty() {
-        Sets { f, sets }.program(&mut out)?;
+    // Where something is done with one that no set can do, it stays what it is.
+    while !sets.is_empty() {
+        let mut all = Sets { f, sets: &sets, others: HashSet::new() };
+        all.program(&mut out);
+        let others = all.others;
+        if others.is_empty() {
+            break;
+        }
+        sets.retain(|s| !others.contains(s));
+        out.clone_from(p);
     }
     if !lists.is_empty() {
         let missing =
@@ -41,7 +49,8 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
             changes: true,
             missing: &missing,
         };
-        copied(p, &of, &mut out);
+        let with_sets = out.clone();
+        copied(&with_sets, &of, &mut out);
     }
     crate::simplify::simplify(&mut out);
     Some(out)
@@ -66,7 +75,9 @@ pub fn hands_on(e: &Expr) -> bool {
 /// Gives the places of some groups the type of a set.
 struct Sets<'a> {
     f: &'a Facts,
-    sets: HashSet<u32>,
+    sets: &'a HashSet<u32>,
+    /// Those of them that something else is done with.
+    others: HashSet<u32>,
 }
 
 impl Sets<'_> {
@@ -86,7 +97,7 @@ impl Sets<'_> {
         }
     }
 
-    fn program(&self, out: &mut Closed) -> Option<()> {
+    fn program(&mut self, out: &mut Closed) {
         for (class, c) in &mut out.classes {
             for field in &mut c.fields {
                 if let Some(t) = self.f.fields.get(&(class.clone(), field.name.clone())) {
@@ -94,24 +105,22 @@ impl Sets<'_> {
                 }
             }
         }
-        let mut known = true;
         let nowhere = MethodKey::default();
         for s in &mut out.statics {
             s.ty = self.ty(&s.ty, self.f.statics[&(s.class.clone(), s.name.clone())]);
-            s.init.iter_mut().for_each(|e| known &= self.expr(&nowhere, e));
+            s.init.iter_mut().for_each(|e| self.expr(&nowhere, e));
         }
         for constant in out.classes.values_mut().flat_map(|c| &mut c.constants) {
-            constant.args.iter_mut().for_each(|e| known &= self.expr(&nowhere, e));
+            constant.args.iter_mut().for_each(|e| self.expr(&nowhere, e));
         }
         for (k, m) in &mut out.methods {
             m.params.iter_mut().for_each(|x| self.local(k, &x.name, &mut x.ty));
             m.ret = self.ty(&m.ret, self.f.returns[k]);
             for s in m.body.iter_mut().flatten() {
                 self.stmt(k, s);
-                rewrite_stmt(s, &mut |e| known &= self.expr(k, e));
+                rewrite_stmt(s, &mut |e| self.expr(k, e));
             }
         }
-        known.then_some(())
     }
 
     fn local(&self, k: &MethodKey, name: &str, ty: &mut Type) {
@@ -129,8 +138,8 @@ impl Sets<'_> {
         own_bodies(s, &mut |body| body.iter_mut().for_each(|s| self.stmt(k, s)));
     }
 
-    /// Whether what is done with the value can be done with a set.
-    fn expr(&self, k: &MethodKey, e: &mut Expr) -> bool {
+    /// Does with a set what is done with the value, if a set can.
+    fn expr(&mut self, k: &MethodKey, e: &mut Expr) {
         if let Some(t) = self.f.exprs.get(e.id as usize).copied().flatten() {
             e.ty = self.ty(&e.ty, t);
         }
@@ -145,13 +154,19 @@ impl Sets<'_> {
                     "list.first" => "set.first".into(),
                     "list.last" => "set.last".into(),
                     // What makes a list of a collection takes any.
-                    "list.copy" | "list.frozen_copy" | "list.max" | "list.min" => return true,
-                    op => return !op.starts_with("list.") && !op.starts_with("deque."),
+                    "list.copy" | "list.frozen_copy" | "list.max" | "list.min" => return,
+                    op => {
+                        if op.starts_with("list.") || op.starts_with("deque.") {
+                            let of = self.f.exprs.get(args[0].id as usize).copied().flatten();
+                            let of = of.map(|t| self.f.root(t.node));
+                            self.others.extend(of.filter(|n| self.sets.contains(n)));
+                        }
+                        return;
+                    }
                 };
             }
             _ => {}
         }
-        true
     }
 }
 
