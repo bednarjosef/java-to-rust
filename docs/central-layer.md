@@ -48,9 +48,9 @@ interface; its types are the reference. Python's:
 | `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
 | `entry` | the class and the method to start with | the module's own statements, as `main/0` |
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
-| `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
+| `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
-| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then | none; Java's `Iterable` |
+| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then; a function that takes one names the function for a container | none; Java's `Iterable` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
@@ -102,14 +102,22 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
-always does ([`flags.rs`](../crates/central/src/flags.rs)).
+used with. A method that takes something to go over, whatever kind it is, is made for each kind that it gets,
+and where a list of one class goes to a place for one of its superclass, both hold the superclass
+([`narrower.rs`](../crates/central/src/narrower.rs)). What stands behind a condition that only constants
+decide, such as `if DEBUG`, never does or always does ([`flags.rs`](../crates/central/src/flags.rs)), and
+code that needs something which is never there ends where it asks for it
+([`always.rs`](../crates/central/src/always.rs)). A handler for what nothing in the program raises, such
+as an `ArrayStoreException`, goes ([`failures.rs`](../crates/central/src/failures.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
 that nothing reads, lists that things are only put into, classes that hold one thing, and what is only done for objects that the program
-has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
+has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. An object of an
+inner class that has nothing but the object around it is that object
+([`wrappers.rs`](../crates/central/src/wrappers.rs)): a hook has the tower that threw it for a host, and
+what it asks the host are methods of the tower. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
 "none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
 ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
@@ -147,6 +155,8 @@ and then only hands on what it has, is the object from the start
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
+Where a pattern of the program looks at what stands around a place, or goes back to what a part of it
+matched, all of them are of the crate `fancy-regex`.
 
 A sorted map or set with an order of its own holds its keys in a record that has this order
 ([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
@@ -173,6 +183,9 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Java counts the letters of a text and Rust its bytes. In a text with letters beyond ASCII, what a search finds
+is a place in bytes nonetheless, if the method only cuts the text there or compares such places
+([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 
@@ -224,6 +237,23 @@ would know twice, such as the action that an inner class is made in and that its
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
 `Unit { id, weapon: Weapon { unit_id: id } }`.
+What belongs to an object that is at hand wherever it is used does not keep it
+([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
+walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
+method can be followed back to one owner.
+A record that is made anew with most of what the old one had is changed instead
+([`renewed.rs`](../crates/central/src/renewed.rs)), if the field that gets it is the only holder of the old
+one: `unit = new Unit(unit.name(), unit.route(), speed)` is `self.unit.speed = speed`, and the route has
+one owner.
+A part that is made for one object and stays with it is known by that object
+([`paired.rs`](../crates/central/src/paired.rs)), if others keep it too or are handed both: where a grid
+lists the views of its units and an aim is at a view, they have the units, `units[at].view.x`, and each
+unit owns its view.
+A queue whose order looks at something beside its elements, as the nodes of a graph go by `dist[node]`, has
+that in each of them ([`carried.rs`](../crates/central/src/carried.rs)):
+`open.push(Reverse((dist[node], node)))`. A text that an object
+keeps to go through it letter by letter is a list of its letters
+([`lettered.rs`](../crates/central/src/lettered.rs)), if it can have others than those of ASCII.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
@@ -265,20 +295,30 @@ for one part after the other is taken apart once, `let Order::Timer { rounds, th
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, those that get the same
-constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing,
-and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
+constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing
+or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs)),
+constructors that only put it into fields, which the caller names instead,
+`Buff { name, speed: row.int("Speed")?, .. }`
+([`constructors.rs`](../crates/central/src/generate/unused/constructors.rs)), the same for a chain of calls
+such as `Config::new(wait).with_speed(4).with_dash()`, and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); what all
+callers of a function read for it from the same place, it reads itself
+([`itself.rs`](../crates/central/src/generate/itself.rs)): `self.place(x, y)` for
+`self.place(self.grid.width, x, y)`; a value has
 one name, where `let unit = target;` gave it a second one
 ([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
 push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
 `target2` is `target` where nothing needs
-the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
+the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
+called after what it is ([`this.rs`](../crates/central/src/generate/this.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
 ([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
 as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is only taken for granted is so
 once, `let target = target.unwrap();`, where it is needed first
-([`assured.rs`](../crates/central/src/generate/assured.rs)). In the same way, code that knows what
+([`assured.rs`](../crates/central/src/generate/assured.rs)), or named by the test that asks whether it is
+there ([`sure.rs`](../crates/central/src/generate/sure.rs)): `if let Some(target) = target && self.near(target)`.
+In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
 Kind::Tower(_))`, is a method, `unit.is_tower()`
@@ -294,8 +334,8 @@ that is needed for longer than the units can be lent; if
 many functions go such a way, it is a method, `self.body(order)`
 ([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
-until something else needs the list
-([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
+until something else needs the list, or `let run = self.runs[id].hunt_mut();` if they are about what is only
+there for one kind of them ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). In the end, a part that only the
 next statement uses, and once, has no name: `self.units[id].step()`
 ([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
 wherever rustc agrees now that each function takes no more than it needs
@@ -309,7 +349,8 @@ is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/ge
 objects that live in such a list are made like any others, and one function puts them there:
 `self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
-`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); one that has most of
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); a value that is only there to go into an object
+stands in it ([`placed.rs`](../crates/central/src/generate/placed.rs)); one that has most of
 what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
 in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
 and functions that have become the same are one ([`twins.rs`](../crates/central/src/generate/twins.rs)). A
@@ -453,3 +494,7 @@ and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
 programs of `corpus/benchmarks` as Java and as Rust.
+
+[`tools/ports/port.py`](../tools/ports/port.py) ports real projects, from small libraries to a simulator
+of 70,000 lines, and compares them with Java. How they do, and what is open, is in
+[porter-plans.md](porter-plans.md).

@@ -162,6 +162,10 @@ fn steps(e: &Expr) -> Expr {
             let is = |a: &Expr, b: &Expr| same_value(&args[0], a) && same_value(&args[1], b);
             is(&l, &r) || is(&r, &l)
         }
+        ExprKind::Binary { op: BinOp::Sub, l: x, r: y } => {
+            let is = |a: &Expr, b: &Expr| same_value(x, a) && same_value(y, b);
+            is(&l, &r) || is(&r, &l)
+        }
         _ => false,
     };
     if of { then((**differ).clone(), steps(equal)) } else { e.clone() }

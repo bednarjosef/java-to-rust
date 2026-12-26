@@ -115,7 +115,9 @@ pub fn narrowed(
         let numbers =
             ["bool", "char", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64"];
         let list = kind == "Vec" || kind == "String" && !t.changes;
-        let form = if numbers.contains(&kind.as_str()) && !t.changes {
+        // What is a loan already is handed on as such.
+        let lent = matches!(&ty, syn::Type::Reference(r) if r.mutability.is_none());
+        let form = if (lent || numbers.contains(&kind.as_str())) && !t.changes {
             Form::Value
         } else if list && !t.grows && refused.get(&key.0) != Some(&Less::Whole) {
             Form::Slice
@@ -131,7 +133,7 @@ pub fn narrowed(
         let shown = &text[at(&ty)];
         let inner = shown.strip_prefix("Vec<").and_then(|s| s.strip_suffix('>'));
         let code = match forms[key] {
-            Form::Value => shown.to_string(),
+            Form::Value => shown.replacen("&'static ", "&", 1),
             Form::Slice if shown == "String" => "&str".to_string(),
             Form::Slice => format!("&{}[{}]", if t.changes { "mut " } else { "" }, inner?),
             Form::Loan => format!("&{}{shown}", if t.changes { "mut " } else { "" }),

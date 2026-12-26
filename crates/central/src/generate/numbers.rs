@@ -151,6 +151,11 @@ impl Gen<'_> {
         if let Some(code) = self.sized_index(e) {
             return code;
         }
+        // What a smaller number is made to be an `int` for makes it no other index.
+        let e = match &e.kind {
+            ExprKind::Cast(small) if matches!(small.ty, Type::I8 | Type::I16) => small,
+            _ => e,
+        };
         let v = self.prim(e);
         (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
     }
@@ -169,6 +174,7 @@ impl Gen<'_> {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
+            ExprKind::Op(name, _) if name == "enum.ordinal" => (0, 0),
             _ if let Some(int) = crate::positions::widened(e) => match self.fits(int) {
                 true => self.leaves(int),
                 false => (0, 1),
@@ -256,6 +262,7 @@ impl Gen<'_> {
                 (v.code, v.prec)
             }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),
+            ExprKind::Op(name, _) if name == "enum.ordinal" => self.index_code(e),
             ExprKind::Op(name, _) if counts(name) || of_its_own(name) || name == "rand.below" => {
                 let (code, prec) = self.prim(e);
                 match unconverted(&code) {
@@ -360,6 +367,31 @@ impl Gen<'_> {
         if matches!((&l.kind, &r.kind), (ExprKind::Char(_), ExprKind::Char(_))) {
             return None;
         }
+        let (a, b) = (self.prim(&l), self.prim(&r));
+        Some((compared(op, &a, &b), 50))
+    }
+
+    /// `b >= 0` for a byte, which Java makes an `int` to compare it.
+    pub fn compare_small(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, u8)> {
+        let small = |e: &Expr| match &e.kind {
+            ExprKind::Cast(of)
+                if matches!(of.ty, Type::I8 | Type::I16) || (&of.ty, &e.ty) == (&Type::I32, &Type::I64) =>
+            {
+                Some((**of).clone())
+            }
+            _ => None,
+        };
+        let ty = small(l).or_else(|| small(r))?.ty;
+        let most = match ty {
+            Type::I8 => i64::from(i8::MAX),
+            Type::I16 => i64::from(i16::MAX),
+            _ => i64::from(i32::MAX),
+        };
+        let of = |e: &Expr| match &e.kind {
+            ExprKind::Int(n) if (-most..most).contains(n) => Some(Expr { ty: ty.clone(), ..e.clone() }),
+            _ => small(e).filter(|of| of.ty == ty),
+        };
+        let (l, r) = (of(l)?, of(r)?);
         let (a, b) = (self.prim(&l), self.prim(&r));
         Some((compared(op, &a, &b), 50))
     }

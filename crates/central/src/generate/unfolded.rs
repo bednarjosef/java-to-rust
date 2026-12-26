@@ -244,7 +244,15 @@ fn taken_out(
         !text[at(s)][..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == ':')
     });
     let own = if used(later, &own) || own == root || called { "before".to_string() } else { own };
-    let name = if used(later, &own) { free(&own) } else { own };
+    // Another value of that name can stand in the statement itself, but for one that a part of it makes.
+    let beside = |name: &str| {
+        around.before.iter().chain(&around.after).any(|e| {
+            let mut names = HashSet::new();
+            names_in(e.to_token_stream(), &mut names);
+            names.contains(name) && !text[at(*e)].contains(&format!("let {name} = "))
+        })
+    };
+    let name = if used(later, &own) || beside(&own) { free(&own) } else { own };
     edits.instead(c.whole, name.clone());
     edits.put(start, format!("let {name} = {};\n{act};\n", &text[at(c.place)]));
     true

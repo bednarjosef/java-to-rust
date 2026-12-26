@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 mod merges;
 mod placed;
 mod streams;
+mod worked;
 
 struct Ahead<'a> {
     p: &'a Closed,
@@ -33,7 +34,7 @@ struct Ahead<'a> {
 pub fn improve(p: &mut Closed) {
     let asks = |e: &Expr| {
         matches!(&e.kind, ExprKind::Op(name, _)
-            if name == "array.copy" || name == "map.compute_if_absent" || name == "map.merge" || name == "for_each" || name == "array.stream" || name.starts_with("stream"))
+            if name == "array.copy" || name == "map.compute_if_absent" || name == "map.compute" || name == "map.merge" || name == "for_each" || name == "array.stream" || name.starts_with("stream"))
     };
     let mut some = Vec::new();
     for (k, m) in &p.methods {
@@ -113,6 +114,11 @@ fn same_root(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
         _ => false,
     }
+}
+
+/// Whether it is a number, maybe one that is put into a box.
+fn is_prim(e: &Expr) -> bool {
+    e.ty.is_prim() || matches!(&e.kind, ExprKind::Cast(inner) if is_prim(inner))
 }
 
 /// Whether it is a local, a static or a field of one, and no more.
@@ -225,9 +231,15 @@ impl Ahead<'_> {
     /// Whether the value is one that a map cannot wait for.
     fn wants(&self, e: &Expr) -> bool {
         let ExprKind::Op(name, args) = &e.kind else { return false };
-        let ("map.compute_if_absent", [map, key, made]) = (name.as_str(), &args[..]) else { return false };
+        let [map, key, made] = &args[..] else { return false };
         let ExprKind::Lambda { params, body, method: None } = &made.kind else { return false };
-        let (mut returns, mut throws, mut needs) = (0, false, false);
+        let count = match name.as_str() {
+            "map.compute_if_absent" => 1,
+            // Anything but a number could stand for nothing, which takes the key away.
+            "map.compute" if worked::returns(body) && worked::gives(body, &is_prim) => 2,
+            _ => return false,
+        };
+        let (mut throws, mut needs) = (false, false);
         walk(
             body,
             &mut |x| match &x.kind {
@@ -237,13 +249,13 @@ impl Ahead<'_> {
                 ExprKind::New { .. } => needs |= self.is_busy(x),
                 _ => {}
             },
-            &mut |s| {
-                returns += usize::from(matches!(s.kind, StmtKind::Return(_)));
-                throws |= matches!(s.kind, StmtKind::Throw(_));
-            },
+            &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)),
         );
-        let last = matches!(body.last(), Some(Stmt { kind: StmtKind::Return(Some(_)), .. }));
-        (needs || throws) && last && returns == 1 && params.len() == 1 && is_place(map) && !key.ty.vague()
+        (needs || throws)
+            && worked::gives(body, &|e| !matches!(e.kind, ExprKind::Null))
+            && params.len() == count
+            && is_place(map)
+            && !key.ty.vague()
     }
 
     /// Whether the statements raise something that the program catches somewhere.
@@ -307,7 +319,8 @@ impl Ahead<'_> {
                     }
                     return;
                 }
-                let ExprKind::Op(_, args) = &mut e.kind else { return };
+                let ExprKind::Op(op, args) = &mut e.kind else { return };
+                let always = op == "map.compute";
                 let Some(Expr { kind: ExprKind::Lambda { params, mut body, .. }, .. }) = args.pop() else {
                     return;
                 };
@@ -332,18 +345,44 @@ impl Ahead<'_> {
                         *x = Expr { ty: x.ty.clone(), ..again(&key, numbers) };
                     }
                 });
-                let Some(Stmt { kind: StmtKind::Return(Some(made)), .. }) = body.pop() else { return };
+                if let Some(old) = params.get(1) {
+                    let ty = old.ty.clone();
+                    let args = vec![again(&map, numbers), again(&key, numbers)];
+                    let get = ExprKind::Op("map.get".into(), args);
+                    let init = Some(Expr { id: numbers.id(), ty: ty.clone(), line, kind: get });
+                    out.push(Stmt { line, kind: StmtKind::Let { name: old.name.clone(), ty, init } });
+                }
+                let made = worked::value(&mut body, &e.ty, numbers);
+                if always {
+                    let Some(made) = made else { return };
+                    let name = numbers.name("value");
+                    let local = |numbers: &mut Numbers| Expr {
+                        id: numbers.id(),
+                        ty: e.ty.clone(),
+                        line,
+                        kind: ExprKind::Local(name.clone()),
+                    };
+                    out.append(&mut body);
+                    let init = StmtKind::Let { name: name.clone(), ty: e.ty.clone(), init: Some(made) };
+                    out.push(Stmt { line, kind: init });
+                    let args = vec![again(&map, numbers), again(&key, numbers), local(numbers)];
+                    let kind = ExprKind::Op("map.put".into(), args);
+                    let put = Expr { id: numbers.id(), ty: e.ty.clone(), line, kind };
+                    out.push(Stmt { line, kind: StmtKind::Expr(put) });
+                    *e = local(numbers);
+                    return;
+                }
                 let mut op = |name: &str, ty: Type, more: Option<Expr>| {
                     let mut args = vec![again(&map, numbers), again(&key, numbers)];
                     args.extend(more);
                     Expr { id: numbers.id(), ty, line, kind: ExprKind::Op(name.into(), args) }
                 };
                 let has = op("map.has", Type::Bool, None);
-                let put = op("map.put", e.ty.clone(), Some(made));
+                let put = made.map(|made| op("map.put", e.ty.clone(), Some(made)));
                 let at = op("map.at", e.ty.clone(), None);
                 let not = ExprKind::Unary { op: UnOp::Not, e: Box::new(has) };
                 let c = Expr { id: numbers.id(), ty: Type::Bool, line, kind: not };
-                body.push(Stmt { line, kind: StmtKind::Expr(put) });
+                body.extend(put.map(|put| Stmt { line, kind: StmtKind::Expr(put) }));
                 out.push(Stmt { line, kind: StmtKind::If { c, t: body, e: Vec::new() } });
                 *e = at;
             });

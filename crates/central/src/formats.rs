@@ -5,7 +5,8 @@
 use crate::dissolve::{Numbers, Targets, constructs, each_expr, each_stmt, groups};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
-use crate::touches::UNSAID;
+use crate::touches::{Touches, UNSAID};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 /// Hands texts to the methods that would format them.
@@ -25,6 +26,11 @@ fn named(p: &mut Closed) {
         .filter_map(|s| Some(((s.class.clone(), s.name.clone()), s.init.clone()?)))
         .collect();
     let fields = fields(p);
+    let last: HashSet<(String, String)> = p
+        .classes
+        .iter()
+        .flat_map(|(c, of)| of.fields.iter().filter(|f| f.is_final).map(|f| (c.clone(), f.name.clone())))
+        .collect();
     for m in p.methods.values_mut() {
         let body = m.body.get_or_insert_default();
         let mut formats = false;
@@ -32,18 +38,21 @@ fn named(p: &mut Closed) {
         if !formats {
             continue;
         }
-        let known =
-            Known { texts: &texts, fields: &fields, locals: locals(body), steady: steady(body, &m.params) };
+        let known = Known {
+            texts: &texts,
+            fields: &fields,
+            locals: locals(body),
+            steady: steady(body, &m.params),
+            last: &last,
+        };
         each_stmt(body, &mut |s| {
             // `System.out.printf(wide ? "%10s" : "%5s", x);`
             if let StmtKind::Expr(e) = &mut s.kind
                 && let ExprKind::Op(op, _) = &e.kind
                 && op.ends_with(".printf")
-                && let Some((c, t, e)) = chosen(e, &known, &mut numbers)
+                && let Some(Choice::Two(c, both)) = open_format(e).and_then(|f| known.choice(f, 0))
             {
-                let line = s.line;
-                let one = |e: Expr| vec![Stmt { line, kind: StmtKind::Expr(e) }];
-                s.kind = StmtKind::If { c, t: one(t), e: one(e) };
+                s.kind = Choice::Two(c, both).stmt(e, s.line, &mut numbers).kind;
             }
         });
         rewrite_stmts(body, &mut |e| {
@@ -52,9 +61,9 @@ fn named(p: &mut Closed) {
                 args[0] = f;
                 numbers.renew(&mut args[0]);
             } else if matches!(&e.kind, ExprKind::Op(op, _) if op == "str.format")
-                && let Some((c, t, f)) = chosen(e, &known, &mut numbers)
+                && let Some(Choice::Two(c, both)) = open_format(e).and_then(|f| known.choice(f, 0))
             {
-                e.kind = ExprKind::Cond { c: Box::new(c), t: Box::new(t), e: Box::new(f) };
+                e.kind = Choice::Two(c, both).value(e, &mut numbers).kind;
             }
         });
     }
@@ -93,17 +102,43 @@ fn open_format(e: &Expr) -> Option<&Expr> {
     args.first().filter(|f| format && !matches!(f.kind, ExprKind::Str(_)))
 }
 
-/// An operation whose format is one of two: the test, and the operation with each of them.
-fn chosen(e: &Expr, known: &Known, numbers: &mut Numbers) -> Option<(Expr, Expr, Expr)> {
-    let ExprKind::Cond { c, t, e: other } = &open_format(e)?.kind else { return None };
-    let mut with = |f: &Expr| {
-        let mut e = e.clone();
-        let ExprKind::Op(_, args) = &mut e.kind else { return None };
-        args[0] = known.written(f, 0)?;
-        numbers.renew(&mut e);
-        Some(e)
-    };
-    Some(((**c).clone(), with(t)?, with(other)?))
+/// The formats that an operation can have, and the tests that say which.
+enum Choice {
+    One(Expr),
+    Two(Expr, Box<[Choice; 2]>),
+}
+
+impl Choice {
+    /// The operation `e` with the one that it is.
+    fn value(self, e: &Expr, numbers: &mut Numbers) -> Expr {
+        let mut out = e.clone();
+        match self {
+            Choice::One(format) => {
+                if let ExprKind::Op(_, args) = &mut out.kind {
+                    args[0] = format;
+                }
+                numbers.renew(&mut out);
+            }
+            Choice::Two(mut c, both) => {
+                numbers.renew(&mut c);
+                let [t, f] = both.map(|one| Box::new(one.value(e, numbers)));
+                out.kind = ExprKind::Cond { c: Box::new(c), t, e: f };
+            }
+        }
+        out
+    }
+
+    fn stmt(self, e: &Expr, line: u32, numbers: &mut Numbers) -> Stmt {
+        let kind = match self {
+            Choice::Two(mut c, both) => {
+                numbers.renew(&mut c);
+                let [t, e] = both.map(|one| vec![one.stmt(e, line, numbers)]);
+                StmtKind::If { c, t, e }
+            }
+            one => StmtKind::Expr(one.value(e, numbers)),
+        };
+        Stmt { line, kind }
+    }
 }
 
 /// What the names of a method stand for that always have the same value.
@@ -113,6 +148,8 @@ struct Known<'a> {
     locals: HashMap<String, Expr>,
     /// The locals that are never given another value.
     steady: HashSet<String>,
+    /// The fields that are never given another value.
+    last: &'a HashSet<(String, String)>,
 }
 
 impl Known<'_> {
@@ -167,6 +204,42 @@ impl Known<'_> {
         }
     }
 
+    /// What the format can be: one text, or one of several, as tests say that it is given or that
+    /// come to the same wherever they are made.
+    fn choice(&self, e: &Expr, depth: u8) -> Option<Choice> {
+        match &e.kind {
+            ExprKind::Cond { c, t, e } if depth == 0 || self.fixed(c) => {
+                let both = [self.choice(t, depth)?, self.choice(e, depth)?];
+                Some(Choice::Two((**c).clone(), Box::new(both)))
+            }
+            ExprKind::Local(n) if self.locals.contains_key(n) && depth == 0 => {
+                self.choice(&self.locals[n], 1)
+            }
+            _ => self.written(e, 0).map(Choice::One),
+        }
+    }
+
+    /// Whether the test only asks for names and fields that never get another value.
+    fn fixed(&self, c: &Expr) -> bool {
+        match &c.kind {
+            ExprKind::Null
+            | ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Enum { .. }
+            | ExprKind::This => true,
+            ExprKind::Local(n) => self.steady.contains(n),
+            ExprKind::Field { obj, class, name } => {
+                self.last.contains(&(class.clone(), name.clone())) && self.fixed(obj)
+            }
+            ExprKind::Unary { e, .. } | ExprKind::Cast(e) => self.fixed(e),
+            ExprKind::Binary { l, r, .. } => self.fixed(l) && self.fixed(r),
+            _ => false,
+        }
+    }
+
     /// Whether the value is the same wherever it is computed.
     fn alone(&self, e: &Expr) -> bool {
         let mut alone = true;
@@ -212,9 +285,32 @@ fn locals(body: &[Stmt]) -> HashMap<String, Expr> {
 fn round(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let mut called: HashSet<MethodKey> = HashSet::new();
-    each_expr(p, &mut |e| called.extend(targets.of(e)));
+    // What is in the arrays that a parameter gets, where each call writes them out.
+    let mut given: HashMap<(MethodKey, usize), Option<HashSet<Type>>> = HashMap::new();
+    let mut heard = |k: MethodKey, args: &[Expr]| {
+        for (i, a) in args.iter().enumerate().filter(|(_, a)| matches!(a.ty, Type::Array(_))) {
+            let all = given.entry((k.clone(), i)).or_insert_with(|| Some(HashSet::new()));
+            match (all, &a.kind) {
+                (Some(_), ExprKind::Null) => {}
+                (Some(all), ExprKind::Items(items)) => all.extend(items.iter().map(|e| match &e.kind {
+                    ExprKind::Cast(of) => of.ty.clone(),
+                    _ => e.ty.clone(),
+                })),
+                (all, _) => *all = None,
+            }
+        }
+        called.insert(k);
+    };
+    each_expr(p, &mut |e| {
+        let (ExprKind::Call { args, .. } | ExprKind::New { args, .. }) = &e.kind else { return };
+        targets.of(e).into_iter().for_each(|k| heard(k, args));
+    });
     for m in p.methods.values() {
-        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| called.extend(constructs(s)));
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let (Some(k), StmtKind::Construct { args, .. }) = (constructs(s), &s.kind) {
+                heard(k, args);
+            }
+        });
     }
     let made: HashSet<MethodKey> = p
         .classes
@@ -222,13 +318,14 @@ fn round(p: &mut Closed) -> bool {
         .flat_map(|(n, c)| c.constants.iter().map(move |k| (n.clone(), k.ctor.clone())))
         .collect();
     let mut found: HashMap<MethodKey, (usize, usize)> = HashMap::new();
+    let touches = OnceCell::new();
     for g in groups(p, &targets) {
         let (Some(k), 1) = (g.first(), g.len()) else { continue };
         if called.contains(k)
             && !made.contains(k)
             && *k != p.entry
             && !UNSAID.contains(&k.1.as_str())
-            && let Some(at) = formatted(&p.methods[k])
+            && let Some(at) = formatted(p, k, &given, &touches)
         {
             found.insert(k.clone(), at);
         }
@@ -312,8 +409,16 @@ fn names(body: &[Stmt]) -> HashSet<String> {
 }
 
 /// Where the method takes a format and the values for it, if it does nothing with them but that.
-fn formatted(m: &Method) -> Option<(usize, usize)> {
+/// `given`: what is in the arrays that parameters get.
+fn formatted(
+    p: &Closed,
+    k: &MethodKey,
+    given: &HashMap<(MethodKey, usize), Option<HashSet<Type>>>,
+    touches: &OnceCell<Touches>,
+) -> Option<(usize, usize)> {
+    let m = &p.methods[k];
     let body = m.body.as_deref()?;
+    let touches = || touches.get_or_init(|| Touches::find(p));
     m.params.iter().enumerate().find_map(|(i, format)| {
         if format.ty != Type::Str {
             return None;
@@ -334,16 +439,67 @@ fn formatted(m: &Method) -> Option<(usize, usize)> {
             }
         })?;
         // The values as they are at the start are the values that are written.
-        let steady = |t: &Type| match t {
-            Type::Array(of) => matches!(&**of, Type::Str | Type::Boxed(_)) || of.is_prim(),
-            _ => false,
-        };
         let v = &m.params[j];
-        let first = body.iter().find(|s| !matches!(s.kind, StmtKind::Fields))?;
-        let at_once = uses(std::slice::from_ref(first), &v.name) == uses(body, &v.name)
+        let of: Vec<Type> = match (given.get(&(k.clone(), j)), &v.ty) {
+            (Some(Some(all)), _) => all.iter().cloned().collect(),
+            (_, Type::Array(of)) => vec![(**of).clone()],
+            _ => return None,
+        };
+        let steady = |t: &Type| t.is_prim() || matches!(t, Type::Str | Type::Boxed(_));
+        if of.iter().all(steady) {
+            return Some((i, j));
+        }
+        // What a constructor puts into fields before changes nothing that a value can say.
+        let sets = |s: &&Stmt| {
+            let still = |e: &Expr| {
+                let alone = Stmt { line: s.line, kind: StmtKind::Expr(e.clone()) };
+                uses(std::slice::from_ref(s), &v.name) == 0
+                    && !touches().alters(p, &[alone])
+            };
+            match &s.kind {
+                StmtKind::Fields => true,
+                StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
+                    let own = matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This));
+                    m.kind == MethodKind::Ctor && own && still(value)
+                }
+                StmtKind::Expr(e) => still(e),
+                _ => false,
+            }
+        };
+        // Nor does what a method does first, if no text of an object has to do with it.
+        let written = |of: Type| {
+            let local = |x: &Param, ty: &Type| Expr { kind: ExprKind::Local(x.name.clone()), ..any(ty) };
+            let args = vec![local(format, &Type::Str), local(v, &Type::Array(Box::new(of)))];
+            let kind = ExprKind::Op("str.format".into(), args);
+            Stmt { line: 0, kind: StmtKind::Expr(Expr { kind, ..any(&Type::Str) }) }
+        };
+        let text: Vec<Stmt> = of.into_iter().map(written).collect();
+        let apart = |s: &&Stmt| {
+            matches!(s.kind, StmtKind::Expr(_) | StmtKind::Let { .. })
+                && uses(std::slice::from_ref(s), &v.name) == 0
+                && !touches().meet(p, std::slice::from_ref(s), &text)
+        };
+        let first = body.iter().find(|s| !sets(s) && !apart(s))?;
+        let used = uses(body, &v.name);
+        let at_once = uses(std::slice::from_ref(first), &v.name) == used
             && !matches!(first.kind, StmtKind::Loop { .. } | StmtKind::Each { .. } | StmtKind::Try { .. });
-        (at_once || steady(&v.ty)).then_some((i, j))
+        // What comes before it in the statement, or whether it comes at all, makes no difference.
+        let anywhere = || {
+            let mut rest = first.clone();
+            rewrite_stmt(&mut rest, &mut |e| {
+                if formats_with(e, &format.name, &v.name) {
+                    e.kind = ExprKind::Str(String::new());
+                }
+            });
+            !touches().alters(p, &text) && !touches().meet(p, &[rest], &text)
+        };
+        let first_of_all = used == 1 && crate::dissolve::takes_first(first, &v.name);
+        (at_once && (first_of_all || anywhere())).then_some((i, j))
     })
+}
+
+fn any(ty: &Type) -> Expr {
+    Expr { id: 0, ty: ty.clone(), line: 0, kind: ExprKind::Null }
 }
 
 fn uses(body: &[Stmt], name: &str) -> usize {

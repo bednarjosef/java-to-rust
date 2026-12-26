@@ -24,6 +24,7 @@ pub fn entries(p: &mut Closed) {
         if !looks {
             continue;
         }
+        asked_first(body);
         let mut names = crate::tidy::names(&m.params, body);
         // What is under a key can be nothing at all, but a number is needed here.
         let number = |_: &Expr, e: &Expr| e.ty.is_prim();
@@ -151,6 +152,41 @@ fn asked(c: &Expr) -> Option<(Entry<'_>, bool)> {
         ExprKind::Unary { op: UnOp::Not, e } => asked(e).map(|(at, there)| (at, !there)),
         _ => entry("map.has", c).map(|at| (at, true)),
     }
+}
+
+/// Puts something under a key where the test whether there was anything has gone:
+/// `if (map.putIfAbsent(k, v) != null) { throw .. }` is `if (map.containsKey(k)) { throw .. }`, and
+/// `map.put(k, v);` after it.
+fn asked_first(body: &mut Vec<Stmt>) {
+    crate::dissolve::each_list(body, &mut |list| {
+        let mut i = 0;
+        while i < list.len() {
+            i += 1;
+            let s = &mut list[i - 1];
+            let StmtKind::If { c, t, e } = &mut s.kind else { continue };
+            let (is_new, asks) = match &c.kind {
+                ExprKind::Binary { op: BinOp::Eq, l, r } if matches!(r.kind, ExprKind::Null) => (true, l),
+                ExprKind::Binary { op: BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => (false, l),
+                _ => continue,
+            };
+            let ExprKind::Op(_, args) = &asks.kind else { continue };
+            let Some(found) = entry("map.put_if_absent", asks).filter(|_| pure(&args[2])) else { continue };
+            let has = Expr { ty: Type::Bool, ..op("map.has", vec![anew(found.0), anew(found.1)], c) };
+            let put = op("map.put", vec![anew(found.0), anew(found.1), anew(&args[2])], asks);
+            let put = Stmt { line: s.line, kind: StmtKind::Expr(put) };
+            if is_new {
+                let kind = ExprKind::Unary { op: UnOp::Not, e: Box::new(has.clone()) };
+                *c = Expr { kind, ..has };
+                t.insert(0, put);
+            } else {
+                *c = has;
+                match e.is_empty() && crate::simplify::leaves(t) {
+                    true => list.insert(i, put),
+                    false => e.insert(0, put),
+                }
+            }
+        }
+    });
 }
 
 /// What a statement gives a local that it declares or assigns.

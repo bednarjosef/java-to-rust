@@ -3,6 +3,9 @@
 //! it, and so do a function that does nothing, a value that nothing reads and a look at a place that comes
 //! to nothing. `let _ = ready && self.start();` says no more than `if ready { self.start(); }`.
 
+mod aliases;
+mod constructors;
+
 use super::edits::{At, Edits, at};
 use super::syntax::{arguments, bare, names_in, parsed, times_alone, type_name};
 use super::typed::{Locals, Types};
@@ -150,6 +153,14 @@ pub fn unused(
     let mut now: Option<String> = None;
     let mut changed = HashSet::new();
     let mut idling: Option<Idling> = None;
+    for step in [aliases::aliases, constructors::constructors] {
+        for _ in 0..ROUNDS {
+            let before = now.as_deref().unwrap_or(text);
+            let Some((new, more)) = step(before, &helpers, refused) else { break };
+            changed.extend(more);
+            now = Some(new);
+        }
+    }
     for _ in 0..ROUNDS {
         let before = now.as_deref().unwrap_or(text);
         let Some((new, more)) = once(before, &helpers, refused, &mut idling) else { break };
@@ -167,19 +178,7 @@ fn once(
 ) -> Option<(String, HashSet<String>)> {
     let file = parsed(text)?;
     let program = Program::new(&file, helpers);
-    let mut calls: Vec<Call> = Vec::new();
-    // The functions that something else than a plain call names.
-    let mut named: HashSet<usize> = HashSet::new();
-    for (i, f) in program.functions.iter().enumerate() {
-        let locals = Locals::new(&f.of, f.sig, f.block);
-        let mut look =
-            Calls { program: &program, locals: &locals, within: i, found: Vec::new(), named: HashSet::new() };
-        look.visit_block(f.block);
-        calls.extend(look.found);
-        named.extend(look.named);
-    }
-    let mut elsewhere = Elsewhere { program: &program, named: &mut named };
-    file.items.iter().for_each(|i| elsewhere.visit_item(i));
+    let (calls, named) = called(&program, &file);
     let stays = |i: usize| refused.contains(&program.functions[i].key());
     let fixed: HashSet<usize> = calls.iter().filter(|c| stays(c.within)).map(|c| c.to).chain(named).collect();
     let idling = idling.get_or_insert_with(|| {
@@ -209,7 +208,9 @@ fn once(
         }
         // What is still done where such a function is called.
         let left = |c: &Call| {
-            c.alone.as_ref().filter(|_| c.sure && c.on.is_none_or(|on| program.is_quiet(on, &c.of)))?;
+            c.alone
+                .as_ref()
+                .filter(|_| c.sure && c.on.is_none_or(|on| is_place(on) || program.is_quiet(on, &c.of)))?;
             let loud = c.args.iter().filter(|a| !program.is_quiet(a, &c.of));
             loud.map(|a| program.alone(a, &c.of, text)).collect::<Option<Vec<String>>>()
         };
@@ -268,6 +269,23 @@ fn once(
         }
     }
     (!changed.is_empty()).then(|| (without_empty(edits.rendered(&(0..text.len())), idling), changed))
+}
+
+/// The calls of the program's functions, and those functions that something else than a plain call names.
+fn called<'a>(program: &Program<'a>, file: &syn::File) -> (Vec<Call<'a>>, HashSet<usize>) {
+    let mut calls: Vec<Call> = Vec::new();
+    let mut named: HashSet<usize> = HashSet::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let locals = Locals::new(&f.of, f.sig, f.block);
+        let mut look =
+            Calls { program, locals: &locals, within: i, found: Vec::new(), named: HashSet::new() };
+        look.visit_block(f.block);
+        calls.extend(look.found);
+        named.extend(look.named);
+    }
+    let mut elsewhere = Elsewhere { program, named: &mut named };
+    file.items.iter().for_each(|i| elsewhere.visit_item(i));
+    (calls, named)
 }
 
 fn within(a: &At, b: &At) -> bool {
@@ -417,6 +435,16 @@ fn whole_number(e: &Expr) -> Option<i128> {
         Expr::Unary(syn::ExprUnary { op: syn::UnOp::Neg(_), expr, .. }) => whole_number(expr).map(|n| -n),
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse().ok(),
         _ => None,
+    }
+}
+
+/// `self.units[i]`: whoever is called there has been found before.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        Expr::Index(i) => is_place(&i.expr) && is_place(&i.index),
+        _ => false,
     }
 }
 
@@ -586,12 +614,18 @@ impl<'a> Program<'a> {
         match e {
             Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
             Expr::Field(f) => quiet(&f.base),
-            Expr::Index(i) => quiet(&i.expr) && quiet(&i.index),
+            // A place that is not there ends the program, and so does a division by 0.
+            Expr::Index(i) => quiet(&i.expr) && matches!(&*i.index, Expr::Lit(_)),
             Expr::Reference(r) => quiet(&r.expr),
             Expr::Unary(u) => quiet(&u.expr),
             Expr::Cast(c) => quiet(&c.expr),
             Expr::Paren(p) => quiet(&p.expr),
-            Expr::Binary(b) => !super::syntax::is_assignment(&b.op) && quiet(&b.left) && quiet(&b.right),
+            Expr::Binary(b) => {
+                let divides = matches!(b.op, syn::BinOp::Div(_) | syn::BinOp::Rem(_));
+                !super::syntax::is_assignment(&b.op)
+                    && quiet(&b.left)
+                    && if divides { matches!(&*b.right, Expr::Lit(_)) } else { quiet(&b.right) }
+            }
             Expr::Tuple(t) => t.elems.iter().all(quiet),
             Expr::Array(a) => a.elems.iter().all(quiet),
             Expr::Range(r) => r.start.iter().chain(&r.end).all(|e| quiet(e)),
@@ -854,6 +888,22 @@ impl<'a> Visit<'a> for Calls<'_, 'a> {
     }
 }
 
+/// The stretches of lists that code looks at, from the outside in.
+#[derive(Default)]
+struct Looks<'e>(Vec<&'e syn::ExprIndex>);
+
+impl<'e> Visit<'e> for Looks<'e> {
+    fn visit_expr_index(&mut self, i: &'e syn::ExprIndex) {
+        let whole = |r: &syn::ExprRange| r.start.is_none() && r.end.is_none();
+        if matches!(&*i.index, Expr::Range(r) if !whole(r)) {
+            self.0.push(i);
+        }
+        visit::visit_expr_index(self, i);
+    }
+
+    fn visit_expr_closure(&mut self, _: &'e syn::ExprClosure) {}
+}
+
 /// Leaves out what is worked out for nothing.
 struct Idle<'p, 't, 'e> {
     program: &'p Program<'e>,
@@ -864,6 +914,26 @@ struct Idle<'p, 't, 'e> {
 }
 
 impl Idle<'_, '_, '_> {
+    /// What is left of a value that nothing reads: a look at an element or a stretch of a list, which
+    /// ends the program where there is none. The next statement can do the same.
+    fn failing(&self, e: &Expr, then: &[Stmt]) -> String {
+        let mut looks = Looks::default();
+        looks.visit_expr(e);
+        if let Expr::Index(i) = bare(e) {
+            looks.0.insert(0, i);
+        }
+        let next = then.iter().find(|s| self.less(s, &[]).is_none_or(|new| !new.is_empty()));
+        let next = next.map(|s| s.to_token_stream().to_string()).unwrap_or_default();
+        looks.0.retain(|i| !next.contains(&i.to_token_stream().to_string()));
+        match looks.0.first() {
+            Some(i) => {
+                let lent = if matches!(*i.index, Expr::Range(_)) { "&" } else { "" };
+                format!("_ = {lent}{};", &self.text[at(*i)])
+            }
+            None => String::new(),
+        }
+    }
+
     /// What to write instead of the statement, if it is for nothing.
     fn less(&self, s: &Stmt, then: &[Stmt]) -> Option<String> {
         let quiet = |e: &Expr| self.program.is_quiet(e, self.of);
@@ -882,7 +952,7 @@ impl Idle<'_, '_, '_> {
                     _ => return None,
                 };
                 if quiet(&init.expr) && !self.program.has_end(&init.expr) {
-                    return Some(String::new());
+                    return Some(self.failing(&init.expr, then));
                 }
                 self.program.alone(bare(&init.expr), self.of, self.text).filter(|_| for_nothing)
             }
@@ -900,9 +970,8 @@ impl Idle<'_, '_, '_> {
                 Some(String::new())
             }
             Stmt::Expr(Expr::Path(_) | Expr::Block(_), _) => None,
-            Stmt::Expr(e, Some(_)) => {
-                (quiet(e) && !e.to_token_stream().to_string().contains(". unwrap ()")).then(String::new)
-            }
+            Stmt::Expr(e, Some(_)) => (quiet(e) && !e.to_token_stream().to_string().contains(". unwrap ()"))
+                .then(|| self.failing(e, then)),
             _ => None,
         }
     }
@@ -1035,6 +1104,7 @@ mod tests {
                  fn go(&mut self, i: usize) -> i32 {
                      if i > 2 { self.start(); }
                      self.start();
+                     self.all[i];
                      self.all[i]
                  }
              }",
