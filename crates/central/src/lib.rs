@@ -27,6 +27,7 @@ mod built;
 mod characters;
 mod chosen;
 mod collections;
+mod collectors;
 mod constants;
 mod construct;
 mod counts;
@@ -376,6 +377,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    collectors::improve(&mut program);
     phantom::improve(&mut program);
     erased::improve(&mut program);
     characters::improve(&mut program);
