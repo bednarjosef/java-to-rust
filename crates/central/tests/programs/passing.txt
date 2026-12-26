@@ -572,6 +572,7 @@ whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
 whole-program/CopiedObjects
+whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
 whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner

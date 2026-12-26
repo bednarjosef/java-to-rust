@@ -503,19 +503,57 @@ pub fn kept(text: &str) -> Option<String> {
         let base = match structs.derives(of, "Copy") {
             true if *lent => format!("*{from}"),
             true => from.to_string(),
+            // It takes over all that the other one has.
+            false if own.is_empty() && !made.fields.iter().any(|f| copied(text, f)) => from.to_string(),
             false => format!("{from}.clone()"),
         };
         let all = match own.is_empty() {
             true => base,
             false => format!("{path} {{\n{},\n..{base}\n}}", own.join(",\n")),
         };
+        if all.contains(".clone()") {
+            said.insert(of);
+        }
         edits.instead(at(*made), all);
-        said.insert(of);
     }
     said.into_iter().filter(|name| !structs.derives(name, "Clone")).for_each(|name| {
         structs.derive(name, "Clone", &mut edits);
     });
     Some(edits.rendered(&(0..text.len())))
+}
+
+/// The program where a struct derives `Clone` that has a `clone` which copies each of its fields.
+pub fn cloned(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let structs = Structs::of(&file);
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    for item in &file.items {
+        let syn::Item::Impl(i) = item else { continue };
+        let name = type_name(&i.self_ty).filter(|_| i.trait_.is_none());
+        let Some((name, s)) = name.and_then(|n| structs.all.get(&n).map(|s| (n, s))) else { continue };
+        for f in &i.items {
+            let syn::ImplItem::Fn(f) = f else { continue };
+            let copies = |e: &syn::ExprStruct| {
+                let each = |f| kept_from(text, f).is_some_and(|(from, _)| from == "self");
+                e.rest.is_none() && e.fields.len() == s.fields.len() && e.fields.iter().all(each)
+            };
+            let all = matches!(&f.block.stmts[..], [Stmt::Expr(Expr::Struct(e), None)]
+                if (e.path.is_ident("Self") || e.path.is_ident(&name)) && copies(e));
+            if f.sig.ident != "clone" || f.sig.inputs.len() != 1 || !all {
+                continue;
+            }
+            match &i.items[..] {
+                [_] => edits.without(at(i)),
+                _ => edits.without(at(f)),
+            }
+            if !structs.derives(&name, "Clone") {
+                structs.derive(&name, "Clone", &mut edits);
+            }
+            found = true;
+        }
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
 }
 
 /// The object that the value of a field is taken from, `x` of `width: x.width.clone()`, and whether
@@ -538,12 +576,16 @@ fn kept_from<'t>(text: &'t str, f: &syn::FieldValue) -> Option<(&'t str, bool)> 
         .then(|| (&text[at(&from.base)], copied))
 }
 
+fn copied(text: &str, f: &syn::FieldValue) -> bool {
+    kept_from(text, f).is_some_and(|(_, copied)| copied)
+}
+
 /// The objects that have most of what another one of their kind has.
 struct Like<'a, 's, 't> {
     text: &'t str,
     structs: &'s Structs<'a>,
     within: String,
-    /// The parameters that are an object, its type, and whether it is lent.
+    /// The parameters that are an object, the type, and whether it is lent.
     known: Vec<(String, String, bool)>,
     found: Vec<(String, &'a syn::ExprStruct, &'t str, bool)>,
 }
@@ -586,10 +628,20 @@ impl<'a> Visit<'a> for Like<'a, '_, '_> {
         let froms: Vec<(&str, bool)> = s.fields.iter().filter_map(|f| kept_from(self.text, f)).collect();
         let Some((from, _)) = froms.first() else { return };
         let same = froms.iter().filter(|(f, _)| f == from).count();
-        let Some(&(_, _, lent)) = self.known.iter().find(|(n, ty, _)| n == from && *ty == of) else { return };
+        let whole = same > 1 && self.structs.all.get(&of).is_some_and(|s| s.fields.len() == same);
+        let known = self.known.iter().find(|(n, _, _)| n == from);
+        // One that has all those fields is one of its kind, or rustc says that it is not.
+        let lent = match known {
+            Some((_, ty, lent)) if *ty == of => *lent,
+            None if whole => false,
+            _ => return,
+        };
         // What is copied for nothing is not much.
         let few = s.fields.len() - same <= same;
-        if s.rest.is_none() && same >= KEPT && few && self.structs.can(&of, "Clone") {
+        // What a lent one gives away can be copied.
+        let can = self.structs.can(&of, "Clone")
+            || whole && (lent || !s.fields.iter().any(|f| copied(self.text, f)));
+        if s.rest.is_none() && (same >= KEPT || whole) && few && can {
             self.found.push((of, s, from, lent));
         }
     }
@@ -827,6 +879,16 @@ Self {{ name, a: self.a, b: self.b, c: 1, d: self.d, e: self.e, f: self.f, g: tr
         let new = kept(&text).unwrap();
         assert!(new.contains("#[derive(Clone)]\nstruct Table"), "{new}");
         assert!(new.contains("Self {\nname,\nc: 1,\ng: true,\n..self.clone()\n}"), "{new}");
+    }
+
+    #[test]
+    fn a_copy_of_all_fields_is_derived() {
+        let text = "#[derive(Debug)]\nstruct Pair {\na: i32,\nb: String,\n}\nimpl Pair {
+fn clone(&self) -> Self {\nSelf { b: self.b.clone(), a: self.a }\n}\nfn a(&self) -> i32 {\nself.a\n}\n}\n";
+        let new = cloned(text).unwrap();
+        assert!(new.contains("#[derive(Debug, Clone)]"), "{new}");
+        assert!(!new.contains("fn clone"), "{new}");
+        assert_eq!(cloned(&text.replace("a: self.a", "a: 1")), None);
     }
 
     #[test]
