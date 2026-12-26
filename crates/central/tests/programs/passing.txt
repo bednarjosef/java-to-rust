@@ -723,6 +723,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysThatMayMiss
 whole-program/KeysThatSayEqual
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked

@@ -39,6 +39,26 @@ fn keys(p: &Closed, f: &Facts) -> Keys {
     out
 }
 
+/// Where a key is in a container.
+struct Key {
+    /// What comes before.
+    lets: String,
+    /// The key as the container gets it.
+    key: String,
+    /// The call that finds it.
+    find: String,
+    /// The name of a key that may be missing, where the container has none that is.
+    maybe: Option<String>,
+}
+
+/// What is done with a key, or with its place, if there is one.
+fn if_there(maybe: &Option<String>, how: &str, code: String) -> String {
+    match maybe {
+        Some(name) => format!("{name}.{how}(|{name}| {code})"),
+        None => code,
+    }
+}
+
 impl Gen<'_> {
     /// The class to ask, for a map or a set that goes by what its keys say is equal.
     pub fn by_equals(&self, t: Ty) -> Option<String> {
@@ -81,8 +101,8 @@ impl Gen<'_> {
         lets
     }
 
-    /// Where the key is in the container: what comes before, the key, and the call that finds it.
-    fn place_of_key(&mut self, class: &str, base: &str, key: &Expr, of: Ty) -> (String, String, String) {
+    /// Where the key is in the container.
+    fn place_of_key(&mut self, class: &str, base: &str, key: &Expr, of: Ty) -> Key {
         let asks = |method: &str| self.p.made(class).all(|c| self.p.implementation(c, method).is_some());
         if !asks("equals/1") || !asks("hashCode/0") {
             self.error(format!(
@@ -90,8 +110,11 @@ impl Gen<'_> {
             ));
         }
         let v = self.val(key, false);
-        if v.null || self.f.null(self.f.arg(of, 0)) {
-            self.error("a key that may be missing where the keys say themselves what is equal");
+        // Whether one of the keys that are there can be the missing one.
+        let null = self.f.null(self.f.arg(of, 0));
+        if matches!(key.kind, ExprKind::Null) {
+            let find = format!("{base}.find(0, |it| it.is_none())");
+            return Key { lets: String::new(), key: "None".into(), find, maybe: None };
         }
         let (mut lets, mut it) = (String::new(), tight(&v.code, v.prec, ATOM));
         if !is_name(&it) {
@@ -103,10 +126,21 @@ impl Gen<'_> {
             self.names_used.insert(it.clone());
             lets = format!("let {it} = {};\n", v.code);
         }
-        let code = self.asks_code(class, &it);
-        let same = self.asks_equals(class, &it, "*it", false);
+        let mut code = self.asks_code(class, &it);
+        let same = if null {
+            let same = self.asks_equals(class, &it, "it", false);
+            if v.null {
+                code = format!("{it}.map_or(0, |{it}| {code})");
+                format!("match ({it}, *it) {{ (Some({it}), Some(it)) => {same}, ({it}, it) => {it} == it }}")
+            } else {
+                format!("it.is_some_and(|it| {same})")
+            }
+        } else {
+            self.asks_equals(class, &it, "*it", false)
+        };
         let find = format!("{base}.find({code}, |it| {same})");
-        (lets, it, find)
+        let key = if null && !v.null { format!("Some({it})") } else { it.clone() };
+        Key { lets, key, find, maybe: (v.null && !null).then_some(it) }
     }
 
     /// `it.hash_code(world)`, for a place in a pool.
@@ -150,13 +184,16 @@ impl Gen<'_> {
         let of = self.f.of(&args[0]);
         let class = self.by_equals(of)?;
         let ty = self.f.of(e);
+        if let Some(v) = self.finds_nothing(name, args, ty) {
+            return Some(v);
+        }
         let map = *self.f.shape(of) == Shape::Map;
         let value = |g: &Self| g.f.arg(of, 1);
         let changes = !matches!(name, "has" | "map.has" | "map.get" | "map.get_or");
         let own = matches!(name, "map.put" | "map.put_if_absent").then(|| self.own(&args[2], value(self)));
         let m = self.container(&args[0], changes || write && map);
         let base = tight(&m.code, m.prec, ATOM);
-        let (mut lets, key, find) = self.place_of_key(&class, &base, &args[1], of);
+        let Key { mut lets, key, find, maybe } = self.place_of_key(&class, &base, &args[1], of);
         let own = own.map(|own| {
             if crate::infer::pure(&args[2]) {
                 return own;
@@ -169,9 +206,13 @@ impl Gen<'_> {
         });
         let none = |code: String, ty: Ty, g: &Self| Val { null: true, ..g.own_val(code, ATOM, ty) };
         let v = match name {
-            "has" | "map.has" => self.own_val(format!("{find}.is_ok()"), ATOM, ty),
+            "has" | "map.has" => {
+                let there = format!("{find}.is_ok()");
+                self.own_val(if_there(&maybe, "is_some_and", there), ATOM, ty)
+            }
             "map.get" | "map.get_or" if !write || self.is_copy(value(self)) || name == "map.get_or" => {
-                let found = self.lent(format!("{base}.get({find})"), value(self), false);
+                let found = if_there(&maybe, "and_then", format!("{base}.get({find})"));
+                let found = self.lent(found, value(self), false);
                 match name {
                     "map.get" if found.null && !self.f.null(ty) => self.solid(found, false),
                     "map.get" => found,
@@ -183,8 +224,10 @@ impl Gen<'_> {
                 }
             }
             "map.get" => {
-                let place = self.found_at(&mut lets, &find);
-                let v = self.lent(format!("{base}.get_mut({place})"), value(self), true);
+                let place = self.found_at(&mut lets, &if_there(&maybe, "map", find));
+                let maybe = maybe.map(|_| place.clone());
+                let found = if_there(&maybe, "and_then", format!("{base}.get_mut({place})"));
+                let v = self.lent(found, value(self), true);
                 if v.null && !self.f.null(ty) { self.solid(v, true) } else { v }
             }
             "map.put" | "map.put_if_absent" => {
@@ -233,9 +276,11 @@ impl Gen<'_> {
                 self.own_val(format!("{base}.insert({place}, {key})"), ATOM, ty)
             }
             _ => {
-                let place = self.found_at(&mut lets, &find);
+                let place = self.found_at(&mut lets, &if_there(&maybe, "map", find));
+                let maybe = maybe.map(|_| place.clone());
                 let remove = self.removal(of);
-                let code = format!("{base}.{remove}({place})");
+                let how = if map { "and_then" } else { "is_some_and" };
+                let code = if_there(&maybe, how, format!("{base}.{remove}({place})"));
                 if map {
                     let flat = if self.f.null(value(self)) { ".flatten()" } else { "" };
                     none(format!("{code}{flat}"), value(self), self)

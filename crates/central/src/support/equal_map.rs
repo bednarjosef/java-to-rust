@@ -89,6 +89,14 @@ impl<K, V> EqualMap<K, V> {
         self.entries.keys()
     }
 
+    pub fn into_keys(self) -> indexmap::map::IntoKeys<K, V> {
+        self.entries.into_keys()
+    }
+
+    pub fn into_values(self) -> indexmap::map::IntoValues<K, V> {
+        self.entries.into_values()
+    }
+
     pub fn values(&self) -> indexmap::map::Values<'_, K, V> {
         self.entries.values()
     }
@@ -104,6 +112,15 @@ impl<'a, K, V> IntoIterator for &'a EqualMap<K, V> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
+    }
+}
+
+impl<K, V> IntoIterator for EqualMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = indexmap::map::IntoIter<K, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
     }
 }
 

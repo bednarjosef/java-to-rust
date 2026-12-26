@@ -60,3 +60,12 @@ impl<'a, T> IntoIterator for &'a EqualSet<T> {
         self.iter()
     }
 }
+
+impl<T> IntoIterator for EqualSet<T> {
+    type Item = T;
+    type IntoIter = indexmap::map::IntoKeys<T, ()>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_keys()
+    }
+}
