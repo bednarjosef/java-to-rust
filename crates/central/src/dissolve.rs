@@ -440,15 +440,22 @@ fn put_in(
     if s.void && !alone || !s.void && !fits(&s.value.ty, &e.ty) {
         return false;
     }
-    if let Some(r) = recv
-        && !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0))
-    {
+    let known = recv.as_ref().is_none_or(|r| matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0)));
+    if !known && !walks(&s.value) {
         return false;
     }
     if !args.iter().zip(&s.params).all(|(a, to)| fits(&a.ty, &to.ty)) {
         return false;
     }
-    let mut given: Vec<(String, Expr)> = recv.iter().map(|r| ("this".to_string(), (**r).clone())).collect();
+    let mut on = recv.as_deref().cloned();
+    if let Some(r) = on.as_mut().filter(|_| !known) {
+        // Only objects of that class have the method, so the object is one.
+        let id = numbers.id();
+        numbers.untested.insert(id);
+        let kind = ExprKind::Cast(Box::new(r.clone()));
+        *r = Expr { id, ty: Type::Class(k.0.clone(), Vec::new()), line: r.line, kind };
+    }
+    let mut given: Vec<(String, Expr)> = on.into_iter().map(|r| ("this".to_string(), r)).collect();
     given.extend(s.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()));
     let Some(value) = filled(s, given, numbers, again) else { return false };
     numbers.copy(value.id, e.id);
