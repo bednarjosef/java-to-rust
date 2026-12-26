@@ -14,9 +14,10 @@ pub fn improve(p: &mut Program) {
     }
     for name in &names {
         own_fields(p, name);
-        itself(p, name);
+        let fillers = fillers(p, name);
+        itself(p, name, &fillers);
         if needs_table(p, name) {
-            table(p, name);
+            table(p, name, &fillers);
         }
     }
 }
@@ -77,8 +78,67 @@ fn makes(m: &Method) -> bool {
     m.kind == MethodKind::Ctor || m.name == "<fields>"
 }
 
+/// A function that gets the constant from its constructor, `load(this, file)`, and only asks for its
+/// fields or gives them their values: which one it is, and the parameter for the constant.
+type Fillers = HashMap<(String, String), (usize, String)>;
+
+/// Whether it is the local, which may have to be there.
+fn is_local(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Local(n) => n == name,
+        ExprKind::Op(op, args) => op == "needed" && is_local(&args[0], name),
+        _ => false,
+    }
+}
+
+/// Such functions that nothing but the constructors of the enum calls.
+fn fillers(p: &Program, name: &str) -> Fillers {
+    let mut out = Fillers::new();
+    let mut other: HashSet<(String, String)> = HashSet::new();
+    let mut calls = |e: &Expr, own: bool| {
+        let ExprKind::Call { class, method, args, recv, .. } = &e.kind else { return };
+        let key = (class.clone(), method.clone());
+        let mut places = args.iter().enumerate().filter(|(_, a)| matches!(a.kind, ExprKind::This));
+        match (own && recv.is_none(), places.next(), places.next()) {
+            (true, Some((i, _)), None) if out.get(&key).is_none_or(|(at, _)| *at == i) => {
+                out.insert(key, (i, String::new()));
+            }
+            _ => _ = other.insert(key),
+        }
+    };
+    for c in &p.classes {
+        for m in &c.methods {
+            let own = c.name == name && m.kind == MethodKind::Ctor;
+            walk(m.body.as_deref().unwrap_or_default(), &mut |e| calls(e, own), &mut |_| {});
+        }
+        let values = c.fields.iter().filter_map(|f| f.init.as_ref());
+        for e in values.chain(c.constants.iter().flat_map(|k| &k.args)) {
+            walk_expr(e, &mut |e| calls(e, false), &mut |_| {});
+        }
+    }
+    out.retain(|key, (i, param)| {
+        let of = p.classes.iter().find(|c| c.name == key.0);
+        let Some(m) = of.and_then(|c| c.methods.iter().find(|m| m.name == key.1)) else { return false };
+        let (true, Some(q), Some(body)) = (m.kind == MethodKind::Static, m.params.get(*i), &m.body) else {
+            return false;
+        };
+        param.clone_from(&q.name);
+        let (mut uses, mut fields) = (0, 0);
+        let mut look = |e: &Expr| match &e.kind {
+            ExprKind::Local(n) => uses += usize::from(*n == q.name),
+            ExprKind::Field { obj, class, .. } => {
+                fields += usize::from(class == name && is_local(obj, &q.name));
+            }
+            _ => {}
+        };
+        walk(body, &mut look, &mut |_| {});
+        !other.contains(key) && uses == fields
+    });
+    out
+}
+
 /// A constructor that asks for more of the constant than its fields gets the constant itself.
-fn itself(p: &mut Program, name: &str) {
+fn itself(p: &mut Program, name: &str, fillers: &Fillers) {
     let own = Type::Class(name.to_string(), Vec::new());
     let c = class_mut(p, name);
     let me = format!("{}#of", c.short[..1].to_lowercase() + &c.short[1..]);
@@ -87,6 +147,11 @@ fn itself(p: &mut Program, name: &str) {
         ExprKind::This => e.kind = ExprKind::Local(me.clone()),
         ExprKind::Field { obj, .. } if matches!(&obj.kind, ExprKind::Local(n) if *n == me) => {
             obj.kind = ExprKind::This;
+        }
+        ExprKind::Call { class, method, args, .. } => {
+            if let Some((i, _)) = fillers.get(&(class.clone(), method.clone())) {
+                args[*i].kind = ExprKind::This;
+            }
         }
         _ => {}
     };
@@ -161,12 +226,42 @@ fn changes(p: &Program, name: &str) -> bool {
     found
 }
 
-/// The bodies of all methods that making the constants can run, by the names of what is called.
-fn run<'a>(p: &'a Program, c: &'a Class) -> Vec<&'a [Stmt]> {
-    let mut named: HashMap<&str, Vec<&Method>> = HashMap::new();
-    for m in p.classes.iter().flat_map(|c| &c.methods).filter(|m| m.kind != MethodKind::Ctor) {
-        named.entry(&m.name).or_default().push(m);
+/// Every class with all that it extends and implements.
+fn above(p: &Program) -> HashMap<&str, HashSet<&str>> {
+    let supers: HashMap<&str, Vec<&str>> = p
+        .classes
+        .iter()
+        .map(|c| {
+            let named = c.supers.iter().filter_map(|t| match t {
+                Type::Class(n, _) => Some(n.as_str()),
+                _ => None,
+            });
+            (c.name.as_str(), named.collect())
+        })
+        .collect();
+    let all = |c: &'_ str| {
+        let mut out = HashSet::new();
+        let mut work = supers[c].clone();
+        while let Some(s) = work.pop() {
+            if out.insert(s) {
+                work.extend(supers.get(s).into_iter().flatten());
+            }
+        }
+        out
+    };
+    supers.keys().map(|c| (*c, all(c))).collect()
+}
+
+/// All methods that making the constants can run, those that make them first.
+fn run<'a>(p: &'a Program, c: &'a Class) -> Vec<&'a Method> {
+    let mut named: HashMap<&str, Vec<(&str, &Method)>> = HashMap::new();
+    for (c, m) in p.classes.iter().flat_map(|c| c.methods.iter().map(move |m| (c, m))) {
+        if m.kind != MethodKind::Ctor {
+            named.entry(&m.name).or_default().push((&c.name, m));
+        }
     }
+    let above = above(p);
+    let akin = |a: &str, b: &str| a == b || above.get(a).is_some_and(|s| s.contains(b));
     let of = |class: &str, ctor: &str| {
         let of = p.classes.iter().find(|c| c.name == class);
         of.and_then(|c| c.methods.iter().find(|m| m.name == ctor))
@@ -179,12 +274,13 @@ fn run<'a>(p: &'a Program, c: &'a Class) -> Vec<&'a [Stmt]> {
             continue;
         }
         let body = m.body.as_deref().unwrap_or_default();
-        out.push(body);
+        out.push(m);
         walk(
             body,
             &mut |e| match &e.kind {
-                ExprKind::Call { method, .. } => {
-                    work.extend(named.get(method.as_str()).into_iter().flatten().copied());
+                ExprKind::Call { class, method, .. } => {
+                    let all = named.get(method.as_str()).into_iter().flatten();
+                    work.extend(all.filter(|(c, _)| akin(c, class) || akin(class, c)).map(|(_, m)| *m));
                 }
                 ExprKind::New { ctor, .. } => {
                     if let Type::Class(class, _) = &e.ty {
@@ -223,18 +319,20 @@ pub fn starts_watched<'a>(mut methods: impl Iterator<Item = &'a Method>) -> bool
 
 /// Whether the constants can be made as the program starts: nobody sees when that is, and none of
 /// them asks for what is in the table before it is there.
-fn made_early(p: &Program, c: &Class) -> bool {
+fn made_early(p: &Program, c: &Class, fillers: &Fillers) -> bool {
     let own = c.methods.iter().filter(|m| makes(m)).count();
-    run(p, c).into_iter().enumerate().all(|(i, body)| {
+    run(p, c).into_iter().enumerate().all(|(i, m)| {
         let mut shows = false;
+        let filled = fillers.iter().find(|(k, _)| k.1 == m.name).map(|(_, (_, param))| param);
+        let given = |e: &Expr| filled.is_some_and(|param| is_local(e, param));
         let mut look = |e: &Expr| match &e.kind {
             ExprKind::Op(op, _) => {
                 shows |= ["out.", "err.", "input."].iter().any(|k| op.starts_with(k)) || op == "sys.exit";
             }
-            ExprKind::Field { class, .. } => shows |= i >= own && *class == c.name,
+            ExprKind::Field { obj, class, .. } => shows |= i >= own && *class == c.name && !given(obj),
             _ => {}
         };
-        walk(body, &mut look, &mut |_| {});
+        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |_| {});
         !shows
     })
 }
@@ -252,9 +350,9 @@ fn several(short: &str) -> String {
     }
 }
 
-fn table(p: &mut Program, name: &str) {
+fn table(p: &mut Program, name: &str, fillers: &Fillers) {
     let c = class(p, name).clone();
-    if !made_early(p, &c) {
+    if !made_early(p, &c, fillers) {
         return;
     }
     let free = |end: &&str| !p.classes.iter().any(|x| x.short == format!("{}{end}", c.short));
@@ -271,6 +369,11 @@ fn table(p: &mut Program, name: &str) {
             && class == name
         {
             (*class, obj.ty) = (held.clone(), row.clone());
+        }
+        if let ExprKind::Call { class, method, args, .. } = &mut e.kind
+            && let Some((i, _)) = fillers.get(&(class.clone(), method.clone()))
+        {
+            args[*i].ty = row.clone();
         }
     };
     let mut fields: Vec<Field> = c.fields.iter().filter(|f| !f.is_static).cloned().collect();
@@ -323,6 +426,19 @@ fn table(p: &mut Program, name: &str) {
     };
     let places: HashMap<String, i64> =
         c.constants.iter().enumerate().map(|(i, k)| (k.name.clone(), i as i64)).collect();
+    for ((class, method), (i, param)) in fillers {
+        let m = class_mut(p, class).methods.iter_mut().find(|m| m.name == *method).expect("it is there");
+        m.params[*i].ty = row.clone();
+        rewrite_stmts(m.body.as_mut().expect("it has code"), &mut |e| {
+            if let ExprKind::Field { obj, class, .. } = &mut e.kind
+                && class == name
+                && is_local(obj, param)
+            {
+                *class = held.clone();
+                rewrite(obj, &mut |e| e.ty = row.clone());
+            }
+        });
+    }
     everywhere(p, &mut |e| {
         let ExprKind::Field { obj, class, .. } = &mut e.kind else { return };
         if class != name {

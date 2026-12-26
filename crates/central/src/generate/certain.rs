@@ -16,7 +16,13 @@ use syn::{Expr, Fields, Item, Type};
 const OFTEN: usize = 12;
 
 /// How the code takes the value out of a field.
-const WAYS: [&str; 3] = [".as_deref().unwrap()", ".as_ref().unwrap()", ".unwrap()"];
+const WAYS: [&str; 4] = [".as_deref().unwrap()", ".as_ref().unwrap()", ".unwrap()", AGAIN];
+
+/// The one that makes another `Rc` of it.
+const AGAIN: &str = ".clone().unwrap()";
+
+/// How often that is asked for, for the method to give the `Rc` and not only what is in it.
+const SHARED: usize = 3;
 
 /// Whose field it is, and what it is called.
 type Of = (String, String);
@@ -64,7 +70,7 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
                 || after.starts_with(".clone()")
                 || after.starts_with(" = ")
                 || lent_whole(&text[..start]);
-            if !whole {
+            if !whole && (way != AGAIN || inside(ty, "Rc").is_some()) {
                 places.entry((of, name)).or_default().push((from, way));
             }
         }
@@ -72,8 +78,12 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
     let functions = Functions::of(text);
     let mut edits = Edits::new(text);
     let mut found = false;
+    // The methods of those that had none.
+    let mut blocks: BTreeMap<String, String> = BTreeMap::new();
     for ((of, name), mut places) in places {
         places.retain(|(i, _)| functions.at(*i).is_some_and(|f| !refused.contains(&f)));
+        let shared = places.iter().filter(|(_, way)| *way == AGAIN).count() >= SHARED;
+        places.retain(|(_, way)| shared || *way != AGAIN);
         let of_it = |i: &syn::ItemImpl| matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&of));
         let mut impls = file.items.iter().filter_map(|i| match i {
             Item::Impl(i) if of_it(i) => Some(i),
@@ -84,21 +94,33 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
             continue;
         }
         let ty = inner[&(of.clone(), name.clone())];
-        let held = inside(ty, "Rc").or_else(|| inside(ty, "Box"));
+        let held = inside(ty, "Rc").or_else(|| inside(ty, "Box")).filter(|_| !shared);
         let (gives, how) = match (held, &text[at(ty)]) {
             (Some(held), _) => (format!("&{}", &text[at(held)]), "as_deref()."),
             (None, "String") => ("&str".to_string(), "as_deref()."),
             (None, ty) if copied.contains(ty) => (ty.to_string(), ""),
             (None, ty) => (format!("&{ty}"), "as_ref()."),
         };
-        let block = impls.find(|i| i.trait_.is_none());
-        let Some(block) = block.map(|i| i.brace_token.span.open().byte_range().end) else { continue };
         let method = format!("\nfn {name}(&self) -> {gives} {{\nself.{name}.{how}unwrap()\n}}\n");
-        edits.put(block..block, method);
+        match impls.find(|i| i.trait_.is_none()) {
+            Some(block) => {
+                let start = block.brace_token.span.open().byte_range().end;
+                edits.put(start..start, method);
+            }
+            None => blocks.entry(of).or_default().push_str(&method),
+        }
         for (from, way) in places {
-            edits.put(from..from + way.len(), "()");
+            edits.put(from..from + way.len(), if way == AGAIN { "().clone()" } else { "()" });
         }
         found = true;
+    }
+    for i in &file.items {
+        if let Item::Struct(s) = i
+            && let Some(methods) = blocks.get(&s.ident.to_string())
+        {
+            let end = at(s).end;
+            edits.put(end..end, format!("\n\nimpl {} {{{methods}}}", s.ident));
+        }
     }
     found.then(|| edits.rendered(&(0..text.len())))
 }
@@ -112,7 +134,9 @@ impl<'a> Visit<'a> for Look<'a> {
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         if m.method == "unwrap" {
             let on = match &*m.receiver {
-                Expr::MethodCall(m) if m.method == "as_ref" || m.method == "as_deref" => &m.receiver,
+                Expr::MethodCall(m) if ["as_ref", "as_deref", "clone"].iter().any(|n| m.method == n) => {
+                    &m.receiver
+                }
                 _ => &m.receiver,
             };
             if let Expr::Field(f) = &**on {
@@ -183,6 +207,31 @@ mod tests {
         let new = certain(&text, &HashSet::new()).expect("it is asked for often");
         assert!(new.contains("fn data(&self) -> &Data {\nself.data.as_deref().unwrap()\n}"), "{new}");
         assert!(new.contains("fn run3(u: &Unit) -> i32 {\nu.data().speed\n}"), "{new}");
+        // It is the first method.
+        let without = text.replace("impl Unit {\nfn new() -> Unit {\nUnit { data: None }\n}\n}\n\n", "");
+        let new = certain(&without, &HashSet::new()).expect("it is asked for often");
+        assert!(new.contains("}\n\nimpl Unit {\nfn data(&self) -> &Data {\nself.data"), "{new}");
+        // Where the `Rc` is needed, it gives that.
+        let again: String = (0..3)
+            .map(|i| {
+                format!(
+                    "fn keep{i}(u: &Unit) {{
+keep(u.data.clone().unwrap());
+}}
+"
+                )
+            })
+            .collect();
+        let new = certain(&format!("{text}{again}"), &HashSet::new()).expect("it is asked for often");
+        assert!(
+            new.contains(
+                "fn data(&self) -> &Rc<Data> {
+self.data.as_ref().unwrap()
+}"
+            ),
+            "{new}"
+        );
+        assert!(new.contains("keep(u.data().clone());") && new.contains("u.data().speed"), "{new}");
         // Whose field it is follows from what has it.
         let text = text + "struct Row {\ndata: Option<i32>,\n}\n";
         assert!(certain(&text, &HashSet::new()).is_some_and(|t| t.contains("u.data().speed")));

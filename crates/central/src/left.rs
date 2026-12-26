@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// A place of the program that stands in the way.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     /// `FILE:LINE: what is there`, as a person reads it.
     pub text: String,
@@ -19,11 +19,13 @@ pub struct Place {
     /// The methods that it is in, if it is in any, and the line.
     pub methods: Vec<MethodKey>,
     pub line: u32,
+    /// Records that would have to say themselves what is equal to them.
+    pub records: Vec<String>,
 }
 
 impl From<String> for Place {
     fn from(text: String) -> Place {
-        Place { what: text.clone(), text, methods: Vec::new(), line: 0 }
+        Place { what: text.clone(), text, ..Place::default() }
     }
 }
 
@@ -171,7 +173,7 @@ pub fn begin() {
 pub fn method(key: &MethodKey, run: impl FnOnce()) -> Option<Place> {
     let says = caught(run).err()?;
     let text = format!("{says} (in {} {})", key.0, key.1);
-    Some(Place { text, what: fails(&says), methods: vec![key.clone()], line: 0 })
+    Some(Place { text, what: fails(&says), methods: vec![key.clone()], ..Place::default() })
 }
 
 fn fails(says: &str) -> String {
@@ -185,7 +187,8 @@ pub fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal
         let methods: Vec<MethodKey> = AT.with(|a| a.borrow().iter().cloned().collect());
         let place = methods.first().map(|(c, m)| format!(" (in {c} {m})")).unwrap_or_default();
         let text = format!("{says}{place}");
-        Err(Refusal::Mistake(text.clone(), vec![Place { text, what: fails(&says), methods, line: 0 }]))
+        let place = Place { text: text.clone(), what: fails(&says), methods, ..Place::default() };
+        Err(Refusal::Mistake(text, vec![place]))
     })
 }
 

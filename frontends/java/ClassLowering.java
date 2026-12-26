@@ -244,7 +244,7 @@ final class ClassLowering {
                 case "json.array" -> Json.tuple("List", DOCUMENT);
                 case "map.keys" -> Json.tuple("Set", "\"Str\"");
                 case "map.entries" -> Json.tuple("Set", Json.tuple("Entry", "\"Str\"", DOCUMENT));
-                case "path.name" -> Json.tuple("Lib", "\"Path\"");
+                case "path.name", "path.absolute" -> Json.tuple("Lib", "\"Path\"");
                 case "fs.read_text" -> "\"Str\"";
                 case "lines.all" -> Json.tuple("List", "\"Str\"");
                 default -> throw new IllegalStateException(names[i]);
@@ -359,6 +359,9 @@ final class ClassLowering {
                 from = target;
             }
             return cast(e, Json.tuple("Boxed", type(from)), at);
+        }
+        if (to.tsym.getQualifiedName().contentEquals("java.util.Map.Entry") && all.ours(from.tsym)) {
+            return unsupported(at, to, "an object of the program's own that is kept as a Map.Entry");
         }
         if (asList(from, to)) {
             return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
@@ -509,7 +512,7 @@ final class ClassLowering {
             if (c != base && c.isSubClass(base, JavaFrontend.types)
                     && (c.isSubClass(list.tsym, JavaFrontend.types) || list.tsym.isSubClass(c, JavaFrontend.types))) {
                 for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isConstructor())) {
-                    if (base.members().getSymbolsByName(s.name).iterator().hasNext()) {
+                    if (base.members().getSymbolsByName(s.name, o -> o instanceof MethodSymbol).iterator().hasNext()) {
                         out.add(s.name.toString());
                     }
                 }
@@ -670,6 +673,31 @@ final class ClassLowering {
                 Json.list(List.of(stmt(at, Json.tuple("Expr", body))))));
     }
 
+    /** Whether the type is one of work that can split itself: {@code RecursiveTask} and its like. */
+    static boolean isForked(Type t) {
+        return t.tsym != null && List.of("java.util.concurrent.RecursiveTask", "java.util.concurrent.RecursiveAction",
+                "java.util.concurrent.ForkJoinTask").contains(t.tsym.getQualifiedName().toString());
+    }
+
+    /** What such work, which is an object of one of the program's own classes, does when it runs. */
+    private String computing(Type of, JCTree at) {
+        Type above = JavaFrontend.types.supertype(of);
+        while (!isForked(above)) {
+            above = JavaFrontend.types.supertype(above);
+        }
+        MethodSymbol compute = member((ClassSymbol) above.tsym, "compute");
+        MethodSymbol own = compute == null ? null : compute.implementation(of.tsym, JavaFrontend.types, true);
+        String name = fresh("work");
+        String work = expr(type(of), at, Json.tuple("Local", Json.string(name)));
+        Type result = own == null ? of : JavaFrontend.types.memberType(of, own).getReturnType();
+        String body = own == null || !all.ours(own.owner) ? unsupported(at, "work that has nothing to do")
+                : invoke(at, own, JavaFrontend.types.erasure(own.type), work, of, null, List.of(), null, result, false);
+        boolean nothing = result.hasTag(TypeTag.VOID);
+        return expr(Json.tuple("Fn", Json.list(List.of(type(of))), type(result)), at, Json.node("Lambda", "params",
+                Json.list(List.of(Json.object("name", Json.string(name), "ty", type(of)))), "body",
+                Json.list(List.of(stmt(at, Json.tuple(nothing ? "Expr" : "Return", body))))));
+    }
+
     /** A call of the method of a library's function type that a class or an interface of the program leaves to those below it. */
     String left(JCTree at, MethodSymbol wanted, Type from, String object, List<String> args, Type result) {
         return expr(type(result), at, Json.node("Call", "class", Json.string(all.name((ClassSymbol) from.tsym)), "on", type(from), "method",
@@ -698,7 +726,7 @@ final class ClassLowering {
     }
 
     /** The locals with what a field held when a statement began. */
-    private final Map<VarSymbol, String> kept = new HashMap<>();
+    private final Map<String, String> kept = new HashMap<>();
     /** What the method calls values of the types that it tests for, where they have no name of their own in the core. */
     private final List<String> tests = new ArrayList<>();
 
@@ -713,17 +741,19 @@ final class ClassLowering {
         if (stays || leads(bare)) {
             return value;
         }
-        boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && TreeInfo.name(f.selected) != null
-                && TreeInfo.name(f.selected).contentEquals("this");
-        if (field && named instanceof VarSymbol v && here != null && !all.statics.sets(here, v)) {
-            if (usedUp(here, e)) {
+        boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && !named.isStatic() && f.selected instanceof JCIdent of
+                && (of.name.contentEquals("this") || of.sym instanceof VarSymbol o && (o.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0
+                        && here != null && o.pos < here.getStartPosition());
+        if (field && named instanceof VarSymbol v && here != null && earlier(here, bare).stream().noneMatch(t -> all.statics.sets(t, v))) {
+            if (usedUp(here, e) && !all.statics.sets(here, v)) {
                 return value;
             }
             // The variable has the same value when the statement begins.
-            String name = kept.get(v);
-            if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(v)) + ","))) {
+            String asked = bare.toString();
+            String name = kept.get(asked);
+            if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(asked)) + ","))) {
                 name = fresh(v.name.toString());
-                kept.put(v, name);
+                kept.put(asked, name);
                 before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value(bare))));
             }
             return needed(expr(type(type), e, Json.tuple("Local", Json.string(name))), bare);
@@ -766,6 +796,41 @@ final class ClassLowering {
             }
         }.scan(statement);
         return found[0];
+    }
+
+    /** The parts of the statement that run before {@code e}: all of it where some can run again, or {@code e} later. */
+    private static List<JCTree> earlier(JCTree statement, JCTree e) {
+        if (!(statement instanceof JCExpressionStatement || statement instanceof JCVariableDecl || statement instanceof JCReturn
+                || statement instanceof JCThrow || statement instanceof JCIf)) {
+            return List.of(statement);
+        }
+        List<JCTree> out = new ArrayList<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private boolean found;
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                super.visitLambda(l);
+                if (found) {
+                    out.add(statement);
+                }
+            }
+
+            @Override
+            public void scan(JCTree t) {
+                if (t == null || found) {
+                    return;
+                }
+                int inside = out.size();
+                found = t == e;
+                super.scan(t);
+                if (!found) {
+                    out.subList(inside, out.size()).clear();
+                    out.add(t);
+                }
+            }
+        }.scan(statement);
+        return out;
     }
 
     /** Whether the statement always runs {@code e}, once, and code of the program's own before it only in {@code e}. */
@@ -1066,6 +1131,13 @@ final class ClassLowering {
             case JCAssignOp a -> compound(a);
             case JCConditional c -> expr(type(c.type), c, Json.node("Cond", "c", value(c.cond), "t", value(c.truepart, c.type),
                     "e", value(c.falsepart, c.type)));
+            case JCTypeCast c when c.type instanceof ArrayType && TreeInfo.skipParens(c.expr) instanceof JCMethodInvocation m
+                    && isNewInstance(m) && quiet(m.args.head) ->
+                // `(T[]) Array.newInstance(type, n)`: the cast says what it holds.
+                expr(type(c.type), c, Json.tuple("NewArray", Json.list(List.of(value(m.args.get(1), JavaFrontend.symbols.intType)))));
+            // `(Object) items` chooses among methods of one name, and the value stays what it was.
+            case JCTypeCast c when c.type.tsym == JavaFrontend.symbols.objectType.tsym && !c.expr.type.isPrimitive()
+                    && !c.expr.type.hasTag(TypeTag.BOT) -> value(c.expr);
             case JCTypeCast c -> c.expr.type.isPrimitive() || c.type.isPrimitive() ? value(c.expr, c.type)
                     : cast(value(c.expr), type(c.type), c);
             case JCInstanceOf i -> instance(i);
@@ -1137,8 +1209,14 @@ final class ClassLowering {
                         Json.object("name", "\"b\"", "ty", "\"Str\""))), "body", Json.list(List.of(stmt(at, Json.tuple("Return",
                         op("\"I32\"", at, "str.compare_ignore_case", texts)))))));
             }
+            if (owner.getQualifiedName().contentEquals(JavaOps.CHARACTERISTICS)) {
+                return literal(v.name.toString(), JavaFrontend.symbols.stringType, at);
+            }
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
+            }
+            if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.contentEquals("pathSeparator")) {
+                return literal(":", JavaFrontend.symbols.stringType, at);
             }
             if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.toString().startsWith("separator")) {
                 return op(type(v.type), at, v.name.contentEquals("separator") ? "path.separator" : "path.separator_char", List.of());
@@ -1247,6 +1325,22 @@ final class ClassLowering {
             }
         }.scan(here);
         return found[0];
+    }
+
+    /** The method of the name beside this one that takes a collection. */
+    static MethodSymbol ofCollection(Symbol method) {
+        for (Symbol of : method.owner.members().getSymbolsByName(method.name)) {
+            if (of.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
+                return (MethodSymbol) of;
+            }
+        }
+        throw new IllegalStateException("no " + method.name + " for a collection");
+    }
+
+    /** Whether the call is {@code Array.newInstance(type, n)}. */
+    private static boolean isNewInstance(JCMethodInvocation m) {
+        return TreeInfo.symbol(m.meth) instanceof MethodSymbol s && s.owner.getQualifiedName().contentEquals("java.lang.reflect.Array")
+                && s.name.contentEquals("newInstance") && m.args.size() == 2 && m.args.get(1).type.isIntegral();
     }
 
     /** Whether nobody can see when the value is worked out. */
@@ -1405,7 +1499,7 @@ final class ClassLowering {
                 out.add(all(value(a), a.type, params.get(i), a));
                 continue;
             }
-            if (own && all.elements(a.type, params.get(i)) != null && all.reached.goesOver(called, i)) {
+            if (all.elements(a.type, params.get(i)) != null && (!own || all.reached.goesOver(called, i))) {
                 out.add(value(a));
                 continue;
             }
@@ -1417,7 +1511,10 @@ final class ClassLowering {
             // What the method takes for what it is: a list of them has them.
             Type taken = called instanceof MethodSymbol m && i < m.params().size() ? JavaFrontend.types.erasure(m.params().get(i).type) : params.get(i);
             boolean told = !own && List.of("java.util.Locale", "java.nio.charset.Charset").contains(String.valueOf(taken.tsym.getQualifiedName()));
-            if (told && !understood(a) && params.get(i).tsym.getSimpleName().contentEquals("Locale")) {
+            // Only a few languages have capitals of their own for the letters that others have, too.
+            boolean cased = called != null && (called.name.contentEquals("toUpperCase") || called.name.contentEquals("toLowerCase"))
+                    && TreeInfo.symbol(TreeInfo.skipParens(a)) instanceof VarSymbol v && v.owner.getQualifiedName().contentEquals("java.util.Locale");
+            if (told && !cased && !understood(a) && params.get(i).tsym.getSimpleName().contentEquals("Locale")) {
                 out.add(unsupported(a, "the ways of a language that is not known here"));
             } else if (!told || !understood(a)) {
                 out.add(value(args.get(i), params.get(i)));
@@ -1433,7 +1530,7 @@ final class ClassLowering {
         return out;
     }
 
-    /** The type arguments of a call of a generic method, found by matching its declared type with the call's. */
+    /** The type arguments of a call of a generic method, found by matching its declared type with the call's: `Null` for a `?`. */
     List<String> typeArguments(MethodSymbol m, Type instance) {
         Map<Symbol, Type> found = new HashMap<>();
         List<Type> declared = m.type.getParameterTypes();
@@ -1450,7 +1547,8 @@ final class ClassLowering {
                 // Only the method's own code names it: it can be whatever it extends.
                 t = above;
             }
-            out.add(t == null ? "\"Any\"" : type(t));
+            // What a `?` stands for is known better where the call is specialized.
+            out.add(t == null ? "\"Any\"" : t instanceof CapturedType c && c.wildcard.isUnbound() && above.tsym == JavaFrontend.symbols.objectType.tsym ? "\"Null\"" : type(t));
         }
         return out;
     }
@@ -1506,6 +1604,14 @@ final class ClassLowering {
             m.args.forEach(a -> args.add(isChars(a.type) ? op("\"Str\"", m, "text", List.of(value(a))) : value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
         }
+        if (sym.name.contentEquals("getName") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("currentThread")) {
+            return op("\"Str\"", m, "thread.name", List.of());
+        }
+        if (sym.name.contentEquals("availableProcessors") && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("getRuntime")) {
+            return op("\"I32\"", m, "sys.cores", List.of());
+        }
         if (sym.name.contentEquals("interrupt") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
                 && TreeInfo.name(c.meth).contentEquals("currentThread")) {
             // It asks itself to stop where it stops already.
@@ -1516,28 +1622,66 @@ final class ClassLowering {
             return op(m.type, m, waits, List.of(value(site)));
         }
         String owner = sym.owner.getQualifiedName().toString();
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("of")
+                && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.lang.Iterable")
+                && !all.ours(sym.type.getParameterTypes().head.tsym)) {
+            // Without a class of its own to go over, the program goes over collections.
+            TreeInfo.setSymbol(m.meth, ofCollection(sym));
+            return call(m);
+        }
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
                 && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
         }
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("rest")
+                && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.ListIterator")) {
+            return op(m.type, m, "iter.for_each", List.of(value(m.args.head), value(m.args.last())));
+        }
+        if (owner.equals("library.java.lang.Texts") && sym.name.contentEquals("fixed")) {
+            String none = literal("", JavaFrontend.symbols.stringType, m);
+            String unsaid = expr(type(JavaFrontend.symbols.intType), m, "\"Null\"");
+            return op(m.type, m, "text.laid_out", List.of(value(m.args.head), none, none, none, unsaid, value(m.args.last()),
+                    literal("f", JavaFrontend.symbols.stringType, m)));
+        }
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("removed")) {
             return marker(m, m.type, "a removal through an iterator that is handed on");
         }
-        if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("newInstance") && m.args.size() == 2
-                && m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
-                && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
-                && TreeInfo.name(asked.meth).contentEquals("getClass") && asked.meth instanceof JCFieldAccess on
-                && on.selected.type.hasTag(TypeTag.ARRAY)) {
-            // `Array.newInstance(items.getClass().getComponentType(), n)`: one like that.
-            String size = value(m.args.get(1), JavaFrontend.symbols.intType);
-            return expr(type(on.selected.type), m, Json.tuple("NewArray", Json.list(List.of(size))));
+        if (owner.equals("java.text.Normalizer") && sym.name.contentEquals("normalize") && TreeInfo.symbol(m.args.last()) instanceof VarSymbol form
+                && form.isStatic()) {
+            String text = needed(value(m.args.head), m.args.head);
+            return op(m.type, m, "str.normalized", List.of(isString(m.args.head.type) ? text : op("\"Str\"", m, "text", List.of(text)),
+                    literal(form.name.toString().toLowerCase(Locale.ROOT), JavaFrontend.symbols.stringType, m)));
         }
-        if (sym.name.contentEquals("getChars") && site != null && isString(site.type)
-                && TreeInfo.skipParens(m.args.head) instanceof JCExpression from && (from instanceof JCIdent || from instanceof JCLiteral)) {
+        if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("getLength")) {
+            return op(m.type, m, "array.len", List.of(needed(value(m.args.head), m.args.head)));
+        }
+        if (putsCharacter(m)) {
+            before.add(putCharacter(m));
+            return literal(1, m.type, m);
+        }
+        if (isNewInstance(m)) {
+            String size = value(m.args.get(1), JavaFrontend.symbols.intType);
+            if (m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
+                    && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
+                    && TreeInfo.name(asked.meth).contentEquals("getClass") && asked.meth instanceof JCFieldAccess on) {
+                // `Array.newInstance(items.getClass().getComponentType(), n)`: one like that.
+                return on.selected.type.hasTag(TypeTag.ARRAY) ? expr(type(on.selected.type), m, Json.tuple("NewArray", Json.list(List.of(size))))
+                        : op(m.type, m, "array.like", List.of(value(on.selected), size));
+            }
+            if (quiet(m.args.head)) {
+                // What it is kept as says what it holds.
+                return expr("{\"Array\":\"Any\"}", m, Json.tuple("NewArray", Json.list(List.of(size))));
+            }
+        }
+        boolean built = site != null && site.type.tsym != null && !all.ours(site.type.tsym) && Set.of("java.lang.StringBuilder", "java.lang.StringBuffer")
+                .contains(site.type.tsym.getQualifiedName().toString());
+        if (sym.name.contentEquals("getChars") && site != null && (built || isString(site.type))
+                && TreeInfo.skipParens(m.args.head) instanceof JCExpression from && LibraryCalls.steady(from)) {
             // The same as copying from the text's characters.
             Type number = JavaFrontend.symbols.intType;
             JCExpression end = m.args.get(1);
-            String chars = op("{\"Array\":\"Char\"}", m, "str.chars", List.of(needed(value(site), site)));
+            String text = needed(value(site), site);
+            String chars = op("{\"Array\":\"Char\"}", m, "str.chars", List.of(built ? op("\"Str\"", m, "text", List.of(text)) : text));
             String count = expr("\"I32\"", m, Json.node("Binary", "op", "\"Sub\"", "l", value(end, number), "r", value(from, number)));
             return op("\"Void\"", m, "array.copy", List.of(chars, value(from, number), value(m.args.get(2)), value(m.args.get(3), number), count));
         }
@@ -1551,7 +1695,7 @@ final class ClassLowering {
         }
         if (owner.equals("java.util.Collections") && sym.name.contentEquals("newSetFromMap")) {
             String made = TreeInfo.skipParens(m.args.head) instanceof JCNewClass n && n.def == null ? value(n) : "";
-            for (String kind : List.of("hash", "linked", "tree")) {
+            for (String kind : List.of("hash", "linked", "tree", "identity")) {
                 if (made.contains(",\"k\":{\"Op\":[\"map.new_" + kind + "\",[]]}")) {
                     return op(m.type, m, "set.new_" + kind, List.of());
                 }
@@ -1615,6 +1759,12 @@ final class ClassLowering {
     /** What writes a file, by how it is to be opened, and what makes a new directory; or null for anything else. */
     private String file(JCMethodInvocation m, MethodSymbol sym) {
         String name = sym.name.toString();
+        if (m.args.size() == 2 && Set.of("exists", "notExists", "isDirectory", "isRegularFile").contains(name)
+                && TreeInfo.symbol(TreeInfo.skipParens(m.args.get(1))) instanceof VarSymbol v && v.name.contentEquals("NOFOLLOW_LINKS")) {
+            String how = name.equals("isDirectory") ? "_dir" : name.equals("isRegularFile") ? "_file" : "";
+            String there = op("\"Bool\"", m, "fs.itself" + how, List.of(value(m.args.head)));
+            return name.equals("notExists") ? expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", there)) : there;
+        }
         if (name.equals("notExists") && m.args.size() == 1) {
             return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", op("\"Bool\"", m, "fs.exists", List.of(value(m.args.head)))));
         }
@@ -1688,6 +1838,12 @@ final class ClassLowering {
                         gives, false), gives, result);
             }
             return op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
+        }
+        if (parts instanceof JCMethodInvocation m && m.meth instanceof JCIdent of && of.name.contentEquals("spliterator") && m.args.isEmpty()
+                && self.isSubClass(of.sym.owner, JavaFrontend.types)) {
+            MethodSymbol own = inherited(self.type, "iterator");
+            Type gives = JavaFrontend.types.memberType(self.type, own).getReturnType();
+            return taken(at, invoke(at, own, own.type, self(at), self.type, null, List.of(), null, gives, false), gives, result);
         }
         if (parts instanceof JCMethodInvocation m && m.args.size() >= 2 && isIterator(m.args.head.type)
                 && TreeInfo.name(m.meth).toString().startsWith("spliterator")) {
@@ -1788,6 +1944,25 @@ final class ClassLowering {
                 && siteType != null && !frozen(siteType)) {
             return unsupported(at, result, "a part of a list of the program's own, which can be changed through it");
         }
+        if (receiver != null && siteType != null && all.ours(siteType.tsym) && isForked(owner.type) && args.isEmpty()
+                && List.of("fork", "join", "invoke", "get", "getRawResult").contains(name)) {
+            String what = name.equals("fork") || name.equals("invoke") ? name : "join";
+            return op(name.equals("fork") ? "\"Void\"" : type(result), at, "fork." + what, List.of(receiver, computing(siteType, at)));
+        }
+        if (isForked(owner.type) && name.equals("invokeAll") && args.size() == 2
+                || owner.getQualifiedName().contentEquals("java.util.concurrent.ForkJoinPool") && name.equals("invoke")) {
+            List<String> work = new ArrayList<>();
+            for (int i = 0; i < args.size() && given != null; i++) {
+                Type of = given.get(i).type;
+                if (all.ours(of.tsym)) {
+                    work.add(args.get(i));
+                    work.add(computing(of, at));
+                }
+            }
+            if (work.size() == 2 * args.size()) {
+                return op(result, at, name.equals("invoke") ? "fork.invoke" : "fork.both", work);
+            }
+        }
         if (receiver != null && siteType != null && all.ours(siteType.tsym) && isThread(owner.type) && args.isEmpty()
                 && (name.equals("start") || name.equals("join"))) {
             return op(result, at, "thread." + name, name.equals("join") ? List.of(receiver) : List.of(receiver, running(siteType, at)));
@@ -1872,6 +2047,9 @@ final class ClassLowering {
                     List.of(receiver)) : receiver;
             return op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(keys));
         }
+        if (receiver != null && name.equals("descendingIterator") && JavaFrontend.types.asSuper(owner.type, JavaFrontend.elements.getTypeElement("java.util.NavigableSet")) != null) {
+            return op(result, at, "iter", List.of(op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(receiver))));
+        }
         if (receiver != null && (name.equals("keys") || name.equals("elements")) && args.isEmpty()
                 && result.tsym.getQualifiedName().contentEquals("java.util.Enumeration") && !owner.getQualifiedName().contentEquals("java.util.Vector")) {
             String each = type(result.getTypeArguments().head);
@@ -1886,6 +2064,9 @@ final class ClassLowering {
             Object asked = name.equals("defaultCharset") ? "UTF-8" : name.equals("forName") ? given.getFirst().type.constValue() : null;
             if (asked instanceof String s && encoding(s) instanceof String known) {
                 return literal(known, JavaFrontend.symbols.stringType, at);
+            }
+            if (name.equals("isSupported") && given.getFirst().type.constValue() instanceof String s) {
+                return expr("\"Bool\"", at, Json.tuple("Bool", String.valueOf(encoding(s) != null)));
             }
         }
         if (owner.getQualifiedName().contentEquals("java.util.Locale") && name.equals("getDefault")) {
@@ -1911,6 +2092,10 @@ final class ClassLowering {
                 return expr("\"Bool\"", at, Json.tuple("Bool", "true"));
             }
             String asked = given == null ? null : all.values.call(this, at, receiver, site, name, args, given.stream().map(g -> g.type).toList(), result);
+            if (asked == null && receiver != null && (args.isEmpty() || given != null && given.stream().allMatch(ClassLowering::quiet))) {
+                // Nobody misses the answer where nobody needs it.
+                return op(result, at, "class.asked", List.of(receiver, literal(name, JavaFrontend.symbols.stringType, at)));
+            }
             return asked != null ? asked : unsupported(at, "reflection (Class." + name + ")");
         }
         if (all.classes.containsKey(owner) && owner.isEnum() && sym.isStatic() && (sym.flags() & Flags.ENUM) == 0
@@ -1918,6 +2103,15 @@ final class ClassLowering {
                 && isSynthetic(owner, sym)) {
             return name.equals("values") ? op(result, at, "enum.values", args)
                     : op(result, at, "enum.value_of", demanded("enum.value_of", args, given, 0));
+        }
+        if (direct && receiver != null && owner == JavaFrontend.symbols.objectType.tsym) {
+            // What every object says of itself.
+            if (name.equals("equals")) {
+                return expr("\"Bool\"", at, Json.node("Binary", "op", Json.string("Eq"), "l", receiver, "r", args.getFirst()));
+            }
+            if (name.equals("hashCode")) {
+                return op("\"I32\"", at, "identity", List.of(receiver));
+            }
         }
         boolean made = owner.isRecord() && all.classes.containsKey(owner) && isSynthetic(owner, sym)
                 && (name.equals("toString") || name.equals("hashCode") || name.equals("equals"));
@@ -2051,7 +2245,9 @@ final class ClassLowering {
                     ? convert(op(character, at, operation, with), character, code, at) : op(result, at, operation, with);
         }
         if (name.equals("codePointAt")) {
-            return convert(op(character, at, operation, with), character, code, at);
+            boolean letters = sym.type.getParameterTypes().head.hasTag(TypeTag.ARRAY);
+            return convert(letters ? expr("\"Char\"", at, Json.node("Index", "array", with.get(0), "index", with.get(1)))
+                    : op(character, at, operation, with), character, code, at);
         }
         var numbers = sym.type.getParameterTypes();
         if (operation.startsWith("math.") && numbers.size() == 2 && numbers.head.hasTag(TypeTag.LONG) && numbers.last().hasTag(TypeTag.INT)) {
@@ -2150,8 +2346,9 @@ final class ClassLowering {
                     super.visitApply(tree);
                     return;
                 }
-                acts[0] |= !Set.of("charAt", "codePointAt", "length", "get", "size").contains(TreeInfo.name(tree.meth).toString())
-                        || all.classes.containsKey(TreeInfo.symbol(tree.meth).owner);
+                Symbol called = TreeInfo.symbol(tree.meth);
+                acts[0] |= !Set.of("charAt", "codePointAt", "codePointBefore", "length", "get", "size").contains(TreeInfo.name(tree.meth).toString())
+                        || all.classes.containsKey(called.owner);
                 super.visitApply(tree);
             }
         }.scan(e);
@@ -2330,6 +2527,7 @@ final class ClassLowering {
         String operation = switch (name) {
             case "java.io.File" -> args.size() == 1 || isString(first) ? "path.of" : "path.join";
             case "java.math.BigInteger" -> args.size() == 1 && isString(first) ? "big.parse" : null;
+            case "java.util.UUID" -> "uuid.of";
             case "java.io.InputStreamReader", "java.io.StringReader" -> "same_value";
             case "java.io.FileReader", "java.io.FileInputStream" -> "fs.read_text";
             case "java.io.BufferedReader" -> !JavaFrontend.reads ? "lines.of"
@@ -2344,9 +2542,12 @@ final class ClassLowering {
             // An entry that a map drops with its key is one that nobody can ask for any more.
             case "java.util.HashMap", "java.util.WeakHashMap" -> first == null || sized ? "map.new_hash" : "map.copy_hash";
             case "java.util.concurrent.ConcurrentHashMap", "java.util.Hashtable" -> first == null || sized ? "map.new_concurrent" : "map.copy_concurrent";
-            case "java.util.IdentityHashMap" -> n.type.getTypeArguments().isEmpty()
-                    || !comparesIdentity(n.type.getTypeArguments().head) ? null
-                    : first == null || sized ? "map.new_hash" : "map.copy_hash";
+            case "java.util.IdentityHashMap" -> {
+                Type key = n.type.getTypeArguments().isEmpty() ? null : n.type.getTypeArguments().head;
+                boolean fresh = first == null || sized;
+                yield key == null ? null : comparesIdentity(key) ? fresh ? "map.new_hash" : "map.copy_hash"
+                        : fresh && all.classes.containsKey(key.tsym) ? "map.new_identity" : null;
+            }
             case "java.util.LinkedHashMap" -> first == null || sized && args.size() < 3 ? "map.new_linked"
                     : sized ? null : "map.copy_linked";
             case "java.util.TreeMap", "java.util.concurrent.ConcurrentSkipListMap" -> first == null ? "map.new_tree" : compared ? "map.new_tree_by" : "map.copy_tree";
@@ -2356,7 +2557,8 @@ final class ClassLowering {
             case "java.util.TreeSet", "java.util.concurrent.ConcurrentSkipListSet" -> first == null ? "set.new_tree" : compared ? "set.new_tree_by" : "set.copy_tree";
             case "java.lang.StringBuilder", "java.lang.StringBuffer" -> first == null || sized ? "sb.new" : "sb.from";
             case "java.lang.String" -> first == null ? null : first.hasTag(TypeTag.ARRAY)
-                    ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() < 3 ? "str.from_bytes" : null : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
+                    ? ((ArrayType) first).elemtype.hasTag(TypeTag.BYTE) ? args.size() < 3 || LibraryCalls.steady(n.args.get(1)) ? "str.from_bytes" : null
+                            : (args.size() == 3 ? "str.from_range" : "text") : "str.same";
             case "java.util.Random" -> first == null ? "rand.new" : "rand.seeded";
             case "java.util.AbstractMap.SimpleEntry", "java.util.AbstractMap.SimpleImmutableEntry" ->
                     args.size() == 2 ? "entry.new" : null;
@@ -2371,11 +2573,17 @@ final class ClassLowering {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
         }
+        if (operation.equals("str.from_bytes") && args.size() > 2) {
+            // The part from the second argument on, as many bytes as the third says.
+            String end = expr("\"I32\"", n, Json.node("Binary", "op", "\"Add\"", "l", args.get(1), "r", args.get(2)));
+            args.set(0, op(first, n, "array.copy_range", List.of(args.get(0), args.get(1), end)));
+            args.subList(1, 3).clear();
+        }
         if (operation.equals("atomic.of") && args.isEmpty()) {
             args.add(name.endsWith("Boolean") ? expr("\"Bool\"", n, Json.tuple("Bool", "false"))
                     : literal(0, name.endsWith("Long") ? JavaFrontend.symbols.longType : JavaFrontend.symbols.intType, n));
         }
-        if (operation.equals("thread.with") && args.size() == 2 && LibraryCalls.steady(n.args.get(1)) || operation.equals("thread.with") && args.size() == 1) {
+        if (operation.equals("thread.with") && args.size() == 2 && !JavaFrontend.names && LibraryCalls.steady(n.args.get(1))) {
             // Nothing asks for its name.
             args = args.subList(0, 1);
         }
@@ -2516,7 +2724,7 @@ final class ClassLowering {
                 } else {
                     String operation = switch (c.getQualifiedName().toString()) {
                         case "java.util.ArrayList" -> "list.new";
-                        case "java.util.HashMap" -> "map.new_hash";
+                        case "java.util.HashMap", "java.util.WeakHashMap" -> "map.new_hash";
                         case "java.util.LinkedHashMap" -> "map.new_linked";
                         case "java.util.TreeMap" -> "map.new_tree";
                         case "java.util.HashSet" -> "set.new_hash";
@@ -2526,7 +2734,18 @@ final class ClassLowering {
                         case "java.lang.StringBuilder" -> args.isEmpty() ? "sb.new" : "sb.from";
                         default -> null;
                     };
-                    if (operation == null || operation.contains("new") && !args.isEmpty()) {
+                    if (operation != null && !args.isEmpty() && operation.contains("new")) {
+                        // How much room there is to be, or what is in it from the start.
+                        Type first = sym.type.getParameterTypes().head;
+                        if (first.isPrimitive()) {
+                            args = List.of();
+                        } else if (Set.of("java.util.Collection", "java.util.Map").contains(first.tsym.getQualifiedName().toString())) {
+                            operation = operation.replace("new", "copy");
+                        } else {
+                            operation = null;
+                        }
+                    }
+                    if (operation == null) {
                         return unsupported(r, "the reference " + r);
                     }
                     body = op(result, r, operation, args);
@@ -2625,6 +2844,12 @@ final class ClassLowering {
                 out.addAll(statements(i.thenpart instanceof JCBlock b ? b.stats : List.of(i.thenpart)));
                 return out;
             }
+            if (absent(s) instanceof JCMethodInvocation asks) {
+                String name = value(asks.args.head);
+                Type missing = JavaFrontend.elements.getTypeElement("java.lang.ClassNotFoundException").type;
+                out.add(stmt(s, Json.tuple("Throw", expr(type(missing), asks, Json.node("New", "ctor", "\"library\"", "args", Json.list(List.of(name)))))));
+                return out;
+            }
             List<String> outer = before;
             before = new ArrayList<>();
             here = s;
@@ -2690,6 +2915,18 @@ final class ClassLowering {
             }
             return stmt(s, Json.tuple("Expr", unsupported(s, what)));
         }
+    }
+
+    /** {@code Class.forName("some.other.Library")}, which the statement begins with, of a class that is not there. */
+    private static JCMethodInvocation absent(JCStatement s) {
+        JCExpression first = s instanceof JCVariableDecl v ? v.init : s instanceof JCExpressionStatement e ? e.expr : null;
+        if (first instanceof JCAssign a) {
+            first = a.rhs;
+        }
+        return first instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol asked
+                && asked.name.contentEquals("forName") && asked.owner.getQualifiedName().contentEquals("java.lang.Class")
+                && m.args.head.type.constValue() instanceof String name && !name.startsWith("[")
+                && JavaFrontend.elements.getTypeElement(name.replace('$', '.')) == null ? m : null;
     }
 
     List<String> body(JCStatement s) {
@@ -2861,11 +3098,28 @@ final class ClassLowering {
                 loop(at, at, cond, List.of(stmt(at, Json.tuple("Expr", step))), body, false)))));
     }
 
+    /** Whether it is {@code Character.toChars(code, characters, i)}. */
+    private boolean putsCharacter(JCMethodInvocation m) {
+        return m.args.size() == 3 && TreeInfo.name(m.meth) != null && TreeInfo.name(m.meth).contentEquals("toChars")
+                && TreeInfo.symbol(m.meth) instanceof MethodSymbol put && !all.ours(put.owner);
+    }
+
+    /** Puts the character there that has the number, which is a whole one here. */
+    private String putCharacter(JCMethodInvocation m) {
+        String c = op(JavaFrontend.symbols.charType, m, "char.of_code", List.of(value(m.args.head, JavaFrontend.symbols.intType)));
+        String at = value(m.args.get(2), JavaFrontend.symbols.intType);
+        String place = expr("\"Char\"", m, Json.node("Index", "array", needed(value(m.args.get(1)), m.args.get(1)), "index", at));
+        return stmt(m, Json.tuple("Expr", expr("\"Char\"", m, Json.node("Assign", "target", place, "value", c))));
+    }
+
     String expressionStatement(JCExpressionStatement s) {
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol set && set.name.contentEquals("setAll")
                 && set.owner.getQualifiedName().contentEquals("java.util.Arrays") && LibraryCalls.filled(m.args)
                 && m.args.last() instanceof JCLambda each && each.body instanceof JCExpression value) {
             return fill(s, m.args.head, each, value);
+        }
+        if (s.expr instanceof JCMethodInvocation m && putsCharacter(m)) {
+            return putCharacter(m);
         }
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.name(m.meth) != null) {
             boolean isThis = TreeInfo.name(m.meth).contentEquals("this");
@@ -2951,7 +3205,7 @@ final class ClassLowering {
         Type t = over.type;
         Type iterable = all.collected(t) != null ? all.collected(t)
                 : JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
-        Type element = iterable.getTypeArguments().head;
+        Type element = iterable.isRaw() ? JavaFrontend.symbols.objectType : iterable.getTypeArguments().head;
         Type iterator = JavaFrontend.types.memberType(iterable, member(iterable.tsym, "iterator")).getReturnType();
         String it = fresh("iterator");
         String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
@@ -2985,6 +3239,9 @@ final class ClassLowering {
         }
         if (list) {
             over = items(over, t, f.expr);
+        }
+        if (t.tsym.getQualifiedName().contentEquals("java.nio.file.Path")) {
+            over = op(Json.tuple("List", type(t)), f.expr, "path.names", List.of(over));
         }
         over = snapshot(over, t, f.expr);
         Type element = element(t);
@@ -3396,9 +3653,17 @@ final class ClassLowering {
                         && rest.stream().allMatch(s -> s == last || !mentions(s, Set.of(v)))
                         && !mentions(((JCAssign) ((JCExpressionStatement) last).expr).rhs, Set.of(v))
                         && passed.stream().noneMatch(p -> mentions(p, Set.of(v)));
+                Set<Symbol> own = new HashSet<>();
+                rest.stream().filter(JCVariableDecl.class::isInstance).forEach(d -> own.add(((JCVariableDecl) d).sym));
+                // What comes before it fills another static, and says nothing of this one's value.
+                boolean apart = one && rest.size() > 1 && !mentions(((JCAssign) ((JCExpressionStatement) last).expr).rhs, own);
                 List<String> body = statements(one ? rest.subList(0, rest.size() - 1) : rest);
                 passed.add(b);
-                if (code != null) {
+                if (apart) {
+                    fields.add(codeField(prepared(b, "\"Void\"", body, methods)));
+                    reset();
+                    fields.add(fieldOf(open.remove(v), whole(((JCAssign) ((JCExpressionStatement) last).expr).rhs, v.type, methods), assignedOnce(v)));
+                } else if (code != null) {
                     code.add(stmt(b, Json.tuple("Block", Json.list(body))));
                 } else if (one) {
                     JCExpression value = ((JCAssign) ((JCExpressionStatement) last).expr).rhs;
@@ -3541,7 +3806,12 @@ final class ClassLowering {
                 reset();
                 String init = v.init == null ? null : error(v) != null ? unsupported(v.init, v.type, error(v)) : value(v.init, v.type);
                 if (!before.isEmpty()) {
-                    init = unsupported(v.init, v.type, "a pattern in the initializer of a field");
+                    // What it takes to say it first is code of every constructor.
+                    instanceCode.addAll(before);
+                    String place = expr(type(v.type), v, Json.node("Field", "obj", self(v), "class",
+                            Json.string(all.name(self)), "name", Json.string(v.name.toString())));
+                    instanceCode.add(stmt(v, Json.tuple("Expr", expr(type(v.type), v, Json.node("Assign", "target", place, "value", init)))));
+                    init = null;
                 }
                 fields.add(fieldOf(v, init, (v.sym.flags() & Flags.FINAL) != 0, instanceCode.size()));
             } else if (def instanceof JCBlock b && !b.isStatic() && all.reached.constructed.contains(self) && !broken(b)) {
@@ -3705,8 +3975,8 @@ final class ClassLowering {
             Type s = JavaFrontend.types.supertype(self.type);
             if (all.ours(s.tsym) || Lowering.isException(s)) {
                 supers.add(type(s));
-            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !isThread(s) && !self.isAnonymous()
-                    && all.reached.created.contains(self)) {
+            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !isThread(s) && !isForked(s) && !self.isAnonymous()
+                    && all.reached.created.contains(self) && (!s.tsym.getQualifiedName().contentEquals("java.lang.Number") || all.reached.knows(s))) {
                 leftOut(tree, "a class that extends " + s.tsym.getQualifiedName());
             }
         }
@@ -3721,7 +3991,9 @@ final class ClassLowering {
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
                     && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.CharSequence")
-                    && JavaOps.functional(i) == null && all.reached.created.contains(self) && all.collected(self.type) == null) {
+                    && !i.tsym.getQualifiedName().contentEquals("java.util.Map.Entry")
+                    && JavaOps.functional(i) == null && all.reached.created.contains(self) && all.collected(self.type) == null
+                    && all.reached.knows(i)) {
                 leftOut(tree, "a class that implements " + i.tsym.getQualifiedName());
             }
         }

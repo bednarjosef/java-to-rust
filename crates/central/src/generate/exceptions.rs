@@ -148,7 +148,7 @@ impl Gen<'_> {
                 let what =
                     format!("a failure that is caught ({class}), of an operation that has no form for it");
                 let text = format!("{}: {what}", self.p.place_in(&s.method, s.line));
-                Place { text, what, methods: vec![s.method.clone()], line: s.line }
+                Place { text, what, methods: vec![s.method.clone()], line: s.line, records: Vec::new() }
             })
             .collect();
         drop(chosen);
@@ -220,6 +220,18 @@ impl Gen<'_> {
         let (option, mode) = self.lent_there(&v, write);
         let code = self.or_failure(option, fate, &class, Some("\"a missing value\"".into()));
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
+    }
+
+    /// Whether something sees that the object is missing where it can be.
+    pub fn misses(&mut self, e: &Expr) -> bool {
+        if !self.p.needed.contains(&e.id) || !self.f.null(self.f.of(e)) || self.f.narrowed.contains(&e.id) {
+            return false;
+        }
+        let class = self.failure_class("Null");
+        self.doing.push(e.id);
+        let fate = self.fate(&class, true);
+        self.doing.pop();
+        !matches!(fate, Fate::End | Fate::Bare)
     }
 
     /// The one kind of index that is left to Rust where a guard sees it: what its panic says is
@@ -454,6 +466,11 @@ impl Gen<'_> {
                 self.lend(a, to, false)
             });
         }
+        let level = self.world_of(&key);
+        if level > 0 {
+            self.world(level);
+            codes.push("world".into());
+        }
         self.tell();
         format!("Error::{}({})", self.error_ctor_name(&key), codes.join(", "))
     }
@@ -530,7 +547,9 @@ impl Gen<'_> {
 
     /// What the message is called among the fields of a class, which can have one of that name.
     fn message_field(&self, class: &str) -> &'static str {
-        if self.error_fields(class).iter().any(|(_, n)| n == "message") { "text" } else { "message" }
+        let taken = self.error_fields(class);
+        let free = |name: &&str| !taken.iter().any(|(_, n)| n == name);
+        ["message", "text", "wording"].into_iter().find(free).unwrap_or("said")
     }
 
     /// The constructor of one of the program's exceptions, as a function of `Error`.
@@ -544,7 +563,18 @@ impl Gen<'_> {
         self.this = This::Fields;
         for s in m.body.as_deref().unwrap_or_default() {
             match &s.kind {
-                StmtKind::Construct { args, .. } => (message, cause) = self.message_and_cause(args),
+                StmtKind::Construct { args, .. } => {
+                    (message, cause) = self.message_and_cause(args);
+                    // Making the message changes something, which the rest can ask for.
+                    let quiet = |e: &Expr| crate::infer::pure(e) || self.plan.touches.quiet(self.p, e, &[]);
+                    if let Some(m) = message.clone()
+                        && !args.iter().all(quiet)
+                    {
+                        let name = self.free_name("message");
+                        before.push_str(&format!("let {name} = {};\n", m.trim_start_matches('?')));
+                        message = Some(if m.starts_with('?') { format!("?{name}") } else { name });
+                    }
+                }
                 StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)) =>
                 {
                     let ExprKind::Field { class, name, .. } = &target.kind else { unreachable!("checked") };
@@ -583,7 +613,8 @@ impl Gen<'_> {
         }
         let made = self.error_of(&key.0, list, message, cause);
         let name = self.error_ctor_name(key);
-        let params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        let mut params: Vec<String> = params.iter().map(|p| p.shown(&format!("{before}{made}"))).collect();
+        self.world_param(&mut params);
         let text = format!("fn {name}({}) -> Error {{\n{before}{made}\n}}\n", params.join(", "));
         self.put(items::Section::Error, key, text);
     }
@@ -742,14 +773,14 @@ impl Gen<'_> {
         classes.sort_by_key(|k| self.p.classes.get(k).map_or(0, |c| c.order()));
         let own = self.section(items::Section::Error);
         // A failure that nothing catches ends the program where it happens, without a kind.
-        let mut named = |k: &String| {
-            let variant = format!("Error::{}", self.kind_variant(k));
-            [rest, &own].iter().any(|t| {
-                t.match_indices(&variant).any(|(i, _)| {
-                    !t[i + variant.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                })
-            })
-        };
+        let there = [rest, &own].into_iter().flat_map(|t| {
+            let after = |(i, of): (usize, &str)| {
+                t[i + of.len()..].split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("")
+            };
+            t.match_indices("Error::").map(after)
+        });
+        let there: HashSet<&str> = there.collect();
+        let mut named = |k: &String| there.contains(self.kind_variant(k).as_str());
         let some: Vec<String> = classes.iter().filter(|k| named(k)).cloned().collect();
         // Whether each has a message decides what `message` gives, which the code before knows.
         let told = |of: &[String]| of.iter().all(|k| self.made_with(k).message == (true, false));

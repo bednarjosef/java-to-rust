@@ -2,7 +2,7 @@
 //! : none()` in a constructor says nothing where each caller has tags; without it, the constructor
 //! is no more than its fields, and what it would call is not needed either.
 
-use crate::infer::{Facts, mentions_once, pure};
+use crate::infer::{Facts, Shape, mentions_once, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
@@ -30,7 +30,10 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
                 (_, ExprKind::Null) => l,
                 _ => return,
             };
-            let never = matches!(of.kind, ExprKind::Null);
+            // What has no kind at all is only ever given nothing.
+            let empty =
+                |e: &Expr| e.id != 0 && pure(e) && f.null(f.of(e)) && *f.shape(f.of(e)) == Shape::Unknown;
+            let never = matches!(of.kind, ExprKind::Null) || empty(of);
             if never || of.id != 0 && pure(of) && (!f.null(f.of(of)) || f.there.contains(&of.id)) {
                 e.kind = ExprKind::Bool((*op == BinOp::Ne) != never);
                 found = true;
@@ -190,7 +193,7 @@ fn made(params: &[Param], s: &Stmt, before: &[Stmt]) -> Option<usize> {
 }
 
 /// What is asked to be there.
-fn unneeded(e: &Expr) -> &Expr {
+pub fn unneeded(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Op(name, args) if name == "needed" => unneeded(&args[0]),
         _ => e,

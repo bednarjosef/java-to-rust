@@ -10,6 +10,8 @@
 
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::missing::Known;
+use crate::positions::Numbers as _;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,11 +57,20 @@ pub struct Seen {
     pub class: String,
 }
 
+/// Whether an operation that can fail by a number is given one that is fine.
+fn is_fine(op: &str, args: &[Expr]) -> bool {
+    match op {
+        "str.repeat" | "stream.limit" | "stream.skip" => counts(&args[1]),
+        "list.copies" => counts(&args[0]),
+        _ => false,
+    }
+}
+
 /// Core's name of the failure that an operation raises when it cannot do its work.
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
-        "enum.value_of" => "Argument",
+        "enum.value_of" | "uuid.parse" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
         | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
@@ -116,6 +127,7 @@ pub fn apart_from_null(e: &Expr) -> Vec<&'static str> {
             | "list.insert_all" | "list.sub" => out.push("Index"),
             "str.char_at" | "str.sub" | "str.sub_from" | "str.from_range" => out.push("TextIndex"),
             "array.copy_of" if counts(&args[1]) => {}
+            "array.copy_range" if args.len() > 3 => out.push("ArrayIndex"),
             "array.empty" if !counts(&args[0]) => out.push("Size"),
             "big.div" | "big.rem" | "big.mod" if !matches!(&args[1].kind, ExprKind::Op(of, n) if of == "big.of" && !zero(&n[0])) => {
                 out.push("Arithmetic")
@@ -396,6 +408,12 @@ pub fn find(it: &Program) -> Failures {
             seen.push(Seen { method: s.method.clone(), expr, line, class: s.class.clone() });
         }
     }
+    // What makes a failure gives that one, whatever else goes wrong in it.
+    let rigid = |k: &MethodKey| {
+        rigid(k)
+            || p.methods.get(k).is_some_and(|m| m.kind == MethodKind::Ctor)
+                && p.classes.get(&k.0).is_some_and(|c| c.kind == ClassKind::Exception)
+    };
     let mut work: Vec<(bool, usize, &str)> = Vec::new();
     for (i, s) in sites.iter().enumerate() {
         let from = &names[at[i]];
@@ -512,6 +530,39 @@ pub fn without_tests(p: &Closed, f: &Facts) -> Option<Closed> {
         changed = true;
     }
     changed.then_some(out)
+}
+
+/// Takes away the handlers for what nothing in the program raises: an `ArrayStoreException` where every
+/// array holds what its type says.
+pub fn without_idle(p: &mut Closed) {
+    let raised: Vec<String> = p.created.iter().chain(p.failures.values()).cloned().collect();
+    let mut idle: HashSet<String> = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, .. } = &s.kind {
+                idle.extend(catches.iter().flat_map(|c| &c.classes).cloned());
+            }
+        });
+    }
+    // The machine raises errors by itself: when there is no room left for calls, or in memory.
+    idle.retain(|c| !c.ends_with("Error") && c != ANY && !raised.iter().any(|r| r == c || p.extends(r, c)));
+    if idle.is_empty() {
+        return;
+    }
+    let mut drop = |body: &mut Vec<Stmt>| {
+        for s in body {
+            let StmtKind::Try { resources, body, catches, last } = &mut s.kind else { continue };
+            catches.iter_mut().for_each(|c| c.classes.retain(|c| !idle.contains(c)));
+            catches.retain(|c| !c.classes.is_empty());
+            if resources.is_empty() && catches.is_empty() && last.is_empty() {
+                s.kind = StmtKind::Block(std::mem::take(body));
+            }
+        }
+    };
+    for body in p.methods.values_mut().filter_map(|m| m.body.as_mut()) {
+        bodies(body, &mut drop);
+        drop(body);
+    }
 }
 
 /// Every list of statements in these.
@@ -1094,7 +1145,8 @@ impl<'a> Visit<'a> {
                     self.call(self.called(&args[0]).unwrap_or_else(functions));
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
-                if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {
+                let raised = if frozen { Some("Unsupported") } else { raised_by(name) };
+                if let Some(f) = raised.filter(|_| !is_fine(name, args) && !self.counted(name, args)) {
                     // A program can say of one operation what it raises.
                     self.fail(if self.it.p.failures.contains_key(name) { name } else { f }, By::Program);
                 }
@@ -1116,6 +1168,16 @@ impl<'a> Visit<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Whether an operation that fails for a count below zero is given another one.
+    fn counted(&self, name: &str, args: &[Expr]) -> bool {
+        let count = match name {
+            "stream.limit" | "stream.skip" | "str.repeat" => &args[1],
+            "list.copies" => &args[0],
+            _ => return false,
+        };
+        Known { positions: &self.it.f.positions, method: &self.method }.natural(count)
     }
 
     /// The program's own `toString`, `compareTo`, .. that an operation on its objects runs.
@@ -1169,7 +1231,8 @@ impl<'a> Visit<'a> {
 /// Whether the operation keeps a function that it is given, to be run later.
 fn keeps(op: &str) -> bool {
     matches!(op, "call" | "entry.new" | "opt.some" | "opt.of_nullable" | "same_value" | "non_null")
-        || ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
-            .iter()
-            .any(|w| op.contains(w))
+        || !op.starts_with("map.compute")
+            && ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
+                .iter()
+                .any(|w| op.contains(w))
 }

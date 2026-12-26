@@ -8,6 +8,7 @@
 //! And a function for one kind of object, which only asks it for its fields, gets the fields:
 //! `visit_circle(center, radius)` instead of `visit_circle(circle)`.
 
+use crate::among::can_be_alone;
 use crate::dissolve::{Numbers, Targets, is_fixed};
 use crate::generate::snake;
 use crate::ir::*;
@@ -437,6 +438,10 @@ fn read_apart(
         &mut |_| {},
     );
     let whole = all != through;
+    // One that is a struct of its own has the fields with it.
+    if whole && can_be_alone(p, class) {
+        return None;
+    }
     if reads.is_empty() || reads.len() > FEW || reads.iter().any(|r| changed.contains(r)) {
         return None;
     }

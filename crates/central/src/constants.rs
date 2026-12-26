@@ -27,6 +27,7 @@ pub fn improve(p: &mut Closed) {
         p.failing = evaluated::failing(p);
     }
     evaluated::improve(p);
+    evaluated::give(p);
     checked::improve(p, &Known::of(p));
     let known = Known::of(p);
     filled::improve(p, &known);

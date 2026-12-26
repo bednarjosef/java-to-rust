@@ -212,7 +212,12 @@ fn changes(
             }
             named
         }
-        ExprKind::Field { class, .. } => p.classes.get(class).is_none_or(|c| c.kind != ClassKind::Record),
+        ExprKind::Field { class, name, .. } => {
+            let fixed = |c: &Class| {
+                c.kind == ClassKind::Record && c.fields.iter().any(|f| f.name == *name && f.is_final)
+            };
+            !p.classes.get(class).is_some_and(fixed)
+        }
         ExprKind::Cond { t, e, .. } => {
             changes(p, returned, t, later, depth) || changes(p, returned, e, later, depth)
         }

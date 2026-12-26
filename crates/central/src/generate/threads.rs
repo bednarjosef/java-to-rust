@@ -41,6 +41,9 @@ impl Gen<'_> {
         let around = std::mem::replace(&mut self.inside, inside);
         let lent = self.lent_to_threads(steps);
         let mut code = lent + &self.stmts(steps, &Tail::None);
+        if code.split("move ||").skip(1).any(|task| super::expr::mentions(task, "world")) {
+            code.insert_str(0, "let world = &*world;\n");
+        }
         let mut values = Vec::new();
         for (out, value) in gives {
             let ty = self.f.locals[&(self.method.clone(), out.to_string())];
@@ -145,11 +148,44 @@ impl Gen<'_> {
             // Who starts it goes on as if nothing had been, or sees another failure.
             return self.error("a thread that can fail");
         }
+        let name = crate::thread_names::of(function).map(|name| {
+            let text = self.text_of(name);
+            match text.trim_start_matches('&') {
+                owned if owned.starts_with("format!(") || owned.ends_with(".to_string()") => {
+                    owned.to_string()
+                }
+                _ => format!("{text}.to_string()"),
+            }
+        });
+        let function = &crate::thread_names::without(function);
         let nothing = matches!(&e.ty, Type::Task(of) if **of == Type::Void);
         let word = if self.takes(function) { "move " } else { "" };
         let kind = if nothing { Inline::Effect } else { Inline::Own };
         let (_, body) = self.inline(function, &[], false, kind);
-        format!("scope.spawn({word}|| {})", body.code)
+        match name {
+            Some(name) => format!(
+                "thread::Builder::new().name({name}).spawn_scoped(scope, {word}|| {}).unwrap()",
+                body.code
+            ),
+            None => format!("scope.spawn({word}|| {})", body.code),
+        }
+    }
+
+    /// Two parts of the same work, which run at once where there is a thread for the second one.
+    pub fn at_once(&mut self, e: &Expr, functions: &[Expr]) -> String {
+        let all = BTreeSet::from(["java.lang.Throwable".to_string()]);
+        let kind = if e.ty == Type::Void { Inline::Effect } else { Inline::Own };
+        let mut parts = Vec::new();
+        for f in functions {
+            let (values, panics) = self.leaving(function_body(f), &all);
+            let machine = |c: &String| self.p.failures.values().any(|m| m == c);
+            if !values.iter().chain(&panics).all(machine) {
+                return self.error("work of several threads that can fail");
+            }
+            let (_, body) = self.inline(f, &[], false, kind);
+            parts.push(format!("|| {}", body.code));
+        }
+        format!("rayon::join({})", parts.join(", "))
     }
 
     /// What happens to a number that threads share, or to one that could be.

@@ -157,13 +157,13 @@ impl Function<'_> {
 
     /// `if let Some(id) = ids.get(&key).copied()`: `Some(&id) = ids.get(&key)`.
     fn copied_there(&self, item: Item) -> Option<String> {
-        struct Lets(Vec<(&'static Pat, &'static Expr)>);
-        impl Visit<'static> for Lets {
-            fn visit_expr_let(&mut self, l: &'static syn::ExprLet) {
+        struct Lets<'t>(Vec<(&'t Pat, &'t Expr)>);
+        impl<'t> Visit<'t> for Lets<'t> {
+            fn visit_expr_let(&mut self, l: &'t syn::ExprLet) {
                 self.0.push((&l.pat, &l.expr));
                 visit::visit_expr_let(self, l);
             }
-            fn visit_local(&mut self, l: &'static syn::Local) {
+            fn visit_local(&mut self, l: &'t syn::Local) {
                 if let Some(i) = l.init.as_ref().filter(|i| i.diverge.is_some()) {
                     self.0.push((&l.pat, &i.expr));
                 }
@@ -300,9 +300,9 @@ impl Function<'_> {
     /// `println!("{}", *x)`: a loan is shown as what it lends.
     fn shown(&self, item: Item) -> Option<String> {
         const SHOW: [&str; 7] = ["format", "println", "print", "eprintln", "eprint", "write", "writeln"];
-        struct Macros(Vec<&'static syn::Macro>);
-        impl Visit<'static> for Macros {
-            fn visit_macro(&mut self, m: &'static syn::Macro) {
+        struct Macros<'t>(Vec<&'t syn::Macro>);
+        impl<'t> Visit<'t> for Macros<'t> {
+            fn visit_macro(&mut self, m: &'t syn::Macro) {
                 self.0.push(m);
                 arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
             }
@@ -322,8 +322,13 @@ impl Function<'_> {
                 continue;
             }
             for (n, e) in all[text + 1..].iter().enumerate() {
+                // A static that is worked out late is not what it lends: it shows how it is made.
+                let is_static = |e: &Expr| {
+                    let name = if let Expr::Path(p) = e { p.path.get_ident() } else { None };
+                    name.is_some_and(|n| !n.to_string().contains(|c: char| c.is_lowercase()))
+                };
                 let shown = match e {
-                    Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => &*u.expr,
+                    Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) && !is_static(&u.expr) => &*u.expr,
                     e => e,
                 };
                 if let Expr::Path(p) = shown
@@ -344,12 +349,12 @@ impl Function<'_> {
 
     /// `if let Some(row) = if at < 0 { None } else { Some(at) } { .. } else { .. }`: the inner test
     /// says which of the two it is.
-    fn known_there(&self, item: Item) -> Option<String> {
-        let only = |b: &'static syn::Block| match &b.stmts[..] {
+    fn known_there<'t>(&self, item: Item<'t>) -> Option<String> {
+        let only = |b: &'t syn::Block| match &b.stmts[..] {
             [Stmt::Expr(e, None)] => Some(e),
             _ => None,
         };
-        let some = |e: &'static Expr| match e {
+        let some = |e: &'t Expr| match e {
             Expr::Call(c) if is_name(&c.func, "Some") && c.args.len() == 1 => Some(&c.args[0]),
             _ => None,
         };
@@ -462,11 +467,11 @@ impl Function<'_> {
     }
 
     /// `for x in [a.clone(), b.clone()]`: the loop can do with loans.
-    fn lent_items(&self, item: Item) -> Option<String> {
+    fn lent_items<'t>(&self, item: Item<'t>) -> Option<String> {
         for e in all(item) {
             let Expr::ForLoop(l) = e else { continue };
             let Expr::Array(items) = &*l.expr else { continue };
-            let copied = |e: &'static Expr| match e {
+            let copied = |e: &'t Expr| match e {
                 Expr::MethodCall(m) if m.method == "clone" && matches!(&*m.receiver, Expr::Path(_)) => {
                     Some(&*m.receiver)
                 }
@@ -743,7 +748,7 @@ impl Function<'_> {
 
     /// The place of the only use of a name, if it is in the first of the statements and not in a
     /// text, in what runs several times or under a condition.
-    fn only_use(&self, stmts: &'static [Stmt], name: &str) -> Option<At> {
+    fn only_use(&self, stmts: &[Stmt], name: &str) -> Option<At> {
         let (uses, shown, short) = (Cell::new(0), Cell::new(false), Cell::new(false));
         let mut place = 0..0;
         walk(
@@ -765,13 +770,13 @@ impl Function<'_> {
 
     /// `items.iter().copied().map(|it| it.name())`
     fn uncopied(&self, item: Item) -> Option<String> {
-        struct Calls(Vec<&'static syn::ExprMethodCall>);
-        impl Visit<'static> for Calls {
-            fn visit_expr_method_call(&mut self, c: &'static syn::ExprMethodCall) {
+        struct Calls<'t>(Vec<&'t syn::ExprMethodCall>);
+        impl<'t> Visit<'t> for Calls<'t> {
+            fn visit_expr_method_call(&mut self, c: &'t syn::ExprMethodCall) {
                 self.0.push(c);
                 visit::visit_expr_method_call(self, c);
             }
-            fn visit_macro(&mut self, m: &'static syn::Macro) {
+            fn visit_macro(&mut self, m: &'t syn::Macro) {
                 arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
             }
         }
@@ -932,14 +937,14 @@ fn conditions<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 /// All the expressions of a function.
-pub fn all(item: Item) -> Vec<&'static Expr> {
-    struct All(Vec<&'static Expr>);
-    impl Visit<'static> for All {
-        fn visit_expr(&mut self, e: &'static Expr) {
+pub fn all<'t>(item: Item<'t>) -> Vec<&'t Expr> {
+    struct All<'t>(Vec<&'t Expr>);
+    impl<'t> Visit<'t> for All<'t> {
+        fn visit_expr(&mut self, e: &'t Expr) {
             self.0.push(e);
             visit::visit_expr(self, e);
         }
-        fn visit_macro(&mut self, m: &'static syn::Macro) {
+        fn visit_macro(&mut self, m: &'t syn::Macro) {
             arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
         }
     }

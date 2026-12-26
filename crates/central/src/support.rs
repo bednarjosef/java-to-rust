@@ -48,6 +48,7 @@ const PARTS: &[Part] = &[
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
+    part("distance", &["distance"], &[], file!("distance")),
     part("start_of", &["start_of"], &[], file!("start_of")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["start_of"], file!("substring")),
@@ -63,7 +64,12 @@ const PARTS: &[Part] = &[
         file!("last_index_of_from"),
     ),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
+    part("encoded", &["encoded"], &[], file!("encoded")),
+    part("decoded", &["decoded"], &[], file!("decoded")),
+    part("property", &["property"], &[], file!("property")),
     part("split_by", &["split_by"], &[], file!("split_by")),
+    part("split_where", &["split_by"], &[], file!("split_where")),
+    part("split_runs", &["split_runs"], &[], file!("split_runs")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),
@@ -78,6 +84,11 @@ const PARTS: &[Part] = &[
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("normalized", &["normalized"], &[], file!("normalized")),
+    part("way_between", &["way_between"], &[], file!("way_between")),
+    part("names_in", &["names_in"], &[], file!("names_in")),
+    part("EqualMap", &["EqualMap"], &[], file!("equal_map")),
+    part("EqualSet", &["EqualSet"], &["EqualMap"], file!("equal_set")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
 ];
 
@@ -135,8 +146,9 @@ pub fn names(helpers: &BTreeSet<&'static str>) -> Vec<&'static str> {
 /// The text of `support.rs` for a program whose `main.rs` is `main`.
 pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
     // The generator can have asked for a helper in code that it then wrote another way.
+    let words = crate::generate::Words::of(main);
     let named = |p: &Part| {
-        p.names.iter().any(|n| crate::generate::mentions(main, n))
+        p.names.iter().any(|n| words.has(n))
             || p.key == "HashCode" && main.contains(".hash_code()")
             || p.key == "gaussian" && main.contains(".gaussian()")
     };
@@ -183,12 +195,17 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("fmt", "std::fmt"),
         ("Display", "std::fmt::Display"),
         ("Hash", "std::hash::Hash"),
+        ("IndexMap", "indexmap::IndexMap"),
+        ("RawEntryMut", "indexmap::map::raw_entry_v1::{RawEntryApiV1, RawEntryMut}"),
         ("Hasher", "std::hash::Hasher"),
         ("BuildHasherDefault", "std::hash::BuildHasherDefault"),
         ("PhantomData", "std::marker::PhantomData"),
         ("NonZeroU32", "std::num::NonZeroU32"),
         ("Index", "std::ops::Index"),
         ("IndexMut", "std::ops::IndexMut"),
+        ("Component", "std::path::Component"),
+        ("Path", "std::path::Path"),
+        ("PathBuf", "std::path::PathBuf"),
         ("Rc", "std::rc::Rc"),
     ] {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {

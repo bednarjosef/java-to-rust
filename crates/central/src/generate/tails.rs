@@ -5,7 +5,8 @@
 
 use super::edits::{At, Edits, at};
 use super::maybe::opposite;
-use super::syntax::{all_functions, bare, names_in, parsed, still};
+use super::rounds::each_function;
+use super::syntax::{bare, names_in, still};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -15,21 +16,19 @@ use syn::{Block, Expr, Label, Lifetime, Pat, Stmt};
 const LOOKS: [&str; 5] = ["is_some", "is_none", "is_empty", "len", "is_ok"];
 
 pub fn tails(text: &str) -> Option<String> {
-    let mut out: Option<String> = ended(text);
-    // What is gone can leave the end to what was before it.
-    for _ in 0..4 {
-        let Some(next) = once(out.as_deref().unwrap_or(text)) else { break };
-        out = Some(next);
-    }
-    out
-}
-
-/// The program without what comes after something that never goes on: `let copy = return Err(..);`.
-fn ended(text: &str) -> Option<String> {
-    let file = parsed(text)?;
-    let mut over = Over { edits: Edits::new(text), found: false };
-    all_functions(&file).for_each(|f| over.visit_block(f.3));
-    over.found.then(|| over.edits.rendered(&(0..text.len())))
+    // First without what comes after something that never goes on: `let copy = return Err(..);`. Then
+    // what is gone can leave the end to what was before it.
+    each_function(text, &[true, false, false, false, false], &mut |f, first| {
+        if first {
+            let mut over = Over { edits: Edits::new(f.text), found: false };
+            over.visit_block(f.block);
+            return over.found.then_some(over.edits);
+        }
+        let edits = Edits::new(f.text);
+        let mut look = Look { edits, opened: Vec::new(), again: Vec::new(), found: false };
+        look.visit_block(f.block);
+        look.found.then_some(look.edits)
+    })
 }
 
 struct Over<'t> {
@@ -69,13 +68,6 @@ impl<'a> Visit<'a> for Over<'_> {
         }
         visit::visit_block(self, b);
     }
-}
-
-fn once(text: &str) -> Option<String> {
-    let file = parsed(text)?;
-    let mut look = Look { edits: Edits::new(text), opened: Vec::new(), again: Vec::new(), found: false };
-    all_functions(&file).for_each(|f| look.visit_block(f.3));
-    look.found.then(|| look.edits.rendered(&(0..text.len())))
 }
 
 struct Look<'t> {

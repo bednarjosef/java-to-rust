@@ -42,6 +42,16 @@ impl<'a> Edits<'a> {
         self.instead(part.start..part.end + line, "");
     }
 
+    /// What is to be changed, and into what.
+    pub fn into_list(self) -> impl Iterator<Item = (At, String)> {
+        self.list.into_iter().map(|e| (e.at, e.text))
+    }
+
+    /// The text as it was.
+    pub fn all(&self) -> &'a str {
+        self.text
+    }
+
     /// The part of the text as it was.
     pub fn text(&self, part: &At) -> &'a str {
         &self.text[part.clone()]

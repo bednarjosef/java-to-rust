@@ -92,6 +92,8 @@ impl<'e> Visit<'e> for Find<'_> {
 
 struct Run<'a> {
     first: &'a Part<'a>,
+    /// Where the block ends that it is in.
+    end: usize,
     uses: Vec<&'a Asked>,
 }
 
@@ -116,7 +118,7 @@ fn named(
     let mut best: Option<Run> = None;
     for space in &look.spaces {
         for i in 0..space.parts.len() {
-            let Some(run) = longest(&room, &space.parts[i..], &needs, &asked) else { continue };
+            let Some(run) = longest(&room, space, i, &needs, &asked) else { continue };
             // Of those that do for as many, the last one, which is the furthest in.
             if best.as_ref().is_none_or(|b| run.uses.len() >= b.uses.len()) {
                 best = Some(run);
@@ -125,9 +127,9 @@ fn named(
     }
     let run = best?;
     let reads = Reads::of(&f.block);
-    let name = names(&run.uses[0].part)
-        .into_iter()
-        .find(|n| !is_word(n) && !reads.has(n) && room.bindings(n).0 == 0)?;
+    // One that something had before can have another meaning from here on, if nobody needs that any more.
+    let free = |n: &String| !is_word(n) && !reads.within(n, &(run.first.at.start..run.end));
+    let name = names(&run.uses[0].part).into_iter().find(free)?;
     let writes = run.uses.iter().any(|u| u.writes);
     let mut edits = Edits::new(text);
     for u in &run.uses {
@@ -147,8 +149,15 @@ fn names(part: &str) -> Vec<String> {
     if long { vec![last, part.to_string()] } else { vec![part.to_string(), last] }
 }
 
-/// The longest run of such uses that can begin before the first of the statements.
-fn longest<'a>(room: &Room, rest: &'a [Part<'a>], needs: &[Need], asked: &'a [Asked]) -> Option<Run<'a>> {
+/// The longest run of such uses that can begin before this one of the statements.
+fn longest<'a>(
+    room: &Room,
+    space: &'a Space<'a>,
+    from: usize,
+    needs: &[Need],
+    asked: &'a [Asked],
+) -> Option<Run<'a>> {
+    let rest = &space.parts[from..];
     let first = &rest[0];
     let Node::Stmt(_) = first.node else { return None };
     let mut best: Option<Run> = None;
@@ -189,7 +198,7 @@ fn longest<'a>(room: &Room, rest: &'a [Part<'a>], needs: &[Need], asked: &'a [As
             }
         }
         if all.len() >= OFTEN && best.as_ref().is_none_or(|b| all.len() > b.uses.len()) {
-            best = Some(Run { first, uses: all });
+            best = Some(Run { first, end: space.at.end, uses: all });
         }
     }
     best
@@ -278,6 +287,32 @@ let way = mover.speed * mover.turn;
 unit.x + way + mover.speed
 }\n",
         );
+    }
+
+    #[test]
+    fn a_name_is_free_where_nobody_needs_it_any_more() {
+        check(
+            "fn slow(unit: &mut Unit) {
+let mover = unit.mover();
+let slow = mover.speed < 3;
+unit.x = i32::from(slow);
+unit.mover_mut().speed = 0;
+unit.mover_mut().turn = unit.mover().speed;
+}\n",
+            "fn slow(unit: &mut Unit) {
+let mover = unit.mover();
+let slow = mover.speed < 3;
+unit.x = i32::from(slow);
+let mover = unit.mover_mut();
+mover.speed = 0;
+mover.turn = mover.speed;
+}\n",
+        );
+        let text = "fn turn(unit: &mut Unit, mover: i32) {
+unit.mover_mut().speed = 0;
+unit.mover_mut().turn = unit.mover().speed + mover;
+}\n";
+        check(text, text);
     }
 
     #[test]

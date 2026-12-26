@@ -39,8 +39,7 @@ pub fn stores(p: &mut Closed, wanted: &Wanted) -> bool {
 /// The locals that are given values where the order of the statements says who reads them: no
 /// function has them, and no failure that is caught leads past a value.
 fn followed(body: &[Stmt]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut others = HashSet::new();
+    let (mut names, mut others, mut guards) = (HashSet::new(), HashSet::new(), Vec::new());
     let mut inside = |e: &Expr| {
         if let ExprKind::Local(n) = &e.kind {
             others.insert(n.clone());
@@ -57,6 +56,12 @@ fn followed(body: &[Stmt]) -> HashSet<String> {
             if let Some((target, ..)) = given(s) {
                 names.insert(target.to_string());
             }
+            // What a guard is given is there for all who take the lock.
+            if let StmtKind::Let { name, init: Some(e), .. } = &s.kind
+                && crate::guards::is_lock(e)
+            {
+                guards.push(name.clone());
+            }
         },
     );
     walk(body, &mut |_| {}, &mut |s| {
@@ -64,7 +69,7 @@ fn followed(body: &[Stmt]) -> HashSet<String> {
             walk_stmt(s, &mut inside, &mut |_| {});
         }
     });
-    names.retain(|n| !others.contains(n));
+    names.retain(|n| !others.contains(n) && !guards.contains(n));
     names
 }
 

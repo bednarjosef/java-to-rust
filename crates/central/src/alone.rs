@@ -1,22 +1,32 @@
 //! Classes that leave `equals` or `hashCode` to Java's `Object`, next to others of their kind that
 //! have their own: an object of theirs is equal to itself only, and any number does for its hash. They
-//! say so here as the others say theirs.
+//! say so here as the others say theirs, and records next to them compare their parts.
 
 use crate::ir::*;
 use crate::simplify::{make, number};
 use crate::specialize::Closed;
+use crate::spelled;
 use hashbrown::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 const EQUALS: &str = "equals/1";
 const HASH: &str = "hashCode/0";
 
 pub fn improve(p: &mut Closed) {
+    // Records next to those are compared by their parts, as they always are.
+    let records: Vec<String> = [(EQUALS, "equals"), (HASH, "hash")]
+        .into_iter()
+        .flat_map(|(method, op)| lacking(p, method, op, ClassKind::Record))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    spelled::improve(p, &records);
     let mut any = false;
     for (method, op) in [(EQUALS, "equals"), (HASH, "hash")] {
         let Some(like) = p.methods.iter().find(|(k, _)| k.1 == method).map(|(_, m)| m.clone()) else {
             continue;
         };
-        for class in lacking(p, method, op) {
+        for class in lacking(p, method, op, ClassKind::Class) {
             let (ty, line) = (Type::Class(class.clone(), Vec::new()), like.line);
             let object = |kind| Box::new(make(ty.clone(), line, kind));
             let other = "other".to_string();
@@ -41,7 +51,7 @@ pub fn improve(p: &mut Closed) {
 
 /// The classes that have to say it: those without the method that something calls it for, where it
 /// calls it for others that have it as well.
-fn lacking(p: &Closed, name: &str, op: &str) -> HashSet<String> {
+fn lacking(p: &Closed, name: &str, op: &str, kind: ClassKind) -> HashSet<String> {
     let mut asked: HashSet<String> = HashSet::new();
     let mut see = |e: &Expr| match &e.kind {
         ExprKind::Op(o, args) if o == op => {
@@ -76,8 +86,10 @@ fn lacking(p: &Closed, name: &str, op: &str) -> HashSet<String> {
         let made = || family.iter().filter(|c| p.created.contains(**c));
         if made().any(|c| p.implementation(c, name).is_some()) {
             let without = made().filter(|c| p.implementation(c, name).is_none());
-            let classes = without.filter(|c| p.classes[**c].kind == ClassKind::Class);
-            out.extend(classes.map(|c| topmost(p, c)));
+            let classes = without.filter(|c| p.classes[**c].kind == kind);
+            out.extend(
+                classes.map(|c| if kind == ClassKind::Record { c.to_string() } else { topmost(p, c) }),
+            );
         }
     }
     out

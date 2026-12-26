@@ -54,12 +54,14 @@ fn around_threads(
     let last = rest.iter().rposition(threads)?;
     let mut edits = Edits::new(text);
     let own = |list: &[Stmt], edits: &mut Edits<'_>| -> Option<usize> {
-        let mut uses = Own { name, text, at: Vec::new() };
+        let mut uses = Own { name, text, at: Vec::new(), guards: Vec::new(), braces: Vec::new(), named: 0 };
         list.iter().for_each(|s| uses.visit_stmt(s));
         let all: usize = list.iter().map(times).sum();
-        if uses.at.len() != all {
+        if uses.at.len() + uses.named != all {
             return None;
         }
+        uses.guards.iter().for_each(|guard| edits.without(guard.clone()));
+        uses.braces.iter().for_each(|brace| edits.put(brace.clone(), ""));
         uses.at.iter().for_each(|part| edits.put(part.clone(), name.to_string()));
         Some(all)
     };
@@ -107,11 +109,7 @@ fn after_threads<'t>(
         let rest = &then[guard + 1..];
         rest.iter().for_each(|s| uses.visit_stmt(s));
         let all: usize = rest.iter().map(|s| times_alone(s.to_token_stream(), name)).sum();
-        // `*list` was what the guard leads to.
-        let whole = |(part, kind): &(At, Use)| {
-            *kind == Use::Place && !text[..part.start].ends_with('*') || text[..part.start].ends_with('&')
-        };
-        if !uses.all || uses.at.len() != all || !uses.at.iter().all(whole) || count == 0 {
+        if !is_whole(&uses, all, text) || count == 0 {
             return false;
         }
         found.without(at(&then[guard]));
@@ -123,14 +121,66 @@ fn after_threads<'t>(
     true
 }
 
+/// Whether all uses of a guard would do for what it leads to.
+fn is_whole(uses: &Uses, all: usize, text: &str) -> bool {
+    // `*list` was what the guard leads to.
+    let whole = |(part, kind): &(At, Use)| {
+        *kind == Use::Place && !text[..part.start].ends_with('*') || text[..part.start].ends_with('&')
+    };
+    uses.all && uses.at.len() == all && uses.at.iter().all(whole)
+}
+
 /// The uses of a name that take its lock, each with what leads to the value.
 struct Own<'a> {
     name: &'a syn::Ident,
     text: &'a str,
     at: Vec<At>,
+    /// The guards with the same name that blocks have, and how often these blocks say the name.
+    guards: Vec<At>,
+    /// The braces that were only there for the guard's sake.
+    braces: Vec<At>,
+    named: usize,
 }
 
 impl<'a> Visit<'a> for Own<'_> {
+    fn visit_stmt(&mut self, s: &'a Stmt) {
+        let guards = self.guards.len();
+        visit::visit_stmt(self, s);
+        if let Stmt::Expr(Expr::Block(syn::ExprBlock { label: None, block, .. }), _) = s
+            && self.guards.get(guards).is_some_and(|guard| {
+                block.stmts.iter().filter(|s| matches!(s, Stmt::Local(_))).map(at).eq([guard.clone()])
+            })
+            && !matches!(block.stmts.last(), Some(Stmt::Expr(_, None)))
+        {
+            let braces = block.brace_token.span;
+            self.braces.extend([braces.open().byte_range(), braces.close().byte_range()]);
+        }
+    }
+
+    /// `{ let list = list.lock().unwrap(); list.push(1); list.push(2); }`
+    fn visit_block(&mut self, b: &'a syn::Block) {
+        let guard = b.stmts.iter().position(|s| {
+            matches!(s, Stmt::Local(syn::Local { pat, init: Some(init), .. })
+                if matches!(plain(pat), Pat::Ident(p) if p.ident == *self.name)
+                    && !matches!(&*init.expr, Expr::Unary(_))
+                    && is_own(&init.expr, self.name, self.text))
+        });
+        if let Some(guard) = guard {
+            let rest = &b.stmts[guard + 1..];
+            let mut uses = Uses { name: self.name.to_string(), at: Vec::new(), all: true };
+            rest.iter().for_each(|s| uses.visit_stmt(s));
+            let all = rest.iter().map(|s| times_alone(s.to_token_stream(), self.name)).sum();
+            if is_whole(&uses, all, self.text) {
+                b.stmts[..guard].iter().for_each(|s| self.visit_stmt(s));
+                self.guards.push(at(&b.stmts[guard]));
+                // The guard itself, and what it is taken from.
+                self.named += all + 2;
+                return;
+            }
+        }
+        visit::visit_block(self, b);
+    }
+
     fn visit_expr(&mut self, e: &'a Expr) {
         if is_own(e, self.name, self.text) {
             self.at.push(at(e));
@@ -310,7 +360,7 @@ impl<'a> Visit<'a> for Places<'a, '_> {
                 self.visit_block(&l.body);
                 self.loops.pop();
             }
-            Expr::MethodCall(m) if m.method == "spawn" => {
+            Expr::MethodCall(m) if m.method == "spawn" || m.method == "spawn_scoped" => {
                 // Straight in the loop: once for each place.
                 let was = self.loops.last().map(|l| l.1);
                 if let Some(l) = self.loops.last_mut() {
@@ -327,5 +377,31 @@ impl<'a> Visit<'a> for Places<'a, '_> {
 
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn main(body: &str) -> String {
+        format!("fn main() {{\n{body}}}\n")
+    }
+
+    #[test]
+    fn nothing_is_locked_when_the_threads_have_ended() {
+        let threads = "let list = Mutex::new(Vec::new());\n\
+                       thread::scope(|scope| { scope.spawn(|| list.lock().unwrap().push(1)); });\n";
+        let after = "let n = list.lock().unwrap().len();\n\
+                     {\n\
+                     let list = list.lock().unwrap();\n\
+                     println!(\"{} {}\", list[0], list.len());\n\
+                     }\n";
+        let own = "let mut list = list.into_inner().unwrap();\nlet n = list.len();\n\
+                   \n\
+                   println!(\"{} {}\", list[0], list.len());\n\
+                   \n";
+        let found = unlocked(&main(&format!("{threads}{after}"))).expect("one lock less");
+        assert_eq!(found, main(&format!("{threads}{own}")));
     }
 }

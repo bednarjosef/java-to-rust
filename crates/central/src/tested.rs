@@ -157,6 +157,142 @@ pub fn ends(body: &mut Vec<Stmt>) {
     });
 }
 
+/// `many == 1` is answered at once where `int many = 1;` is all that gives it a value.
+pub fn known(body: &mut Vec<Stmt>) {
+    let mut numbers: HashMap<String, i64> = HashMap::new();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Int(n), .. }), .. } = &s.kind {
+            numbers.insert(name.clone(), *n);
+        }
+    });
+    if numbers.is_empty() {
+        return;
+    }
+    let (again, names) = (given_again(body), declared(body));
+    numbers.retain(|n, _| !again.contains(n) && names.iter().filter(|o| *o == n).count() < 2);
+    if numbers.is_empty() {
+        return;
+    }
+    rewrite_stmts(body, &mut |e| {
+        if let ExprKind::Binary { op, l, r } = &e.kind
+            && let (ExprKind::Local(n), ExprKind::Int(than)) = (&l.kind, &r.kind)
+            && let Some(answer) = numbers.get(n).and_then(|n| op.of(*n, *than))
+        {
+            e.kind = ExprKind::Bool(answer);
+        }
+    });
+}
+
+/// `s.length() >= 4 && s.substring(0, 4).equals("tel:")` asks how `s` starts. Where the letters can
+/// be of any size, `str.starts_with` has a third argument.
+pub fn starts(body: &mut Vec<Stmt>) {
+    rewrite_stmts(body, &mut |e| {
+        let ExprKind::Logic { and, l, r } = &mut e.kind else { return };
+        let same = match &mut r.kind {
+            ExprKind::Unary { op: UnOp::Not, e } if !*and => e,
+            _ if *and => r,
+            _ => return,
+        };
+        let mut set = false;
+        walk_expr(
+            l,
+            &mut |e| set |= matches!(e.kind, ExprKind::Assign { .. } | ExprKind::Update { .. }),
+            &mut |_| {},
+        );
+        let Some((asked, many)) = beginning(same).filter(|_| !set) else { return };
+        let ExprKind::Op(_, args) = &asked else { return };
+        let Some(least) = length_in(l, *and, &args[0]).filter(|least| *least >= many) else { return };
+        same.kind = asked.clone();
+        if least == many && without(l, *and, &args[0]) {
+            *e = (**r).clone();
+        }
+    });
+}
+
+/// `x.substring(0, 4).equals("tel:")` as the question how `x` starts, or how it ends, and how many
+/// characters that asks for.
+fn beginning(e: &Expr) -> Option<(ExprKind, i64)> {
+    let ExprKind::Op(equal, args) = &e.kind else { return None };
+    let any_case = match equal.as_str() {
+        "equals" => false,
+        "str.equals_ignore_case" => true,
+        _ => return None,
+    };
+    let (part, word) = match &args[..] {
+        [part, word @ Expr { kind: ExprKind::Str(_), .. }] => (part, word),
+        [word @ Expr { kind: ExprKind::Str(_), .. }, part] => (part, word),
+        _ => return None,
+    };
+    let (ExprKind::Str(text), ExprKind::Op(_, of)) = (&word.kind, &part.kind) else { return None };
+    let many = text.encode_utf16().count() as i64;
+    let length =
+        |e: &Expr| matches!(&e.kind, ExprKind::Op(len, x) if len == "str.len" && same_place(&x[0], &of[0]));
+    let before_end = |from: &Expr| {
+        matches!(&from.kind, ExprKind::Binary { op: BinOp::Sub, l, r }
+        if length(l) && matches!(r.kind, ExprKind::Int(n) if n == many))
+    };
+    let ask = match (&part.kind, &of[..]) {
+        (
+            ExprKind::Op(op, _),
+            [_, Expr { kind: ExprKind::Int(0), .. }, Expr { kind: ExprKind::Int(to), .. }],
+        ) if op == "str.sub" && *to == many => "str.starts_with",
+        (ExprKind::Op(op, _), [_, from]) if op == "str.sub_from" && before_end(from) => "str.ends_with",
+        (ExprKind::Op(op, _), [_, from, to]) if op == "str.sub" && before_end(from) && length(to) => {
+            "str.ends_with"
+        }
+        _ => return None,
+    };
+    if any_case && !text.is_ascii() || !pure(&of[0]) {
+        return None;
+    }
+    let mut asked = vec![of[0].clone(), word.clone()];
+    if any_case {
+        asked.push(Expr { id: 0, ty: Type::Bool, line: e.line, kind: ExprKind::Bool(true) });
+    }
+    Some((ExprKind::Op(ask.into(), asked), many))
+}
+
+/// How long the text at least is where the condition is `truth`, as far as one of its tests says it.
+fn length_in(c: &Expr, truth: bool, text: &Expr) -> Option<i64> {
+    match &c.kind {
+        ExprKind::Logic { and, l, r } if *and == truth => {
+            length_in(l, truth, text).max(length_in(r, truth, text))
+        }
+        ExprKind::Unary { op: UnOp::Not, e } => length_in(e, !truth, text),
+        ExprKind::Binary { op, l, r } => {
+            let length = |e: &Expr| matches!(&e.kind, ExprKind::Op(len, of) if len == "str.len" && same_place(&of[0], text));
+            let (op, n) = match (&l.kind, &r.kind) {
+                (_, ExprKind::Int(n)) if length(l) => (*op, *n),
+                (ExprKind::Int(n), _) if length(r) => (op.turned()?, *n),
+                _ => return None,
+            };
+            match (op, truth) {
+                (BinOp::Ge, true) | (BinOp::Lt, false) => Some(n),
+                (BinOp::Gt, true) | (BinOp::Le, false) => Some(n + 1),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Takes the test for the length out of the condition. True if it is nothing else.
+fn without(c: &mut Expr, truth: bool, text: &Expr) -> bool {
+    if let ExprKind::Logic { and, l, r } = &mut c.kind
+        && *and == truth
+    {
+        let rest = match (without(l, truth, text), without(r, truth, text)) {
+            (true, true) => return true,
+            (true, false) => r,
+            (false, true) => l,
+            (false, false) => return false,
+        };
+        *c = (**rest).clone();
+        return false;
+    }
+    length_in(c, truth, text).is_some()
+}
+
 /// Whether `if (x instanceof String) s = (String) x;`, without anything else, and `other` give the
 /// same text to the same thing.
 fn own_text(s: &Stmt, other: &Stmt) -> bool {

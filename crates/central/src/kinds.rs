@@ -3,8 +3,8 @@
 //! value never changes where another name can see it, so that it can be lent, and copied where
 //! something else keeps it.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -21,15 +21,17 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 11] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
     Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
+    Kind { name: "Uuid", owned: "Uuid", lent: "Uuid", to_owned: "clone", traits: &["Ord", "Hash"] },
     Kind { name: "Pattern", owned: "Regex", lent: "Regex", to_owned: "clone", traits: &[] },
     Kind { name: "Found", owned: "Match<'_>", lent: "Match<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Captures", owned: "Captures<'_>", lent: "Captures<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
     Kind { name: "AtomicI32", owned: "AtomicI32", lent: "AtomicI32", to_owned: "clone", traits: &[] },
     Kind { name: "AtomicI64", owned: "AtomicI64", lent: "AtomicI64", to_owned: "clone", traits: &[] },
+    Kind { name: "Condvar", owned: "Condvar", lent: "Condvar", to_owned: "clone", traits: &[] },
     Kind { name: "AtomicBool", owned: "AtomicBool", lent: "AtomicBool", to_owned: "clone", traits: &[] },
 ];
 
@@ -45,10 +47,14 @@ pub fn is_atomic(name: &str) -> bool {
 /// The crates that the text of a program names, as its `Cargo.toml` asks for them.
 pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
-    if text.contains("use indexmap::") {
+    // The support file has it for these.
+    let kept = ["EqualMap<", "EqualMap::", "EqualSet<", "EqualSet::"];
+    if text.contains("use indexmap::") || kept.iter().any(|w| text.contains(w)) {
         out.push(("indexmap", "\"2\""));
     }
-    if text.contains("regex::") {
+    if text.contains("fancy_regex::") {
+        out.push(("fancy-regex", "\"0.18\""));
+    } else if text.contains("regex::") {
         out.push(("regex", "\"1\""));
     }
     if text.contains("use rustc_hash::") {
@@ -58,6 +64,14 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
         // Objects keep the order of their names, as they do where most programs come from.
         out.push(("serde_json", "{ version = \"1\", features = [\"preserve_order\"] }"));
     }
+    if text.contains("use uuid::") {
+        let random = if text.contains("Uuid::new_v4()") {
+            "{ version = \"1\", features = [\"v4\"] }"
+        } else {
+            "\"1\""
+        };
+        out.push(("uuid", random));
+    }
     if text.contains("num_bigint::") {
         out.push(("num-bigint", "\"0.4\""));
     }
@@ -66,6 +80,12 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     }
     if text.contains("num_traits::") {
         out.push(("num-traits", "\"0.2\""));
+    }
+    if text.contains("use unicode_normalization::") {
+        out.push(("unicode-normalization", "\"0.1\""));
+    }
+    if text.contains("rayon::") {
+        out.push(("rayon", "\"1\""));
     }
     out
 }
@@ -104,21 +124,22 @@ fn built(crates: &[(&str, &str)], name: &str) -> Result<Vec<String>, String> {
     if !run.status.success() {
         return Err(format!("cargo failed: {}", String::from_utf8_lossy(&run.stderr)));
     }
+    // Cargo may keep each crate in a directory of its own, so rustc is told of all of them.
     let mut out = Vec::new();
+    let mut places = BTreeSet::new();
     for line in String::from_utf8_lossy(&run.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let name = message["target"]["name"].as_str().unwrap_or_default();
-        if !crates.iter().any(|c| c.0.replace('-', "_") == name) {
-            continue;
-        }
-        let files = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str());
-        for file in files.filter(|f| f.ends_with(".rlib")) {
-            let kept = PathBuf::from(file);
-            out.extend(["--extern".to_string(), format!("{name}={file}")]);
-            if let Some(parent) = kept.parent() {
-                out.extend(["-L".to_string(), format!("dependency={}", parent.display())]);
+        let ours = crates.iter().any(|c| c.0.replace('-', "_") == name);
+        for file in message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
+            places.extend(Path::new(file).parent().map(Path::to_path_buf));
+            if ours && file.ends_with(".rlib") {
+                out.extend(["--extern".to_string(), format!("{name}={file}")]);
             }
         }
+    }
+    for place in places {
+        out.extend(["-L".to_string(), format!("dependency={}", place.display())]);
     }
     Ok(out)
 }

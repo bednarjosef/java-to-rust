@@ -4,32 +4,33 @@
 
 use crate::dissolve::{Numbers, takes_fields};
 use crate::ir::*;
-use crate::specialize::{Closed, MethodKey};
+use crate::specialize::{Closed, MethodKey, Static};
 use crate::there::targets;
 use hashbrown::{HashMap, HashSet};
 
 type FieldKey = (String, String);
 
-/// Gives such fields an empty text at first.
+/// Gives such fields an empty text at first, and something to those that get a value at once.
 pub fn begin_empty(p: &mut Closed) {
-    let mut fields = given_later(p);
-    if !fields.is_empty() {
+    let mut texts = given_later(p);
+    if !texts.is_empty() {
         let flows = Flows::of(p);
         let asked = flows.asked();
         let missing = flows.missing();
-        fields.retain(|k| {
+        texts.retain(|k| {
             let place = Place::Field(k.0.clone(), k.1.clone());
             !asked.contains(&place) && !missing.contains(&place)
         });
     }
+    let mut fields = crate::filled::at_once(p);
+    fields.extend(texts.into_iter().map(|k| (k, ExprKind::Str(String::new()))));
     if fields.is_empty() {
         return;
     }
     let mut numbers = Numbers::take(p);
     let params: HashMap<MethodKey, Vec<String>> =
         whole(p).map(|(k, m)| (k.clone(), m.params.iter().map(|q| q.name.clone()).collect())).collect();
-    let mut empty =
-        |ty: &Type, line| Expr { id: numbers.id(), ty: ty.clone(), line, kind: ExprKind::Str(String::new()) };
+    let mut make = |ty: &Type, line, kind| Expr { id: numbers.id(), ty: ty.clone(), line, kind };
     for (k, m) in &mut p.methods {
         let body = m.body.get_or_insert_default();
         rewrite_stmts(body, &mut |e| {
@@ -37,8 +38,14 @@ pub fn begin_empty(p: &mut Closed) {
             let Type::Class(c, _) = &e.ty else { return };
             let Some(names) = params.get(&(c.clone(), ctor.clone())) else { return };
             for (name, a) in names.iter().zip(args) {
-                if matches!(a.kind, ExprKind::Null) && fields.contains(&(c.clone(), name.clone())) {
-                    *a = empty(&Type::Str, a.line);
+                if matches!(a.kind, ExprKind::Null)
+                    && let Some(first) = fields.get(&(c.clone(), name.clone()))
+                {
+                    let ty = match first {
+                        ExprKind::Enum { class, .. } => Type::Class(class.clone(), Vec::new()),
+                        _ => Type::Str,
+                    };
+                    *a = make(&ty, a.line, first.clone());
                 }
             }
         });
@@ -54,21 +61,68 @@ pub fn begin_empty(p: &mut Closed) {
         let begins = |s: &&Stmt| matches!(s.kind, StmtKind::Construct { .. } | StmtKind::Fields);
         let mut at = body.iter().rposition(|s| begins(&s)).map_or(0, |i| i + 1);
         let class = &p.classes[&k.0];
-        for f in class.fields.iter().filter(|f| fields.contains(&(k.0.clone(), f.name.clone()))) {
-            if given.contains(&f.name) {
-                continue;
-            }
-            let value = Box::new(empty(&Type::Str, 0));
+        for f in &class.fields {
+            let first = fields.get(&(k.0.clone(), f.name.clone()));
+            let Some(first) = first.filter(|_| !given.contains(&f.name)) else { continue };
+            let value = Box::new(make(&f.ty, 0, first.clone()));
             let this = Type::Class(k.0.clone(), Vec::new());
-            let obj = Box::new(Expr { kind: ExprKind::This, ..empty(&this, 0) });
+            let obj = Box::new(make(&this, 0, ExprKind::This));
             let field = ExprKind::Field { obj, class: k.0.clone(), name: f.name.clone() };
-            let target = Box::new(Expr { kind: field, ..empty(&Type::Str, 0) });
-            let gives = Expr { kind: ExprKind::Assign { target, value }, ..empty(&Type::Str, 0) };
+            let target = Box::new(make(&f.ty, 0, field));
+            let gives = make(&f.ty, 0, ExprKind::Assign { target, value });
             body.insert(at, Stmt { line: 0, kind: StmtKind::Expr(gives) });
             at += 1;
         }
     }
     numbers.give_back(p);
+}
+
+/// The same for the texts of an object that the program makes only once, which are statics: those that
+/// its constructor gives a value whatever it is given.
+pub fn begin_alone(p: &mut Closed) {
+    let is_given = |class: &str, name: &str| {
+        let makers = p.methods.iter().filter(|(k, _)| k.0 == class && k.1.starts_with("<init>"));
+        let mut makers = makers.map(|(_, m)| gives(m.body.as_deref().unwrap_or_default(), class, name));
+        makers.next() == Some(true) && makers.all(|given| given)
+    };
+    let open = |s: &Static| s.init.is_none() && s.ty == Type::Str && p.lone.contains(&s.class);
+    let found: Vec<usize> = p
+        .statics
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| open(s) && is_given(&s.class, &s.name))
+        .map(|(i, _)| i)
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let mut numbers = Numbers::take(p);
+    for i in &found {
+        let kind = ExprKind::Str(String::new());
+        p.statics[*i].init = Some(Expr { id: numbers.id(), ty: Type::Str, line: 0, kind });
+    }
+    numbers.give_back(p);
+    let flows = Flows::of(p);
+    let (asked, missing) = (flows.asked(), flows.missing());
+    for i in found {
+        let s = &mut p.statics[i];
+        let place = Place::Static(s.class.clone(), s.name.clone());
+        if asked.contains(&place) || missing.contains(&place) {
+            s.init = None;
+        }
+    }
+}
+
+/// Whether the statements give the static a value on every way through them.
+fn gives(body: &[Stmt], class: &str, name: &str) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) => {
+            matches!(&target.kind, ExprKind::Static { class: c, name: n } if c == class && n == name)
+        }
+        StmtKind::If { t, e, .. } => gives(t, class, name) && gives(e, class, name),
+        StmtKind::Block(body) => gives(body, class, name),
+        _ => false,
+    })
 }
 
 /// The constructors that take the values of all fields.

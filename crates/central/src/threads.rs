@@ -18,6 +18,8 @@ pub const SCOPE: &str = "scope";
 const WAIT: &str = "task.wait";
 
 pub fn improve(p: &mut Closed) {
+    crate::thread_names::give(p);
+    crate::forks::split(p);
     let ours = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if is_ours(name));
     let mut keys = Vec::new();
     for (k, m) in &p.methods {
@@ -81,7 +83,7 @@ fn starts(m: &Method) -> bool {
 }
 
 fn is_ours(op: &str) -> bool {
-    ["thread.", "task.", "pool."].iter().any(|n| op.starts_with(n))
+    !op.starts_with("thread.name") && ["thread.", "task.", "pool."].iter().any(|n| op.starts_with(n))
 }
 
 struct Work {
@@ -213,6 +215,7 @@ impl Work {
 
     fn method(&mut self, body: &mut Vec<Stmt>) {
         crate::walks::loops(body);
+        crate::futures::values(body, &mut self.next);
         self.pools(body);
         each_list(body, &mut |b| self.apart(b));
         each_list(body, &mut |b| self.started_here(b));
@@ -1081,6 +1084,9 @@ impl Work {
                 "thread.go_on" | "task.spawn" | "task.join" | "task.join_all" => return,
                 "thread.start" => "the start of a thread that was made elsewhere",
                 "thread.with" | "thread.of" => "a thread that is kept",
+                "task.then" | "task.then_task" | "task.with" | "task.done" | "task.all_of" => {
+                    "what is to be done when a task has ended"
+                }
                 name if is_ours(name) => "a pool of threads that is kept",
                 _ => return,
             };

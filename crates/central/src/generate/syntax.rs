@@ -4,35 +4,106 @@ use super::edits::{At, Edits, at};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
 
 /// How many programs [`parsed`] remembers.
 const REMEMBERED: usize = 2;
 
+/// How much [`parsed`] reads until [`forget`] does anything.
+const ENOUGH: usize = 12_000_000;
+
+thread_local! {
+    /// The last texts, with what is in them.
+    static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
+    /// All that were read since [`forget`] let go of the others.
+    static TREES: RefCell<Vec<Weak<syn::File>>> = const { RefCell::new(Vec::new()) };
+    /// How much that was.
+    static READ: Cell<usize> = const { Cell::new(0) };
+    /// What the macros are given that someone asked for, by where they are among all that was read.
+    static GIVEN: RefCell<HashMap<String, Given>> = RefCell::default();
+    /// The memory of all that.
+    static KEPT: RefCell<Vec<*mut dyn Any>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Has something that was read stay in memory for as long as someone looks at the program: until
+/// [`forget`].
+pub fn kept<T: 'static>(read: T) -> &'static T {
+    let read = Box::into_raw(Box::new(read));
+    KEPT.with_borrow_mut(|kept| kept.push(read));
+    // SAFETY: it is there until `forget` finds that nobody looks at the program.
+    unsafe { &*read }
+}
+
+/// The expressions of a macro, if it has such.
+type Given = Option<Vec<&'static Expr>>;
+
+/// Lets go of the texts that were read, once they are many and nobody looks at one: each stays in
+/// memory, with the place of everything in it that someone asked for. No tree from before can say
+/// where it is after that.
+pub fn forget() {
+    if READ.get() > ENOUGH {
+        let_go();
+    }
+}
+
+fn let_go() {
+    LAST.with_borrow_mut(VecDeque::clear);
+    let unused = TREES.with_borrow(|all| all.iter().all(|tree| tree.strong_count() == 0));
+    if unused {
+        TREES.with_borrow_mut(Vec::clear);
+        GIVEN.with_borrow_mut(HashMap::clear);
+        for read in KEPT.take() {
+            // SAFETY: it is from a `Box` that only this list knows. Who has a loan of it from
+            // `kept` looks at the program that it is of, and nobody does.
+            drop(unsafe { Box::from_raw(read) });
+        }
+        proc_macro2::extra::invalidate_current_thread_spans();
+        READ.set(0);
+    }
+}
+
 /// The program as a tree. Many steps look at the same text, one after the other: it is read once.
 pub fn parsed(text: &str) -> Option<Rc<syn::File>> {
-    thread_local! {
-        static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
-    }
     let known = LAST.with_borrow(|last| last.iter().find(|(t, _)| t == text).map(|(_, file)| file.clone()));
     if known.is_some() {
         return known;
     }
+    READ.set(READ.get() + text.len());
+    // The tree of a large program takes a hundred megabytes: the oldest one goes first.
+    LAST.with_borrow_mut(|last| last.truncate(REMEMBERED - 1));
     let file = Rc::new(syn::parse_file(text).ok()?);
-    LAST.with_borrow_mut(|last| {
-        last.truncate(REMEMBERED - 1);
-        last.push_front((text.to_string(), file.clone()));
-    });
+    TREES.with_borrow_mut(|all| all.push(Rc::downgrade(&file)));
+    LAST.with_borrow_mut(|last| last.push_front((text.to_string(), file.clone())));
     Some(file)
 }
 
-/// The expressions that a macro is given. They stay in memory, as the program does.
-pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
-    let keep = |e: Expr| -> &'static Expr { Box::leak(Box::new(e)) };
+/// A function by itself as a tree.
+pub fn function(text: &str) -> syn::Result<syn::ImplItemFn> {
+    READ.set(READ.get() + text.len());
+    syn::parse_str(text)
+}
+
+/// The expressions that a macro is given, which are [`kept`].
+pub fn arguments(m: &syn::Macro) -> Given {
+    let place = format!("{:?}", m.delimiter.span().open());
+    // One that is in no text has no place.
+    if place.ends_with("(0..0)") {
+        return read_arguments(m);
+    }
+    if let Some(known) = GIVEN.with_borrow(|given| given.get(&place).cloned()) {
+        return known;
+    }
+    let given = read_arguments(m);
+    GIVEN.with_borrow_mut(|all| all.insert(place, given.clone()));
+    given
+}
+
+fn read_arguments(m: &syn::Macro) -> Given {
     if m.path.is_ident("matches") {
         let first = |input: syn::parse::ParseStream| {
             let e: Expr = input.parse()?;
@@ -43,10 +114,10 @@ pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
         let (e, rest) = m.parse_body_with(first).ok()?;
         let mut words = HashSet::new();
         names_in(rest, &mut words);
-        return (!words.contains("self") && !words.contains("world")).then(|| vec![keep(e)]);
+        return (!words.contains("self") && !words.contains("world")).then(|| vec![kept(e)]);
     }
     if let Ok(args) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-        return Some(args.into_iter().map(keep).collect());
+        return Some(args.into_iter().map(kept).collect());
     }
     let repeated = |input: syn::parse::ParseStream| {
         let item: Expr = input.parse()?;
@@ -54,7 +125,7 @@ pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
         let times: Expr = input.parse()?;
         Ok(vec![item, times])
     };
-    Some(m.parse_body_with(repeated).ok()?.into_iter().map(keep).collect())
+    Some(m.parse_body_with(repeated).ok()?.into_iter().map(kept).collect())
 }
 
 pub fn bare(e: &Expr) -> &Expr {
@@ -79,6 +150,14 @@ pub fn still(e: &Expr) -> bool {
         Expr::Unary(u) => still(&u.expr),
         Expr::Cast(c) => still(&c.expr),
         Expr::Struct(s) => s.rest.is_none() && s.fields.iter().all(|f| still(&f.expr)),
+        // `world.rows[row.0]`: the object that the name stands for, whatever it holds.
+        Expr::Index(i) => match (&*i.expr, &*i.index) {
+            (Expr::Field(pool), Expr::Field(id)) => {
+                let first = matches!(&id.member, syn::Member::Unnamed(n) if n.index == 0);
+                first && is_name(&pool.base, "world") && still(&id.base)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -125,7 +204,7 @@ pub fn first_in(e: &Expr, part: &At) -> bool {
                 of(&[&b.left, &b.right])
             }
         }
-        Expr::Call(c) => of(&c.args.iter().collect::<Vec<_>>()),
+        Expr::Call(c) => of(&std::iter::once(&*c.func).chain(&c.args).collect::<Vec<_>>()),
         Expr::MethodCall(c) => of(&std::iter::once(&*c.receiver).chain(&c.args).collect::<Vec<_>>()),
         Expr::Field(f) => of(&[&f.base]),
         Expr::Index(i) => of(&[&i.expr, &i.index]),
@@ -422,4 +501,26 @@ pub fn joined(text: &str) -> Option<String> {
     }
     out.push_str(&text[from..]);
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_let_go_of_once_nobody_looks_at_it() {
+        let text = "fn far() { assert!(place > 9); }";
+        let here = |file: &syn::File| {
+            let syn::Item::Fn(f) = &file.items[0] else { panic!("a function") };
+            let [syn::Stmt::Macro(m)] = &f.block.stmts[..] else { panic!("a macro") };
+            text[at(arguments(&m.mac).expect("a test")[0])].to_string()
+        };
+        let first = parsed(text).expect("it is Rust");
+        let_go();
+        assert_eq!((here(&first), KEPT.with_borrow(Vec::len)), ("place > 9".to_string(), 1));
+        drop(first);
+        let_go();
+        assert_eq!((READ.get(), KEPT.with_borrow(Vec::len)), (0, 0));
+        assert_eq!(here(&parsed(text).expect("it is Rust")), "place > 9");
+    }
 }

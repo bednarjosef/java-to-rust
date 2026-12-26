@@ -41,6 +41,13 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
                 *init = Some(std::mem::replace(value, nothing));
                 kept.line = body[first].line;
                 body[first] = kept;
+            } else if let StmtKind::Let { init, ty, .. } = &mut kept.kind
+                && held(ty)
+                && let Some((value, _)) = chosen(&body[first], &name, ty)
+            {
+                *init = Some(value);
+                kept.line = body[first].line;
+                body[first] = kept;
             } else {
                 body.insert(first, kept);
             }
@@ -51,6 +58,34 @@ pub fn sink(body: &mut Vec<Stmt>, names: &mut BTreeSet<String>) {
             sink(inner, names);
         }
         inner_bodies(s, &mut |b| sink(b, names));
+    }
+}
+
+/// Whether it makes a difference if the local has the value, or only looks at it where it is.
+fn held(ty: &Type) -> bool {
+    use Type::*;
+    matches!(ty, Class(..) | List(_) | Array(_) | Deque(_) | Set(_) | Map(..))
+}
+
+/// The value that the statement gives the local in each of its ways, and that is all that it does:
+/// `if (early) all = first; else all = second;`. With it the number of an expression that is gone.
+fn chosen(s: &Stmt, name: &str, ty: &Type) -> Option<(Expr, ExprId)> {
+    match &s.kind {
+        StmtKind::Expr(Expr { id, kind: ExprKind::Assign { target, value }, .. }) => {
+            let gives = matches!(&target.kind, ExprKind::Local(n) if n == name) && !names_it(value, name);
+            gives.then(|| ((**value).clone(), *id))
+        }
+        StmtKind::Block(body) => match &body[..] {
+            [only] => chosen(only, name, ty),
+            _ => None,
+        },
+        StmtKind::If { c, t, e } if !names_it(c, name) => {
+            let ([t], [e]) = (&t[..], &e[..]) else { return None };
+            let ((t, id), (e, left)) = (chosen(t, name, ty)?, chosen(e, name, ty)?);
+            let kind = ExprKind::Cond { c: Box::new(c.clone()), t: Box::new(t), e: Box::new(e) };
+            Some((Expr { id, ty: ty.clone(), line: s.line, kind }, left))
+        }
+        _ => None,
     }
 }
 
@@ -107,6 +142,7 @@ fn constant(e: &Expr) -> bool {
 /// Moves the declaration into the blocks of the statement that name the local, if nothing else in it
 /// does, and no block hands a value on to when it runs again.
 fn enter(s: &mut Stmt, declared: &Stmt, name: &str, names: &mut BTreeSet<String>) -> bool {
+    asked_inside(s, name);
     let mut outside = false;
     own_exprs(s, &mut |e| outside |= names_it(e, name));
     let again = match &s.kind {
@@ -142,6 +178,24 @@ fn enter(s: &mut Stmt, declared: &Stmt, name: &str, names: &mut BTreeSet<String>
         list.insert(0, declared);
     }
     true
+}
+
+/// A loop whose test is after its body has it at the end of the body, where it asks for a local that
+/// each round gives a value of its own.
+fn asked_inside(s: &mut Stmt, name: &str) {
+    let line = s.line;
+    if let StmtKind::Loop { cond, update, body, after, .. } = &mut s.kind
+        && *after
+        && update.is_empty()
+        && !goes_on(body)
+        && Look(name).block(body, false) == Some(true)
+        && let Some(test) = cond.take_if(|c| names_it(c, name))
+    {
+        let leave = vec![Stmt { line, kind: StmtKind::Break(None) }];
+        let c = crate::tidy::opposite(&test);
+        body.push(Stmt { line, kind: StmtKind::If { c, t: leave, e: Vec::new() } });
+        *after = false;
+    }
 }
 
 /// The lists of statements directly in the statement.

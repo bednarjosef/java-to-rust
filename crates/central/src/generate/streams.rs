@@ -91,6 +91,10 @@ impl Gen<'_> {
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
                 "list.view" | "same_value" => return self.source(&args[0]),
+                // What is only gone over is the array itself.
+                "array.to_list" if args.len() == 1 && matches!(args[0].kind, ExprKind::Local(_)) => {
+                    return self.source(&args[0]);
+                }
                 "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
@@ -199,6 +203,16 @@ impl Gen<'_> {
         s
     }
 
+    /// A copy of what the name lends, for a place of the second type.
+    pub fn cloned_into(&mut self, name: &str, (from, to): (Ty, Ty)) -> String {
+        if self.f.shape(from) != self.f.shape(to) {
+            return self.cloned(name, from);
+        }
+        let words = self.is_text(from) && self.is_copy(from) && self.f.dynamic(to) && !self.f.null(from);
+        let code = if words { format!("{name}.to_string()") } else { self.cloned(name, from) };
+        if self.f.null(to) && !self.f.null(from) { format!("Some({code})") } else { code }
+    }
+
     /// The iterator's elements as values of their own, for a place of type `elem`.
     pub fn owned_items(&mut self, s: Items, elem: Ty) -> String {
         let null = self.f.null(elem) && !self.f.null(s.elem);
@@ -208,14 +222,15 @@ impl Gen<'_> {
         }
         let mut code = s.code;
         if s.pair {
-            let (kt, vt) = (self.f.arg(s.elem, 0), self.f.arg(s.elem, 1));
-            let (k, v) = (self.cloned("k", kt), self.cloned("v", vt));
+            let into = if self.f.node(elem).args.len() == 2 { elem } else { s.elem };
+            let part = |g: &Self, i: usize| (g.f.arg(s.elem, i), g.f.arg(into, i));
+            let (k, v) = (self.cloned_into("k", part(self, 0)), self.cloned_into("v", part(self, 1)));
             code = format!("{code}.map(|(k, v)| ({k}, {v}))");
         } else if s.mode != Mode::Own {
             if !self.is_value(s.elem)
                 && let Some(r) = self.sharing(s.elem)
             {
-                self.d.repair(r);
+                self.repair(r);
             }
             code = if self.is_copy(s.elem) {
                 super::queues::copied(&code)
@@ -303,7 +318,7 @@ impl Gen<'_> {
     }
 
     /// Tuples that are made on the way as values of their own.
-    fn whole(&mut self, s: Items) -> Items {
+    pub fn whole(&mut self, s: Items) -> Items {
         if s.parts.is_empty() {
             return s;
         }
@@ -329,7 +344,7 @@ impl Gen<'_> {
             if !self.is_value(part)
                 && let Some(r) = self.sharing(part)
             {
-                self.d.repair(r);
+                self.repair(r);
             }
         }
         let code = format!("{}.clone()", tight(&v.code, v.prec, ATOM));
@@ -617,6 +632,12 @@ impl Gen<'_> {
             "stream.distinct" => {
                 let s = self.stream(&args[0]);
                 let s = self.whole(s);
+                if self.asked_about(s.elem).is_some() {
+                    let elem = s.elem;
+                    let items = self.owned_items(s, elem);
+                    let all = self.distinct_by_equals(elem, &items).unwrap_or_default();
+                    return of(format!("{all}.into_iter()"), elem, Mode::Own);
+                }
                 self.need(s.elem, "PartialEq", 0);
                 self.need(s.elem, "Hash", 0);
                 let copy = if s.mode != Mode::Own || self.is_copy(s.elem) { "*it" } else { "it.clone()" };
@@ -919,6 +940,10 @@ impl Gen<'_> {
             }
             "into.set" | "into.collection" => {
                 let elem = self.f.arg(to, 0);
+                if let Some(class) = self.by_equals(to) {
+                    let items = self.owned_items(s, elem);
+                    return self.all_by_equals(&class, to, &items).code;
+                }
                 if matches!(self.f.shape(to), Shape::Set) {
                     self.need_key(to);
                 }
@@ -1007,7 +1032,10 @@ impl Gen<'_> {
                 self.to_own(Val { null: true, ..v }, None, true, dynamic).0
             }
             "into.map" => {
-                self.need_key(to);
+                let by_equals = self.by_equals(to).is_some();
+                if !by_equals {
+                    self.need_key(to);
+                }
                 let vt = self.f.arg(to, 1);
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
                 let whole = self.container_ty(to);
@@ -1023,6 +1051,9 @@ impl Gen<'_> {
                     },
                     _ => None,
                 });
+                if by_equals && (args.len() < 3 || kept.is_some()) {
+                    return self.mapped_by_equals(&s.code, (&p, &k, &v), kept == Some(0), to);
+                }
                 // A map takes the last value of a key, in the key's first place.
                 if args.len() < 3 || kept == Some(1) {
                     return format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code);
@@ -1051,19 +1082,23 @@ impl Gen<'_> {
                 )
             }
             "into.linked_counts" => {
-                self.need_key(to);
                 let kt = self.f.arg(to, 0);
                 let kind = self.container_ty(to);
                 let new = kind.split('<').next().unwrap_or("").to_string();
                 let (counts, item) = (self.free_name("counts"), self.free_name("item"));
                 let code = self.owned_items(s, kt);
+                if let Some((lets, place)) = self.entry_by_equals(to, &counts, &item, "0") {
+                    return format!(
+                        "{{\nlet mut {counts} = {new}::new();\nfor {item} in {code} {{\n{lets}*{place} += 1;\n}}\n{counts}\n}}"
+                    );
+                }
+                self.need_key(to);
                 let place = self.place_of(&self.own_val(counts.clone(), ATOM, to), &item, "0");
                 format!(
                     "{{\nlet mut {counts}: {kind} = {new}::new();\nfor {item} in {code} {{\n*{place} += 1;\n}}\n{counts}\n}}"
                 )
             }
             "into.linked_map" => {
-                self.need_key(to);
                 let s = match (&args[0].kind, &args[1].kind) {
                     (ExprKind::Lambda { .. }, ExprKind::Lambda { .. }) => {
                         let s = self.settled(s, &args[0]);
@@ -1072,13 +1107,16 @@ impl Gen<'_> {
                     _ => self.whole(s),
                 };
                 let (p, k, v) = self.key_and_value(&s, &args[0], &args[1], to);
+                if self.by_equals(to).is_some() {
+                    return self.mapped_by_equals(&s.code, (&p, &k, &v), false, to);
+                }
+                self.need_key(to);
                 let whole = self.container_ty(to);
                 let kind = whole.split('<').next().unwrap_or("").to_string();
                 format!("{}.map(|{p}| ({k}, {v})).collect::<{kind}<_, _>>()", s.code)
             }
             "into.groups" | "into.halves" => {
                 let (kt, vt) = (self.f.arg(to, 0), self.f.arg(to, 1));
-                self.need_key(to);
                 let kind = self.container_ty(to);
                 let head = kind.split('<').next().unwrap_or("").to_string();
                 let groups = self.free_name("groups");
@@ -1098,7 +1136,21 @@ impl Gen<'_> {
                     parts: s.parts.clone(),
                 };
                 let halves = name == "into.halves";
-                if let Some(sink) = self.sink(&elem, &item, inner, vt) {
+                let sink = self.sink(&elem, &item, inner, vt);
+                if let Some(sink) = &sink
+                    && !halves
+                {
+                    self.names_used.insert(item.clone());
+                    if let Some((lets, place)) = self.entry_by_equals(to, &groups, &k.code, &sink.empty) {
+                        let add = (sink.add)(&place, &item);
+                        return format!(
+                            "{{\nlet mut {groups}: {kind} = {head}::new();\nfor {p} in {} {{\n{lets}{add};\n}}\n{groups}\n}}",
+                            s.code
+                        );
+                    }
+                }
+                self.need_key(to);
+                if let Some(sink) = sink {
                     let place = match sink.empty.as_str() {
                         "Default::default()" => format!("{groups}.entry({}).or_default()", k.code),
                         empty => format!("{groups}.entry({}).or_insert({empty})", k.code),
@@ -1152,6 +1204,36 @@ impl Gen<'_> {
             }
             _ => self.error(format!("the collector {name}")),
         }
+    }
+
+    /// A map of what the pattern gives for each element, where the keys say what is equal.
+    fn mapped_by_equals(
+        &mut self,
+        from: &str,
+        (p, key, value): (&str, &str, &str),
+        keeps: bool,
+        to: Ty,
+    ) -> String {
+        let map = self.free_name("map");
+        let line = match keeps {
+            true => {
+                let entry = self.entry_by_equals(to, &map, key, value);
+                entry.map(|(lets, entry)| format!("{lets}{entry};"))
+            }
+            false => self.put_by_equals_of(to, &map, key, value),
+        };
+        let new = self.equal_container(true);
+        format!(
+            "{{\nlet mut {map} = {new}::new();\nfor {p} in {from} {{\n{}\n}}\n{map}\n}}",
+            line.unwrap_or_default()
+        )
+    }
+
+    /// How a set in a map takes one more element, where its elements say what is equal.
+    fn added_by_equals(&mut self, to: Ty, item: &str) -> Option<Add> {
+        let set = self.free_name("set");
+        let (lets, add) = self.set_by_equals(to, &set, item)?;
+        Some(Box::new(move |place, _| format!("let {set} = {place};\n{lets}{add}")))
     }
 
     /// One pattern for an element, and the key and the value that two functions make of it.
@@ -1220,8 +1302,11 @@ impl Gen<'_> {
                 Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.push({x})")) })
             }
             "into.set" if !s.pair => {
-                self.need_key(to);
                 let x = own(self, s, to);
+                if let Some(add) = self.added_by_equals(to, &x) {
+                    return Some(Sink { empty: default, add });
+                }
+                self.need_key(to);
                 Some(Sink { empty: default, add: Box::new(move |p, _| format!("{p}.insert({x})")) })
             }
             "into.count" => Some(Sink { empty: "0".into(), add: Box::new(|p, _| format!("*{p} += 1")) }),
@@ -1239,6 +1324,9 @@ impl Gen<'_> {
                 let (_, x) = self.renamed(&args[0], s, item);
                 let set = matches!(&args[1].kind, ExprKind::Op(n, _) if n == "into.set");
                 if set {
+                    if let Some(add) = self.added_by_equals(to, &x.code) {
+                        return Some(Sink { empty: default, add });
+                    }
                     self.need_key(to);
                 }
                 let push = if set { "insert" } else { "push" };

@@ -83,7 +83,7 @@ final class Sequences extends com.sun.tools.javac.tree.TreeTranslator {
     @Override
     public void visitReturn(JCReturn r) {
         super.visitReturn(r);
-        if (r.expr != null && !later && method != null) {
+        if (r.expr != null && !later && method != null && method.sym != null) {
             r.expr = text(r.expr, method.sym.type.getReturnType(), true);
         }
     }

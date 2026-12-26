@@ -131,6 +131,12 @@ final class Iterators {
                 exact.add(TreeInfo.skipParens(asked));
             }
             super.visitApply(m);
+            if (m.meth instanceof JCFieldAccess f && f.name.contentEquals("forEachRemaining") && m.args.size() == 1
+                    && calls(f.selected, "spliterator") == null) {
+                m.meth = Library.qualified(JavaFrontend.maker.at(m.pos), WALK + ".rest", m.pos);
+                m.args = m.args.prepend(f.selected);
+                return;
+            }
             JCExpression items = exact.contains(m) ? null : calls(m, "iterator");
             if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super")) && !endless(items)) {
                 result = walk("of", items);

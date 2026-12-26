@@ -146,7 +146,7 @@ pub fn orderly(p: &Closed) -> BTreeSet<MethodKey> {
                         && (p.declared.contains(&(c.clone(), k.1.clone()))
                             || p.methods.contains_key(&(c.clone(), k.1.clone())))
                 });
-        if alone && m.ret == Type::I32 && k.1 != "compareTo/1" && k.1 != "hashCode/0" && *k != p.entry {
+        if alone && m.ret == Type::I32 && k.1 != "hashCode/0" && *k != p.entry {
             out.insert(k.clone());
         }
     }
@@ -181,7 +181,8 @@ pub fn orderly(p: &Closed) -> BTreeSet<MethodKey> {
                 *uses.entry(k).or_default() += if asked.contains(&id) { 1 } else { -1 };
             }
         }
-        out.retain(|k| uses.get(k).is_some_and(|n| *n > 0));
+        // What sorts the objects asks for their natural order without a call.
+        out.retain(|k| uses.get(k).map_or(k.1 == "compareTo/1", |n| *n > 0));
         for s in p.statics.iter().filter_map(|s| s.init.as_ref()) {
             walk_expr(s, &mut |e| _ = called(p, e).map(|k| out.remove(&k)), &mut |_| {});
         }

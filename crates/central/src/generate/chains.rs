@@ -238,6 +238,19 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
     calm.then_some((steps, end))
 }
 
+/// How many names a closure has at most.
+const NAMES: usize = 3;
+
+/// Whether what the loop looks for is some names and then tests that use them, which one closure can
+/// have. `found`: they are for what is there, not for what is missing.
+fn names_first(steps: &[Step], found: bool) -> bool {
+    let rest = steps.iter().skip_while(|s| matches!(s, Step::Test(..)));
+    let names = rest.clone().take_while(|s| matches!(s, Step::Name(..))).count();
+    let tests: Vec<&Step> = rest.skip(names).collect();
+    let plain = tests.iter().all(|s| matches!(s, Step::Test(..)));
+    (1..=NAMES).contains(&names) && plain && (tests.len() == 1 || found && !tests.is_empty())
+}
+
 fn ending<'a>(goal: &Goal, body: &'a [Stmt], steps: &mut Vec<Step<'a>>) -> Option<End<'a>> {
     let (act, ends) = match body {
         [act] => (act, false),
@@ -761,7 +774,15 @@ impl Gen<'_> {
         self.asking = false;
         let pre = std::mem::take(&mut self.pre);
         let top = std::mem::replace(&mut self.top, false);
-        let worth = self.worth_of(&goal, round, &steps, end);
+        let kept = (self.locals.clone(), self.narrow.clone(), self.pre.clone(), self.errors.clone());
+        let mut worth = self.worth_of(&goal, round, &steps, end, false);
+        if worth.is_none()
+            && let End::Any(found) = end
+            && names_first(&steps, found)
+        {
+            (self.locals, self.narrow, self.pre, self.errors) = kept;
+            worth = self.worth_of(&goal, round, &steps, end, true);
+        }
         let calm = self.pre.is_empty();
         self.pre = pre;
         self.top = top;
@@ -770,13 +791,22 @@ impl Gen<'_> {
         self.worth.is_some()
     }
 
-    fn worth_of(&mut self, goal: &Goal, round: &Round, steps: &[Step], end: End) -> Option<Worth> {
+    /// `inside`: the closure of the last step has the names, `|i| { let d = all[i] - i; d == 0 }`.
+    fn worth_of(
+        &mut self,
+        goal: &Goal,
+        round: &Round,
+        steps: &[Step],
+        end: End,
+        inside: bool,
+    ) -> Option<Worth> {
         let mut chain = Chain {
             code: iterator(round.items, round.mode),
             pattern: round.pattern.to_string(),
             mode: round.mode,
             copy: round.copy,
             tests: Vec::new(),
+            names: String::new(),
             gone: Vec::new(),
             broken: false,
         };
@@ -785,6 +815,9 @@ impl Gen<'_> {
         for (i, step) in steps.iter().enumerate() {
             match step {
                 Step::Test(test, holds) => {
+                    if inside && !named.is_empty() {
+                        chain.names = self.stmts(&std::mem::take(&mut named), &Tail::None);
+                    }
                     // The last test for whether there is none is what the others lack.
                     let all = Some(i) == lasting && matches!(end, End::Any(false));
                     if all {
@@ -792,6 +825,12 @@ impl Gen<'_> {
                     }
                     let (code, prec) = if *holds != all { self.prim(test) } else { self.negated(test) };
                     chain.test(tight(&code, prec, BOTH + 1));
+                }
+                Step::Name(name, init) if inside => {
+                    chain.filter()?;
+                    let ty = init.ty.clone();
+                    let kind = StmtKind::Let { name: name.to_string(), ty, init: Some((*init).clone()) };
+                    named.push(Stmt { line: init.line, kind });
                 }
                 Step::Name(name, init) if lasting.is_some_and(|l| i < l) => {
                     chain.filter()?;
@@ -1250,6 +1289,8 @@ struct Chain {
     copy: bool,
     /// Tests that are not in it yet.
     tests: Vec<String>,
+    /// The names that they use, as statements.
+    names: String,
     /// Names that a step before has taken away.
     gone: Vec<String>,
     /// Something reads one of them.
@@ -1311,6 +1352,11 @@ impl Chain {
     /// Whether one of the elements passes the tests, or all of them do.
     fn any(&mut self, found: bool) -> String {
         let tests = self.tests.join(" && ");
+        let how = if found { "any" } else { "all" };
+        if !self.names.is_empty() {
+            let body = format!("{{\n{}{tests}\n}}", self.names);
+            return format!("{}.{how}(|{}| {body})", self.code, fit(&self.pattern, &body));
+        }
         if found
             && let Some(list) = self.code.strip_suffix(".iter()")
             && let Some(x) = self.pattern.strip_prefix('&')
@@ -1323,7 +1369,6 @@ impl Chain {
                 if one.contains(' ') { format!("({one})") } else { one.into() }
             );
         }
-        let how = if found { "any" } else { "all" };
         format!("{}.{how}(|{}| {tests})", self.code, fit(&self.pattern, &tests))
     }
 }

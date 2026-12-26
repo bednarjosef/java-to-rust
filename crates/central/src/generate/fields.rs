@@ -20,6 +20,9 @@ const LINES: usize = 80;
 /// How many values are empty at first where that is said of all of them at once.
 const EMPTY: usize = 6;
 
+/// How many there are at least where the object has nothing else.
+const ALL_EMPTY: usize = 3;
+
 /// How many fields an object has from another one at least where only the others are said.
 const KEPT: usize = 3;
 
@@ -792,7 +795,7 @@ fn named_at(code: proc_macro2::TokenStream, name: &syn::Ident, out: &mut Vec<At>
 }
 
 /// Whether the value is what a thing of its type is that nothing was put into.
-fn empty(e: &Expr) -> bool {
+pub fn empty(e: &Expr) -> bool {
     match e {
         Expr::Lit(l) => match &l.lit {
             syn::Lit::Int(n) => n.base10_digits() == "0",
@@ -807,15 +810,15 @@ fn empty(e: &Expr) -> bool {
 }
 
 /// The structs of the program, by their names.
-struct Structs<'a> {
-    all: HashMap<String, &'a syn::ItemStruct>,
+pub struct Structs<'a> {
+    pub all: HashMap<String, &'a syn::ItemStruct>,
     names: HashMap<String, &'a syn::Type>,
     /// Those that can be made with nothing in them already.
-    has: HashSet<String>,
+    pub has: HashSet<String>,
 }
 
 impl<'a> Structs<'a> {
-    fn of(file: &'a syn::File) -> Structs<'a> {
+    pub fn of(file: &'a syn::File) -> Structs<'a> {
         let mut out = Structs { all: HashMap::new(), names: HashMap::new(), has: HashSet::new() };
         for item in &file.items {
             match item {
@@ -867,7 +870,7 @@ impl<'a> Structs<'a> {
     }
 
     /// Whether the struct has an empty form that costs nothing to make.
-    fn able(&self, name: &str) -> bool {
+    pub fn able(&self, name: &str) -> bool {
         self.all.get(name).is_some_and(|s| {
             s.generics.params.is_empty()
                 && matches!(s.fields, syn::Fields::Named(_))
@@ -875,7 +878,8 @@ impl<'a> Structs<'a> {
         })
     }
 
-    fn empty(&self, ty: &syn::Type, depth: usize) -> bool {
+    /// Whether a thing of the type can have nothing in it.
+    pub fn empty(&self, ty: &syn::Type, depth: usize) -> bool {
         const PLAIN: [&str; 29] = [
             "i8",
             "i16",
@@ -953,7 +957,8 @@ impl<'a> Visit<'a> for Long<'a, '_> {
         };
         if let Some(of) = of
             && s.rest.is_none()
-            && s.fields.iter().filter(|f| empty(&f.expr)).count() >= EMPTY
+            && let fields = s.fields.iter().filter(|f| empty(&f.expr)).count()
+            && fields >= if fields == s.fields.len() { ALL_EMPTY } else { EMPTY }
             && self.structs.able(&of)
         {
             self.found.push((of, s));

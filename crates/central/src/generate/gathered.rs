@@ -117,8 +117,7 @@ fn made(s: &Stmt) -> Option<New<'_>> {
     if let Expr::Macro(m) = &*init.expr {
         let [zero, n] = arguments(&m.mac).filter(|_| m.mac.path.is_ident("vec"))?[..] else { return None };
         // `vec![a, b]` is no such list.
-        let is =
-            m.mac.tokens.clone().into_iter().any(|t| t.to_string() == ";") && matches!(zero, Expr::Lit(_));
+        let is = m.mac.tokens.clone().into_iter().any(|t| t.to_string() == ";") && is_still(zero);
         return is.then(|| New { name, said, of: "Vec".into(), room: None, zeros: Some(n.clone()) });
     }
     let Expr::Call(c) = &*init.expr else { return None };

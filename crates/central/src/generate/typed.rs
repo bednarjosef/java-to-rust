@@ -72,6 +72,11 @@ impl Types {
         self.fields.get(of)?.get(name)
     }
 
+    /// What a method of a type gives.
+    pub fn gives(&self, of: &str, method: &str) -> Option<Type> {
+        Some(plain(own(self.returns.get(&(of.to_string(), method.to_string()))?, of)))
+    }
+
     /// The structs that have such a field.
     pub fn with(&self, field: &str) -> Vec<String> {
         self.fields.iter().filter(|(_, f)| f.contains_key(field)).map(|(of, _)| of.clone()).collect()
@@ -129,10 +134,16 @@ impl Types {
             Expr::Binary(b) => match b.op {
                 BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => {
                     // A number that is written out has the type of the other one.
-                    self.look(&b.left, locals, deep).or_else(|| self.look(&b.right, locals, deep))?
+                    let known = |e: &Expr| self.look(e, locals, deep);
+                    let left = known(&b.left);
+                    match left.as_ref().is_none_or(|t| type_name(t).is_some_and(|n| n == NUMBER)) {
+                        true => known(&b.right).or(left)?,
+                        false => left?,
+                    }
                 }
                 _ => return None,
             },
+            Expr::Lit(l) => literal(&l.lit)?,
             Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
             Expr::Array(a) => {
                 let (n, inside) = (a.elems.len(), a.elems.first().and_then(|e| self.look(e, locals, deep)));
@@ -193,6 +204,21 @@ impl Types {
     }
 }
 
+/// The type of a number that does not say which.
+pub const NUMBER: &str = "number";
+
+fn literal(l: &syn::Lit) -> Option<Type> {
+    match l {
+        syn::Lit::Int(n) if !n.suffix().is_empty() => named(n.suffix()),
+        syn::Lit::Float(n) if !n.suffix().is_empty() => named(n.suffix()),
+        syn::Lit::Int(_) | syn::Lit::Float(_) => named(NUMBER),
+        syn::Lit::Bool(_) => named("bool"),
+        syn::Lit::Char(_) => named("char"),
+        syn::Lit::Str(_) => named("&str"),
+        _ => None,
+    }
+}
+
 /// Whether it is a list with nothing in it yet.
 fn is_made_empty(e: &Expr) -> bool {
     let Expr::Call(c) = e else { return false };
@@ -241,6 +267,16 @@ fn part(ty: &Type, n: usize) -> Option<Type> {
     types.nth(n).cloned()
 }
 
+/// `items` for `items.iter().enumerate().skip(1)`.
+fn numbered(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = e else { return None };
+    match m.method.to_string().as_str() {
+        "enumerate" => Some(&m.receiver),
+        "skip" | "take" | "rev" | "filter" | "skip_while" | "take_while" => numbered(&m.receiver),
+        _ => None,
+    }
+}
+
 /// What a list has, and the values of a map.
 pub fn element(ty: &Type) -> Option<Type> {
     match ty {
@@ -259,6 +295,17 @@ impl<'a> Locals<'a> {
         &self.of
     }
 
+    /// Whether the name stands for a local at the place.
+    pub fn has(&self, name: &str, place: usize) -> bool {
+        self.all.iter().any(|l| l.name == name && l.from <= place && place < l.to)
+    }
+
+    /// Where what the name stands for at a place gets the name; that of a parameter is 0.
+    pub fn begins(&self, name: &str, place: usize) -> usize {
+        let known = self.all.iter().rfind(|l| l.name == name && l.from <= place && place < l.to);
+        known.map_or(0, |l| l.from)
+    }
+
     pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {
         let mut locals = Locals { of: of.to_string(), all: Vec::new(), put: Vec::new() };
         for input in &sig.inputs {
@@ -270,6 +317,12 @@ impl<'a> Locals<'a> {
         }
         locals.visit_block(block);
         locals
+    }
+
+    /// Where the thing begins that has the name at a place in the text.
+    pub fn known_from(&self, name: &str, here: usize) -> Option<usize> {
+        let known = self.all.iter().rfind(|l| l.name == name && l.from <= here && here < l.to);
+        known.map(|l| l.from)
     }
 
     fn add(&mut self, name: String, from: usize, source: Source<'a>) {
@@ -297,7 +350,7 @@ impl<'a> Locals<'a> {
             // `for (name, value) in &map`
             (Pat::Tuple(t), Source::Element(e)) if t.elems.len() == 2 => {
                 self.known(&t.elems[0], from, Source::Unknown);
-                self.known(&t.elems[1], from, Source::Element(e));
+                self.known(&t.elems[1], from, Source::Element(numbered(e).unwrap_or(e)));
             }
             (Pat::Struct(s), _) => {
                 let of = s.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();

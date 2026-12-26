@@ -5,11 +5,15 @@
 //! without what the rest of them already says.
 
 use super::edits::{At, Edits, at};
+use super::rounds::each_function;
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
+use super::spared::{is_constant, is_one};
+use super::syntax::{
+    all_functions, arguments, bare, is_assignment, is_name, parsed, renamed, times, type_name,
+};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
@@ -19,17 +23,31 @@ const ROUNDS: usize = 6;
 /// How many parts a condition has at most that is turned round for an `assert!`.
 const PARTS: usize = 3;
 
+/// How long an arm is at most that is written without a block around what it does.
+const ARM: usize = 76;
+
+/// Methods of the library that give nothing.
+const SILENT: [&str; 12] = [
+    "clear",
+    "extend",
+    "fill",
+    "push",
+    "push_back",
+    "push_front",
+    "push_str",
+    "retain",
+    "reverse",
+    "sort",
+    "swap",
+    "truncate",
+];
+
+/// Methods of the library that give something, which one of the program can be called like.
+const GIVING: [&str; 8] =
+    ["insert", "pop", "pop_back", "pop_front", "push_within_capacity", "remove", "replace", "take"];
+
 /// The program with what can be said plainly.
 pub fn plainly(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(next);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
@@ -40,18 +58,29 @@ fn once(text: &str) -> Option<String> {
             numbers.insert(c.ident.to_string(), n);
         }
     }
-    let mut edits = Edits::new(text);
-    let mut any = false;
-    for (of, _, sig, block) in all_functions(&file) {
-        let locals = Locals::new(&of, sig, block);
-        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, found: Vec::new() };
-        look.visit_block(block);
-        any |= !look.found.is_empty();
+    let mut silent: HashSet<String> = SILENT.iter().map(ToString::to_string).collect();
+    let mut giving: HashSet<String> = GIVING.iter().map(ToString::to_string).collect();
+    for (_, _, sig, _) in all_functions(&file) {
+        let gives = !matches!(sig.output, syn::ReturnType::Default);
+        if gives { &mut giving } else { &mut silent }.insert(sig.ident.to_string());
+    }
+    silent.retain(|name| !giving.contains(name));
+    let own: HashSet<String> = all_functions(&file).map(|f| f.2.ident.to_string()).collect();
+    each_function(text, &[(); ROUNDS], &mut |f, ()| {
+        let locals = Locals::new(f.of, f.sig, f.block);
+        let (types, numbers) = (&types, &numbers);
+        let found = Vec::new();
+        let (silent, own) = (&silent, &own);
+        let mut look = Look { text: f.text, types, locals: &locals, numbers, own, silent, found };
+        look.visit_block(f.block);
+        look.last(f.sig, f.block);
+        let mut edits = Edits::new(f.text);
+        let any = !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
         }
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+        any.then_some(edits)
+    })
 }
 
 /// The program without the empty lines that statements left behind which are gone.
@@ -81,12 +110,47 @@ pub fn without_gaps(text: &str) -> Option<String> {
     any.then(|| edits.rendered(&(0..text.len())))
 }
 
+/// The program with each type before what is implemented for it.
+pub fn defined_first(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let defined = |i: &syn::Item| match i {
+        syn::Item::Struct(s) => Some(s.ident.to_string()),
+        syn::Item::Enum(e) => Some(e.ident.to_string()),
+        _ => None,
+    };
+    // Each item with the comments before it.
+    let mut ends = vec![0];
+    ends.extend(file.items.iter().map(|i| at(i).end));
+    let mut order: Vec<usize> = (0..file.items.len()).collect();
+    for (i, item) in file.items.iter().enumerate() {
+        let Some(name) = defined(item) else { continue };
+        let of = |i: &usize| matches!(&file.items[*i], syn::Item::Impl(b) if type_name(&b.self_ty).is_some_and(|n| n == name));
+        let first = order.iter().position(of);
+        let own = order.iter().position(|n| *n == i)?;
+        // What stands before the first item belongs to the file.
+        if let Some(first) = first.filter(|first| *first < own && order[*first] > 0) {
+            order.remove(own);
+            order.insert(first, i);
+        }
+    }
+    if order.is_sorted() {
+        return None;
+    }
+    let mut out: String = order.iter().map(|i| &text[ends[*i]..ends[i + 1]]).collect();
+    out.push_str(&text[*ends.last()?..]);
+    Some(out)
+}
+
 struct Look<'t> {
     text: &'t str,
     types: &'t Types,
     locals: &'t Locals<'t>,
     /// The constants that are whole numbers.
     numbers: &'t HashMap<String, i128>,
+    /// The names of the program's own functions.
+    own: &'t HashSet<String>,
+    /// The functions that give nothing, by their names.
+    silent: &'t HashSet<String>,
     found: Vec<(At, String)>,
 }
 
@@ -137,6 +201,39 @@ pub fn is_quiet(e: &Expr) -> bool {
     }
 }
 
+/// Where the values go in a text that is filled in, one for each. `None`, where some have a place by
+/// a number or a name.
+fn places(form: &str, given: &[&Expr]) -> Option<Vec<At>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = form[from..].find(['{', '}', '\\']).map(|i| i + from) {
+        let rest = &form[i..];
+        if rest.starts_with("{{") || rest.starts_with("}}") {
+            from = i + 2;
+            continue;
+        }
+        if rest.starts_with("\\u{") {
+            from = i + rest.find('}')? + 1;
+            continue;
+        }
+        if rest.starts_with('\\') {
+            from = i + 2;
+            continue;
+        }
+        let end = i + rest.find('}')? + 1;
+        let (name, how) = form[i + 1..end - 1].split_once(':').unwrap_or((&form[i + 1..end - 1], ""));
+        if name.starts_with(|c: char| c.is_ascii_digit()) || how.contains(['$', '*']) {
+            return None;
+        }
+        if name.is_empty() {
+            out.push(i..end);
+        }
+        from = end;
+    }
+    let named = given.iter().any(|e| matches!(e, Expr::Assign(_)));
+    (!named && out.len() == given.len()).then_some(out)
+}
+
 /// Whether there is a pattern in the condition.
 fn has_pattern(e: &Expr) -> bool {
     match e {
@@ -145,6 +242,11 @@ fn has_pattern(e: &Expr) -> bool {
         Expr::Paren(p) => has_pattern(&p.expr),
         _ => false,
     }
+}
+
+/// The text as the left side of a comparison: `(n as usize) < size`, as `usize < ..` begins a type.
+pub fn before(text: &str, e: &Expr, op: &str) -> String {
+    if op == "<" && matches!(e, Expr::Cast(_)) { format!("({text})") } else { text.to_string() }
 }
 
 /// How tightly the expression holds together: 0 for `||`, 1 for `&&`, 2 for comparisons, and 3.
@@ -196,7 +298,42 @@ fn set_of(e: &Expr) -> Option<Vec<&Expr>> {
     Some(a.elems.iter().collect())
 }
 
+/// The last name of a type without what is in it, and the first type in it.
+fn head(t: &syn::Type) -> Option<(&syn::Ident, Option<&syn::Type>)> {
+    let syn::Type::Path(p) = t else { return None };
+    let last = p.path.segments.last()?;
+    let inner = match &last.arguments {
+        syn::PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| match a {
+            syn::GenericArgument::Type(t) => Some(t),
+            _ => None,
+        }),
+        _ => None,
+    };
+    Some((&last.ident, inner))
+}
+
 impl Look<'_> {
+    /// `let all: Vec<_> = numbers.collect(); all` at the end of a function that says what it gives.
+    fn last(&mut self, sig: &syn::Signature, block: &Block) {
+        let [.., Stmt::Local(l), Stmt::Expr(e, None)] = &block.stmts[..] else { return };
+        let (Pat::Type(p), Some(init), syn::ReturnType::Type(_, ret)) = (&l.pat, &l.init, &sig.output) else {
+            return;
+        };
+        let Pat::Ident(name) = &*p.pat else { return };
+        let (value, ret) = match e {
+            Expr::Call(c) if matches!(self.at(&*c.func), "Ok" | "Some") && c.args.len() == 1 => {
+                (&c.args[0], head(ret).and_then(|h| h.1))
+            }
+            e => (e, Some(&**ret)),
+        };
+        let same = ret.and_then(head).zip(head(&p.ty)).is_some_and(|(a, b)| a.0 == b.0);
+        if same && is_name(value, &name.ident.to_string()) && init.diverge.is_none() && l.attrs.is_empty() {
+            let (all, place) = (at(l).start..at(e).end, at(value));
+            let (before, after) = (&self.text[at(e).start..place.start], &self.text[place.end..all.end]);
+            self.found.push((all, format!("{before}{}{after}", self.at(&*init.expr))));
+        }
+    }
+
     fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
@@ -231,7 +368,7 @@ impl Look<'_> {
                     BinOp::Ge(_) => "<",
                     _ => return None,
                 };
-                Some(format!("{} {op} {}", self.at(&*b.left), self.at(&*b.right)))
+                Some(format!("{} {op} {}", before(self.at(&*b.left), &b.left, op), self.at(&*b.right)))
             }
             Expr::MethodCall(m) if m.args.is_empty() => {
                 let other = match m.method.to_string().as_str() {
@@ -283,6 +420,16 @@ impl Look<'_> {
             .then(|| format!("{} {op} {}", self.at(&*b.right), self.at(&*b.left)))
     }
 
+    /// `bits.count_ones() as usize`, for `bits.count_ones() as i32 as usize`.
+    fn cast(&self, c: &syn::ExprCast) -> Option<String> {
+        let Expr::Cast(inner) = &*c.expr else { return None };
+        let small = matches!(&*inner.expr, Expr::MethodCall(m)
+            if ["trailing_zeros", "leading_zeros", "count_ones"].iter().any(|n| m.method == n));
+        let number = |t: &syn::Type| matches!(self.at(t), "i32" | "u32" | "i64" | "u64" | "usize");
+        (small && number(&c.ty) && number(&inner.ty))
+            .then(|| format!("{} as {}", self.at(&*inner.expr), self.at(&*c.ty)))
+    }
+
     /// `all.iter().all(|x| x > 0)`, for `!all.iter().any(|x| x <= 0)`.
     fn none(&self, u: &syn::ExprUnary) -> Option<String> {
         let (syn::UnOp::Not(_), Expr::MethodCall(m)) = (&u.op, &*u.expr) else { return None };
@@ -292,6 +439,75 @@ impl Look<'_> {
         }
         let given = &self.text[at(c).start..at(&*c.body).start];
         Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
+    }
+
+    /// `name.starts_with('x')`, for `name.chars().nth(0).unwrap() == 'x'` and `name.as_bytes()[0] == b'x'`.
+    fn begins(&self, b: &syn::ExprBinary) -> Option<String> {
+        let not = match b.op {
+            BinOp::Eq(_) => "",
+            BinOp::Ne(_) => "!",
+            _ => return None,
+        };
+        let calls = |e: &'_ Expr, name: &str| matches!(e, Expr::MethodCall(m) if m.method == name);
+        let is_first = |e: &Expr| number(e, &HashMap::new()) == Some(0);
+        let of = match &*b.left {
+            Expr::Index(i) if is_first(&i.index) && calls(&i.expr, "as_bytes") => &*i.expr,
+            Expr::MethodCall(there) if there.method == "unwrap" => match &*there.receiver {
+                Expr::MethodCall(nth)
+                    if nth.method == "nth"
+                        && nth.args.first().is_some_and(is_first)
+                        && calls(&nth.receiver, "chars") =>
+                {
+                    &*nth.receiver
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (Expr::MethodCall(of), Expr::Lit(letter)) = (of, &*b.right) else { return None };
+        let letter = match &letter.lit {
+            syn::Lit::Char(c) => c.value(),
+            syn::Lit::Byte(c) if c.value().is_ascii() => char::from(c.value()),
+            _ => return None,
+        };
+        Some(format!("{not}{}.starts_with({letter:?})", self.at(&*of.receiver)))
+    }
+
+    /// `if at == Some(0)`, for `if let Some(n) = at && n == 0`, where nothing else asks for `n`.
+    fn known(&self, cond: &Expr, body: &Block) -> Option<String> {
+        let mut all = Vec::new();
+        parts(cond, true, &mut all);
+        let mut said: Vec<&str> = all.iter().map(|e| self.at(*e)).collect();
+        for (n, part) in all.iter().enumerate() {
+            let Expr::Let(l) = part else { continue };
+            let Pat::TupleStruct(some) = &*l.pat else { continue };
+            let Some(Pat::Ident(name)) = some.elems.first().filter(|_| some.path.is_ident("Some")) else {
+                continue;
+            };
+            if name.by_ref.is_some() || times(cond.to_token_stream(), &name.ident) != 2 {
+                continue;
+            }
+            let number =
+                |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_) | syn::Lit::Char(_)));
+            let test = |e: &&Expr| match e {
+                Expr::Binary(b) if matches!(b.op, BinOp::Eq(_)) && number(&b.right) => {
+                    super::syntax::is_name(&b.left, &name.ident.to_string()).then(|| at(&*b.right))
+                }
+                _ => None,
+            };
+            let Some((m, value)) = all.iter().enumerate().skip(n + 1).find_map(|(m, e)| Some((m, test(e)?)))
+            else {
+                continue;
+            };
+            if times(body.to_token_stream(), &name.ident) > 0 {
+                continue;
+            }
+            let new = format!("{} == Some({})", self.at(&*l.expr), &self.text[value]);
+            said[n] = &new;
+            said.remove(m);
+            return Some(said.join(" && "));
+        }
+        None
     }
 
     /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
@@ -304,7 +520,12 @@ impl Look<'_> {
         if i.else_branch.is_some() || !mac.path.is_ident("panic") || mac.tokens.is_empty() {
             return None;
         }
-        Some(format!("assert!({}, {});", self.holds(&i.cond)?, self.at(&mac.tokens)))
+        let holds = self.holds(&i.cond)?;
+        let holds = match syn::parse_str::<Expr>(&holds) {
+            Ok(Expr::Paren(_)) => &holds[1..holds.len() - 1],
+            _ => &holds,
+        };
+        Some(format!("assert!({holds}, {});", self.at(&mac.tokens)))
     }
 
     /// A condition without what the rest of it says already.
@@ -370,11 +591,33 @@ impl Look<'_> {
         Some(if texts.is_empty() { and.to_string() } else { texts.join(join) })
     }
 
+    /// `ptr::eq(&self.stack, &self.stack)`
+    fn is_itself(&self, c: &syn::ExprCall) -> bool {
+        let one = |e: &Expr| {
+            let e = if let Expr::Reference(r) = e { &r.expr } else { e };
+            is_quiet(e) && matches!(e, Expr::Path(_) | Expr::Field(_))
+        };
+        self.at(&*c.func).ends_with("ptr::eq")
+            && c.args.len() == 2
+            && self.at(&c.args[0]) == self.at(&c.args[1])
+            && one(&c.args[0])
+    }
+
     /// What two numbers that are written out give.
     fn worked_out(&self, e: &Expr) -> Option<String> {
         let Expr::Binary(b) = e else { return None };
         let literal = |e: &Expr| number(e, &HashMap::new());
         let (l, r) = (literal(&b.left), literal(&b.right));
+        // `SIZE == SIZE`, where two objects have the same constant.
+        let constant =
+            |e: &Expr| matches!(e, Expr::Path(_)) && l.is_none() && number(e, self.numbers).is_some();
+        if constant(&b.left) && constant(&b.right) && self.at(&*b.left) == self.at(&*b.right) {
+            match b.op {
+                BinOp::Eq(_) | BinOp::Le(_) | BinOp::Ge(_) => return Some("true".to_string()),
+                BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Gt(_) => return Some("false".to_string()),
+                _ => {}
+            }
+        }
         if matches!(b.op, BinOp::BitAnd(_))
             && (l == Some(0) && is_quiet(&b.right) || r == Some(0) && is_quiet(&b.left))
         {
@@ -400,7 +643,13 @@ impl Look<'_> {
         let name = super::shorter::some_name(&l.pat)?;
         let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
         let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
+        let there = match bare(no) {
+            Expr::Reference(r) => &r.expr,
+            e => e,
+        };
+        let plain = matches!(there, Expr::Path(_) | Expr::Lit(_)) && !super::syntax::is_name(there, "None");
         let how = match bare(yes) {
+            yes if plain && super::syntax::is_name(yes, &name) => "unwrap_or",
             Expr::Call(c)
                 if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some"))
                     && matches!(c.args.first(), Some(a) if super::syntax::is_name(a, &name)) =>
@@ -417,6 +666,17 @@ impl Look<'_> {
             Expr::MethodCall(_) | Expr::Call(_) => true,
             _ => false,
         };
+        if how == "unwrap_or" {
+            // `&String` would do for `&str` as what a way gives, and not here.
+            let loan = match bare(no) {
+                Expr::Lit(l) => matches!(l.lit, syn::Lit::Str(_)),
+                e => self.types.of(e, self.locals).is_none_or(|t| matches!(t, syn::Type::Reference(_))),
+            };
+            let text = matches!(on, Expr::MethodCall(m)
+                if ["strip_prefix", "strip_suffix", "as_deref"].iter().any(|n| m.method == n));
+            let fits = owned && (text || !loan);
+            return fits.then(|| format!("{}.unwrap_or({})", self.at(on), self.at(no)));
+        }
         let fits = owned
             && matches!(bare(no), Expr::MethodCall(_) | Expr::Call(_))
             && super::shorter::fits_closure(no)
@@ -440,6 +700,9 @@ impl Look<'_> {
             return Some(format!("if {a} || {b} {}{rest}", self.at(&i.then_branch)));
         }
         let Expr::Block(other) = &**other else { return None };
+        if other.block.stmts.is_empty() && !matches!(i.then_branch.stmts.last(), Some(Stmt::Expr(_, None))) {
+            return Some(format!("if {} {}", self.at(&*i.cond), self.at(&i.then_branch)));
+        }
         let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
         match (truth(yes), truth(no)) {
             (Some(true), Some(false)) => return Some(self.at(&*i.cond).to_string()),
@@ -478,6 +741,132 @@ impl Look<'_> {
         Some(format!("{on}.{}({})", if least { "min" } else { "max" }, self.at(with)))
     }
 
+    /// What a copy is made of, where the copy holds no lock meanwhile that this would.
+    fn copied<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let Expr::MethodCall(m) = e else { return None };
+        let from = self.at(&*m.receiver);
+        let held = [".borrow", ".lock(", ".read(", ".write("].iter().any(|h| from.contains(h));
+        // A `clone` of the program's own could leave something out.
+        let copy = m.method == "clone" && !self.own.contains("clone") || m.method == "to_vec";
+        (copy && m.args.is_empty() && !held).then_some(&*m.receiver)
+    }
+
+    /// `(n + 1).to_string()` for `format!("{}", n + 1)`, and `n.to_string()` for `format!("{n}")`.
+    fn alone(&self, m: &syn::Macro) -> Option<String> {
+        let args = arguments(m).filter(|_| m.path.is_ident("format"))?;
+        let (form, value) = match args[..] {
+            [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. })] => {
+                let form = form.value();
+                let name = form.strip_prefix('{')?.strip_suffix('}')?;
+                return syn::parse_str::<syn::Ident>(name).is_ok().then(|| format!("{name}.to_string()"));
+            }
+            [Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(form), .. }), value] => (form, bare(value)),
+            _ => return None,
+        };
+        let code = self.at(value);
+        let one = match value {
+            Expr::Binary(_) | Expr::Cast(_) | Expr::Unary(_) | Expr::Reference(_) => format!("({code})"),
+            Expr::Lit(_) | Expr::Paren(_) | Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => {
+                code.to_string()
+            }
+            Expr::MethodCall(_) | Expr::Call(_) => code.to_string(),
+            _ => return None,
+        };
+        (form.value() == "{}" && !code.contains(['\n', '?'])).then(|| format!("{one}.to_string()"))
+    }
+
+    /// What a macro is given that shows a text, with the names in it, and with the texts in it that
+    /// `format!` would make first: `println!("[{x}]")`, for `println!("{}", format!("[{}]", x))`.
+    fn spliced(&self, m: &syn::Macro) -> Option<String> {
+        const SHOW: [&str; 9] =
+            ["print", "println", "eprint", "eprintln", "write", "writeln", "format", "panic", "assert"];
+        if !SHOW.iter().any(|s| m.path.is_ident(s)) {
+            return None;
+        }
+        let args = arguments(m)?;
+        let (n, form) = args.iter().enumerate().find_map(|(n, e)| Some((n, self.form(e)?)))?;
+        let given = &args[n + 1..];
+        let holes = places(form, given)?;
+        // `println!("{data}")`, for `println!("{}", data)`
+        let named = |e: &&Expr| matches!(e, Expr::Path(p) if p.path.get_ident().is_some());
+        if given.iter().any(named) {
+            let (mut new, mut end) = (String::new(), 0);
+            for (e, hole) in given.iter().zip(&holes) {
+                new.push_str(&form[end..=hole.start]);
+                new.push_str(if named(e) { self.at(*e) } else { "" });
+                end = hole.start + 1;
+            }
+            new.push_str(&form[end..]);
+            let mut out: Vec<String> = args[..n].iter().map(|e| self.at(*e).to_string()).collect();
+            out.push(format!("\"{new}\""));
+            out.extend(given.iter().filter(|e| !named(e)).map(|e| self.at(*e).to_string()));
+            return Some(out.join(", "));
+        }
+        let (k, inner) = given.iter().enumerate().find_map(|(k, e)| {
+            let e = if let Expr::Reference(r) = e { &*r.expr } else { e };
+            let Expr::Macro(inner) = e else { return None };
+            (inner.mac.path.is_ident("format") && form[holes[k].clone()] == *"{}").then_some((k, &inner.mac))
+        })?;
+        let all = arguments(inner)?;
+        let (first, more) = all.split_first()?;
+        let inside = self.form(first)?;
+        places(inside, more)?;
+        let new = format!("{}{inside}{}", &form[..holes[k].start], &form[holes[k].end..]);
+        let mut out: Vec<String> = args[..n].iter().map(|e| self.at(*e).to_string()).collect();
+        out.push(format!("\"{new}\""));
+        out.extend(given[..k].iter().chain(more).chain(&given[k + 1..]).map(|e| self.at(*e).to_string()));
+        Some(out.join(", "))
+    }
+
+    /// What is between the quotes of a text.
+    fn form(&self, e: &Expr) -> Option<&str> {
+        let Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(_), .. }) = e else { return None };
+        self.at(e).strip_prefix('"')?.strip_suffix('"')
+    }
+
+    /// The steps before a list that is only made to go over it, where it makes no difference whether
+    /// all of them are taken first.
+    fn steps<'e>(&self, m: &'e syn::ExprMethodCall) -> Option<&'e Expr> {
+        let Expr::MethodCall(list) = &*m.receiver else { return None };
+        let kind = &list.turbofish.as_ref()?.args;
+        let is_list = kind.len() == 1 && self.at(kind).starts_with("Vec<");
+        if m.method != "into_iter" || list.method != "collect" || !is_list {
+            return None;
+        }
+        struct Acts<'l>(&'l HashSet<String>, bool);
+        impl<'a> Visit<'a> for Acts<'_> {
+            fn visit_expr(&mut self, e: &'a Expr) {
+                const ACTS: [&str; 9] =
+                    ["borrow_mut", "lock", "set", "push", "insert", "remove", "pop", "next", "take"];
+                self.1 |= match e {
+                    Expr::Assign(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_) => true,
+                    Expr::Binary(b) => is_assignment(&b.op),
+                    Expr::Reference(r) => r.mutability.is_some(),
+                    Expr::MethodCall(m) => {
+                        let one = m.method == "take" && !m.args.is_empty();
+                        self.0.contains(&m.method.to_string()) || !one && ACTS.iter().any(|a| m.method == a)
+                    }
+                    Expr::Call(c) => match &*c.func {
+                        Expr::Path(p) => {
+                            p.path.segments.last().is_none_or(|s| self.0.contains(&s.ident.to_string()))
+                        }
+                        _ => true,
+                    },
+                    Expr::Macro(m) => !["format", "matches", "vec"].iter().any(|n| m.mac.path.is_ident(n)),
+                    _ => false,
+                };
+                visit::visit_expr(self, e);
+            }
+
+            fn visit_macro(&mut self, m: &'a syn::Macro) {
+                arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+            }
+        }
+        let mut acts = Acts(self.own, false);
+        acts.visit_expr(&list.receiver);
+        (!acts.1).then_some(&*list.receiver)
+    }
+
     /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
     /// look for `x` in it.
     fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
@@ -491,6 +880,80 @@ impl Look<'_> {
         {
             let clone = if copied.method == "cloned" { ".clone()" } else { "" };
             return Some(format!("{}[{}]{clone}", self.at(&*get.receiver), self.at(&get.args[0])));
+        }
+        // `text.parse().map_err(|_| "no number")`, for a failure that is left out and put back
+        if let Expr::MethodCall(there) = &*m.receiver
+            && there.method == "ok"
+            && there.args.is_empty()
+            && let Some(or) = m.args.first()
+        {
+            let failure = match or {
+                Expr::Closure(c) if m.method == "ok_or_else" && c.inputs.is_empty() => Some(&*c.body),
+                e if m.method == "ok_or" && is_quiet(e) => Some(e),
+                _ => None,
+            };
+            if let Some(e) = failure {
+                return Some(format!("{}.map_err(|_| {})", self.at(&*there.receiver), self.at(e)));
+            }
+        }
+        // `all.iter().sum()`, for numbers that are copied before they are added
+        if (m.method == "sum" || m.method == "product")
+            && let Expr::MethodCall(all) = &*m.receiver
+            && all.method == "copied"
+        {
+            let (on, whole) = (at(&*m.receiver), at(m));
+            return Some(format!("{}{}", self.at(&*all.receiver), &self.text[on.end..whole.end]));
+        }
+        if let Some(before) = self.steps(m) {
+            return Some(self.at(before).to_string());
+        }
+        // `line.split(',').count()`, for a list that is only made to say how long it is
+        if m.method == "len"
+            && let Expr::MethodCall(all) = &*m.receiver
+            && all.method == "collect"
+            && all.turbofish.as_ref().is_some_and(|t| self.at(t).starts_with("::<Vec<"))
+        {
+            let parts = match &*all.receiver {
+                Expr::MethodCall(own)
+                    if own.method == "map"
+                        && matches!(
+                            self.at(&own.args),
+                            "String::from" | "str::to_string" | "str::to_owned"
+                        ) =>
+                {
+                    &own.receiver
+                }
+                _ => &all.receiver,
+            };
+            return Some(format!("{}.count()", self.at(&**parts)));
+        }
+        // `rows.get(name).cloned().unwrap_or_default()`, for a copy of what is there or of nothing
+        if m.method == "to_vec"
+            && let Expr::MethodCall(or) = &*m.receiver
+            && or.method == "unwrap_or"
+            && self.at(&or.args) == "&[]"
+            && let Expr::MethodCall(map) = &*or.receiver
+            && map.method == "map"
+            && self.at(&map.args) == "Vec::as_slice"
+        {
+            return Some(format!("{}.cloned().unwrap_or_default()", self.at(&*map.receiver)));
+        }
+        const ASKS: [&str; 9] = [
+            "len",
+            "is_empty",
+            "contains",
+            "contains_key",
+            "starts_with",
+            "ends_with",
+            "first",
+            "last",
+            "get",
+        ];
+        if let Some(copied) = self.copied(&m.receiver)
+            && ASKS.iter().any(|a| m.method == a)
+        {
+            let on = at(&*m.receiver);
+            return Some(format!("{}{}", self.at(copied), &self.text[on.end..at(m).end]));
         }
         let [arg] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
         if let Expr::MethodCall(inner) = &*m.receiver
@@ -652,6 +1115,45 @@ impl Look<'_> {
         fine.then(|| vec![(at(first).start..at(second).end, format!("{start}{value} {sign} {by};"))])
     }
 
+    /// `node = self.next.take();`, for `let next = self.next.take(); node = next;`.
+    fn handed_on(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), Stmt::Expr(Expr::Assign(a), Some(_)), rest @ ..] = &b.stmts[n..] else {
+            return None;
+        };
+        let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { return None };
+        let alone = is_name(&a.right, &name.ident.to_string())
+            && times(a.left.to_token_stream(), &name.ident) == 0
+            && rest.iter().all(|s| times(s.to_token_stream(), &name.ident) == 0);
+        let fine = alone
+            && init.diverge.is_none()
+            && name.by_ref.is_none()
+            && name.subpat.is_none()
+            && l.attrs.is_empty()
+            && !matches!(&*init.expr, Expr::Reference(_));
+        fine.then(|| {
+            let whole = at(l).start..at(&b.stmts[n + 1]).end;
+            vec![(whole, format!("{} = {};", self.at(&*a.left), self.at(&*init.expr)))]
+        })
+    }
+
+    /// `let before = std::mem::take(&mut self.stack);` leaves an empty one: `self.stack = Vec::new();`
+    /// after it says nothing new.
+    fn emptied(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), Stmt::Expr(Expr::Assign(a), Some(_)), ..] = &b.stmts[n..] else { return None };
+        let place = match &*l.init.as_ref()?.expr {
+            Expr::Call(c)
+                if self.at(&*c.func).ends_with("mem::take") && super::shorter::is_empty(&a.right) =>
+            {
+                self.at(&c.args[0]).strip_prefix("&mut ")?
+            }
+            Expr::MethodCall(m) if m.method == "take" && m.args.is_empty() && is_name(&a.right, "None") => {
+                self.at(&*m.receiver)
+            }
+            _ => return None,
+        };
+        (is_quiet(&a.left) && self.at(&*a.left) == place).then(|| vec![(at(&b.stmts[n + 1]), String::new())])
+    }
+
     /// Leaves out a container that things are only put into.
     fn unread(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
         let Stmt::Local(l) = &b.stmts[n] else { return None };
@@ -702,9 +1204,10 @@ impl Look<'_> {
         args.iter().for_each(|a| super::syntax::names_in(a.to_token_stream(), &mut inside));
         super::syntax::names_in(l.expr.to_token_stream(), &mut inside);
         // What is put into a list at a place looks like what is put into a map.
-        let known = self.types.of(&put.receiver, self.locals).and_then(|t| super::syntax::type_name(&t));
+        let of = self.types.of(&put.receiver, self.locals);
+        let known = of.as_ref().and_then(super::syntax::type_name);
         let made = n.checked_sub(1).map(|n| self.at(&b.stmts[n]).to_string()).unwrap_or_default();
-        if args.len() == 2 && !known.is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
+        if args.len() == 2 && !known.as_ref().is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
             return None;
         }
         let fine = l.label.is_none()
@@ -746,7 +1249,38 @@ impl Look<'_> {
                 return Some(vec![(at(made).start..at(l).end, new)]);
             }
         }
-        Some(vec![(at(&b.stmts[n]), format!("{}.extend({all});", self.at(&*put.receiver)))])
+        let (list, items) = (self.at(&*put.receiver), self.at(&*l.expr));
+        // Copies of all there are.
+        let whole = matches!(&*l.pat, Pat::Reference(r) if self.at(&*r.pat) == item);
+        let new = if whole && known.is_some_and(|t| t == "Vec") && self.is_slice(&l.expr) {
+            format!("{list}.extend_from_slice({items});")
+        } else if whole && of.is_some_and(|t| !t.to_token_stream().into_iter().any(|t| t.to_string() == "_"))
+        {
+            format!("{list}.extend({items});")
+        } else {
+            format!("{list}.extend({all});")
+        };
+        Some(vec![(at(&b.stmts[n]), new)])
+    }
+
+    /// Whether the expression is a loan of a list or an array, or of a part of one.
+    fn is_slice(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => match &*r.expr {
+                Expr::Index(i) if matches!(&*i.index, Expr::Range(_)) => true,
+                e => self.is_slice(e),
+            },
+            e => {
+                let mut ty = self.types.of(e, self.locals);
+                while let Some(syn::Type::Reference(r)) = ty {
+                    ty = Some(*r.elem);
+                }
+                ty.is_some_and(|t| match &t {
+                    syn::Type::Slice(_) | syn::Type::Array(_) => true,
+                    t => super::syntax::type_name(t).is_some_and(|t| t == "Vec"),
+                })
+            }
+        }
     }
 
     /// What a loop goes over, as an iterator.
@@ -852,6 +1386,68 @@ impl Look<'_> {
         (!out.is_empty()).then_some(out)
     }
 
+    /// `if !near { .. }`, for `if near {} else { .. }`.
+    fn only_otherwise(&self, i: &syn::ExprIf) -> Option<String> {
+        let (_, other) = i.else_branch.as_ref()?;
+        let said = self.at(&i.then_branch).trim_matches(['{', '}']).trim().is_empty();
+        if !i.then_branch.stmts.is_empty()
+            || !said
+            || has_pattern(&i.cond)
+            || !matches!(&**other, Expr::Block(b) if b.label.is_none())
+        {
+            return None;
+        }
+        let not = self.holds(&i.cond).unwrap_or_else(|| format!("!{}", self.within(&i.cond, 3)));
+        Some(format!("if {not} {}", self.at(&**other)))
+    }
+
+    /// `wait(STEP)`, for `let step = STEP; wait(step);`.
+    fn constant(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let Stmt::Local(l) = &b.stmts[n] else { return None };
+        let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { return None };
+        let rest = &b.stmts[n + 1..];
+        let plain = name.mutability.is_none() && name.by_ref.is_none() && init.diverge.is_none();
+        if !plain || !is_constant(&init.expr) || !is_one(rest, &name.ident) {
+            return None;
+        }
+        let mut edits = Edits::new(self.text);
+        let own = name.ident.to_string();
+        rest.iter().for_each(|s| renamed(s.to_token_stream(), &own, self.at(&*init.expr), &mut edits));
+        let mut found = vec![(at(l), String::new())];
+        found.extend(edits.into_list());
+        (found.len() > 1).then_some(found)
+    }
+
+    /// `Order::Stop => self.stop()` for `Order::Stop => { self.stop(); }`.
+    fn arm(&self, a: &syn::Arm) -> Option<String> {
+        let Expr::Block(b) = &*a.body else { return None };
+        let [s] = &b.block.stmts[..] else { return None };
+        let e = match s {
+            Stmt::Expr(e, Some(_)) => at(e),
+            Stmt::Macro(m) if m.mac.path.is_ident("println") || m.mac.path.is_ident("print") => at(&m.mac),
+            _ => return None,
+        };
+        let calls = |name: &syn::Ident| self.silent.contains(&name.to_string());
+        let gives_nothing = match s {
+            Stmt::Expr(Expr::Assign(_), _) => true,
+            Stmt::Expr(Expr::Binary(b), _) => is_assignment(&b.op),
+            Stmt::Expr(Expr::MethodCall(m), _) => calls(&m.method),
+            Stmt::Expr(Expr::Call(c), _) => match &*c.func {
+                Expr::Path(p) => p.path.segments.last().is_some_and(|s| calls(&s.ident)),
+                _ => false,
+            },
+            Stmt::Macro(_) => true,
+            _ => false,
+        };
+        let new = &self.text[e];
+        let guard = a.guard.as_ref().map_or(0, |(_, g)| self.at(&**g).len() + 4);
+        let long = self.at(&a.pat).len() + guard + new.len();
+        // What is said about it in the source stays with it.
+        let said = self.text[at(&*a.body)].contains("//");
+        let plain = b.label.is_none() && b.attrs.is_empty() && !said && !new.contains('\n');
+        (gives_nothing && plain && long <= ARM).then(|| new.to_string())
+    }
+
     fn whole_arm(&self, a: &syn::Arm) -> At {
         let all = at(a);
         let comma = self.text[all.end..].starts_with(',');
@@ -944,10 +1540,25 @@ impl<'a> Visit<'a> for Asked {
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
-            Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
-            Expr::If(i) => self.chosen(i),
+            Expr::Binary(b) => (self.condition(e).or_else(|| self.worked_out(e)))
+                .or_else(|| self.turned(b).or_else(|| self.begins(b))),
+            Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
+                Some(new) => {
+                    self.found.push((at(&*i.cond), new));
+                    return;
+                }
+                None => self.chosen(i).or_else(|| self.only_otherwise(i)),
+            },
+            Expr::Paren(p) if let Expr::If(i) = &*p.expr => self.or_other(i),
             Expr::MethodCall(m) => self.called(m),
+            // `rows.clone()[n]`
+            Expr::Index(i) if let Some(rows) = self.copied(&i.expr) => {
+                Some(format!("{}[{}]", self.at(rows), self.at(&*i.index)))
+            }
+            Expr::Macro(m) => self.alone(&m.mac),
             Expr::Unary(u) => self.none(u),
+            Expr::Call(c) if self.is_itself(c) => Some("true".to_string()),
+            Expr::Cast(c) => self.cast(c),
             Expr::Match(m) => match self.arms(m) {
                 Some(found) => {
                     self.found.extend(found);
@@ -966,7 +1577,11 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
-            let new = new.or_else(|| self.summed(b, n));
+            let new = new
+                .or_else(|| self.summed(b, n))
+                .or_else(|| self.handed_on(b, n))
+                .or_else(|| self.emptied(b, n))
+                .or_else(|| self.constant(b, n));
             let new = new.or_else(|| {
                 // A list that is made right before is left to the loop behind it.
                 (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
@@ -974,9 +1589,36 @@ impl<'a> Visit<'a> for Look<'_> {
             let new = new.or_else(|| if n == 0 { self.extended(b, 0) } else { None });
             let new = new.or_else(|| match s {
                 Stmt::Expr(Expr::If(i), _) => Some(vec![(at(s), self.asserted(i)?)]),
+                // `let time = time;`
+                Stmt::Local(l)
+                    if matches!((&l.pat, &l.init), (Pat::Ident(p), Some(i)) if p.mutability.is_none()
+                        && p.by_ref.is_none()
+                        && matches!(&*i.expr, Expr::Path(of) if of.path.is_ident(&p.ident))) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
+                // `rows[at];` ends the program where there is no such row.
+                Stmt::Expr(Expr::Index(i), Some(_)) if !matches!(&*i.index, Expr::Lit(_)) => {
+                    let lent = if matches!(&*i.index, Expr::Range(_)) { "&" } else { "" };
+                    Some(vec![(at(s), format!("_ = {lent}{};", self.at(i)))])
+                }
                 // `rows[3];`
                 Stmt::Expr(e @ (Expr::Index(_) | Expr::Field(_) | Expr::Path(_) | Expr::Lit(_)), Some(_))
                     if is_quiet(e) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
+                // `assert!(true, "..");`
+                Stmt::Macro(m)
+                    if m.mac.path.is_ident("assert")
+                        && arguments(&m.mac)
+                            .is_some_and(|a| a.first().is_some_and(|c| truth(c) == Some(true))) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
+                // `text.push_str("");`
+                Stmt::Expr(Expr::MethodCall(m), Some(_))
+                    if m.method == "push_str" && self.at(&m.args) == "\"\"" && is_quiet(&m.receiver) =>
                 {
                     Some(vec![(at(s), String::new())])
                 }
@@ -990,8 +1632,36 @@ impl<'a> Visit<'a> for Look<'_> {
         }
     }
 
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        match self.arm(a) {
+            Some(new) => {
+                let comma = if a.comma.is_some() { "" } else { "," };
+                self.found.push((at(&*a.body), format!("{new}{comma}")));
+            }
+            None => visit::visit_arm(self, a),
+        }
+    }
+
     fn visit_macro(&mut self, m: &'a syn::Macro) {
+        if let Some(new) = self.spliced(m) {
+            self.found.push((at(&m.tokens), new));
+            return;
+        }
         arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+    }
+
+    /// `for &x in all.values()`, for `for x in all.values().copied()`.
+    fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
+        if let (Pat::Ident(p), Expr::MethodCall(m)) = (&*l.pat, &*l.expr)
+            && p.mutability.is_none()
+            && m.method == "copied"
+        {
+            self.found.push((at(p), format!("&{}", p.ident)));
+            self.found.push((at(&l.expr), self.at(&*m.receiver).to_string()));
+            self.visit_block(&l.body);
+            return;
+        }
+        visit::visit_expr_for_loop(self, l);
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
@@ -1000,6 +1670,11 @@ impl<'a> Visit<'a> for Look<'_> {
 #[cfg(test)]
 mod tests {
     use super::plainly;
+
+    /// The same for whole functions.
+    fn whole_becomes(text: &str, new: &str) {
+        assert_eq!(plainly(text).as_deref(), Some(new));
+    }
 
     fn becomes(text: &str, new: &str) {
         let whole = |body: &str| format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{body}\n}}\n");
@@ -1014,10 +1689,150 @@ mod tests {
     }
 
     #[test]
+    fn types_come_before_what_they_do() {
+        let text = "use std::fmt;\n\nimpl A {}\n\n/// It.\nstruct A;\n\nstruct B;\n\nimpl B {}\n";
+        let new = "use std::fmt;\n\n/// It.\nstruct A;\n\nimpl A {}\n\nstruct B;\n\nimpl B {}\n";
+        assert_eq!(super::defined_first(text).as_deref(), Some(new));
+        assert_eq!(super::defined_first(new), None);
+    }
+
+    #[test]
+    fn what_a_function_ends_with() {
+        let text = "fn f(n: &[i32]) -> Vec<i32> {\nlet all: Vec<_> = n.iter().copied().collect();\nall\n}\n\
+                    fn g(n: &[i32]) -> Result<Vec<i32>, String> {\nlet all: Vec<_> = n.to_vec();\nOk(all)\n}\n\
+                    fn h(n: &[i32]) -> usize {\nlet all: HashSet<_> = n.iter().collect();\nall.len()\n}\n";
+        let new = plainly(text).unwrap();
+        assert!(new.contains("{\nn.iter().copied().collect()\n}"), "{new}");
+        assert!(new.contains("{\nOk(n.to_vec())\n}"), "{new}");
+        assert!(new.contains("all.len()"), "{new}");
+    }
+
+    #[test]
     fn what_is_there_is_looked_up() {
         becomes("g(rows.get(k).cloned().unwrap());", "g(rows[k].clone());");
         becomes("g(a.sizes.get(&x).copied().unwrap() + 1);", "g(a.sizes[&x] + 1);");
         stays("g(rows.get(k).unwrap());");
+    }
+
+    #[test]
+    fn what_a_text_begins_with_is_asked() {
+        becomes("g(k.chars().nth(0).unwrap() == '\\'');", "g(k.starts_with('\\''));");
+        becomes("g(k.as_bytes()[0] != b'x' && s);", "g(!k.starts_with('x') && s);");
+        stays("g(k.as_bytes()[1] == b'x');");
+        stays("g(all[0] == b'x');");
+    }
+
+    #[test]
+    fn copies_that_are_only_asked() {
+        becomes("g(rows.clone()[2] + rows[0].clone().len());", "g(rows[2] + rows[0].len());");
+        stays("let more = rows.clone();\ng(rows.borrow().clone().len());");
+    }
+
+    #[test]
+    fn a_text_within_a_text() {
+        becomes("println!(\"{}\", format!(\"[{}]\", x + 1));", "println!(\"[{}]\", x + 1);");
+        becomes(
+            "write!(k, \"{x} {} {{{}}} {:?}\", y, format!(\"{y}-{:2}{}\", x + 1, d), k).unwrap();",
+            "write!(k, \"{x} {y} {{{y}-{:2}{d}}} {k:?}\", x + 1).unwrap();",
+        );
+        stays("println!(\"{:9}\", format!(\"[{}]\", x + 1));");
+        stays("println!(\"{0} {0}\", format!(\"[{}]\", x + 1));");
+    }
+
+    #[test]
+    fn a_failure_is_put_in_place_of_another() {
+        becomes(
+            "g(k.parse().ok().ok_or_else(|| k.to_string())?);",
+            "g(k.parse().map_err(|_| k.to_string())?);",
+        );
+        becomes("g(k.parse().ok().ok_or(\"no\")?);", "g(k.parse().map_err(|_| \"no\")?);");
+        stays("g(k.find('x').ok_or(\"no\")?);");
+    }
+
+    #[test]
+    fn numbers_are_added_as_they_are() {
+        becomes("g(rows.values().copied().sum::<i32>());", "g(rows.values().sum::<i32>());");
+    }
+
+    #[test]
+    fn a_name_for_what_the_next_statement_hands_on() {
+        becomes("let next = g.take();\ng = next;\nh(x);", "g = g.take();\nh(x);");
+        stays("let next = g.take();\ng = next;\nh(next);");
+    }
+
+    #[test]
+    fn a_constant_is_equal_to_itself() {
+        let text = "const N: i32 = 3;\nfn f(x: i32) {\nassert!(N == N, \"no\");\ng(N >= x);\n}\n";
+        let new = "const N: i32 = 3;\nfn f(x: i32) {\ng(N >= x);\n}\n";
+        assert_eq!(plainly(text).as_deref(), Some(new));
+        becomes("g(ptr::eq(&o.rows, &o.rows), ptr::eq(k, m));", "g(true, ptr::eq(k, m));");
+    }
+
+    #[test]
+    fn a_place_that_may_be_missing_is_asked_for() {
+        becomes("rows[at];\ng();", "_ = rows[at];\ng();");
+        becomes("rows[3];\ng();", "g();");
+    }
+
+    #[test]
+    fn what_is_taken_leaves_nothing() {
+        becomes(
+            "let old = std::mem::take(&mut o.rows);\no.rows = Vec::new();\ng(old, o);",
+            "let old = std::mem::take(&mut o.rows);\ng(old, o);",
+        );
+        becomes(
+            "let old = o.next.take();\no.next = None;\ng(old, o);",
+            "let old = o.next.take();\ng(old, o);",
+        );
+        stays("let old = std::mem::take(&mut o.rows);\no.cells = Vec::new();\ng(old, o);");
+    }
+
+    #[test]
+    fn a_list_in_the_middle_of_a_chain() {
+        becomes(
+            "g(k.chars().take(2).collect::<Vec<_>>().into_iter().map(|c| h(c)).max());",
+            "g(k.chars().take(2).map(|c| h(c)).max());",
+        );
+        stays("g(k.chars().map(|c| f(c)).collect::<Vec<_>>().into_iter().map(|c| h(c)).max());");
+        becomes("for c in rows.values().copied() {\ng(c);\n}", "for &c in rows.values() {\ng(c);\n}");
+        becomes(
+            "for c in rows.get(k).map(Vec::as_slice).unwrap_or(&[]).to_vec() {\ng(c);\n}",
+            "for c in rows.get(k).cloned().unwrap_or_default() {\ng(c);\n}",
+        );
+    }
+
+    #[test]
+    fn nothing_is_put_behind_a_text() {
+        whole_becomes(
+            "fn f(n: i32, s: &mut String) { if n > 1 { s.push('x'); } else { s.push_str(\"\"); } }",
+            "fn f(n: i32, s: &mut String) { if n > 1 { s.push('x'); } }",
+        );
+    }
+
+    #[test]
+    fn a_list_that_is_only_counted() {
+        whole_becomes(
+            "fn f(s: &str) -> usize { s.split(',').map(String::from).collect::<Vec<_>>().len() }",
+            "fn f(s: &str) -> usize { s.split(',').count() }",
+        );
+        stays("fn f(s: &str) -> usize { s.chars().collect::<HashSet<_>>().len() }");
+    }
+
+    #[test]
+    fn what_is_there_or_another() {
+        whole_becomes(
+            "fn f(s: &str) -> &str { if let Some(rest) = s.strip_prefix('+') { rest } else { s } }",
+            "fn f(s: &str) -> &str { s.strip_prefix('+').unwrap_or(s) }",
+        );
+    }
+
+    #[test]
+    fn a_value_alone_as_text() {
+        becomes(
+            "g(&format!(\"{}\", x + 1), format!(\"{}\", k.len()));",
+            "g(&(x + 1).to_string(), k.len().to_string());",
+        );
+        stays("g(format!(\"{:3}\", x + 1), format!(\"{}!\", k.len()));");
     }
 
     #[test]
@@ -1028,6 +1843,7 @@ mod tests {
             "assert!(n.iter().all(|x| x == 2), \"no\");",
         );
         becomes("if !s {\npanic!(\"no\")\n}", "assert!(s, \"no\");");
+        becomes("if x as u8 >= 3 {\npanic!(\"no\")\n}", "assert!((x as u8) < 3, \"no\");");
         becomes("if x < 0 || !s {\npanic!(\"no\");\n}", "assert!(x >= 0 && s, \"no\");");
         stays("if x < 0 && s {\npanic!(\"no\");\n}");
         stays("if d < 0.5 {\npanic!(\"no\");\n}");
@@ -1039,6 +1855,17 @@ mod tests {
         becomes("g((!s || x > 1) && s);", "g(x > 1 && s);");
         becomes("g(x > 1 && (0 & 1 == 0 || y > 2));", "g(x > 1);");
         stays("g(h() || h());");
+    }
+
+    #[test]
+    fn what_is_known_inside_is_compared_as_a_whole() {
+        becomes("if let Some(n) = at && n == 0 && s {\ng(x);\n}", "if at == Some(0) && s {\ng(x);\n}");
+        becomes(
+            "if s && let Some(c) = next() && y > 1 && c == 'a' {\ng(x);\n}",
+            "if s && next() == Some('a') && y > 1 {\ng(x);\n}",
+        );
+        stays("if let Some(n) = at && n == 0 {\ng(n);\n}");
+        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}!\"));\n}");
     }
 
     #[test]
@@ -1085,6 +1912,10 @@ mod tests {
             "let all: FxHashMap<_, _> = names.into_iter().map(|n| (n, 1)).collect();\ng(&all);",
         );
         becomes("g();\nfor n in &names {\nall.push(n);\n}", "g();\nall.extend(names.iter());");
+        becomes(
+            "let mut all = Vec::new();\nall.push(1);\nfor &n in &names[2..] {\nall.push(n);\n}\ng(all);",
+            "let mut all = Vec::new();\nall.push(1);\nall.extend_from_slice(&names[2..]);\ng(all);",
+        );
         stays("for n in names {\nall.insert(n, 1);\n}");
         stays("for n in names {\nall.push(h(n)?);\n}");
         stays("for n in names {\nall.push(all.len());\n}");
@@ -1113,11 +1944,41 @@ mod tests {
     }
 
     #[test]
+    fn what_is_only_shown_is_a_text() {
+        becomes("let a = format!(\"{}\", b[i] as char);", "let a = (b[i] as char).to_string();");
+        becomes("let a = format!(\"{x}\");", "let a = x.to_string();");
+        stays("let a = format!(\"{x:?}\");");
+        becomes("let a = format!(\"{}{}\", x, y);", "let a = format!(\"{x}{y}\");");
+        becomes("if !(a(x) || b(x)) { panic!(\"not {x}\"); }", "assert!(a(x) || b(x), \"not {x}\");");
+    }
+
+    #[test]
     fn nothing_is_left_of_a_statement() {
         let text = "fn f() {\n    g();\n\n    h(\"a\n\nb\");\n}\n\nfn g() {}\n";
         assert_eq!(
             super::without_gaps(text).unwrap(),
             "fn f() {\n    g();\nh(\"a\n\nb\");\n}\n\nfn g() {}\n"
+        );
+    }
+
+    #[test]
+    fn nothing_is_not_said_first() {
+        becomes("if x == 3 {\n} else {\ng(y);\n}", "if x != 3 {\ng(y);\n}");
+        becomes("if x == 3 && s {\n} else {\ng(y);\n}", "if !(x == 3 && s) {\ng(y);\n}");
+    }
+
+    #[test]
+    fn a_constant_has_one_name() {
+        becomes("let step = STEP;\ng(step + 1);\nh(\"{step}\");", "g(STEP + 1);\nh(\"{STEP}\");");
+        stays("let step = STEP;\nlet n = Room { step };");
+        stays("let mut step = STEP;\ng(step);");
+    }
+
+    #[test]
+    fn an_arm_that_does_one_thing_has_no_block() {
+        becomes(
+            "match x {\n1 => {\nf(2, 0, s, k, d);\n}\n2 => {\nv.insert(3);\n}\n_ => {\ny += 2;\n}\n}",
+            "match x {\n1 => f(2, 0, s, k, d),\n2 => {\nv.insert(3);\n}\n_ => y += 2,\n}",
         );
     }
 

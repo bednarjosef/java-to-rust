@@ -15,9 +15,9 @@ use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeMap;
 
-/// What holds lists.
+/// What holds a value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Place {
+pub enum Place {
     Local(MethodKey, String),
     /// A parameter of the methods that can run in each other's place, by the one that stands for them.
     Param(MethodKey, usize),
@@ -251,21 +251,21 @@ fn named(e: &Expr) -> Option<Mark> {
 }
 
 /// What the methods that can run in each other's place are called, and which parameter a local is.
-struct Names<'a> {
+pub struct Names<'a> {
     p: &'a Closed,
     groups: BTreeMap<MethodKey, MethodKey>,
     params: HashMap<(MethodKey, String), usize>,
 }
 
 impl<'a> Names<'a> {
-    fn new(p: &'a Closed) -> Names<'a> {
+    pub fn new(p: &'a Closed) -> Names<'a> {
         let params = p.methods.iter().flat_map(|(k, m)| {
             m.params.iter().enumerate().map(move |(i, x)| ((k.clone(), x.name.clone()), i))
         });
         Names { p, groups: groups(p), params: params.collect() }
     }
 
-    fn group(&self, k: &MethodKey) -> MethodKey {
+    pub fn group(&self, k: &MethodKey) -> MethodKey {
         let known = self.groups.get(k).or_else(|| {
             let owner = self.p.implementation(&k.0, &k.1)?;
             self.groups.get(&(owner, k.1.clone()))
@@ -273,7 +273,7 @@ impl<'a> Names<'a> {
         known.unwrap_or(k).clone()
     }
 
-    fn local(&self, k: &MethodKey, name: &str) -> Place {
+    pub fn local(&self, k: &MethodKey, name: &str) -> Place {
         match self.params.get(&(k.clone(), name.to_string())) {
             Some(i) => Place::Param(self.group(k), *i),
             None => Place::Local(k.clone(), name.to_string()),
@@ -281,7 +281,7 @@ impl<'a> Names<'a> {
     }
 
     /// The place that an expression reads.
-    fn place(&self, k: &MethodKey, e: &Expr) -> Option<Place> {
+    pub fn place(&self, k: &MethodKey, e: &Expr) -> Option<Place> {
         match &e.kind {
             ExprKind::Local(n) => Some(self.local(k, n)),
             ExprKind::Call { class, method, .. } => {

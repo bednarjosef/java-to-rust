@@ -24,6 +24,95 @@ pub fn again(params: &[Param], body: &mut Vec<Stmt>) {
     );
     in_list(params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect(), body, &shared);
     reading(body, &shared);
+    going_along(params, body, &shared);
+}
+
+/// `while ((node = node.next) != null) { .. }` goes from each to the one after it, and nothing looks at
+/// the variable once there is none. What comes next has a name of its own then, and the variable always
+/// has a value: `while let Some(next) = node.next { node = next; .. }`.
+fn going_along(params: &[Param], body: &mut [Stmt], shared: &HashSet<String>) {
+    for at in 0..body.len() {
+        let (before, rest) = body.split_at_mut(at);
+        let (s, rest) = rest.split_first_mut().expect("one is there");
+        let own = |name: &String| {
+            let declares = |s: &Stmt| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name);
+            (params.iter().any(|p| p.name == *name) || before.iter().any(declares))
+                && !shared.contains(name)
+                && !rest.iter().any(|s| reads(s, name))
+        };
+        if let Some((name, ty, step, cond)) = goes_along(s).filter(|(name, ..)| own(name)) {
+            let line = s.line;
+            let next = format!("{}#of.{}", what_comes(&step, &name), name.replace('#', "."));
+            let StmtKind::Loop { cond: test, body, .. } = &mut s.kind else { unreachable!("a loop") };
+            *test = None;
+            let missing = |name: &str| {
+                let none = Expr { ty: Type::Null, kind: ExprKind::Null, ..local(name, &ty, line) };
+                let (l, r) = (Box::new(local(name, &ty, line)), Box::new(none));
+                let kind = ExprKind::Binary { op: BinOp::Eq, l, r };
+                Expr { id: 0, ty: Type::Bool, line, kind }
+            };
+            let leaves = |c: Expr| {
+                let t = vec![Stmt { line, kind: StmtKind::Break(None) }];
+                Stmt { line, kind: StmtKind::If { c, t, e: Vec::new() } }
+            };
+            let target = Box::new(local(&name, &ty, line));
+            let assign = ExprKind::Assign { target, value: Box::new(local(&next, &ty, line)) };
+            let mut start = vec![
+                Stmt { line, kind: StmtKind::Let { name: next.clone(), ty: ty.clone(), init: Some(step) } },
+                leaves(missing(&next)),
+                Stmt { line, kind: StmtKind::Expr(Expr { id: 0, ty: ty.clone(), line, kind: assign }) },
+            ];
+            start.extend(cond.map(|c| leaves(not(&c))));
+            body.splice(..0, start);
+        }
+        own_bodies(s, &mut |b| going_along(&[], b, shared));
+        inner_bodies(s, &mut |b| going_along(&[], b, shared));
+    }
+}
+
+/// The variable of such a loop, its type, how it gets its next value, and what else the loop tests.
+fn goes_along(s: &Stmt) -> Option<(String, Type, Expr, Option<Expr>)> {
+    let StmtKind::Loop { cond: Some(cond), after: false, .. } = &s.kind else { return None };
+    let (test, others) = first_test(cond);
+    let ExprKind::Binary { op: BinOp::Ne, l, r } = &test.kind else { return None };
+    let ExprKind::Assign { target, value } = &l.kind else { return None };
+    let name = named(target).filter(|_| matches!(r.kind, ExprKind::Null) && value.ty == target.ty)?;
+    let mut along = false;
+    walk_expr(value, &mut |e| along |= named(e) == Some(name), &mut |_| {});
+    along.then(|| (name.clone(), target.ty.clone(), (**value).clone(), others))
+}
+
+/// The first of several tests that all have to hold, and what is left of them.
+fn first_test(e: &Expr) -> (&Expr, Option<Expr>) {
+    let ExprKind::Logic { and: true, l, r } = &e.kind else { return (e, None) };
+    let (first, others) = first_test(l);
+    let whole = |l: Expr| {
+        let kind = ExprKind::Logic { and: true, l: Box::new(l), r: r.clone() };
+        Expr { kind, ..e.clone() }
+    };
+    (first, Some(others.map_or_else(|| (**r).clone(), whole)))
+}
+
+/// What the next one is called: as the field or the method that has it.
+fn what_comes(step: &Expr, name: &str) -> String {
+    let word = match &step.kind {
+        ExprKind::Field { name, .. } => name.as_str(),
+        ExprKind::Call { method, .. } => {
+            let method = method.split('/').next().unwrap_or(method);
+            method.strip_prefix("get").filter(|m| !m.is_empty()).unwrap_or(method)
+        }
+        _ => "next",
+    };
+    let old = name.split('#').next().unwrap_or(name);
+    let word = word[..1].to_lowercase() + &word[1..];
+    let fits = word != old && word.chars().all(char::is_alphanumeric);
+    if fits {
+        word
+    } else if old == "next" {
+        "following".into()
+    } else {
+        "next".into()
+    }
 }
 
 /// `while ((line = next()) != null) { .. }` gives the variable a value in each round, and nothing

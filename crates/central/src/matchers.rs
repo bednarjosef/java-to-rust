@@ -44,6 +44,14 @@ pub fn gives_position(op: &str) -> bool {
 
 type Place = (String, String);
 
+/// Whether something still looks through a text as an object that a pattern gave.
+pub fn any(p: &Closed) -> bool {
+    let mut found = false;
+    let mut see = |e: &Expr| found |= matches!(&e.kind, ExprKind::Op(op, _) if op.starts_with("matcher."));
+    p.methods.values().filter_map(|m| m.body.as_ref()).for_each(|b| walk(b, &mut see, &mut |_| {}));
+    found
+}
+
 pub fn matchers(p: &mut Closed) {
     let mut any = false;
     let mut see = |e: &Expr| {
@@ -73,10 +81,23 @@ pub fn matchers(p: &mut Closed) {
     w.kinds(p);
     w.receive(p);
     let mut written = |e: &mut Expr| {
-        if matches!(&e.kind, ExprKind::Op(name, args) if name == "regex.new" && args.len() > 1)
-            && let Some(text) = w.pattern(e)
-        {
+        if !matches!(&e.kind, ExprKind::Op(name, args) if name == "regex.new" && args.len() > 1) {
+            return;
+        }
+        if let Some(text) = w.pattern(e) {
             e.kind = ExprKind::Op("regex.new".into(), vec![make(Type::Str, e.line, ExprKind::Str(text))]);
+        } else if let ExprKind::Op(_, args) = &mut e.kind
+            && let ExprKind::Int(flags) = args[1].kind
+            && let Some(marks) = flagged("", flags).filter(|_| flags & LITERAL == 0)
+        {
+            args.pop();
+            let text = args.pop().expect("the pattern");
+            let line = e.line;
+            args.push(make(
+                Type::Str,
+                line,
+                ExprKind::Concat(vec![make(Type::Str, line, ExprKind::Str(marks)), text]),
+            ));
         }
     };
     p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|e| rewrite(e, &mut written));
@@ -89,6 +110,7 @@ pub fn matchers(p: &mut Closed) {
         w.unnamed = unnamed(k.1.split('/').next().unwrap_or_default());
         rewrite_stmts(&mut body, &mut |e| w.library(e));
         w.named(&mut body);
+        declared(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
         w.list(&mut body, &mut names);
         rewrite_stmts(&mut body, &mut |e| w.at_once(e));
@@ -126,6 +148,62 @@ pub fn matchers(p: &mut Closed) {
     p.exprs = next + 1;
 }
 
+/// `Matcher m; if ((m = DATE.matcher(text)).matches()) ..` has the matcher before the test.
+fn declared(body: &mut Vec<Stmt>) {
+    let mut open: Vec<String> = Vec::new();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, ty, init: None } = &s.kind
+            && is_lib(ty, "Matcher")
+        {
+            open.push(name.clone());
+        }
+    });
+    let mentions = |list: &[Stmt], name: &str| {
+        let mut n = 0;
+        walk(list, &mut |e| n += usize::from(is_local(e, name)), &mut |_| {});
+        n
+    };
+    for name in open {
+        let all = mentions(body, &name);
+        let mut found = false;
+        crate::stretches::each_list(body, &mut |list| {
+            for i in 0..list.len() {
+                if found || mentions(&list[i..=i], &name) != all {
+                    continue;
+                }
+                let StmtKind::If { c, .. } = &mut list[i].kind else { continue };
+                let Some(first) = begins(c, &name) else { continue };
+                let line = first.line;
+                let ty = first.ty.clone();
+                let own = Expr { kind: ExprKind::Local(name.clone()), ..first.clone() };
+                let ExprKind::Assign { value, .. } = std::mem::replace(first, own).kind else { continue };
+                let new = StmtKind::Let { name: name.clone(), ty, init: Some(*value) };
+                list.insert(i, Stmt { line, kind: new });
+                found = true;
+            }
+        });
+        if found {
+            crate::stretches::each_list(body, &mut |list| {
+                list.retain(|s| !matches!(&s.kind, StmtKind::Let { name: n, init: None, .. } if *n == name));
+            });
+        }
+    }
+}
+
+/// Where a test begins with giving the matcher its value.
+fn begins<'a>(c: &'a mut Expr, name: &str) -> Option<&'a mut Expr> {
+    if matches!(&c.kind, ExprKind::Assign { target, value } if is_local(target, name) && new_matcher(value).is_some())
+    {
+        return Some(c);
+    }
+    match &mut c.kind {
+        ExprKind::Op(_, args) => begins(args.first_mut()?, name),
+        ExprKind::Binary { l, .. } => begins(l, name),
+        ExprKind::Unary { e, .. } | ExprKind::Cast(e) => begins(e, name),
+        _ => None,
+    }
+}
+
 /// Whether what a text is asked for takes more than the methods of Rust's texts.
 fn needs_regex(op: &str, args: &[Expr]) -> bool {
     use crate::generate::{Separator, separator, whole_match};
@@ -146,9 +224,14 @@ fn needs_regex(op: &str, args: &[Expr]) -> bool {
 /// The statics that are a text which is written out.
 fn texts(p: &Closed) -> HashMap<Place, String> {
     let mut out = HashMap::new();
-    for s in p.statics.iter().filter(|s| s.is_final) {
-        if let Some(text) = s.init.as_ref().and_then(|e| text_of(&out, e)) {
-            out.insert((s.class.clone(), s.name.clone()), text);
+    // One can be made of others that come later.
+    let mut before = usize::MAX;
+    while before != out.len() {
+        before = out.len();
+        for s in p.statics.iter().filter(|s| s.is_final) {
+            if let Some(text) = s.init.as_ref().and_then(|e| text_of(&out, e)) {
+                out.insert((s.class.clone(), s.name.clone()), text);
+            }
         }
     }
     out
@@ -211,6 +294,7 @@ fn replaced_by(e: Expr) -> Expr {
 fn text_of(known: &HashMap<Place, String>, e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Str(s) => Some(s.clone()),
+        ExprKind::Char(c) => char::from_u32(*c).map(String::from),
         ExprKind::Static { class, name } => known.get(&(class.clone(), name.clone())).cloned(),
         ExprKind::Concat(parts) => parts.iter().map(|x| text_of(known, x)).collect(),
         _ => None,
@@ -256,6 +340,7 @@ fn is_local(e: &Expr, name: &str) -> bool {
 fn new_matcher(e: &Expr) -> Option<(&Expr, &Expr)> {
     match &e.kind {
         ExprKind::Op(name, args) if name == "matcher.new" => Some((&args[0], &args[1])),
+        ExprKind::Op(name, args) if name == "needed" => new_matcher(&args[0]),
         _ => None,
     }
 }
@@ -572,7 +657,7 @@ impl Patterns {
         }
         if let ExprKind::Str(text) = &args[1].kind
             && let Some(known) = Pattern::read(text)
-            && (name.starts_with("str.split") && known.empty()
+            && (name.starts_with("str.split") && known.empty() && !(known.fancy && name == "str.split")
                 || name == "str.replace_all" && known.sometimes_empty() && !removes)
         {
             return;
@@ -1432,9 +1517,11 @@ fn second(name: &str, how: How) -> String {
     format!("{name}{}", if how == How::Whole { "_WHOLE" } else { "_START" })
 }
 
+/// The option for a text that has no pattern in it.
+const LITERAL: i64 = 16;
+
 /// The pattern with what its flags say written in front of it.
 fn flagged(text: &str, flags: i64) -> Option<String> {
-    const LITERAL: i64 = 16;
     if flags & !(2 | 4 | 8 | 32 | 64 | LITERAL) != 0 {
         return None;
     }

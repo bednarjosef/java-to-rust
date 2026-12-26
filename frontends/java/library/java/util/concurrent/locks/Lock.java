@@ -28,6 +28,10 @@ public class Lock {
         held--;
     }
 
+    public Condition newCondition() {
+        return new Condition();
+    }
+
     public boolean isLocked() {
         return held > 0;
     }

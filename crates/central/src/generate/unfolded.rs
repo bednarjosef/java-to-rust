@@ -4,7 +4,8 @@
 //! them where nothing else in it does, and before it otherwise.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, renamed};
+use super::rounds::{Function, each_function};
+use super::syntax::{arguments, is_assignment, is_name, names_in, renamed};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -13,28 +14,18 @@ use syn::{Expr, Stmt};
 /// The program with those statements, if there are some, and the functions that they are in. Those
 /// of `refused` stay as they are.
 pub fn unfolded(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
-    let mut text = text.to_string();
     let mut changed = HashSet::new();
     // A statement can hold several of them; they come out one after the other.
-    for _ in 0..32 {
-        let Some(next) = once(&text, refused, &mut changed) else { break };
-        text = next;
-    }
-    (!changed.is_empty()).then_some((text, changed))
-}
-
-fn once(text: &str, refused: &HashSet<String>, changed: &mut HashSet<String>) -> Option<String> {
-    let file = parsed(text)?;
-    let mut edits = Edits::new(text);
-    let mut any = false;
-    for (of, _, sig, block) in all_functions(&file) {
+    let text = each_function(text, &[(); 32], &mut |f, ()| {
+        let Function { of, text, sig, block } = *f;
         let function = format!("{of}::{}", sig.ident);
         if refused.contains(&function) {
-            continue;
+            return None;
         }
+        let mut edits = Edits::new(text);
+        let mut any = false;
         let mut lists = Lists { lists: Vec::new(), alone: Vec::new() };
         lists.visit_block(block);
-        let was = std::mem::take(&mut any);
         let mut words: Option<HashSet<String>> = None;
         for list in lists.lists {
             for (i, s) in list.iter().enumerate() {
@@ -58,12 +49,12 @@ fn once(text: &str, refused: &HashSet<String>, changed: &mut HashSet<String>) ->
         for e in lists.alone {
             any |= around(text, e, &mut edits);
         }
-        if any {
+        any.then(|| {
             changed.insert(function);
-        }
-        any |= was;
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+            edits
+        })
+    })?;
+    Some((text, changed))
 }
 
 /// The lists of statements in a function, and the arms and closures that are one expression.
@@ -253,7 +244,15 @@ fn taken_out(
         !text[at(s)][..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == ':')
     });
     let own = if used(later, &own) || own == root || called { "before".to_string() } else { own };
-    let name = if used(later, &own) { free(&own) } else { own };
+    // Another value of that name can stand in the statement itself, but for one that a part of it makes.
+    let beside = |name: &str| {
+        around.before.iter().chain(&around.after).any(|e| {
+            let mut names = HashSet::new();
+            names_in(e.to_token_stream(), &mut names);
+            names.contains(name) && !text[at(*e)].contains(&format!("let {name} = "))
+        })
+    };
+    let name = if used(later, &own) || beside(&own) { free(&own) } else { own };
     edits.instead(c.whole, name.clone());
     edits.put(start, format!("let {name} = {};\n{act};\n", &text[at(c.place)]));
     true

@@ -174,7 +174,7 @@ pub fn remove(directory: &Path, file: &Path) {
 
 /// The names of files that have much to do with one another, in a directory of the one that the others
 /// name the most: `ship/cargo` for `cargo`. The first file is the main one. `by`: which files name each.
-fn grouped(mut ties: Vec<HashMap<usize, f64>>, by: &[HashSet<usize>], names: Vec<String>) -> Vec<String> {
+fn grouped(mut ties: Vec<BTreeMap<usize, f64>>, by: &[HashSet<usize>], names: Vec<String>) -> Vec<String> {
     let mut groups: Vec<Vec<usize>> = (0..names.len()).map(|n| vec![n]).collect();
     loop {
         let all: Vec<f64> = ties.iter().map(|t| t.values().sum()).collect();
@@ -256,7 +256,10 @@ fn unneeded(
     let mut run = Command::new("rustc");
     let size = apart.main.len() + apart.files.iter().map(|(_, text)| text.len()).sum::<usize>();
     crate::oracle::with_threads(&mut run, size);
-    crate::oracle::remembers(&mut run, size, &directory.join("known"));
+    if size > crate::oracle::known_bodies::LARGE {
+        // Most of it is the same the next time.
+        run.arg("-C").arg(format!("incremental={}", directory.join("known").display()));
+    }
     let run = run
         .args(externs)
         .args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"])
@@ -533,8 +536,9 @@ impl<'a> Program<'a> {
     }
 
     /// How much each unit has to do with others.
-    fn ties(&self) -> Vec<HashMap<usize, f64>> {
-        let mut used: HashMap<usize, HashSet<usize>> = HashMap::new();
+    fn ties(&self) -> Vec<BTreeMap<usize, f64>> {
+        // Sums of such numbers depend on their order, which has to be the same each time.
+        let mut used: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for (n, u) in self.units.iter().enumerate() {
             let own = u.names.own.iter().filter_map(|name| self.declared.get(name)).copied();
             let methods = u.names.methods.iter().filter_map(|name| self.methods.get(name));
@@ -544,7 +548,7 @@ impl<'a> Program<'a> {
                 used.entry(other).or_default().insert(n);
             }
         }
-        let mut ties = vec![HashMap::new(); self.units.len()];
+        let mut ties = vec![BTreeMap::new(); self.units.len()];
         let mut tie = |a: usize, b: usize, how: f64| {
             *ties[a].entry(b).or_insert(0.0) += how;
             *ties[b].entry(a).or_insert(0.0) += how;
@@ -598,9 +602,9 @@ impl<'a> Program<'a> {
                 ties[n].remove(&one);
             }
         }
-        let all = |ties: &HashMap<usize, f64>| ties.values().sum::<f64>();
+        let all = |ties: &BTreeMap<usize, f64>| ties.values().sum::<f64>();
         // How much of what the smaller of the two has to do with others is with the other one.
-        let share = |ties: &[HashMap<usize, f64>], a: usize, b: usize| {
+        let share = |ties: &[BTreeMap<usize, f64>], a: usize, b: usize| {
             ties[a].get(&b).map_or(0.0, |how| how / all(&ties[a]).min(all(&ties[b])).max(1.0))
         };
         // First what belongs together, and then what is left over and too small for a file.
@@ -654,7 +658,7 @@ impl<'a> Program<'a> {
         for (i, h) in homes.iter().enumerate() {
             h.iter().for_each(|n| home[*n] = i);
         }
-        let mut ties: Vec<HashMap<usize, f64>> = vec![HashMap::new(); names.len()];
+        let mut ties: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); names.len()];
         for (n, others) in self.ties().into_iter().enumerate() {
             for (other, how) in others {
                 let (a, b) = (home[n], home[other]);
@@ -1207,7 +1211,7 @@ mod tests {
     #[test]
     fn files_that_belong_together_share_a_directory() {
         let names = ["main", "ship", "ship_cargo", "sail", "price", "crew"].map(str::to_string).to_vec();
-        let mut ties = vec![HashMap::new(); 6];
+        let mut ties = vec![BTreeMap::new(); 6];
         for (a, b, how) in [(1, 5, 4.0), (1, 2, 4.0), (1, 3, 3.0), (2, 3, 1.0), (3, 4, 0.05), (4, 0, 5.0)] {
             ties[a].insert(b, how);
             ties[b].insert(a, how);

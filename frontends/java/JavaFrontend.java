@@ -60,6 +60,8 @@ public class JavaFrontend {
     static final Map<String, String> resources = new TreeMap<>();
     /** Whether the program asks for any. */
     static boolean asks;
+    /** Whether the program asks what a thread is called. */
+    static boolean names;
     /** Whether the program reads its standard input. */
     static boolean reads;
 
@@ -186,7 +188,8 @@ public class JavaFrontend {
     static final List<String> exports = new ArrayList<>();
 
     static String failure(Throwable t) {
-        String places = Arrays.stream(t.getStackTrace()).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
+        String places = Arrays.stream(t.getStackTrace())
+                .filter(at -> at.getModuleName() == null).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
         return "the front end fails: " + t + "\n" + places;
     }
 
@@ -277,6 +280,8 @@ public class JavaFrontend {
         }
         boolean parsed = diagnostics.getDiagnostics().stream().noneMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
         library.use(units);
+        ListPositions.rewrite(units);
+        Filled.rewrite(units);
         Iterators.rewrite(units);
         task.addTaskListener(new TaskListener() {
             @Override
@@ -287,6 +292,8 @@ public class JavaFrontend {
             }
         });
         if (parsed) {
+            ((JavacTaskImpl) task).enter();
+            library.sign(elements, types);
             task.analyze();
             library.methods.use(units);
             Sequences.rewrite(units);
@@ -419,6 +426,19 @@ final class Lowering {
         this.units = units;
         this.broken = broken;
         for (JCCompilationUnit unit : units) {
+            // `Integer.TYPE` is `int.class`.
+            new com.sun.tools.javac.tree.TreeTranslator() {
+                @Override
+                public void visitSelect(JCFieldAccess tree) {
+                    super.visitSelect(tree);
+                    if (tree.name.contentEquals("TYPE") && tree.sym instanceof VarSymbol v
+                            && (JavaFrontend.types.unboxedType(v.owner.type).isPrimitive() || v.owner.getQualifiedName().contentEquals("java.lang.Void"))) {
+                        Type of = JavaFrontend.types.unboxedType(v.owner.type);
+                        JCExpression literal = JavaFrontend.maker.at(tree.pos).ClassLiteral(of.isPrimitive() ? of : JavaFrontend.symbols.voidType);
+                        result = literal.setType(tree.type);
+                    }
+                }
+            }.translate(unit);
             new com.sun.tools.javac.tree.TreeScanner() {
                 @Override
                 public void visitClassDef(JCClassDecl tree) {
@@ -428,16 +448,34 @@ final class Lowering {
                     }
                     super.visitClassDef(tree);
                 }
+
+                @Override
+                public void visitVarDef(JCVariableDecl tree) {
+                    if (tree.sym != null && (tree.sym.flags() & Flags.ENUM) == 0) {
+                        given(tree.sym.name.toString(), tree.init);
+                    }
+                    super.visitVarDef(tree);
+                }
+
+                @Override
+                public void visitAssign(JCAssign tree) {
+                    JCTree to = TreeInfo.skipParens(tree.lhs);
+                    given(String.valueOf(TreeInfo.name(to instanceof JCArrayAccess a ? a.index : to)), tree.rhs);
+                    super.visitAssign(tree);
+                }
             }.scan(unit);
         }
         reached = new Reachability(classes, broken.keySet());
         JavaFrontend.reads = false;
         JavaFrontend.foreign = false;
         JavaFrontend.asks = false;
+        JavaFrontend.names = false;
         JavaFrontend.resources.clear();
         new com.sun.tools.javac.tree.TreeScanner() {
             @Override
             public void visitSelect(JCFieldAccess s) {
+                JavaFrontend.names |= s.name.contentEquals("getName") && s.sym != null
+                        && s.sym.owner.getQualifiedName().contentEquals("java.lang.Thread");
                 JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
                 JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")
@@ -508,15 +546,38 @@ final class Lowering {
         return known;
     }
 
+    /** The names of the variables, the fields and the places that classes without a name are made for. */
+    private final Map<ClassSymbol, String> madeFor = new HashMap<>();
+
+    private void given(String name, JCExpression value) {
+        if (value != null && TreeInfo.skipParens(value) instanceof JCNewClass n && n.def != null && n.def.sym != null) {
+            // `operators[INDEX_ADDITION]` is about the addition.
+            String[] words = name.replaceFirst("^INDEX_|_INDEX$", "").split("_");
+            String told = Arrays.stream(words).filter(w -> !w.isEmpty()).map(w -> name.matches("[A-Z0-9_]+") ? w.toLowerCase() : w)
+                    .map(w -> Character.toUpperCase(w.charAt(0)) + w.substring(1)).collect(Collectors.joining());
+            if (told.length() > 3) {
+                madeFor.put(n.def.sym, told);
+            }
+        }
+    }
+
     private String anonymousName(ClassSymbol c) {
         // The iterator that a class `Table` gives is a `TableIterator`.
         Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
         String kind = base.tsym.getSimpleName().toString().replaceFirst("^.*[a-z0-9](?=[A-Z])", "");
         ClassSymbol host = c.owner.enclClass();
         String around = host == null || host == c ? "" : shortName(host);
+        String told = madeFor.get(c);
+        if (told != null && !kind.endsWith(told)) {
+            String name = told.endsWith(kind) ? told : told + kind;
+            if (!shorts.containsValue(name) && classes.keySet().stream().noneMatch(k -> k.name.contentEquals(name))) {
+                return name;
+            }
+        }
         String name = around.endsWith(kind) ? around : around + kind;
         // Another one in the same class is told apart by the method that makes it.
-        if ((name.equals(around) || shorts.containsValue(name)) && c.owner instanceof MethodSymbol m && !m.isConstructor()) {
+        if ((name.equals(around) || shorts.containsValue(name)) && c.owner instanceof MethodSymbol m && !m.isConstructor()
+                && !m.name.isEmpty()) {
             String by = m.name.toString().replaceFirst("^(create|make|new|build|get|as|to|of)(?=[A-Z])", "");
             by = Character.toUpperCase(by.charAt(0)) + by.substring(1);
             name = by.endsWith(kind) ? by : by + kind;
@@ -1067,9 +1128,10 @@ final class Lowering {
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)),
-                "messages", Json.object("Arithmetic", Json.string("/ by zero")), "names", Json.object(kinds.toArray(String[]::new)),
+                "messages", Json.object("Arithmetic", Json.string("/ by zero"), "uuid.parse", Json.string("Invalid UUID string: {text}")), "names", Json.object(kinds.toArray(String[]::new)),
                 "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
-                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
+                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\"", "java.util.ListWalk.of/1:Iterable",
+                                "\"java.util.ListWalk.of/1:Collection\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
                                 "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
     }

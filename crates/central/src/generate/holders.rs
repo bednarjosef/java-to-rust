@@ -36,7 +36,8 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
             continue;
         }
         let lists = lists_of(&file, text, pools, &class);
-        if lists.is_empty() {
+        // Its objects are not copied, as their nodes would be with them.
+        if lists.is_empty() || copied(&file, text, &class) {
             continue;
         }
         let Some(plan) = Plan::new(text, &file, &types, class.clone(), lists) else { continue };
@@ -45,6 +46,14 @@ pub fn held(text: &str, pools: &[Pool], refused: &HashSet<String>) -> Option<(St
         }
     }
     None
+}
+
+/// Whether objects of the class can be copied.
+fn copied(file: &syn::File, text: &str, class: &str) -> bool {
+    file.items.iter().any(|i| match i {
+        syn::Item::Struct(s) if s.ident == class => s.attrs.iter().any(|a| has_name(&text[at(a)], "Clone")),
+        _ => false,
+    })
 }
 
 /// The lists that a type could hold: those whose ids are in its fields, or in those of such objects,
@@ -108,6 +117,8 @@ struct Plan<'a> {
     functions: HashMap<Key, Function<'a>>,
     /// The holder's own fields that have other names now.
     renamed: HashMap<String, String>,
+    /// The functions that have other names in the holder: it has one of that name for itself.
+    names: HashMap<Key, String>,
 }
 
 impl<'a> Plan<'a> {
@@ -142,18 +153,20 @@ impl<'a> Plan<'a> {
             let key = (of.clone(), sig.ident.to_string());
             functions.insert(key, Function { of, of_trait, sig, block, world, owner, needs: false, ids });
         }
-        let mut plan = Plan { text, file, types, class, lists, functions, renamed: HashMap::new() };
+        let mut plan = Plan {
+            text,
+            file,
+            types,
+            class,
+            lists,
+            functions,
+            renamed: HashMap::new(),
+            names: HashMap::new(),
+        };
         plan.work_out();
-        // Its objects are not copied, as their nodes would be with them.
-        let copied = file.items.iter().any(|i| match i {
-            syn::Item::Struct(s) if s.ident == plan.class => {
-                s.attrs.iter().any(|a| has_name(&text[at(a)], "Clone"))
-            }
-            _ => false,
-        });
         let strange =
             plan.functions.values().any(|f| f.ids && (f.of_trait || !(f.of == plan.class || plan.moves(f))));
-        if copied || strange {
+        if strange {
             return None;
         }
         let own = |name: &str| types.field(&plan.class, name);
@@ -167,6 +180,20 @@ impl<'a> Plan<'a> {
                 plan.renamed.insert(l.name.clone(), new);
             }
         }
+        let mut names = HashMap::new();
+        for key in plan.functions.iter().filter(|(_, f)| plan.moves(f) && !plan.makes(f)).map(|(k, _)| k) {
+            let has = |name: &str| plan.functions.contains_key(&(plan.class.clone(), name.to_string()));
+            let shared = |name: &str| plan.functions.contains_key(&(key.0.clone(), name.to_string()));
+            if has(&key.1) {
+                // `tree.depth_at(node)`, where `tree.depth()` is that of all of it.
+                let new = format!("{}_at", key.1);
+                if has(&new) || shared(&new) {
+                    return None;
+                }
+                names.insert(key.clone(), new);
+            }
+        }
+        plan.names = names;
         Some(plan)
     }
 
@@ -181,9 +208,9 @@ impl<'a> Plan<'a> {
 
     /// The object that `add_node(..)` puts into a list of the holder's, written out: the list, and
     /// the object.
-    fn added(&self, e: &Expr) -> Option<(String, String)> {
+    fn added(&self, e: &Expr, world: &str) -> Option<(String, String)> {
         let Expr::MethodCall(c) = e else { return None };
-        if !is_name(&c.receiver, "self") {
+        if !is_name(&c.receiver, world) {
             return None;
         }
         let f = self.functions.get(&("World".to_string(), c.method.to_string()))?;
@@ -191,11 +218,9 @@ impl<'a> Plan<'a> {
         else {
             return None;
         };
-        let (Expr::Field(list), Some(Expr::Struct(object))) = (&*push.receiver, push.args.first()) else {
-            return None;
-        };
+        let (Expr::Field(list), Some(object)) = (&*push.receiver, push.args.first()) else { return None };
         let syn::Member::Named(list) = &list.member else { return None };
-        if push.method != "push" || !self.is_list(&list.to_string()) || object.rest.is_some() {
+        if push.method != "push" || !self.is_list(&list.to_string()) {
             return None;
         }
         let mut given: HashMap<String, &str> = HashMap::new();
@@ -211,17 +236,40 @@ impl<'a> Plan<'a> {
             }
             given.insert(name.ident.to_string(), &self.text[at(a)]);
         }
-        let mut fields = Vec::new();
-        for field in &object.fields {
-            let syn::Member::Named(name) = &field.member else { return None };
-            let mut value = self.text[at(&field.expr)].to_string();
-            for (param, a) in &given {
-                value = super::ops::replace_word(&value, param, a);
+        Some((list.to_string(), self.filled(object, &given)?))
+    }
+
+    /// An object with what its function is given in the places of the parameters.
+    fn filled(&self, object: &Expr, given: &HashMap<String, &str>) -> Option<String> {
+        let text = &self.text[at(object)];
+        match object {
+            Expr::Path(_) => Some(given.get(text).map_or(text, |a| *a).to_string()),
+            // One of an enum, with what is in it.
+            Expr::Call(c) if matches!(&*c.func, Expr::Path(_)) => {
+                let args: Option<Vec<String>> = c.args.iter().map(|a| self.filled(a, given)).collect();
+                Some(format!("{}({})", &self.text[at(&*c.func)], args?.join(", ")))
             }
-            let same = *name == value;
-            fields.push(if same { value } else { format!("{name}: {value}") });
+            Expr::Struct(object) if object.rest.is_none() => {
+                let mut fields = Vec::new();
+                for field in &object.fields {
+                    let syn::Member::Named(name) = &field.member else { return None };
+                    let mut value = self.text[at(&field.expr)].to_string();
+                    for (param, a) in given {
+                        value = super::ops::replace_word(&value, param, a);
+                    }
+                    let same = *name == value;
+                    fields.push(if same { value } else { format!("{name}: {value}") });
+                }
+                Some(format!("{} {{ {} }}", &self.text[at(&object.path)], fields.join(", ")))
+            }
+            _ => None,
         }
-        Some((list.to_string(), format!("{} {{ {} }}", &self.text[at(&object.path)], fields.join(", "))))
+    }
+
+    /// What a function that becomes one of the holder's is called, if the holder has one of that name
+    /// for itself.
+    fn name(&self, key: &Key) -> Option<&str> {
+        self.names.get(key).map(String::as_str)
     }
 
     /// Whether the function becomes one of the holder's.
@@ -265,11 +313,14 @@ impl<'a> Plan<'a> {
             }
             calls.insert(key.clone(), uses.calls);
         }
+        let mut callers: HashMap<&Key, Vec<&Key>> = HashMap::new();
+        for (key, called) in &calls {
+            called.iter().for_each(|to| callers.entry(to).or_default().push(key));
+        }
         while let Some(key) = needing.pop() {
             let Some(f) = self.functions.get_mut(&key) else { continue };
             if !std::mem::replace(&mut f.needs, true) {
-                needing
-                    .extend(calls.iter().filter(|(_, called)| called.contains(&key)).map(|(k, _)| k.clone()));
+                needing.extend(callers.get(&key).into_iter().flatten().map(|k| (*k).clone()));
             }
         }
     }
