@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,303 of 1,828 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,340 of 1,865 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -65,11 +65,10 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
 | `fewer-casts` | numbers that count or index become `usize`; `saturating_sub`; positions instead of -1 | 43108e1 was built, with 9 programs right; 59b1655 was not. Two trial switches, `CENTRAL_ONCE` and `CENTRAL_NO_MAPS`, have to go |
 | `silent-differences` | repairs of wrong results (below), 9 programs | not built |
-| `python-programs` | generators, `argparse`, several modules, `NamedTuple`, `itertools`, heaps, ... | not built; 11 of its 12 new programs in `corpus/python/next` pass the front end |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
 An order that keeps conflicts small: `silent-differences`, `plainer-ports`,
-`real-errors`, `borrowing-structs`, `faster-ports`, `fewer-casts`, `python-programs`, and
+`real-errors`, `borrowing-structs`, `faster-ports`, `fewer-casts`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known
@@ -120,7 +119,9 @@ simulator.
    (about 64 s) and "what the program does without".
 5. **Further projects**, one at a time, each with general rules for what stops it: the table above, from
    the top.
-6. **Another language.** Python shows that a front end is enough; the next one should need no change in
+6. **More of Python**: `csv`, `json`, `datetime`, `fractions`, `pathlib`, decorators of the program's own and
+   integers of any size. `corpus/python/next` has a program for each.
+7. **Another language.** Python shows that a front end is enough; the next one should need no change in
    the middle.
 
 ## Working on it
