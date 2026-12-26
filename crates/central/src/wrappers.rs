@@ -123,7 +123,9 @@ fn others(p: &Closed, found: &HashMap<String, Type>) -> HashSet<String> {
             ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
                 let to = targets(p, e);
                 for (i, a) in args.iter().enumerate() {
-                    let takes = |k: &MethodKey| p.methods[k].params.get(i).is_some_and(|q| q.ty == a.ty);
+                    let takes = |k: &MethodKey| {
+                        p.methods.get(k).and_then(|m| m.params.get(i)).is_some_and(|q| q.ty == a.ty)
+                    };
                     if !to.is_empty() && to.iter().all(takes) {
                         expected(a, &a.ty);
                     }
