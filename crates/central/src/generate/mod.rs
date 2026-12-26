@@ -7,6 +7,7 @@ mod arguments;
 pub mod arms;
 mod bindings;
 mod body;
+mod by_equals;
 pub mod cases;
 pub mod certain;
 mod chains;
@@ -1068,6 +1069,10 @@ impl<'a> Gen<'a> {
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;
+                if self.by_equals(t).is_some() {
+                    let name = self.equal_container(map);
+                    return format!("{name}<{}>", args.join(", "));
+                }
                 let name = match (self.map_kind(t), map) {
                     (MapKind::Tree, true) => "BTreeMap",
                     (MapKind::Tree, false) => "BTreeSet",

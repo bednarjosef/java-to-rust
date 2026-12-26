@@ -424,7 +424,7 @@ impl Gen<'_> {
 
     /// Whether some object of the class is equal to another one: one whose `equals` is
     /// `return this == other;` is not.
-    fn asks_contents(&self, class: &str) -> bool {
+    pub fn asks_contents(&self, class: &str) -> bool {
         let same = |m: &Method| {
             let Some([Stmt { kind: StmtKind::Return(Some(e)), .. }]) = m.body.as_deref() else {
                 return false;
@@ -443,7 +443,7 @@ impl Gen<'_> {
     }
 
     /// `it.equals(other, world)`, for two places in a pool.
-    fn asks_equals(&mut self, class: &str, it: &str, other: &str, missing: bool) -> String {
+    pub fn asks_equals(&mut self, class: &str, it: &str, other: &str, missing: bool) -> String {
         let (_, owner) = self.p.targets(class, "equals/1").into_iter().next().expect("one that has it");
         let key = (owner, "equals/1".to_string());
         let level = self.world_of(&key);
@@ -977,10 +977,7 @@ impl Gen<'_> {
                     looked_for.push(c.clone());
                 }
                 if what != "Ord" && looked_for.iter().any(|c| self.asks_contents(c)) {
-                    self.error(format!(
-                        "looking for objects of {}, which several places share, by their equals",
-                        family.name
-                    ));
+                    self.error(by_their_equals(&family.name));
                 }
                 return;
             }
@@ -2807,7 +2804,14 @@ impl Gen<'_> {
     /// An operation for what it does.
     pub fn op_effect(&mut self, e: &Expr, name: &str, args: &[Expr]) -> String {
         let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
-        let code = self.op_effect_as_is(e, name, args);
+        let top = std::mem::take(&mut self.top);
+        let code = match self.op_by_equals(e, name, args, false, top) {
+            Some(v) => v.code,
+            None => {
+                self.top = top;
+                self.op_effect_as_is(e, name, args)
+            }
+        };
         self.looked_for = around;
         code
     }
@@ -3097,6 +3101,10 @@ impl Gen<'_> {
     /// The keys of a map, or a set's elements, are looked up: what that takes.
     pub fn need_key(&mut self, t: Ty) {
         let k = self.f.arg(t, 0);
+        if let Some(class) = self.by_equals(t) {
+            self.error(by_their_equals(&class));
+            return;
+        }
         match self.map_kind(t) {
             MapKind::Tree => self.need(k, "Ord", 0),
             MapKind::Hash | MapKind::Linked => {
@@ -3429,7 +3437,7 @@ impl Gen<'_> {
     }
 
     /// An optional loan from a container, copied where it can be.
-    fn lent(&mut self, code: String, elem: Ty, write: bool) -> Val {
+    pub fn lent(&mut self, code: String, elem: Ty, write: bool) -> Val {
         let copy = self.is_copy(elem);
         if self.f.null(elem) {
             let how = match (copy, self.in_box(elem, true) || self.is_lent_as(elem), write) {
@@ -3484,7 +3492,10 @@ impl Gen<'_> {
     #[allow(clippy::too_many_lines)]
     pub fn op(&mut self, e: &Expr, name: &str, args: &[Expr], write: bool) -> Val {
         let around = std::mem::replace(&mut self.looked_for, looked_for(e, name, args));
-        let v = self.op_as_is(e, name, args, write);
+        let top = self.top;
+        let v = self
+            .op_by_equals(e, name, args, write, top)
+            .unwrap_or_else(|| self.op_as_is(e, name, args, write));
         self.looked_for = around;
         v
     }
@@ -4893,7 +4904,8 @@ impl Gen<'_> {
                     return self.made(format!("{}.collect()", from.code), ty);
                 }
                 let elem = self.f.arg(ty, 0);
-                if *self.f.shape(ty) == Shape::Set {
+                // Keys that say themselves which are equal can be gone through, and no more.
+                if *self.f.shape(ty) == Shape::Set && self.by_equals(ty).is_none() {
                     self.need_key(ty);
                 }
                 let code = self.owned_items(from, elem);
@@ -7115,6 +7127,8 @@ pub fn is_empty_new(code: &str) -> bool {
             | "BTreeMap::new()"
             | "BTreeSet::new()"
             | "IndexMap::new()"
+            | "EqualMap::new()"
+            | "EqualSet::new()"
             | "IndexSet::new()"
     )
 }
@@ -7192,11 +7206,15 @@ fn opposite(f: &Expr) -> Option<Expr> {
 }
 
 /// The value after what has to come before it.
-fn in_block(lets: &str, v: Val) -> Val {
+pub fn in_block(lets: &str, v: Val) -> Val {
     if lets.is_empty() {
         return v;
     }
     Val { code: format!("{{\n{lets}{}\n}}", v.code), prec: BLOCK, ..v }
+}
+
+fn by_their_equals(class: &str) -> String {
+    format!("looking for objects of {class}, which several places share, by their equals")
 }
 
 /// Whether the body is a call of a method of the program that gives nothing, and the code is no more.
@@ -7261,7 +7279,8 @@ fn looked_for(e: &Expr, name: &str, args: &[Expr]) -> Vec<String> {
             let made = matches!(what, "of" | "empty") || what.starts_with("new") || args.is_empty();
             within(if made { &e.ty } else { &args[0].ty }, &mut out);
         }
-        _ => {}
+        None => args.first().into_iter().for_each(|a| within(&a.ty, &mut out)),
+        Some(_) => {}
     }
     out
 }

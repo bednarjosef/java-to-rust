@@ -667,6 +667,7 @@ whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FoundAtStart
+whole-program/FoundByName
 whole-program/FoundOrNoUse
 whole-program/FramesFilled
 whole-program/FunctionsInPlace
@@ -706,6 +707,7 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysThatSayEqual
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
 whole-program/KindsOfPaths
