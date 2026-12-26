@@ -116,6 +116,7 @@ pub use expr::{Words, mentions};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
+pub use orders::{THEN, compared as steps_of};
 pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};

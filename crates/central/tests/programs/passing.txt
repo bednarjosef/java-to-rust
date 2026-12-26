@@ -934,6 +934,7 @@ whole-program/PrintsThenFails
 whole-program/PutTogetherByMethods
 whole-program/QueriesOfWorld
 whole-program/QueuesAndLists
+whole-program/QueuesByWay
 whole-program/QueuesOfSharedObjects
 whole-program/QuietHooks
 whole-program/RangesAndCollectors

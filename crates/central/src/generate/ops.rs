@@ -3080,7 +3080,7 @@ impl Gen<'_> {
                 let l = self.container(&args[0], true);
                 let base = tight(&l.code, l.prec, ATOM);
                 let elem = self.f.arg(l.ty, 0);
-                let (lets, test) = self.sought(&args[1], elem);
+                let (lets, test) = self.sought_in(args, elem);
                 if self.is_queue(l.ty) {
                     let (first, _) = self.leave_queue(l.ty, &base, &test);
                     return first;
@@ -3312,6 +3312,21 @@ impl Gen<'_> {
     }
 
     /// `|it| it == x`, and what has to be done before the search: to make what is sought.
+    fn sought_in(&mut self, args: &[Expr], elem: Ty) -> (String, String) {
+        // The element is a tuple, and what is looked for is one of its parts.
+        let Some(Expr { kind: ExprKind::Int(at), .. }) = args.get(2) else {
+            return self.sought(&args[1], elem);
+        };
+        let at = usize::try_from(*at).expect("the number of a part");
+        let many = self.f.node(elem).args.len();
+        let (lets, test) = self.sought(&args[1], self.f.arg(elem, at));
+        let (it, test) = test.strip_prefix('|').and_then(|t| t.split_once("| ")).unwrap_or(("it", "false"));
+        let parts: Vec<&str> =
+            (0..many).map(|i| if i == at { it.trim_start_matches('&') } else { "_" }).collect();
+        let lent = if it.starts_with('&') { "&" } else { "" };
+        (lets, format!("|{lent}({})| {test}", parts.join(", ")))
+    }
+
     fn sought(&mut self, x: &Expr, elem: Ty) -> (String, String) {
         let Some(class) = self.says_equals(elem) else {
             return (String::new(), self.equals_element(x, elem));
@@ -4358,7 +4373,7 @@ impl Gen<'_> {
                 let v = self.container(&args[0], true);
                 let b = tight(&v.code, v.prec, ATOM);
                 let elem = self.f.arg(v.ty, 0);
-                let (lets, test) = self.sought(&args[1], elem);
+                let (lets, test) = self.sought_in(args, elem);
                 if self.is_queue(v.ty) {
                     let (code, gone) = self.leave_queue(v.ty, &b, &test);
                     return self.own_val(format!("{{\n{code}\n{gone}\n}}"), BLOCK, ty);

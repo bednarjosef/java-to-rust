@@ -30,6 +30,7 @@ mod bridges;
 mod builders;
 mod built;
 mod cached;
+mod carried;
 mod causes;
 mod characters;
 mod chosen;
@@ -822,6 +823,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("sentinels", sentinels::improve),
         ("truths", truths::improve),
         ("turned", turned::improve),
+        ("carried", carried::improve),
         ("ordered", ordered::improve),
         ("twice", twice::improve),
         ("given", given::improve),
