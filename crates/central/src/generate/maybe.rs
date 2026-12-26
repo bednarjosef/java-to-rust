@@ -4,7 +4,7 @@
 
 use super::edits::{At, Edits, at};
 use super::shorter::{is_empty, only};
-use super::syntax::is_name;
+use super::syntax::{bare, is_name};
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
@@ -67,25 +67,44 @@ fn both(guard: &syn::ExprIf, end: &Expr, edits: &Edits) -> Option<String> {
         true => format!("{} || {said}", edits.rendered(&at(&guard.cond))),
         false => {
             let said = if either(end) { format!("({said})") } else { said };
-            format!("{} && {said}", opposite(&guard.cond, edits)?)
+            let (test, one) = opposite(&guard.cond, edits)?;
+            if one { format!("({test}) && {said}") } else { format!("{test} && {said}") }
         }
     };
     (new.len() <= LINE + LINE / 3 && !new.contains('\n')).then_some(new)
 }
 
-/// The opposite of a simple condition.
-fn opposite(e: &Expr, edits: &Edits) -> Option<String> {
+/// The opposite of a condition, and whether it is one or the other.
+pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
+    let of = |e: &Expr| edits.rendered(&at(e));
     match e {
-        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => Some(edits.rendered(&at(&u.expr))),
-        Expr::Binary(b) => {
-            let op = match b.op {
-                syn::BinOp::Eq(_) => "!=",
-                syn::BinOp::Ne(_) => "==",
-                _ => return None,
-            };
-            Some(format!("{} {op} {}", edits.rendered(&at(&b.left)), edits.rendered(&at(&b.right))))
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => {
+            let said = bare(&u.expr);
+            Some((of(said), matches!(said, Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)))))
         }
-        e if alone(e) => Some(format!("!{}", edits.rendered(&at(e)))),
+        Expr::Binary(b) => match b.op {
+            syn::BinOp::Eq(_) => Some((format!("{} != {}", of(&b.left), of(&b.right)), false)),
+            syn::BinOp::Ne(_) => Some((format!("{} == {}", of(&b.left), of(&b.right)), false)),
+            // Of a number that is none, both can be wrong; for all others there is a shorter word.
+            syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) => {
+                Some((format!("!({})", of(e)), false))
+            }
+            syn::BinOp::Or(_) => {
+                let both = [opposite(&b.left, edits)?, opposite(&b.right, edits)?];
+                let [l, r] = both.map(|(said, either)| if either { format!("({said})") } else { said });
+                Some((format!("{l} && {r}"), false))
+            }
+            syn::BinOp::And(_) if !has_let(e) => {
+                let (l, r) = (opposite(&b.left, edits)?, opposite(&b.right, edits)?);
+                Some((format!("{} || {}", l.0, r.0), true))
+            }
+            _ => None,
+        },
+        Expr::MethodCall(c) if c.args.is_empty() && (c.method == "is_some" || c.method == "is_none") => {
+            let other = if c.method == "is_some" { "is_none" } else { "is_some" };
+            Some((format!("{}.{other}()", of(&c.receiver)), false))
+        }
+        e if alone(e) => Some((format!("!{}", of(e)), false)),
         _ => None,
     }
 }

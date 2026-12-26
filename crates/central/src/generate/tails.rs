@@ -4,6 +4,7 @@
 //! `if let Some(owner) = if near { unit.owner } else { None }`.
 
 use super::edits::{At, Edits, at};
+use super::maybe::opposite;
 use super::syntax::{all_functions, bare, names_in, still};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -25,7 +26,7 @@ pub fn tails(text: &str) -> Option<String> {
 
 fn once(text: &str) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
-    let mut look = Look { edits: Edits::new(text), opened: Vec::new(), found: false };
+    let mut look = Look { edits: Edits::new(text), opened: Vec::new(), again: Vec::new(), found: false };
     all_functions(&file).for_each(|f| look.visit_block(f.3));
     look.found.then(|| look.edits.rendered(&(0..text.len())))
 }
@@ -34,6 +35,8 @@ struct Look<'t> {
     edits: Edits<'t>,
     /// Where the blocks begin that are gone.
     opened: Vec<usize>,
+    /// Where those begin that are written again as a whole.
+    again: Vec<usize>,
     found: bool,
 }
 
@@ -289,10 +292,99 @@ fn ends_itself(e: &Expr) -> bool {
     )
 }
 
+/// Where a block is left early: a test that does something else first, or `let Some(x) = y else`.
+enum Guard<'a> {
+    Test(&'a syn::ExprIf, &'a [Stmt]),
+    Let(&'a syn::Local),
+}
+
+/// What of `break 'next` there is at most, where the rest of the block goes into a choice instead.
+const GUARDS: usize = 3;
+
+fn guard<'a>(s: &'a Stmt, own: End) -> Option<Guard<'a>> {
+    match s {
+        Stmt::Expr(Expr::If(i), _) if i.else_branch.is_none() => match &i.then_branch.stmts[..] {
+            [before @ .., Stmt::Expr(e, _)] if own.is(e) => Some(Guard::Test(i, before)),
+            _ => None,
+        },
+        Stmt::Local(l) => {
+            let Expr::Block(other) = &*l.init.as_ref()?.diverge.as_ref()?.1 else { return None };
+            own.is_all(&other.block).then_some(Guard::Let(l))
+        }
+        _ => None,
+    }
+}
+
+impl Look<'_> {
+    /// `if !c { .. }` for `if c { break 'next; } ..`, where nothing else leaves the block.
+    fn chosen(&self, b: &syn::ExprBlock) -> Option<String> {
+        let label = b.label.as_ref()?;
+        let mut leaves = Leaves(&label.name, 0);
+        leaves.visit_block(&b.block);
+        let own = End::Block(&label.name);
+        let guards: Vec<Option<Guard>> = b.block.stmts.iter().map(|s| guard(s, own)).collect();
+        let n = guards.iter().flatten().count();
+        if leaves.1 != n || n == 0 || n > GUARDS || guards.last()?.is_some() {
+            return None;
+        }
+        let mut code = String::new();
+        // The tests that nothing is between.
+        let mut tests: Vec<String> = Vec::new();
+        let close = |tests: &mut Vec<String>, code: &mut String| {
+            if !tests.is_empty() {
+                code.push_str(&format!("if {} {{\n", tests.join(" && ")));
+                tests.clear();
+            }
+        };
+        let mut open = 0;
+        for (s, g) in b.block.stmts.iter().zip(&guards) {
+            match g {
+                Some(Guard::Test(i, [])) => {
+                    let (test, one) = opposite(&i.cond, &self.edits)?;
+                    tests.push(if one { format!("({test})") } else { test });
+                }
+                Some(Guard::Test(i, before)) => {
+                    open += usize::from(!tests.is_empty());
+                    close(&mut tests, &mut code);
+                    let before: Vec<String> = before.iter().map(|s| self.edits.rendered(&at(s))).collect();
+                    let test = self.edits.rendered(&at(&*i.cond));
+                    code.push_str(&format!("if {test} {{\n{}\n}} else {{\n", before.join("\n")));
+                    open += 1;
+                }
+                Some(Guard::Let(l)) => {
+                    let value = &*l.init.as_ref()?.expr;
+                    if has_brace(value) {
+                        return None;
+                    }
+                    let (pat, value) = (self.edits.rendered(&at(&l.pat)), self.edits.rendered(&at(value)));
+                    tests.push(format!("let {pat} = {value}"));
+                }
+                None => {
+                    open += usize::from(!tests.is_empty());
+                    close(&mut tests, &mut code);
+                    code.push_str(&self.edits.rendered(&at(s)));
+                    code.push('\n');
+                }
+            }
+        }
+        code.push_str(&vec!["}"; open].join("\n"));
+        Some(code)
+    }
+}
+
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (i, s) in b.stmts.iter().enumerate() {
             match s {
+                Stmt::Expr(Expr::Block(inner), semi)
+                    if inner.label.is_some()
+                        && (semi.is_some() || i + 1 < b.stmts.len())
+                        && let Some(new) = self.chosen(inner) =>
+                {
+                    self.edits.instead(at(s), new);
+                    self.again.push(at(inner).start);
+                    self.found = true;
+                }
                 Stmt::Expr(Expr::Block(inner), semi) if inner.label.is_some() => {
                     let rest = &b.stmts[i + 1..];
                     self.opened(inner, rest.is_empty() && semi.is_none(), rest);
@@ -313,6 +405,9 @@ impl<'a> Visit<'a> for Look<'_> {
     }
 
     fn visit_expr_block(&mut self, b: &'a syn::ExprBlock) {
+        if self.again.contains(&at(b).start) {
+            return;
+        }
         if let Some(label) = &b.label {
             let mut cuts = Vec::new();
             End::Block(&label.name).block(&b.block, &mut cuts);
@@ -382,9 +477,16 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_something_leaves_stays() {
-        let text = "fn f() {\n'next: {\nif a {\nbreak 'next;\n}\ng();\n}\ni += 1;\n}\n";
+    fn a_block_that_something_deep_leaves_stays() {
+        let text = "fn f() {\n'next: {\nfor x in y {\nif x {\nbreak 'next;\n}\n}\ng();\n}\ni += 1;\n}\n";
         assert!(tails(text).is_none());
+    }
+
+    #[test]
+    fn what_is_left_early_is_a_choice() {
+        let text = "fn f() {\n'next: {\nif a || !b {\nbreak 'next;\n}\nlet Some(x) = c else {\nbreak 'next;\n};\nlet y = x + 1;\nif y > 7 {\nh();\nbreak 'next;\n}\ng(y);\n}\ni += 1;\n}\n";
+        let new = "fn f() {\nif !a && b && let Some(x) = c {\nlet y = x + 1;\nif y > 7 {\nh();\n} else {\ng(y);\n}\n}\ni += 1;\n}\n";
+        assert_eq!(tails(text).as_deref(), Some(new));
     }
 
     #[test]
