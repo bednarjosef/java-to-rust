@@ -463,13 +463,27 @@ impl Gen<'_> {
                 let listed = self.or_io(format!("fs::read_dir({path})"), ty);
                 own(self, format!("{}.map(|entry| entry.unwrap().path()).collect::<Vec<_>>()", listed.code))
             }
-            // A name for a new directory that no other program has.
+            // A name for a new file or directory that no other program has.
             "path.temp" => {
-                let name = match &args[0].kind {
-                    ExprKind::Str(s) if !s.contains(['{', '}', '"', '\\']) => format!("\"{s}-{{}}\", "),
-                    _ => format!("\"{{}}-{{}}\", {}, ", self.text_of(&args[0])),
-                };
-                own(self, format!("std::env::temp_dir().join(format!({name}std::process::id()))"))
+                let (mut form, mut given) = (String::new(), Vec::new());
+                for (i, a) in args.iter().enumerate() {
+                    if i == 1 {
+                        form += "-{}";
+                        given.push("std::process::id()".into());
+                    }
+                    match &a.kind {
+                        ExprKind::Str(s) if !s.contains(['{', '}', '"', '\\']) => form += s,
+                        _ => {
+                            form += "{}";
+                            given.push(self.text_of(a));
+                        }
+                    }
+                }
+                if args.len() == 1 {
+                    form += "-{}";
+                    given.push("std::process::id()".into());
+                }
+                own(self, format!("std::env::temp_dir().join(format!(\"{form}\", {}))", given.join(", ")))
             }
             "path.separator" => Val { mode: Mode::Ref, ..own(self, "MAIN_SEPARATOR_STR".into()) },
             "path.separator_char" => own(self, "std::path::MAIN_SEPARATOR".into()),
@@ -778,10 +792,10 @@ impl Gen<'_> {
     }
 }
 
-/// A number that is no less than nothing, as a byte is written.
+/// A number that is a byte, as one that has no sign.
 fn byte(e: &Expr) -> Option<String> {
     match &e.kind {
-        ExprKind::Int(n) => u8::try_from(*n).ok().map(|n| n.to_string()),
+        ExprKind::Int(n) => Some((*n as u8).to_string()),
         ExprKind::Cast(of) => byte(of),
         _ => None,
     }

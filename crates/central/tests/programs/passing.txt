@@ -456,6 +456,7 @@ whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuiltFromAnother
+whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType

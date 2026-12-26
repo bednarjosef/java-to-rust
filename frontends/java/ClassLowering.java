@@ -1389,6 +1389,15 @@ final class ClassLowering {
             before.add(stmt(m, Json.tuple("Expr", op(m.type, m, "fs.create_dir", List.of(made)))));
             return made;
         }
+        if (name.equals("createTempFile") && m.args.size() == 2 && isString(m.args.head.type)) {
+            String file = fresh("file");
+            String made = expr(type(m.type), m, Json.tuple("Local", Json.string(file)));
+            String end = m.args.get(1).type.hasTag(TypeTag.BOT) ? literal(".tmp", JavaFrontend.symbols.stringType, m) : value(m.args.get(1));
+            before.add(stmt(m, Json.node("Let", "name", Json.string(file), "ty", type(m.type), "init",
+                    op(m.type, m, "path.temp", List.of(value(m.args.head), end)))));
+            before.add(stmt(m, Json.tuple("Expr", op(m.type, m, "fs.write_text", List.of(made, literal("", JavaFrontend.symbols.stringType, m))))));
+            return made;
+        }
         if (!name.equals("write") && !name.equals("writeString")) {
             return null;
         }

@@ -46,7 +46,9 @@ final class Library {
     /** What a program calls that a method of a class here does: that class. */
     private static final Map<String, Pattern> CALLED = Map.of(
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
-            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("));
+            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("),
+            "FileInputStream", Pattern.compile("\\bFiles\\.newInputStream\\("),
+            "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("));
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
@@ -56,7 +58,7 @@ final class Library {
     private final Set<String> flowing = new HashSet<>();
     private static final String IO = "java.io.";
     private static final Set<String> SOURCES = Set.of("Reader", "StringReader", "BufferedReader", "InputStream", "ByteArrayInputStream",
-            "InputStreamReader", "BufferedInputStream");
+            "InputStreamReader", "BufferedInputStream", "FileInputStream", "FileReader");
     private static final Pattern READS = Pattern.compile("\\bDataInputStream\\b|\\.read\\(|\\.readAllBytes\\(\\)|extends (Reader|InputStream)\\b");
     private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
 
@@ -274,6 +276,17 @@ final class Library {
                     result = apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("println")), of.selected);
                     return;
                 }
+                if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
+                        && m.args.size() == 1 && here.contains("java.io.FileInputStream") && name.equals("newInputStream")) {
+                    result = make(m.pos, "FileInputStream", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile"))));
+                    return;
+                }
+                if (m.meth instanceof JCFieldAccess of && Set.of("Files", "java.nio.file.Files").contains(of.selected.toString())
+                        && m.args.size() == 1 && here.contains("java.io.FileReader") && name.equals("newBufferedReader")) {
+                    result = make(m.pos, "BufferedReader",
+                            make(m.pos, "FileReader", apply(m.pos, tree.at(m.pos).Select(m.args.head, JavaFrontend.table.fromString("toFile")))));
+                    return;
+                }
                 if (!here.contains("java.util.Summaries")) {
                     return;
                 }
@@ -294,6 +307,11 @@ final class Library {
                             apply(m.pos, qualified(tree, collectors + "toList", m.pos)),
                             tree.at(m.pos).Lambda(com.sun.tools.javac.util.List.of(param), made));
                 }
+            }
+
+            private JCExpression make(int pos, String stream, JCExpression from) {
+                return tree.at(pos).NewClass(null, com.sun.tools.javac.util.List.nil(), qualified(tree, PREFIX + IO + stream, pos),
+                        com.sun.tools.javac.util.List.of(from), null);
             }
 
             private JCExpression apply(int pos, JCExpression f, JCExpression... args) {
