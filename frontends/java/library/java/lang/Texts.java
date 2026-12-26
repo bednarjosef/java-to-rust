@@ -4,6 +4,11 @@ package library.java.lang;
 public final class Texts {
     private Texts() {}
 
+    /** The number with so many places. The front end has an operation for it. */
+    public static String fixed(double number, int places) {
+        return new java.math.BigDecimal(number).setScale(places, java.math.RoundingMode.HALF_EVEN).toPlainString();
+    }
+
     /** The lines without the white space that all of them begin with, and that any of them ends with. */
     public static String stripIndent(String text) {
         if (text.isEmpty()) {

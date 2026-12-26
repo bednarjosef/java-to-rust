@@ -574,6 +574,7 @@ whole-program/AskedAnyway
 whole-program/AskedByInterface
 whole-program/AskedForNothing
 whole-program/AskedLater
+whole-program/AskedProperties
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
@@ -589,6 +590,7 @@ whole-program/BoundReceivers
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
 whole-program/ByOwner
+whole-program/BytesAsText
 whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
@@ -600,6 +602,7 @@ whole-program/CastsOfValuesKnownToPass
 whole-program/CastsOfWhatIsFound
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
+whole-program/CausesGivenLater
 whole-program/CertainToFailWithout
 whole-program/ChainsInTables
 whole-program/ChangedInside
@@ -623,6 +626,7 @@ whole-program/ConstantArguments
 whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
 whole-program/ConstantLists
+whole-program/ConstantsThatCheck
 whole-program/CopiedObjects
 whole-program/CopiedWhole
 whole-program/CopiesOfWhatIsShared
@@ -646,6 +650,7 @@ whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn
+whole-program/EqualToItselfAlone
 whole-program/EqualWhereSaid
 whole-program/EscapesInText
 whole-program/EventsAndStates
@@ -702,6 +707,7 @@ whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HitsThatWait
 whole-program/HuffmanCoder
+whole-program/IdentityHeights
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
@@ -716,8 +722,10 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysWithMaps
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
+whole-program/KindsOfCharacters
 whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
@@ -733,6 +741,7 @@ whole-program/LentIfThere
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
+whole-program/ListPositions
 whole-program/ListenersOfUnits
 whole-program/ListsAndSets
 whole-program/ListsFromMaps
@@ -767,6 +776,7 @@ whole-program/MadeWhenAskedFor
 whole-program/MadeWhereMissing
 whole-program/MadeWhole
 whole-program/MakersAndMade
+whole-program/MakersWithRoom
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
@@ -872,6 +882,7 @@ whole-program/RecordsFromRows
 whole-program/RecordsInBytes
 whole-program/RecordsInTables
 whole-program/RefinedInPlace
+whole-program/RememberedTexts
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/ReversedTrees
@@ -918,6 +929,7 @@ whole-program/StacksThatAreEmpty
 whole-program/StartsAndRests
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
+whole-program/StaticsMadeOfStatics
 whole-program/StepsAndTables
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
@@ -929,6 +941,7 @@ whole-program/StringJoiners
 whole-program/StylesOfPens
 whole-program/SudokuSolver
 whole-program/Summaries
+whole-program/SumsAndBuffers
 whole-program/SwitchOnBoxes
 whole-program/TablesFilledAtStart
 whole-program/TablesSideBySide
@@ -937,6 +950,7 @@ whole-program/TakenAtOnce
 whole-program/TakesOverTheRest
 whole-program/TestsForThere
 whole-program/TestsThatFail
+whole-program/TextEncodings
 whole-program/TextLayout
 whole-program/TextsInMaps
 whole-program/TextsOfObjects
@@ -953,6 +967,7 @@ whole-program/TreesAndPatterns
 whole-program/TryAssignedWithResources
 whole-program/TwoCastsAtOnce
 whole-program/TwoKindsOfTree
+whole-program/TwoRowsAtATime
 whole-program/UnboxedMethodReferenceResult
 whole-program/UntilNothingIsLeft
 whole-program/UsedInPlace
@@ -971,6 +986,7 @@ whole-program/WhatAllKindsHave
 whole-program/WholeObjectParameterNamedObj
 whole-program/WidenedOnTheWay
 whole-program/WithOneThingChanged
+whole-program/WordedFailures
 whole-program/WordsLent
 whole-program/WorldAsked
 whole-program/WrittenAndRead

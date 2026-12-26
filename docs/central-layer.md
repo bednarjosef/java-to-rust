@@ -110,7 +110,9 @@ for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..)
 ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
 cannot be followed everywhere, asking becomes a `todo!`. One that nobody asks about is a new list in
 each place. A variable that gets another value for good is another variable
-([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A name that a test gives in the
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. What a call does on the way
+to one of the positions of a copy between arrays comes before the copy
+([`placed.rs`](../crates/central/src/ahead/placed.rs)). A name that a test gives in the
 middle of a condition is given before it, or in a condition of its own after what is asked first
 ([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
@@ -120,6 +122,10 @@ whole, such as to hand it on, only once the object has all of its fields, if not
 keeps the object, it is given the place that the object is about to get: `let this = self.cranes.len();`.
 What an object is given right after it was made, by one call after the other, it has from the outset
 ([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
+What an object works out when it is asked for the first time and then remembers, its text or its hash
+code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
+whose `getMessage` puts its message together has it from its constructor
+([`worded.rs`](../crates/central/src/worded.rs)).
 A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
@@ -139,7 +145,8 @@ and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`,
 constructor checks what it is given, if it finds nothing wrong. What a block of code puts into a table before anything
 asks for it counts as written out. A number or a text that the program works out at the start, from
 nothing but itself, is worked out by the porter
-([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`. What
+([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`, and so is
+what the constructor of an `enum` finds for each of its constants. What
 is made at the start and never changes after that is a `static`, in a `LazyLock` where code has to
 make it ([`unchanged.rs`](../crates/central/src/unchanged.rs)); only what changes belongs to what the
 program shares.
