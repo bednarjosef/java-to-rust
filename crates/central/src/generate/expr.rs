@@ -3475,12 +3475,42 @@ impl Gen<'_> {
             });
             // Or a number that is asked of it: `reverse(&mut list, 0, list.len())`.
             let asked = !path(given) && self.is_copy(self.f.of(&args[i])) && crate::infer::pure(&args[i]);
-            if beside && (path(given) || asked) && args[..i].iter().all(crate::infer::pure) {
-                let named = if asked { &codes[i].0 } else { given.rsplit('.').next().unwrap_or("value") };
+            // Or a new one that is as long: `sort(&mut list, &mut vec![0; list.len()])`.
+            let made = !path(given)
+                && crate::touches::made_of(&args[i]).is_some_and(|of| of.iter().all(crate::infer::pure));
+            if beside && (path(given) || asked || made) && args[..i].iter().all(crate::infer::pure) {
+                let named =
+                    if path(given) { given.rsplit('.').next().unwrap_or("value") } else { &codes[i].0 };
                 let name = self.free_name(named);
                 self.names_used.insert(name.clone());
-                first.push_str(&format!("let {name} = {};\n", codes[i].1));
-                codes[i].1 = name;
+                let lent = ["&mut ", "&"].into_iter().find(|l| made && given.starts_with(l)).unwrap_or("");
+                let word = if lent == "&mut " { "mut " } else { "" };
+                let whole = if lent.is_empty() { &codes[i].1 } else { &given[lent.len()..] };
+                first.push_str(&format!("let {word}{name} = {whole};\n"));
+                codes[i].1 = format!("{lent}{name}");
+            }
+        }
+        // Java works out what is given before the object turns out to be missing.
+        if let Some(r) = recv
+            && self.misses(r)
+        {
+            for i in 0..codes.len() {
+                if self.plan.touches.quiet(self.p, &args[i], &[]) {
+                    continue;
+                }
+                if !crate::infer::pure(r) || self.plan.touches.ordered(self.p, r, &args[i]) {
+                    let what = "a call on an object that can be missing, where what it is given changes it";
+                    let code = self.error(what);
+                    return self.own_val(code, ATOM, ty);
+                }
+                let (mark, given) = super::chains::marked(&codes[i].1);
+                let lent = ["&mut ", "&"].into_iter().find(|l| given.starts_with(l)).unwrap_or("");
+                let (mark, given) = (mark.to_string(), given[lent.len()..].to_string());
+                let name = self.free_name(&codes[i].0);
+                self.names_used.insert(name.clone());
+                let word = if lent == "&mut " { "mut " } else { "" };
+                first.push_str(&format!("let {word}{name} = {given};\n"));
+                codes[i].1 = format!("{mark}{lent}{name}");
             }
         }
         if top {

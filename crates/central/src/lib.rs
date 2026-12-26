@@ -113,6 +113,7 @@ mod positions;
 mod printing;
 mod ranges;
 mod remembered;
+mod rest;
 mod said;
 mod same;
 mod selfsame;
@@ -770,6 +771,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         left::pass("drained", p, drained::improve);
         left::pass("ahead", p, ahead::improve);
         left::pass("made", p, made::improve);
+        left::pass("rest", p, rest::improve);
     });
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);

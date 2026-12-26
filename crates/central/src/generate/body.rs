@@ -127,8 +127,16 @@ struct Element {
     /// The name of its position, where that is used otherwise.
     position: Option<String>,
     /// The first position of the loop, or its last one if it goes back.
-    first: usize,
+    first: First,
     back: bool,
+}
+
+/// Where a loop through a list begins.
+#[derive(Clone, PartialEq)]
+enum First {
+    At(usize),
+    /// At this position, and whether that is certainly no further than the end of the list.
+    From(String, bool),
 }
 
 /// How a loop that counts with `name` through `over` uses the two.
@@ -2437,8 +2445,20 @@ impl Gen<'_> {
             && let ExprKind::Op(op, args) = &length.kind
         {
             let code = match op.as_str() {
-                "str.len" if first == 0 => self.each_position(label, name, &args[0], body, !up),
-                "len" | "array.len" => self.each_element(label, name, first, !up, &args[0], body),
+                "str.len" => {
+                    let first = match first {
+                        Some(first) => Some(First::At(first)),
+                        None => self.from_there(start, &args[0]),
+                    };
+                    first.and_then(|first| self.each_position(label, name, first, !up, &args[0], body))
+                }
+                "len" | "array.len" => {
+                    let first = match first {
+                        Some(first) => Some(First::At(first)),
+                        None => self.from_there(start, &args[0]),
+                    };
+                    first.and_then(|first| self.each_element(label, name, first, !up, &args[0], body))
+                }
                 _ => None,
             };
             if let Some(code) = code {
@@ -2461,6 +2481,16 @@ impl Gen<'_> {
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         let vague = if typed { String::new() } else { self.mark(kind) };
         Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
+    }
+
+    /// The position that a loop through the list begins at, where a variable says it.
+    fn from_there(&mut self, start: &Expr, over: &Expr) -> Option<First> {
+        let ExprKind::Local(name) = &start.kind else { return None };
+        if !self.is_position(name) || !crate::infer::pure(over) {
+            return None;
+        }
+        let sure = crate::rest::never_beyond(&self.p.methods[&self.method], name, over);
+        Some(First::From(self.index_code(start).0, sure))
     }
 
     /// `for (int i = a; ; i++)` as `for i in a..`.
@@ -2499,13 +2529,13 @@ impl Gen<'_> {
         &mut self,
         label: Option<&str>,
         name: &str,
-        first: usize,
+        first: First,
         back: bool,
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
         if !matches!(self.f.shape(self.f.of(over)), Shape::List | Shape::Array)
-            || first > 9
+            || matches!(first, First::At(10..))
             || !crate::infer::pure(over) && !is_element(over)
             || self.d.has(&Repair::ByIndex(over.id))
             || self.edited(body, over)
@@ -2535,13 +2565,16 @@ impl Gen<'_> {
             &mut |_| {},
         );
         let used = positions > reads;
+        if used && matches!(first, First::From(..)) {
+            return None;
+        }
         let ty = self.f.of(&at);
         let core = match &named {
             Some(n) => n.clone(),
             None => format!("{}#{}?", self.element_name(over, ty), path_key(&at)),
         };
         let body = if named.is_some() { &body[1..] } else { body };
-        if named.is_some() && !used && first == 0 && !back && reads == 1 {
+        if named.is_some() && !used && first == First::At(0) && !back && reads == 1 {
             return Some(self.each(label, &core, over, body));
         }
         let position = used.then(|| {
@@ -2580,9 +2613,10 @@ impl Gen<'_> {
         &mut self,
         label: Option<&str>,
         name: &str,
+        first: First,
+        back: bool,
         text: &Expr,
         body: &[Stmt],
-        back: bool,
     ) -> Option<String> {
         if self.holds_parts(text) {
             return None;
@@ -2604,8 +2638,9 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
+        let whole = first == First::At(0);
         // The characters of a text do not know their positions from its end.
-        if reads == 0 || back && others > reads {
+        if reads == 0 || others > reads && (back || !whole) || back && !whole {
             return None;
         }
         if !crate::infer::pure(text) || !self.steady(text, body) || self.edited(body, text) {
@@ -2613,7 +2648,7 @@ impl Gen<'_> {
         }
         let v = self.val(text, false);
         let v = self.solid(v, false);
-        if self.f.wide(self.f.of(text)) && (others > reads || self.f.paired) {
+        if self.f.wide(self.f.of(text)) && (others > reads || !whole || self.f.paired) {
             return None;
         }
         let ty = self.f.locals[&(self.method.clone(), name.to_string())];
@@ -2687,7 +2722,12 @@ impl Gen<'_> {
             let each = if place { "char_indices()" } else { "chars().enumerate()" };
             (format!("({rust}, {word}{c})"), format!("{from}.{each}"))
         } else {
-            (format!("{word}{c}"), format!("{from}.chars(){}", if back { ".rev()" } else { "" }))
+            let skipped = match first {
+                First::At(0) => String::new(),
+                First::At(first) => format!(".skip({first})"),
+                First::From(first, _) => format!(".skip({first})"),
+            };
+            (format!("{word}{c}"), format!("{from}.chars(){skipped}{}", if back { ".rev()" } else { "" }))
         };
         if self.gathered(&Round { pattern: &pattern, items: &items, mode: Mode::Own, copy: true }, body) {
             self.chars.pop();
@@ -3023,7 +3063,7 @@ impl Gen<'_> {
             let word = self.mut_word(name);
             let mark = self.sharing(ty).map(|r| self.mark(r)).unwrap_or_default();
             let (tag, code) = self.looped(label, &[over], body, &[]);
-            let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
+            let (shown, walked) = numbered(counter, First::At(0), format!("{word}{rust}"), v.code, Mode::Own);
             return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
         let named = if element.is_none() && counter.is_none() {
@@ -3164,11 +3204,13 @@ impl Gen<'_> {
             }
             _ => walked,
         };
-        let (position, first) = element.as_ref().map_or((None, 0), |e| (e.position.clone(), e.first));
+        let (position, first) =
+            element.as_ref().map_or((None, First::At(0)), |e| (e.position.clone(), e.first.clone()));
         let position = position.as_deref().or(counter);
+        let whole = first == First::At(0);
         let (shown, walked) = numbered(position, first, shown, walked, items.mode);
         let walked = match element.as_ref().is_some_and(|e| e.back) {
-            true if position.is_none() && first == 0 => stepped(walked, items.mode) + ".rev()",
+            true if position.is_none() && whole => stepped(walked, items.mode) + ".rev()",
             true => walked + ".rev()",
             false => walked,
         };
@@ -3327,7 +3369,7 @@ impl Gen<'_> {
         };
         let (tag, code) = self.looped(label, &[over], body, &[]);
         let (word, lend) = if write { ("mut ", "&mut ") } else { ("", "&") };
-        let (shown, walked) = numbered(counter, 0, rust, format!("{lend}{lifted}"), mode);
+        let (shown, walked) = numbered(counter, First::At(0), rust, format!("{lend}{lifted}"), mode);
         let (take, back) = taken_out(&v.code);
         format!(
             "let {word}{lifted} = {take};\n{tag}for {shown} in {mark}{walked} {{\n{again}{code}}}\n{back} = {lifted};",
@@ -4382,37 +4424,59 @@ fn asks_position(body: &[Stmt], name: &str) -> bool {
 }
 
 /// The first position of a loop that goes through all of something from there on, in one direction or
-/// the other, and how much that something has.
-fn whole_way<'a>(start: &'a Expr, bound: &'a Expr, test: BinOp, up: bool) -> Option<(usize, &'a Expr)> {
+/// the other, and how much that something has. `None` for a first position that is not known.
+fn whole_way<'a>(
+    start: &'a Expr,
+    bound: &'a Expr,
+    test: BinOp,
+    up: bool,
+) -> Option<(Option<usize>, &'a Expr)> {
     if up {
-        let ExprKind::Int(first) = start.kind else { return None };
+        let first = match start.kind {
+            ExprKind::Int(first) => Some(usize::try_from(first).ok()?),
+            _ => None,
+        };
         // With `<=` there is a round more than there are elements.
-        return matches!(test, BinOp::Lt | BinOp::Ne).then_some((usize::try_from(first).ok()?, bound));
+        let whole = test == BinOp::Lt || test == BinOp::Ne && first.is_some();
+        return whole.then_some((first, bound));
     }
     let ExprKind::Int(last) = bound.kind else { return None };
     let ExprKind::Binary { op: BinOp::Sub, l, r } = &start.kind else { return None };
     let first = if test == BinOp::Gt { last + 1 } else { last };
-    matches!(r.kind, ExprKind::Int(1)).then_some((usize::try_from(first).ok()?, &**l))
+    matches!(r.kind, ExprKind::Int(1)).then_some((Some(usize::try_from(first).ok()?), &**l))
 }
 
 /// The pattern and the elements of a loop that starts at the element `first`, with the position of
 /// each if it has a name.
 fn numbered(
     position: Option<&str>,
-    first: usize,
+    first: First,
     shown: String,
     walked: String,
     mode: Mode,
 ) -> (String, String) {
-    if position.is_none() && first == 0 {
+    if position.is_none() && first == First::At(0) {
         return (shown, walked);
+    }
+    // `&all[i..]`
+    if let (None, First::From(from, true)) = (position, &first)
+        && mode != Mode::Own
+        && !iterates(&walked)
+    {
+        let lent = if mode == Mode::Mut { "&mut " } else { "&" };
+        let list = walked.strip_prefix(lent).unwrap_or(&walked);
+        if list.chars().all(|c| c.is_alphanumeric() || "_.".contains(c)) {
+            return (shown, format!("{lent}{list}[{from}..]"));
+        }
     }
     let mut items = stepped(walked, mode);
     if position.is_some() {
         items += ".enumerate()";
     }
-    if first > 0 {
-        items += &format!(".skip({first})");
+    match first {
+        First::At(0) => {}
+        First::At(first) => items += &format!(".skip({first})"),
+        First::From(from, _) => items += &format!(".skip({from})"),
     }
     (position.map_or(shown.clone(), |i| format!("({i}, {shown})")), items)
 }

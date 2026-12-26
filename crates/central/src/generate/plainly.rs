@@ -1053,7 +1053,9 @@ impl Look<'_> {
     fn emptied(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
         let [Stmt::Local(l), Stmt::Expr(Expr::Assign(a), Some(_)), ..] = &b.stmts[n..] else { return None };
         let place = match &*l.init.as_ref()?.expr {
-            Expr::Call(c) if self.at(&*c.func).ends_with("mem::take") && super::shorter::is_empty(&a.right) => {
+            Expr::Call(c)
+                if self.at(&*c.func).ends_with("mem::take") && super::shorter::is_empty(&a.right) =>
+            {
                 self.at(&c.args[0]).strip_prefix("&mut ")?
             }
             Expr::MethodCall(m) if m.method == "take" && m.args.is_empty() && is_name(&a.right, "None") => {
@@ -1114,9 +1116,10 @@ impl Look<'_> {
         args.iter().for_each(|a| super::syntax::names_in(a.to_token_stream(), &mut inside));
         super::syntax::names_in(l.expr.to_token_stream(), &mut inside);
         // What is put into a list at a place looks like what is put into a map.
-        let known = self.types.of(&put.receiver, self.locals).and_then(|t| super::syntax::type_name(&t));
+        let of = self.types.of(&put.receiver, self.locals);
+        let known = of.as_ref().and_then(super::syntax::type_name);
         let made = n.checked_sub(1).map(|n| self.at(&b.stmts[n]).to_string()).unwrap_or_default();
-        if args.len() == 2 && !known.is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
+        if args.len() == 2 && !known.as_ref().is_some_and(|t| t.ends_with("Map")) && !made.contains("Map::") {
             return None;
         }
         let fine = l.label.is_none()
@@ -1158,7 +1161,38 @@ impl Look<'_> {
                 return Some(vec![(at(made).start..at(l).end, new)]);
             }
         }
-        Some(vec![(at(&b.stmts[n]), format!("{}.extend({all});", self.at(&*put.receiver)))])
+        let (list, items) = (self.at(&*put.receiver), self.at(&*l.expr));
+        // Copies of all there are.
+        let whole = matches!(&*l.pat, Pat::Reference(r) if self.at(&*r.pat) == item);
+        let new = if whole && known.is_some_and(|t| t == "Vec") && self.is_slice(&l.expr) {
+            format!("{list}.extend_from_slice({items});")
+        } else if whole && of.is_some_and(|t| !t.to_token_stream().into_iter().any(|t| t.to_string() == "_"))
+        {
+            format!("{list}.extend({items});")
+        } else {
+            format!("{list}.extend({all});")
+        };
+        Some(vec![(at(&b.stmts[n]), new)])
+    }
+
+    /// Whether the expression is a loan of a list or an array, or of a part of one.
+    fn is_slice(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => match &*r.expr {
+                Expr::Index(i) if matches!(&*i.index, Expr::Range(_)) => true,
+                e => self.is_slice(e),
+            },
+            e => {
+                let mut ty = self.types.of(e, self.locals);
+                while let Some(syn::Type::Reference(r)) = ty {
+                    ty = Some(*r.elem);
+                }
+                ty.is_some_and(|t| match &t {
+                    syn::Type::Slice(_) | syn::Type::Array(_) => true,
+                    t => super::syntax::type_name(t).is_some_and(|t| t == "Vec"),
+                })
+            }
+        }
     }
 
     /// What a loop goes over, as an iterator.
@@ -1391,7 +1425,10 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
-            let new = new.or_else(|| self.summed(b, n)).or_else(|| self.handed_on(b, n)).or_else(|| self.emptied(b, n));
+            let new = new
+                .or_else(|| self.summed(b, n))
+                .or_else(|| self.handed_on(b, n))
+                .or_else(|| self.emptied(b, n));
             let new = new.or_else(|| {
                 // A list that is made right before is left to the loop behind it.
                 (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
@@ -1553,7 +1590,10 @@ mod tests {
             "let old = std::mem::take(&mut o.rows);\no.rows = Vec::new();\ng(old, o);",
             "let old = std::mem::take(&mut o.rows);\ng(old, o);",
         );
-        becomes("let old = o.next.take();\no.next = None;\ng(old, o);", "let old = o.next.take();\ng(old, o);");
+        becomes(
+            "let old = o.next.take();\no.next = None;\ng(old, o);",
+            "let old = o.next.take();\ng(old, o);",
+        );
         stays("let old = std::mem::take(&mut o.rows);\no.cells = Vec::new();\ng(old, o);");
     }
 
@@ -1681,6 +1721,10 @@ mod tests {
             "let all: FxHashMap<_, _> = names.into_iter().map(|n| (n, 1)).collect();\ng(&all);",
         );
         becomes("g();\nfor n in &names {\nall.push(n);\n}", "g();\nall.extend(names.iter());");
+        becomes(
+            "let mut all = Vec::new();\nall.push(1);\nfor &n in &names[2..] {\nall.push(n);\n}\ng(all);",
+            "let mut all = Vec::new();\nall.push(1);\nall.extend_from_slice(&names[2..]);\ng(all);",
+        );
         stays("for n in names {\nall.insert(n, 1);\n}");
         stays("for n in names {\nall.push(h(n)?);\n}");
         stays("for n in names {\nall.push(all.len());\n}");
