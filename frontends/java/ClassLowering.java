@@ -531,6 +531,9 @@ final class ClassLowering {
                 && (g.name.toString().startsWith("get") || ((ClassSymbol) g.owner).isRecord()) && leads(f.selected);
     }
 
+    /** The locals with what a field held when a statement began. */
+    private final Map<VarSymbol, String> kept = new HashMap<>();
+
     /** {@code value}, that of {@code e}, for a function that is made here: worked out now, and not at each call. */
     String once(String value, JCExpression e, Type type) {
         JCExpression bare = TreeInfo.skipParens(e);
@@ -541,6 +544,18 @@ final class ClassLowering {
                 && named instanceof VarSymbol v && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0;
         if (stays || leads(bare)) {
             return value;
+        }
+        boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && TreeInfo.name(f.selected) != null
+                && TreeInfo.name(f.selected).contentEquals("this");
+        if (field && named instanceof VarSymbol v && here != null && !all.statics.sets(here, v)) {
+            // The variable has the same value when the statement begins.
+            String name = kept.get(v);
+            if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(v)) + ","))) {
+                name = fresh(v.name.toString());
+                kept.put(v, name);
+                before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value(bare))));
+            }
+            return needed(expr(type(type), e, Json.tuple("Local", Json.string(name))), bare);
         }
         if (!first(here, bare)) {
             return unsupported(e, "a function of an object that is worked out in the middle of a statement");
@@ -2560,6 +2575,7 @@ final class ClassLowering {
     }
 
     void reset() {
+        kept.clear();
         locals.clear();
         used.clear();
         labels.clear();
