@@ -521,6 +521,7 @@ whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
 whole-program/ArrayCopyAfterRequireNonNull
+whole-program/ArrayFromOwn
 whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway

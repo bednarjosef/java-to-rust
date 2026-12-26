@@ -530,7 +530,10 @@ final class Lowering {
         MethodSymbol root = root(m);
         String name = root.name + "/" + root.type.getParameterTypes().size();
         if (!ours((ClassSymbol) root.owner) && root != m) {
-            return name;
+            // `toArray` takes an array, or what makes one.
+            boolean several = StreamSupport.stream(root.owner.members().getSymbolsByName(root.name).spliterator(), false)
+                    .filter(s -> s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()).count() > 1;
+            return several ? name + ":" + parameters(root, false) : name;
         }
         if (listed(m) != null) {
             // One that gives a collection of the program stands beside the one that gives one of the library, or the other way round.
