@@ -29,7 +29,8 @@ target/release/central Program.java --run              # builds it and runs it
 `--survey` counts what stands in the way of a large program without translating it, `--explain` says
 how the result came about, and `--help` lists the rest. Where something is an `Option` in the Rust and
 should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
-it on, back to the one where nothing is there.
+it on, back to the one where nothing is there. `CENTRAL_SIZES=sizes.txt` does the same for whole numbers: which
+are a `usize`, how large each can be, and what it gets that can be negative.
 
 For work on the steps that make the Rust read well, `CENTRAL_STEP=one_name target/debug/central main.rs`
 prints what one of them makes of a Rust program, without rustc's word on it (the names are in `step` of
@@ -206,6 +207,20 @@ its last letter are found without counting ([`lasts.rs`](../crates/central/src/l
 `text.ends_with('.')`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
+
+A number is a `usize` only where nothing negative can get into it, by the tests on the way there, and among
+those that can be one, the ones are for which the fewest conversions are left: lengths, counts, what is less than
+such a bound, elements of lists, keys and values of maps. One that is a position but can be the one before the
+first counts up to there instead, if that leaves fewer conversions
+([`until.rs`](../crates/central/src/until.rs)): `let mut j = i; while j > 0 && a[j - 1] > x`, `high` is one past
+the last, and `top` how much is on a stack. Where nobody can tell -1 from 0, as in `while left < right`, the
+difference ends at zero ([`floors.rs`](../crates/central/src/floors.rs)): `a.len().saturating_sub(1)`. A number
+that a test has turned into a position is converted there, once
+([`once.rs`](../crates/central/src/once.rs)): `if r < 0 || c < 0 { continue; }`, then
+`let (r, c) = (r as usize, c as usize);`. A local that is only ever read as a wider number is one from the start
+([`wider.rs`](../crates/central/src/wider.rs)), and a shift without a sign, `x >>> 16`, is `x >> 16` where nobody
+sees the sign ([`low_bits.rs`](../crates/central/src/low_bits.rs)).
+
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
 tell, takes a value that is there, and so does one that looks something up by it that it cannot do
 without. What was read through is there from then on, until it gets something else. So is what a method fills

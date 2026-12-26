@@ -43,6 +43,7 @@ const PARTS: &[Part] = &[
     part("hash_sets", &[], &["HashCode"], file!("hash_sets")),
     part("Random", &["Random"], &[], file!("random")),
     part("gaussian", &["gaussian"], &["Random"], file!("gaussian")),
+    part("random_index", &["index"], &["Random"], file!("random_index")),
     part("Input", &["Input"], &["is_space"], file!("input")),
     part("is_space", &["is_space"], &[], file!("is_space")),
     part("clock", &["nanos", "millis"], &[], file!("clock")),
@@ -155,6 +156,7 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         p.names.iter().any(|n| words.has(n))
             || p.key == "HashCode" && main.contains(".hash_code()")
             || p.key == "gaussian" && main.contains(".gaussian()")
+            || p.key == "random_index" && main.contains(".index(")
     };
     let used: BTreeSet<&'static str> = PARTS
         .iter()

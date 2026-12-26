@@ -6,7 +6,11 @@
 //! while everything that flows into it is known not to be negative. Of those that stay, the ones
 //! are `usize` for which that leaves the fewest conversions.
 
+mod before;
+mod floors;
+mod masks;
 mod sizes;
+mod told;
 
 use crate::facts::{Env, Fact, Line, Needs, Shared, What, is_length, key, mentions};
 use crate::infer::{Facts, Shape, Ty};
@@ -51,7 +55,14 @@ pub trait Numbers {
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
+                name if is_length(name)
+                    || crate::missing::searches(name)
+                    || gives_position(name)
+                    || counts(name)
+                    || of_its_own(name) =>
+                {
+                    true
+                }
                 "math.max" => args.iter().any(|a| self.natural(a)),
                 "math.min" => args.iter().all(|a| self.natural(a)),
                 _ => false,
@@ -82,8 +93,16 @@ pub trait Numbers {
                     || (from == plain(&e.ty) || wide && *from == Type::I32) && self.short(inner)
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
+            _ if let Some((l, r)) = floored(e) => self.short(l) && self.natural(r),
             ExprKind::Op(name, args) => match name.as_str() {
-                name if is_length(name) || crate::missing::searches(name) || gives_position(name) => true,
+                name if is_length(name)
+                    || crate::missing::searches(name)
+                    || gives_position(name)
+                    || counts(name)
+                    || of_its_own(name) =>
+                {
+                    true
+                }
                 "math.max" => args.iter().all(|a| self.short(a)),
                 "math.min" => self.natural(e) && args.iter().any(|a| self.short(a)),
                 _ => false,
@@ -101,9 +120,25 @@ pub trait Numbers {
         self.short(l) && self.short(r)
     }
 
+    /// `e` without the casts around it that leave its number as it is.
+    fn bare<'e>(&self, e: &'e Expr) -> &'e Expr {
+        match &e.kind {
+            ExprKind::Cast(inner)
+                if whole(&e.ty)
+                    && whole(&inner.ty)
+                    && (plain(&e.ty) == plain(&inner.ty)
+                        || *plain(&e.ty) == Type::I32 && self.short(inner)) =>
+            {
+                self.bare(inner)
+            }
+            _ => e,
+        }
+    }
+
     /// Whether `e`, worked out in `usize` with what is not one made one, is the number that the
     /// program works out in 32 bits.
     fn fits(&self, e: &Expr) -> bool {
+        let e = self.bare(e);
         match &e.kind {
             ExprKind::Int(n) => (0..1 << 31).contains(n),
             _ if self.is_size(e) => true,
@@ -115,9 +150,11 @@ pub trait Numbers {
                 self.fits(l) && self.fits(r)
             }
             ExprKind::Cond { t, e, .. } => self.fits(t) && self.fits(e),
+            _ if let Some((l, r)) = floored(e) => self.fits(l) && self.fits(r),
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().all(|a| self.fits(a))
             }
+            ExprKind::Op(name, args) if name == "rand.below" => self.fits(&args[1]),
             ExprKind::Binary { op: BinOp::Rem | BinOp::Div, l, r } => self.fits(l) && self.fits(r),
             // The one keeps none of the bits that the other has only in `usize`.
             ExprKind::Binary { op: BinOp::And, l, r } => self.fits(l) || self.fits(r),
@@ -139,6 +176,7 @@ pub trait Numbers {
     /// Whether `e` as an index can be worked out in `usize`: where that gives another number than 32
     /// bits do, neither is an index of anything.
     fn indexes(&self, e: &Expr) -> bool {
+        let e = self.bare(e);
         match &e.kind {
             ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l, r } => self.indexes(l) && self.indexes(r),
             ExprKind::Binary { op: BinOp::Mul, l, r } => {
@@ -148,6 +186,14 @@ pub trait Numbers {
             ExprKind::Binary { op: BinOp::And, l, r } => self.indexes(l) || self.indexes(r),
             _ => self.fits(e),
         }
+    }
+
+    /// The parts of the bound `e` of `small`, each of which can be worked out in `usize` with one or
+    /// two more on both sides: `i <= Math.min(a.length - 1, n)` is `i < a.len().min(n + 1)`.
+    fn least_sums<'e>(&self, small: &Expr, e: &'e Expr) -> Option<Vec<Sum<'e>>> {
+        let sums = least_of(e)?.into_iter().map(|e| self.sum(e)).collect::<Option<Vec<_>>>()?;
+        let above = |s: &Sum| s.minus.is_empty();
+        (self.sum(small).is_some_and(|s| above(&s)) && sums.iter().all(above)).then_some(sums)
     }
 
     /// `e` as `plus - minus + by`, if all of its terms are short.
@@ -174,6 +220,38 @@ pub trait Numbers {
     }
 }
 
+/// The parts of `Math.min(a, Math.min(b, c))`.
+pub fn least_of(e: &Expr) -> Option<Vec<&Expr>> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    (name == "math.min").then(|| args.iter().flat_map(|a| least_of(a).unwrap_or(vec![a])).collect())
+}
+
+/// Whether the operation counts something, which gives a `usize` in Rust.
+pub fn counts(op: &str) -> bool {
+    matches!(op, "stream.count" | "list.frequency")
+}
+
+/// Whether the operation gives a small number of a kind of its own, which takes a conversion
+/// whatever it becomes.
+pub fn of_its_own(op: &str) -> bool {
+    matches!(op, "enum.ordinal" | "int.bit_count" | "int.trailing_zeros" | "int.leading_zeros")
+}
+
+/// `l` and `r` of `Math.max(l - r, 0)`.
+pub fn floored(e: &Expr) -> Option<(&Expr, &Expr)> {
+    let ExprKind::Op(name, args) = &e.kind else { return None };
+    let ("math.max", [a, b]) = (name.as_str(), &args[..]) else { return None };
+    let e = if matches!(a.kind, ExprKind::Int(0)) { b } else { a };
+    match &e.kind {
+        ExprKind::Binary { op: BinOp::Sub, l, r }
+            if [a, b].iter().any(|x| matches!(x.kind, ExprKind::Int(0))) =>
+        {
+            Some((l, r))
+        }
+        _ => None,
+    }
+}
+
 /// The `int` that `(long) i` makes longer.
 pub fn widened(e: &Expr) -> Option<&Expr> {
     match &e.kind {
@@ -191,7 +269,7 @@ pub struct Sum<'e> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Place {
+pub enum Place {
     Local(MethodKey, String),
     Field(String, String),
     Static(String, String),
@@ -231,6 +309,8 @@ pub struct Positions {
     from_end: HashSet<ExprId>,
     /// The expressions that are natural where they stand, and whether they are short, too.
     proved: HashMap<ExprId, (Discriminant<ExprKind>, bool)>,
+    /// The steps of the loops that become ranges which go down.
+    ranged: HashSet<ExprId>,
 }
 
 impl Positions {
@@ -272,6 +352,11 @@ impl Positions {
     /// Whether the position `e` can be one that counts from the end.
     pub fn from_end(&self, e: &Expr) -> bool {
         self.from_end.contains(&e.id)
+    }
+
+    /// Whether the loop with this step is a range that goes down.
+    pub fn ranged(&self, step: ExprId) -> bool {
+        self.ranged.contains(&step)
     }
 
     /// Whether the tests on the way to `e` say that it is natural, and if so, whether it is short.
@@ -335,9 +420,12 @@ struct Find<'a> {
     checked: HashSet<ExprId>,
     /// Those that are not negative in a program that stops when a number leaves its range.
     bounds: HashSet<ExprId>,
+    /// What is one less than a size and only ever a mask.
+    masks: HashSet<ExprId>,
     /// Whether the program catches failures: it can tell a negative index from a large one.
     caught: bool,
     known: Positions,
+    told: told::Told,
     /// The most that each place can be.
     most: HashMap<Place, i128>,
     /// The places that were asked for since this was last emptied.
@@ -356,8 +444,6 @@ struct Find<'a> {
     /// In the body of a function value, whose `return` is not the method's.
     inner: bool,
     matches: Vec<ExprId>,
-    /// The steps of loops that become ranges.
-    ranged: HashSet<ExprId>,
     /// The parameters of functions that a stream gives its numbers to, and the range that those
     /// are from.
     walked: HashMap<&'a str, (Place, Option<Range<'a>>)>,
@@ -420,18 +506,128 @@ impl Numbers for Scope<'_, '_> {
 
 pub fn find(p: &Closed, facts: &Facts) -> Positions {
     let touches = Touches::find(p);
+    let mut f = settled(p, facts, &touches);
+    f.known.size = sizes::choose(&f, &HashSet::new()).0;
+    f.write_told();
+    let sized = |(m, e): &(Method, &Expr)| {
+        let there = !matches!(e.kind, ExprKind::Local(_))
+            && f.holder(m, e).is_some_and(|p| f.known.size.contains(&p));
+        there.then_some(e.id)
+    };
+    f.known.sized = f.seen.iter().chain(&f.targets).filter_map(sized).collect();
+    f.known
+}
+
+/// The places that would be a `usize` if they held one more: positions that can be the one before the
+/// first. Those that are such only together are one group.
+pub struct Before {
+    pub groups: Vec<BTreeSet<Place>>,
+    /// The numbers that are so small that some more is none that does not fit.
+    pub short: HashSet<ExprId>,
+}
+
+pub fn before_first(p: &Closed, facts: &Facts) -> Before {
+    let touches = Touches::find(p);
+    let mut f = settled(p, facts, &touches);
+    f.known.size = sizes::choose(&f, &HashSet::new()).0;
+    let groups = f.before_first();
+    let mut short = HashSet::new();
+    if !groups.is_empty() {
+        let small = f.seen.iter().filter(|(m, e)| Scope { find: &f, method: m }.short(e));
+        short.extend(small.map(|(_, e)| e.id));
+    }
+    Before { groups, short }
+}
+
+/// The locals that are not a `usize`, where they are read: the places where nothing negative can be
+/// in them, and those where something is found by them.
+#[derive(Default)]
+pub struct Reads {
+    pub natural: HashSet<ExprId>,
+    pub finds: HashSet<ExprId>,
+}
+
+/// The differences that can end at zero, by the local that would never be negative then.
+pub fn floors(p: &Closed, facts: &Facts) -> Vec<(Place, Vec<ExprId>)> {
+    settled(p, facts, &Touches::find(p)).floors()
+}
+
+pub fn reads(p: &Closed, facts: &Facts) -> Reads {
+    let touches = Touches::find(p);
+    let mut f = settled(p, facts, &touches);
+    f.known.size = sizes::choose(&f, &HashSet::new()).0;
+    let mut out = Reads::default();
+    f.found_by(&mut |m, e| {
+        if matches!(e.kind, ExprKind::Local(_)) && is_plain(&e.ty) && !f.known.size(m, name_of(e)) {
+            out.finds.insert(e.id);
+        }
+    });
+    for (m, e) in &f.seen {
+        if matches!(e.kind, ExprKind::Local(_)) && is_plain(&e.ty) && f.natural(m, e, true) {
+            out.natural.insert(e.id);
+        }
+    }
+    out
+}
+
+fn name_of(e: &Expr) -> &str {
+    if let ExprKind::Local(n) = &e.kind { n } else { "" }
+}
+
+/// What stands next to a place.
+#[derive(Clone, Copy, Default)]
+pub struct Weight {
+    pub is_size: bool,
+    pub conversions: u32,
+    /// `n + 1`, and `n - 1`.
+    pub constants: u32,
+}
+
+/// Which of the places are a `usize`, and what stands next to each.
+pub fn weighed(p: &Closed, facts: &Facts, places: &HashSet<Place>) -> HashMap<Place, Weight> {
+    let touches = Touches::find(p);
+    let f = settled(p, facts, &touches);
+    let (sizes, costs) = sizes::choose(&f, places);
+    let weight = |p: &Place| Weight {
+        is_size: sizes.contains(p),
+        conversions: costs.get(p).copied().unwrap_or(0),
+        constants: f.constants(p),
+    };
+    let mut out: HashMap<Place, Weight> = places.iter().map(|p| (p.clone(), weight(p))).collect();
+    for (m, method) in &p.methods {
+        let mut count = |e: &Expr| {
+            if let ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l, r } = &e.kind
+                && matches!(r.kind, ExprKind::Int(_))
+            {
+                let mut one = |e: &Expr| {
+                    if let Some(w) = place(m, e).and_then(|p| out.get_mut(&p)) {
+                        w.constants += 1;
+                    }
+                };
+                walk_expr(l, &mut one, &mut |_| {});
+            }
+        };
+        walk(method.body.as_deref().unwrap_or_default(), &mut count, &mut |_| {});
+    }
+    out
+}
+
+/// All that is known but which places are a `usize`.
+fn settled<'a>(p: &'a Closed, facts: &'a Facts, touches: &'a Touches) -> Find<'a> {
     let mut f = Find {
         p,
         facts,
-        touches: &touches,
+        touches,
         flows: BTreeMap::new(),
         wide: HashSet::new(),
         given: HashSet::new(),
         indexing: HashSet::new(),
         checked: HashSet::new(),
         bounds: HashSet::new(),
+        masks: HashSet::new(),
         caught: false,
         known: Positions::default(),
+        told: told::Told::asked(),
         most: HashMap::new(),
         asked: RefCell::default(),
         envs: HashMap::new(),
@@ -443,7 +639,6 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
         method: Rc::new(MethodKey::default()),
         inner: true,
         matches: Vec::new(),
-        ranged: HashSet::new(),
         walked: HashMap::new(),
     };
     // Where failures are caught, the program can tell a negative index from one that is too large.
@@ -451,7 +646,9 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
     f.caught = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
     for (k, m) in p.methods.iter().filter(|_| !f.caught) {
         let body = m.body.as_deref().unwrap_or_default();
-        let first = m.params.iter().filter(|x| is_plain(&x.ty) && indexes_first(body, &x.name));
+        let first = m.params.iter().filter(|x| {
+            is_plain(&x.ty) && indexes_first(body, &|e| matches!(&e.kind, ExprKind::Local(n) if *n == x.name))
+        });
         f.indexing.extend(first.map(|x| Place::Local(k.clone(), x.name.clone())));
     }
     for s in &p.statics {
@@ -484,16 +681,12 @@ pub fn find(p: &Closed, facts: &Facts) -> Positions {
     }
     f.find_results();
     f.bounds = crate::bounds::find(p);
+    if !f.caught {
+        f.find_masks();
+    }
     f.settle();
     f.known.from_end = f.from_end();
-    f.known.size = sizes::choose(&f);
-    let sized = |(m, e): &(Method, &Expr)| {
-        let there = !matches!(e.kind, ExprKind::Local(_))
-            && f.holder(m, e).is_some_and(|p| f.known.size.contains(&p));
-        there.then_some(e.id)
-    };
-    f.known.sized = f.seen.iter().chain(&f.targets).filter_map(sized).collect();
-    f.known
+    f
 }
 
 impl<'a> Find<'a> {
@@ -583,6 +776,19 @@ impl<'a> Find<'a> {
         }
     }
 
+    /// The place of the keys, or of the values, of a map, if they are whole numbers.
+    fn of_map(&self, map: &Expr, i: usize) -> Option<(Place, Type)> {
+        let ty = self.type_of(map)?;
+        let node = self.facts.node(ty);
+        if node.shape != Shape::Map {
+            return None;
+        }
+        match self.facts.shape(*node.args.get(i)?) {
+            Shape::Prim(t) if whole(t) => Some((Place::Part(self.facts.root(ty.node), i), t.clone())),
+            _ => None,
+        }
+    }
+
     /// Two tuples are compared, or a tuple is looked for among others: they are of one type.
     fn compared(&mut self, a: Ty, b: Ty) {
         if *self.facts.shape(a) == Shape::Entry && self.facts.root(a.node) != self.facts.root(b.node) {
@@ -601,12 +807,23 @@ impl<'a> Find<'a> {
     fn block(&mut self, body: &'a [Stmt]) -> bool {
         let mut goes = true;
         for (i, s) in body.iter().enumerate() {
-            if let StmtKind::Let { name, ty: Type::I32 | Type::I64, init: Some(e) } = &s.kind
-                && !self.caught
-                && indexes_first(&body[i + 1..], name)
-            {
-                self.checked.insert(e.id);
-            }
+            let rest = &body[i + 1..];
+            let checked = match &s.kind {
+                _ if self.caught => None,
+                StmtKind::Let { name, ty: Type::I32 | Type::I64, init: Some(e) } => {
+                    indexes_first(rest, &|x| matches!(&x.kind, ExprKind::Local(n) if n == name))
+                        .then_some(e.id)
+                }
+                // `top--; return cells[top];`
+                StmtKind::Expr(e) => match &e.kind {
+                    ExprKind::Update { target, .. } if own_place(target) => {
+                        indexes_first(rest, &|x| same_own(x, target)).then_some(e.id)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.checked.extend(checked);
             goes = self.stmt(s) && goes;
         }
         goes
@@ -801,21 +1018,44 @@ impl<'a> Find<'a> {
 
     fn counts(&mut self, b: &'a [Stmt]) -> bool {
         let Some(c) = counted(b) else { return self.block(b) };
-        let fixed = match &c.bound.kind {
-            ExprKind::Int(_) => true,
-            ExprKind::Local(n) => !crate::specialize::assigns(c.body, n),
-            _ => false,
-        };
         // `for (int i = a; i >= 0; i--)`, which becomes a range: all that is seen of `i` is in it.
-        if !c.up && fixed {
+        if !c.up && self.steady(&c) {
+            self.known.ranged.insert(c.step);
             self.expr(c.start);
-            self.ranged.insert(c.step);
             self.flow(self.local(c.name), &c.start.ty, Flow::Down(self.method.clone(), c.start, c.bound));
             self.gets(c.name, c.start);
         } else {
             self.stmt(&b[0]);
         }
         self.repeated(&b[1], Some((c.name, c.start, c.up)))
+    }
+
+    /// Whether the bound of the loop is the same each time that it is asked for.
+    fn steady(&self, c: &Counted) -> bool {
+        fn calm(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Int(_) | ExprKind::Local(_) | ExprKind::This | ExprKind::Static { .. } => true,
+                ExprKind::Field { obj: e, .. } | ExprKind::Cast(e) => calm(e),
+                ExprKind::Index { array, index } => calm(array) && calm(index),
+                ExprKind::Op(name, args) if is_length(name) => calm(&args[0]),
+                ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l, r } => calm(l) && calm(r),
+                _ => false,
+            }
+        }
+        let start = [Stmt { line: c.start.line, kind: StmtKind::Expr(c.start.clone()) }];
+        let mut assigned = false;
+        walk_expr(
+            c.bound,
+            &mut |e| {
+                if let ExprKind::Local(n) = &e.kind {
+                    let assigns = |body: &[Stmt]| crate::specialize::assigns(body, n);
+                    assigned |= assigns(c.body) || assigns(&start);
+                }
+            },
+            &mut |_| {},
+        );
+        let changes = |body: &[Stmt]| self.touches.changes(self.p, body, c.bound);
+        calm(c.bound) && !assigned && !changes(c.body) && !changes(&start)
     }
 
     /// `counter`: a local that a loop counts with, where it starts, and whether it goes up.
@@ -1055,7 +1295,7 @@ impl<'a> Find<'a> {
                 self.expr(value);
                 self.note(e);
                 if let Some(to) = self.place(target)
-                    && !self.ranged.contains(&e.id)
+                    && !self.known.ranged.contains(&e.id)
                 {
                     self.flow(to, &target.ty, Flow::Update(self.method.clone(), e));
                 }
@@ -1069,6 +1309,7 @@ impl<'a> Find<'a> {
                         let mut changes = self.nothing();
                         self.one(e, &mut changes);
                         self.env.moved(&key, by, &|what| changes.touch(what));
+                        self.env.stepped(target, by);
                     }
                     None => self.after(e),
                 };
@@ -1102,7 +1343,10 @@ impl<'a> Find<'a> {
                 }
                 self.operation(e, name, args)
             }
-            ExprKind::Cast(inner) | ExprKind::Is { e: inner, .. } => self.fix(inner),
+            ExprKind::Cast(inner) | ExprKind::Is { e: inner, .. } => {
+                self.fix(inner);
+                self.fix_maps(inner);
+            }
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => {
                 if let (Some(a), Some(b)) = (self.type_of(l), self.type_of(r)) {
                     self.compared(a, b);
@@ -1212,7 +1456,47 @@ impl<'a> Find<'a> {
                     self.fix_tuples(ty);
                 }
             }
-        } else if let [of, one, ..] = args
+        }
+        if !keeps_maps(name) {
+            args.iter().chain([e]).for_each(|x| self.fix_maps(x));
+        }
+        if let Some((key, value)) = in_map(name) {
+            for (i, at) in [(0, Some(key)), (1, value)] {
+                if let Some((place, ty)) = self.of_map(&args[0], i)
+                    && let Some(at) = at
+                {
+                    self.flow(place, &ty, self.value(&args[at]));
+                }
+            }
+        }
+        // What a map shows of itself is what is in it.
+        let shown = match name {
+            "map.keys" => vec![(0, self.elements(e))],
+            "map.values" => vec![(1, self.elements(e))],
+            "map.entries" => {
+                let of = |i| self.part(self.facts.arg(self.type_of(e)?, 0), i);
+                vec![(0, of(0)), (1, of(1))]
+            }
+            _ => Vec::new(),
+        };
+        let is_view = !shown.is_empty();
+        for (i, view) in shown {
+            if let (Some((map, ty)), Some((view, _))) = (self.of_map(&args[0], i), view) {
+                self.flow(map.clone(), &ty, Flow::From(view.clone()));
+                self.flow(view.clone(), &ty, Flow::From(map.clone()));
+                self.together.push((map, view));
+            }
+        }
+        if name == "entry.set"
+            && let Some((place, ty)) = self.type_of(&args[0]).and_then(|of| self.part(of, 1))
+        {
+            self.flow(place, &ty, self.value(&args[1]));
+        }
+        if is_view {
+            return;
+        }
+        if carries(name)
+            && let [of, one, ..] = args
             && let (Some(of), Some(one)) = (self.type_of(of), self.type_of(one))
         {
             let within = if name == "equals" { Some(of) } else { self.facts.node(of).args.first().copied() };
@@ -1245,7 +1529,9 @@ impl<'a> Find<'a> {
             "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
             _ if name.contains(".new") || matches!(name, "array.empty" | "list.sized") => return,
             _ => {
-                if let Some((to, ty)) = self.elements(e) {
+                // What was in a container is still what it was there.
+                let there = takes_element(name) || gives_value(name) || name.starts_with("entry.");
+                if let Some((to, ty)) = self.elements(e).filter(|_| !there) {
                     self.flow(to, &ty, Flow::Unknown);
                 }
                 match args.first() {
@@ -1276,6 +1562,10 @@ impl<'a> Find<'a> {
                 let ExprKind::Int(i) = args[1].kind else { return None };
                 self.part(self.type_of(&args[0])?, usize::try_from(i).ok()?).map(|(p, _)| p)
             }
+            ExprKind::Op(name, args) if gives_value(name) => self.of_map(&args[0], 1).map(|(p, _)| p),
+            ExprKind::Op(name, args) if name.starts_with("entry.") => {
+                self.part(self.type_of(args.first()?)?, usize::from(name != "entry.key")).map(|(p, _)| p)
+            }
             ExprKind::Match { .. } => Some(Place::Value(e.id)),
             _ => place(m, e),
         }
@@ -1298,6 +1588,13 @@ impl<'a> Find<'a> {
                 self.fixed.extend(parts.map(|i| Place::Part(node, i)));
             }
         }
+    }
+
+    /// The same for the maps that `e` is and holds.
+    fn fix_maps(&mut self, e: &Expr) {
+        let nodes = self.type_of(e).map_or(Vec::new(), |ty| self.within(ty));
+        let maps = nodes.into_iter().filter(|(_, ty)| *self.facts.shape(*ty) == Shape::Map);
+        self.fixed.extend(maps.flat_map(|(node, _)| [Place::Part(node, 0), Place::Part(node, 1)]));
     }
 
     /// The containers and tuples that a value of the type is and holds, with their nodes.
@@ -1379,7 +1676,10 @@ impl<'a> Find<'a> {
             ExprKind::Cond { t, e, .. } => of(t) && of(e),
             ExprKind::Assign { value, .. } => return of(value),
             ExprKind::Update { target, op, value, post, .. } => {
-                return if *post { of(target) } else { self.natural_op(m, e, (*op, target, value), env) };
+                return match post {
+                    true => of(target),
+                    _ => self.checked.contains(&e.id) || self.natural_op(m, e, (*op, target, value), env),
+                };
             }
             ExprKind::Binary { op, l, r } => self.natural_op(m, e, (*op, l, r), env),
             ExprKind::Op(name, args) => match name.as_str() {
@@ -1424,6 +1724,7 @@ impl<'a> Find<'a> {
             BinOp::Add | BinOp::Mul | BinOp::Shl => {
                 of(l) && of(r) && self.most_op(m, (op, l, r), env) <= limit(&e.ty)
             }
+            BinOp::Sub if self.masks.contains(&e.id) => of(l),
             BinOp::Sub => {
                 env && of(l)
                     && of(r)
@@ -1699,6 +2000,9 @@ impl<'a> Find<'a> {
             if gone.is_empty() {
                 break;
             }
+            let mut told = std::mem::take(&mut self.told);
+            gone.iter().for_each(|p| told.lost(p, || self.reason(p)));
+            self.told = told;
             for p in &gone {
                 self.known.natural.remove(p);
             }
@@ -1722,6 +2026,8 @@ impl<'a> Find<'a> {
             Flow::Unknown => false,
             Flow::Checked | Flow::Below(..) => true,
             Flow::Value(m, e) => self.natural(m, e, true),
+            // The program goes on only if it is a position then.
+            Flow::Update(_, e) if self.checked.contains(&e.id) => true,
             Flow::Update(m, e) => match &e.kind {
                 ExprKind::Update { target, op, value, .. } => {
                     step(*op, value).is_some() || self.natural_op(m, e, (*op, target, value), true)
@@ -1821,7 +2127,7 @@ impl<'a> Find<'a> {
                 }
                 let new = match self.indexing.contains(&p) {
                     true => LENGTH,
-                    false => open.reading(self, &p, || self.most_in(&self.flows[&p])),
+                    false => open.reading(self, &p, || self.most_in(&p, &self.flows[&p])),
                 };
                 if new > old && !(old == FAR && new - old <= LENGTH) {
                     next.push((p, new));
@@ -1838,6 +2144,8 @@ impl<'a> Find<'a> {
                 *times += 1;
                 let old = self.most[&p];
                 let new = match *times > ROUNDS {
+                    // `at = (at + 1) % all.length` ends there.
+                    true if new < LENGTH => LENGTH,
                     true if new - old <= LENGTH && old < FAR => FAR,
                     true => ANY,
                     false => new,
@@ -1847,7 +2155,31 @@ impl<'a> Find<'a> {
         }
     }
 
-    fn most_in(&self, flows: &[Flow]) -> i128 {
+    /// Whether `e` is what is in the place already, or less.
+    fn no_more(&self, m: &MethodKey, e: &Expr, than: &Place) -> bool {
+        match &e.kind {
+            ExprKind::Cast(inner) => plain(&inner.ty) == plain(&e.ty) && self.no_more(m, inner, than),
+            ExprKind::Binary { op, l, r } => self.takes_off(m, (*op, l, r)) && self.no_more(m, l, than),
+            ExprKind::Op(name, args) if name == "math.min" => args.iter().any(|a| self.no_more(m, a, than)),
+            ExprKind::Cond { t, e, .. } => self.no_more(m, t, than) && self.no_more(m, e, than),
+            ExprKind::Int(n) => *n <= 0,
+            _ => self.place_in(m, e).is_some_and(|p| p == *than),
+        }
+    }
+
+    /// Whether the operation leaves no more than there was on its left.
+    fn takes_off(&self, m: &MethodKey, (op, l, r): (BinOp, &Expr, &Expr)) -> bool {
+        match op {
+            BinOp::Sub => self.natural(m, r, true),
+            BinOp::Div | BinOp::Rem | BinOp::Shr => {
+                self.natural(m, l, true) && (op != BinOp::Div || self.natural(m, r, true))
+            }
+            BinOp::And => self.natural(m, l, true),
+            _ => false,
+        }
+    }
+
+    fn most_in(&self, p: &Place, flows: &[Flow]) -> i128 {
         let mut most = 0;
         // How far steps go that no test ends.
         let mut open = 0;
@@ -1855,10 +2187,12 @@ impl<'a> Find<'a> {
             most = most.max(match f {
                 Flow::Unknown => ANY,
                 Flow::Checked => LENGTH,
+                Flow::Value(m, e) if self.no_more(m, e, p) => 0,
                 Flow::Value(m, e) => self.most(m, e, true),
                 Flow::Update(m, e) => {
                     let ExprKind::Update { target, op, value, .. } = &e.kind else { return ANY };
                     match step(*op, value) {
+                        _ if self.takes_off(m, (*op, target, value)) => 0,
                         Some(by) => match self.bound(m, target) {
                             ANY.. => {
                                 open += COUNT * i128::from(by);
@@ -2049,17 +2383,36 @@ fn leaves(body: &[Stmt], label: Option<&str>, again: bool) -> bool {
     body.iter().any(|s| stmt(s, label, again, false))
 }
 
-/// Whether the parameter indexes something before anything is done that others can tell, or that
+/// Whether it is a local, or a field of the object that the method is of.
+fn own_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) => is_plain(&e.ty),
+        ExprKind::Field { obj, .. } => is_plain(&e.ty) && matches!(obj.kind, ExprKind::This),
+        _ => false,
+    }
+}
+
+/// Whether both are the same of those.
+fn same_own(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Local(m), ExprKind::Local(n)) => m == n,
+        (ExprKind::Field { class: c, name: m, .. }, ExprKind::Field { class: d, name: n, .. }) => {
+            c == d && m == n && own_place(a)
+        }
+        _ => false,
+    }
+}
+
+/// Whether what `is_it` finds indexes something before anything is done that others can tell, or that
 /// depends on it: whatever it is, the program goes on only if it is a position.
-fn indexes_first(body: &[Stmt], name: &str) -> bool {
+fn indexes_first(body: &[Stmt], is_it: &dyn Fn(&Expr) -> bool) -> bool {
     /// Whether it does so in `e`; none if it is still to come.
-    fn expr(e: &Expr, name: &str) -> Option<bool> {
-        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+    fn expr(e: &Expr, is_it: &dyn Fn(&Expr) -> bool) -> Option<bool> {
         let index = index_in(e);
         if let Some((container, index)) = index
             && is_it(index)
         {
-            return expr(container, name).or(Some(true));
+            return expr(container, is_it).or(Some(true));
         }
         if matches!(e.kind, ExprKind::Logic { .. } | ExprKind::Cond { .. } | ExprKind::Match { .. }) {
             return Some(false);
@@ -2071,7 +2424,7 @@ fn indexes_first(body: &[Stmt], name: &str) -> bool {
         {
             parts.remove(0);
         }
-        if let Some(found) = parts.into_iter().find_map(|x| expr(x, name)) {
+        if let Some(found) = parts.into_iter().find_map(|x| expr(x, is_it)) {
             return Some(found);
         }
         // What the program keeps is lost with it.
@@ -2082,10 +2435,10 @@ fn indexes_first(body: &[Stmt], name: &str) -> bool {
     }
     for s in body {
         let found = match &s.kind {
-            StmtKind::Let { init, .. } => init.as_ref().and_then(|e| expr(e, name)),
-            StmtKind::Expr(e) => expr(e, name),
-            StmtKind::Return(Some(e)) => expr(e, name).or(Some(false)),
-            StmtKind::If { c, .. } => expr(c, name).or(Some(false)),
+            StmtKind::Let { init, .. } => init.as_ref().and_then(|e| expr(e, is_it)),
+            StmtKind::Expr(e) => expr(e, is_it),
+            StmtKind::Return(Some(e)) => expr(e, is_it).or(Some(false)),
+            StmtKind::If { c, .. } => expr(c, is_it).or(Some(false)),
             _ => Some(false),
         };
         if let Some(found) = found {
@@ -2206,6 +2559,33 @@ fn carries(op: &str) -> bool {
                 | "deque.new"
         )
         || op.starts_with("out.print")
+        || matches!(op, "map.entries" | "entry.key" | "entry.value" | "entry.set")
+}
+
+/// Whether the operation leaves the maps that it is given, and those in its containers, as they are, and
+/// can do so whatever numbers are in them.
+fn keeps_maps(op: &str) -> bool {
+    let own = matches!(
+        op,
+        "map.keys" | "map.values" | "map.known" | "map.has" | "map.remove" | "map.get" | "is_null"
+    );
+    own || in_map(op).is_some()
+        || op.starts_with("map.new_") && op != "map.new_tree_by"
+        || carries(op) && !matches!(op, "equals" | "has")
+}
+
+/// Which operands of the operation are a key and a value of the map that is its first one.
+pub fn in_map(op: &str) -> Option<(usize, Option<usize>)> {
+    match op {
+        "map.get" | "map.known" | "map.has" | "map.remove" => Some((1, None)),
+        "map.get_or" | "map.put" | "map.put_if_absent" => Some((1, Some(2))),
+        _ => None,
+    }
+}
+
+/// Whether the operation gives a value of the map that is its first operand.
+fn gives_value(op: &str) -> bool {
+    in_map(op).is_some() && op != "map.has"
 }
 
 /// Which operand the operation makes an element of its first one.
@@ -2252,7 +2632,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
         || op == "text"
         || op.starts_with("out.print")
         || op.starts_with("err.print")
-        || i == 0 && (hands_on(op) || op == "tuple.get")
+        || i == 0 && (hands_on(op) || op == "tuple.get" || op.starts_with("entry.") || keeps_maps(op))
         || i == 0
             && matches!(
                 op,

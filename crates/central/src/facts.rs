@@ -126,6 +126,10 @@ impl<'a> Line<'a> {
             ExprKind::Binary { op, l, r } => Line::of_op(*op, l, r).or_else(|| Some(Line::term(key(e)?, e))),
             ExprKind::Op(name, args) if is_length(name) => Line::length(&args[0]),
             ExprKind::Local(n) => Some(Line::local(n)),
+            // What it gave stays that, whatever the next one gives: no other has the name.
+            ExprKind::Call { .. } if matches!(e.ty, Type::I32 | Type::I64) => {
+                Some(Line::term(format!("#{}", e.id), e))
+            }
             _ => Some(Line::term(key(e)?, e)),
         }
     }
@@ -317,6 +321,15 @@ impl<'a> Env<'a> {
                 line.by = line.by.saturating_sub(times.saturating_mul(by));
                 *f = Rc::new(Fact { line, needs: f.needs });
             }
+        }
+    }
+
+    /// The place `e` is `by` more than it was, and so at least that, unless it was negative.
+    pub fn stepped(&mut self, e: &'a Expr, by: i64) {
+        if by > 0
+            && let Some(line) = Line::of(e)
+        {
+            self.push(Line { by: -by, ..line }, Needs::Of(e));
         }
     }
 

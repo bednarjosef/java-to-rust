@@ -706,6 +706,7 @@ fn look_at<'a>(
                 }
                 // Only the method itself can tell.
                 ExprKind::Local(_) => {}
+                ExprKind::Index { array, .. } => change(array, &own, deeds),
                 _ => change(target, &own, deeds),
             },
             ExprKind::Call { class, method, direct, args, .. } => {

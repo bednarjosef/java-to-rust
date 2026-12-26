@@ -65,6 +65,7 @@ mod files;
 mod fill;
 mod filled;
 mod flags;
+mod floors;
 mod forks;
 mod formats;
 mod found;
@@ -102,6 +103,7 @@ mod letters;
 mod listed;
 mod locks;
 mod loose;
+mod low_bits;
 mod made;
 mod markers;
 mod matchers;
@@ -111,6 +113,7 @@ mod narrower;
 mod nexts;
 mod nobody;
 mod octets;
+mod once;
 mod one_kind;
 mod only;
 mod opened;
@@ -173,6 +176,7 @@ mod twice;
 mod unchanged;
 mod unions;
 mod unrelated;
+mod until;
 mod usually;
 mod views;
 mod visit;
@@ -182,6 +186,7 @@ mod walks;
 mod whole;
 mod why;
 mod widened;
+mod wider;
 mod worded;
 mod wrappers;
 mod young;
@@ -991,8 +996,29 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  passed, layout, asked, parts");
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
-    let mut out = with.flatten().unwrap_or(closed);
+    if let Some(with) = with.flatten() {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     passed_step("  missing");
+    left::pass("low bits", &mut closed, |p| {
+        low_bits::plain(p);
+        true
+    });
+    let steps = [
+        ("wider", wider::improve as fn(&_, &_) -> _),
+        ("floors", floors::improve),
+        ("until", until::improve),
+        ("once", once::improve),
+    ];
+    for (name, improve) in steps {
+        if let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten() {
+            facts = infer::infer(&with);
+            closed = with;
+        }
+        passed_step(&format!("  {name}"));
+    }
+    let mut out = closed;
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
     left::pass("around", &mut out, around::improve);
