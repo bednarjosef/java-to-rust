@@ -542,7 +542,8 @@ impl Plan {
             // What only some of the objects have goes into the variants for them.
             let all_have =
                 |c: &String| !p.classes[c].fields.is_empty() && members.iter().all(|m| p.extends(m, c));
-            let alike = classes.iter().any(all_have) || d.leveled(named).next().is_some();
+            let leveled = d.leveled(named).next().is_some();
+            let alike = classes.iter().any(all_have) || leveled;
             // What several kinds have is beside the kind then, for each of them to find.
             let parts = d.has(&Repair::Parts(named.clone()));
             let form = if is_enum
@@ -551,7 +552,7 @@ impl Plan {
                 Form::Constants
             } else if members.len() < 2 {
                 Form::Struct
-            } else if (written || shared && !apart(p, f, &classes, &members))
+            } else if (written || leveled || shared && !apart(p, f, &classes, &members))
                 && (alike || parts && shared || kind == ClassKind::Exception)
                 || alike && members.len() >= crate::common::KINDS
             {

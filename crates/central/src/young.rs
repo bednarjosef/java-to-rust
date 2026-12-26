@@ -11,8 +11,8 @@
 
 use crate::dissolve::Numbers;
 use crate::ir::*;
-use crate::specialize::Closed;
-use hashbrown::HashSet;
+use crate::specialize::{Closed, MethodKey};
+use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -28,11 +28,12 @@ pub struct Young {
 /// Finds all such objects of the program.
 pub fn find(p: &Closed) -> Young {
     let mut out = Young::default();
+    let tells = tells(p);
     for m in p.methods.values().filter_map(|m| m.body.as_deref()) {
         let names = names_of(m);
         each_block(m, &mut |body| {
             for (i, s) in body.iter().enumerate() {
-                let Some((name, init, _)) = made(s, &names) else { continue };
+                let Some((name, init, _)) = made(s, &names, &tells) else { continue };
                 let mut look = Look::new(name);
                 look.block(&body[i + 1..], false);
                 if look.stays && !look.writes.is_empty() {
@@ -59,9 +60,10 @@ pub fn find(p: &Closed) -> Young {
 pub fn share(p: &mut Closed) {
     let mut found: Vec<Grown> = Vec::new();
     let mut known = find(p).writes;
+    let tells = self::tells(p);
     for m in p.methods.values().filter_map(|m| m.body.as_deref()) {
         let names = names_of(m);
-        each_block(m, &mut |body| grown(body, &names, &mut found));
+        each_block(m, &mut |body| grown(body, &names, &tells, &mut found));
     }
     found.iter().for_each(|g| known.extend(&g.writes));
     // It is of no use where the objects of the class change later.
@@ -86,6 +88,7 @@ pub fn share(p: &mut Closed) {
         return;
     }
     found.sort_unstable();
+    drop(tells);
     let mut numbers = Numbers::take(p);
     for m in p.methods.values_mut().filter_map(|m| m.body.as_mut()) {
         let taken: BTreeSet<String> = names_of(m).into_iter().map(str::to_string).collect();
@@ -103,9 +106,9 @@ struct Grown {
     writes: Vec<ExprId>,
 }
 
-fn grown(body: &[Stmt], names: &[&str], found: &mut Vec<Grown>) {
+fn grown(body: &[Stmt], names: &[&str], tells: &HashSet<&MethodKey>, found: &mut Vec<Grown>) {
     for (i, s) in body.iter().enumerate() {
-        let Some((name, init, class)) = made(s, names) else { continue };
+        let Some((name, init, class)) = made(s, names, tells) else { continue };
         let mut look = Look::new(name);
         look.block(&body[i + 1..], false);
         if look.stays {
@@ -181,12 +184,56 @@ fn names_of(body: &[Stmt]) -> Vec<&str> {
     names
 }
 
-/// The object that the statement makes, by its name, and its class.
-fn made<'s>(s: &'s Stmt, names: &[&str]) -> Option<(&'s str, &'s Expr, &'s str)> {
+/// The methods that give away the object they run on, or that call one on it that does. A constructor
+/// that puts its object into a list is one: someone has it before `new` is done.
+fn tells(p: &Closed) -> HashSet<&MethodKey> {
+    let mut out: HashSet<&MethodKey> = HashSet::new();
+    let mut callers: HashMap<MethodKey, Vec<&MethodKey>> = HashMap::new();
+    for (k, m) in &p.methods {
+        let body = m.body.as_deref().unwrap_or_default();
+        // How often the object is named, and how often only for a field of it or to call a method.
+        let (mut all, mut fine) = (0, 0);
+        let is_this = |e: &Expr| usize::from(matches!(e.kind, ExprKind::This));
+        let mut look = |e: &Expr| {
+            all += is_this(e);
+            match &e.kind {
+                ExprKind::Field { obj, .. } => fine += is_this(obj),
+                ExprKind::Call { recv: Some(recv), .. } if is_this(recv) == 1 => {
+                    fine += 1;
+                    crate::there::targets(p, e)
+                        .into_iter()
+                        .for_each(|to| callers.entry(to).or_default().push(k));
+                }
+                _ => {}
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+        if all > fine {
+            out.insert(k);
+        }
+    }
+    let mut open: Vec<&MethodKey> = out.iter().copied().collect();
+    while let Some(k) = open.pop() {
+        for caller in callers.get(k).into_iter().flatten() {
+            if out.insert(caller) {
+                open.push(caller);
+            }
+        }
+    }
+    out
+}
+
+/// The object that the statement makes, by its name, and its class. Nobody else has it so far.
+fn made<'s>(
+    s: &'s Stmt,
+    names: &[&str],
+    tells: &HashSet<&MethodKey>,
+) -> Option<(&'s str, &'s Expr, &'s str)> {
     let StmtKind::Let { name, ty: ty @ Type::Class(class, _), init: Some(init) } = &s.kind else {
         return None;
     };
-    let made = matches!(init.kind, ExprKind::New { .. }) && init.ty == *ty;
+    let ExprKind::New { ctor, .. } = &init.kind else { return None };
+    let made = init.ty == *ty && !tells.contains(&(class.clone(), ctor.clone()));
     (made && names.iter().filter(|n| *n == name).count() == 1).then_some((name, init, class))
 }
 
