@@ -384,8 +384,10 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, assured, certain, chained, direct, maybe, one_name, otherwise, plainly, repeated, shorter,
-        spared, steady, tails, through, unused, usual, which,
+        added, alike, apart, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
+        fields, filled, flat, function_names, gathered, guards, locks, lone, looked, lookups, maker, matched,
+        maybe, one_name, otherwise, peeks, pieces, plainly, repeated, shorter, spared, steady, stripped,
+        tails, through, twins, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -413,6 +415,38 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
         "which" => which::which(text),
+        "taken" => locks::taken(text),
+        "peeks" => peeks::peeks(text),
+        "made" => maker::made(text, true),
+        "usual" => usual::usual(text),
+        "whole" => whole::whole(text),
+        "cases" => cases::cases(text, &none),
+        "gathered" => gathered::gathered(text),
+        "flat" => flat::flat(text),
+        "attempted" => attempted::attempted(text),
+        "caught" => caught::caught(text),
+        "guards" => guards::guarded(text, &none),
+        "lookups" => lookups::lookups(text),
+        "changed" => changed::changed(text),
+        "names" => function_names::function_names(text),
+        "unlocked" => unlocked::unlocked(text),
+        "released" => locks::released(text),
+        "asides" => asides::asides(text),
+        "lone" => lone::lone(text),
+        "pieces" => pieces::pieces(text),
+        "looked" => looked::looked(text),
+        "stripped" => stripped::stripped(text),
+        "matched" => matched::matched(text),
+        "sized" => walked::sized(text),
+        "walked" => walked::walked(text),
+        "added" => added::added(text),
+        "filled" => filled::filled(text),
+        "fields" => fields::named(text),
+        "kept" => fields::kept(text),
+        "defaults" => fields::defaults(text),
+        "cloned" => fields::cloned(text),
+        "alike" => alike::merged(text),
+        "twins" => twins::merged(text),
         _ => None,
     }
 }
