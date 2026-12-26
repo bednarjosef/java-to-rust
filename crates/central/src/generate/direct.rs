@@ -357,6 +357,20 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+        // `|| check(name)` for `|| { check(name)?; Ok(()) }`
+        if let (Expr::Block(b), ReturnType::Default) = (&*c.body, &c.output)
+            && let [.., Stmt::Expr(Expr::Try(t), Some(_)), Stmt::Expr(last, None)] = &b.block.stmts[..]
+            && is_done(last)
+            && self.types.of(&t.expr, self.locals).is_some_and(|t| shown(&t).starts_with("Result < () ,"))
+        {
+            if b.block.stmts.len() == 2 {
+                self.edits.put(at(b).start..at(&*t.expr).start, "");
+                self.edits.put(at(&*t.expr).end..at(b).end, "");
+            } else {
+                self.edits.put(at(&*t.expr).end..at(last).end, "");
+            }
+            self.found = true;
+        }
         let gives = self.gives.take();
         visit::visit_expr_closure(self, c);
         self.gives = gives;
@@ -621,6 +635,15 @@ mod tests {
         let other =
             text.replace("fn all(n: i32) -> Result<(), String>", "fn all(n: i32) -> Result<(), Error>");
         assert_eq!(direct(&other), None);
+    }
+
+    #[test]
+    fn what_a_closure_calls_last_is_what_it_gives() {
+        let check = "fn check(n: i32) -> Result<(), String> {\nOk(())\n}\n\n";
+        let text = format!("{check}fn all() {{\nfails(|| {{\ncheck(1)?;\nOk(())\n}});\n}}\n");
+        let new = format!("{check}fn all() {{\nfails(|| check(1));\n}}\n");
+        assert_eq!(direct(&text), Some(new));
+        assert_eq!(direct(&text.replace("i32) -> Result<()", "i32) -> Result<i32")), None);
     }
 
     #[test]

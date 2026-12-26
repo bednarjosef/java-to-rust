@@ -21,6 +21,7 @@ pub mod fields;
 pub mod first;
 pub mod flat;
 pub mod function_names;
+pub mod gathered;
 mod given;
 pub mod guards;
 pub mod hashes;

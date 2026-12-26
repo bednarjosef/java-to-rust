@@ -137,6 +137,9 @@ impl<'a> Out<'a> {
             self.through.entry(*e).or_default().add(way);
         }
         for life in walk.lives.into_values().chain(walk.before) {
+            for (e, way) in life.through.iter().filter(|_| !life.whole) {
+                self.through.entry(*e).or_default().add(way);
+            }
             let own = life.settles(&life.own, &[&life.own]);
             if own { &mut self.good } else { &mut self.bad }.extend(&life.own.changed);
             let inside = life.settles(&life.inside, &[&life.own, &life.inside]);
@@ -260,7 +263,7 @@ fn lent<'a>(known: &'a Known<'a>, through: &mut HashMap<ExprId, Through<'a>>) ->
         }
         walk.makes = m.kind == MethodKind::Ctor;
         walk.stmts(body, Around::default());
-        for (e, way) in &walk.through {
+        for (e, way) in walk.through.iter().filter(|(_, way)| walk.params.contains_key(way.name)) {
             through.entry(*e).or_default().add(way);
         }
         let kept = walk.params.into_values().filter(|(_, _, kept)| !kept);
@@ -376,7 +379,7 @@ struct Use {
 
 /// What happens to a local that starts with something new.
 #[derive(Default)]
-struct Life {
+struct Life<'a> {
     loops: usize,
     ty: Option<Ty>,
     /// To itself: to its elements, or to its fields.
@@ -385,6 +388,10 @@ struct Life {
     inside: Fate,
     /// Where it is asked for something.
     asked: Vec<Use>,
+    /// All containers in it were made for it, so what others of its kind share is nothing to it.
+    whole: bool,
+    /// The changes of what is in it.
+    through: Vec<(ExprId, Way<'a>)>,
 }
 
 #[derive(Default)]
@@ -394,7 +401,7 @@ struct Fate {
     given: Vec<Use>,
 }
 
-impl Life {
+impl Life<'_> {
     /// Whether no change can come after one of those was given to something else.
     fn settles(&self, of: &Fate, given: &[&Fate]) -> bool {
         let given = given.iter().flat_map(|g| &g.given);
@@ -437,9 +444,9 @@ struct Walk<'a, 'b> {
     at: usize,
     loops: Vec<usize>,
     next: usize,
-    lives: HashMap<&'a str, Life>,
+    lives: HashMap<&'a str, Life<'a>>,
     /// Those whose names went to other locals.
-    before: Vec<Life>,
+    before: Vec<Life<'a>>,
     /// The parameters of the method that are looked at: the place of each, what happens to it, and
     /// whether the method keeps it.
     params: HashMap<&'a str, (usize, Loan<'a>, bool)>,
@@ -562,6 +569,46 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
     }
 
+    /// Whether nobody else has a container that the value leads to.
+    fn is_apart(&self, e: &Expr) -> bool {
+        let deep = |t: &[Ty]| {
+            let mut all = HashSet::new();
+            t.iter().for_each(|t| hold(self.known.f, *t, &mut all));
+            !all.is_empty()
+        };
+        let Some(t) = self.ty(e) else { return false };
+        match &e.kind {
+            ExprKind::Lambda { .. } => false,
+            _ if !deep(&[t]) => true,
+            ExprKind::NewArray(_) => true,
+            ExprKind::Items(all) => all.iter().all(|a| self.is_apart(a)),
+            _ if !self.is_new(e) => false,
+            ExprKind::Op(name, args) if !name.contains("copy") && !name.contains("clone") => {
+                args.iter().all(|a| self.is_apart(a) && !self.ty(a).is_some_and(|t| deep(&[t])))
+            }
+            _ => !deep(&self.known.f.node(t).args),
+        }
+    }
+
+    /// The value goes into what is reached through `of`, `once` or into many places.
+    fn fill(&mut self, of: &'a Expr, value: &'a Expr, once: bool) {
+        let mut all = HashSet::new();
+        self.ty(value).into_iter().for_each(|t| hold(self.known.f, t, &mut all));
+        if !(self.is_apart(value) && (once || all.is_empty()))
+            && let Some(life) = Self::start(of).and_then(|n| self.lives.get_mut(n))
+        {
+            life.whole = false;
+        }
+    }
+
+    /// The change goes through to something in what has a name.
+    fn goes_through(&mut self, e: ExprId, way: Way<'a>) {
+        match self.lives.get_mut(way.name) {
+            Some(life) if way.class.is_none() => life.through.push((e, way)),
+            _ => self.through.push((e, way)),
+        }
+    }
+
     /// The value goes into a place: a field, an element.
     fn store(&mut self, e: &'a Expr) {
         let Some(t) = self.ty(e) else { return };
@@ -603,23 +650,35 @@ impl<'a, 'b> Walk<'a, 'b> {
         let changed: Vec<ExprId> = lent.iter().flat_map(|l| &l.changed).copied().collect();
         let inside: Vec<ExprId> = lent.iter().flat_map(|l| &l.inside).copied().collect();
         let shows = lent.iter().any(|l| l.shows);
+        // What the methods put there can be somebody else's.
+        let filled = |t: Ty, ids: &[ExprId]| {
+            let mut all = HashSet::new();
+            hold(self.known.f, t, &mut all);
+            !ids.is_empty() && !all.is_empty()
+        };
+        let args = |t: Ty| self.known.f.node(t).args.clone();
+        let whole = self.ty(a).is_some_and(|t| {
+            !args(t).iter().any(|t| filled(*t, &changed) || args(*t).iter().any(|t| filled(*t, &inside)))
+        });
         self.asked(a, around);
         self.at += 1;
-        let now = || Use { at: self.at, loops: self.loops.clone(), around };
-        let life = self.lives.get_mut(name).expect("a local");
+        let (at, loops) = (self.at, self.loops.clone());
+        let now = || Use { at, loops: loops.clone(), around };
+        self.lives.get_mut(name).expect("a local").whole &= whole;
         for (ids, deep) in [(changed, deep), (inside, true)] {
             if ids.is_empty() {
                 continue;
             }
             if deep {
-                self.through.extend(ids.iter().map(|e| (*e, way.clone())));
+                ids.iter().for_each(|e| self.goes_through(*e, way.clone()));
             }
+            let life = self.lives.get_mut(name).expect("a local");
             let fate = if deep { &mut life.inside } else { &mut life.own };
             fate.changes.push(now());
             fate.changed.extend(ids);
         }
         if shows {
-            life.inside.given.push(now());
+            self.lives.get_mut(name).expect("a local").inside.given.push(now());
         }
         true
     }
@@ -634,7 +693,8 @@ impl<'a, 'b> Walk<'a, 'b> {
                 if let Some(e) = init {
                     self.expr(e, around);
                     if self.is_new(e) {
-                        let life = Life { loops: self.loops.len(), ty: self.ty(e), ..Life::default() };
+                        let whole = self.is_apart(e);
+                        let life = Life { loops: self.loops.len(), ty: self.ty(e), whole, ..Life::default() };
                         self.before.extend(self.lives.insert(name, life));
                     } else {
                         self.before.extend(self.lives.remove(name.as_str()));
@@ -721,6 +781,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                 match &target.kind {
                     ExprKind::Index { array, index } => {
                         self.store(value);
+                        self.fill(array, value, true);
                         self.expr(index, around);
                         self.on(array, around);
                         change = Some(&**array);
@@ -784,6 +845,10 @@ impl<'a, 'b> Walk<'a, 'b> {
                     of.iter().flat_map(|t| &f.node(*t).args).for_each(|t| hold(f, *t, &mut self.twice));
                 }
                 change = args.get(changed);
+                if let Some(of) = change.filter(|of| self.known.written.contains(&of.id)) {
+                    let once = !name.contains("fill");
+                    args.iter().filter(|a| a.id != of.id).for_each(|a| self.fill(of, a, once));
+                }
             }
             ExprKind::Items(all) => {
                 for a in all {
@@ -813,7 +878,7 @@ impl<'a, 'b> Walk<'a, 'b> {
             let deep = named(changed).is_none();
             let name = way.name;
             if deep {
-                self.through.push((changed.id, way));
+                self.goes_through(changed.id, way);
             }
             self.note(name, around, Done::Changed(changed.id), deep);
         }

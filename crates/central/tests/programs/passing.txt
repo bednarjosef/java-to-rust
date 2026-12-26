@@ -517,6 +517,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
 threads/CachedBoxIdentity
@@ -585,6 +586,7 @@ whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
 whole-program/ClosedForNothing
+whole-program/CollectedByLoops
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
@@ -863,7 +865,7 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TablesFilledAtStart
-whole-program/TablesThatShareRows
+whole-program/TablesSideBySide
 whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail
