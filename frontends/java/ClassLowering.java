@@ -2970,15 +2970,33 @@ final class ClassLowering {
             over = items(over, t, f.expr);
         }
         over = snapshot(over, t, f.expr);
-        Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
+        Type element = element(t);
+        if (all.elements(element, f.var.type) != null) {
+            // It is given as something else than what is in there.
+            String each = fresh(f.var.name.toString());
+            String given = expr(type(element), f, Json.tuple("Local", Json.string(each)));
+            List<String> body = new ArrayList<>(List.of(stmt(f, Json.node("Let", "name", Json.string(declare(f.var.sym)), "ty",
+                    type(f.var.type), "init", convert(given, element, f.var.type, f)))));
+            body.addAll(loopBody(f, f.body));
+            return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(each), "ty", type(element), "over", over,
+                    "body", Json.list(body)));
+        }
         String name = declare(f.var.sym);
         List<String> body = loopBody(f, f.body);
-        if (element == null) {
-            Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
-            element = iterable == null || iterable.getTypeArguments().isEmpty() ? f.var.type : iterable.getTypeArguments().head;
-        }
         return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(name), "ty", type(f.var.type), "over", over,
                 "body", Json.list(body)));
+    }
+
+    /** What a loop over a value of the type gets; or null where nothing says that. */
+    static Type element(Type t) {
+        if (t.hasTag(TypeTag.ARRAY)) {
+            return ((ArrayType) t).elemtype;
+        }
+        Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+        if (iterable == null || iterable.getTypeArguments().isEmpty()) {
+            return null;
+        }
+        return JavaFrontend.types.cvarUpperBound(JavaFrontend.types.wildUpperBound(iterable.getTypeArguments().head));
     }
 
     /** A copy of what {@code over} gives, where that can be a list whose iterators do not see what is changed meanwhile. */

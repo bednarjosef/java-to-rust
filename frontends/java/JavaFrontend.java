@@ -728,7 +728,7 @@ final class Lowering {
 
     /** The class whose objects are the library's lists, or its sets, as an {@code Iterable} of the program; or null if none is wanted. */
     ClassSymbol elements(Type from, Type to) {
-        if (from.tsym == null || to.tsym == null || !to.tsym.getQualifiedName().contentEquals("java.lang.Iterable") || !ours(to.tsym)
+        if (from == null || from.tsym == null || to.tsym == null || !to.tsym.getQualifiedName().contentEquals("java.lang.Iterable") || !ours(to.tsym)
                 || !(from.tsym instanceof ClassSymbol) || ours(from.tsym)) {
             return null;
         }

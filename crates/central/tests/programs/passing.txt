@@ -820,6 +820,7 @@ whole-program/RowsHeldTwice
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
 whole-program/RowsOfText
+whole-program/RowsWalked
 whole-program/RunningEffects
 whole-program/SameBoxes
 whole-program/SameFromTheStart

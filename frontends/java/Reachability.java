@@ -490,6 +490,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     public void visitForeachLoop(JCEnhancedForLoop tree) {
         kinds.flow(kinds.held, kinds.node(tree.var.sym), tree.var.type);
         kinds.give(tree.var.type, kinds.node(tree.var.sym));
+        goes(ClassLowering.element(tree.expr.type), tree.var.type);
         super.visitForeachLoop(tree);
     }
 
