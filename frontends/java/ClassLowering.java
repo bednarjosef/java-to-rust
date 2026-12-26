@@ -1850,6 +1850,11 @@ final class ClassLowering {
         if (Lowering.isException(n.type)) {
             List<String> args = new ArrayList<>();
             n.args.forEach(a -> args.add(value(a)));
+            if (n.type.tsym.getQualifiedName().contentEquals("java.lang.AssertionError") && args.size() == 1
+                    && (isString(n.args.head.type) || TreeInfo.skipParens(n.args.head) instanceof JCTypeCast t && t.expr.type.hasTag(TypeTag.BOT))) {
+                // `String.valueOf` of what it is given.
+                args.set(0, op(JavaFrontend.symbols.stringType, n, "text", List.of(value(n.args.head))));
+            }
             if (n.type.tsym.getQualifiedName().contentEquals("java.io.UncheckedIOException")) {
                 JCExpression cause = n.args.last();
                 args.set(args.size() - 1, needed(args.getLast(), cause));

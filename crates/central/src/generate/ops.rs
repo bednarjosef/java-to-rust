@@ -739,6 +739,14 @@ impl Gen<'_> {
             return self.same_place((a, &x), (b, &y), not);
         }
         let null = x.null || y.null;
+        if matches!(self.f.shape(x.ty), Shape::Class(c) if self.is_exception(c)) {
+            // What an exception was caused by is one of those there are.
+            let caused = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == "exc.cause");
+            if !caused(a) && !caused(b) {
+                self.error("whether two exceptions are the same object");
+            }
+            self.kinds_compared = true;
+        }
         if let (Shape::Prim(_), Shape::Prim(_)) = (self.f.shape(x.ty), self.f.shape(y.ty)) {
             let whole = |v: Val| if null && !v.null { format!("Some({})", v.code) } else { v.code };
             return (format!("{} {equals} {}", whole(x), whole(y)), 50);

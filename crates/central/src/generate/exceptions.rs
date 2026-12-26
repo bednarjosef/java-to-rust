@@ -716,7 +716,8 @@ impl Gen<'_> {
         if !some.is_empty() && told(&some) == told(&classes) {
             classes = some;
         }
-        let mut out = "/// What can go wrong.\n#[derive(Clone, Debug)]\nenum Error {\n".to_string();
+        let compared = if self.kinds_compared { ", PartialEq" } else { "" };
+        let mut out = format!("/// What can go wrong.\n#[derive(Clone, Debug{compared})]\nenum Error {{\n");
         // The kinds, each with the pattern for its message, and with what that gives.
         let mut kinds: Vec<(String, String, Raised)> = Vec::new();
         for k in &classes {

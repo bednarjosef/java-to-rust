@@ -357,6 +357,8 @@ pub struct Gen<'a> {
     this_changed: bool,
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
+    /// Whether the program compares exceptions.
+    kinds_compared: bool,
     names_used: HashSet<String>,
     /// The parameters that lend what the method made itself, each with the local that keeps it, and
     /// whether that one gets several values.
@@ -592,6 +594,7 @@ impl<'a> Gen<'a> {
             without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
+            kinds_compared: false,
             handed: 0,
             alone: false,
             given_away: false,

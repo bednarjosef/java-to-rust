@@ -360,7 +360,8 @@ impl Gen<'_> {
                     return;
                 }
                 let v = self.asked(e);
-                let place = v.mode == Mode::Place && !v.null && self.is_value(v.ty) && !is_name(&v.code);
+                let place = v.mode == Mode::Place && self.is_value(v.ty) && !is_name(&v.code);
+                let null = v.null;
                 if let (Type::Opt(_), Shape::Opt) = (&e.ty, self.f.shape(v.ty)) {
                     let code = self.optional_text(&e.ty, v);
                     out.push(Piece::Code(code, String::new()));
@@ -375,10 +376,13 @@ impl Gen<'_> {
                 // The parts are all borrowed at once, also while a later one changes the object.
                 if let Piece::Code(code, _) = &mut piece
                     && place
+                    && !code.contains("to_string()")
                 {
                     let copy = Repair::Clone(e.id);
                     if self.d.has(&copy) {
-                        *code = if self.is_copy(self.f.of(e)) {
+                        *code = if null {
+                            format!("{code}.to_string()")
+                        } else if self.is_copy(self.f.of(e)) {
                             format!("{{ {code} }}")
                         } else {
                             format!("{code}.clone()")
