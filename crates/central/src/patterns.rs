@@ -9,6 +9,11 @@ pub struct Pattern {
     ways: Ways,
     /// The names of its parts in brackets, from the first on.
     pub parts: Vec<Option<String>>,
+    /// Whether some part of it has to give nothing back, which changes what it matches.
+    pub keeps: bool,
+    /// Whether that is so, it looks around, or it goes back to what a part matched: that is more than
+    /// the crate `regex` does.
+    pub fancy: bool,
 }
 
 type Ways = Vec<Vec<Piece>>;
@@ -50,10 +55,13 @@ impl What {
 impl Pattern {
     /// None if the pattern has something in it that Rust's patterns do not have.
     pub fn read(text: &str) -> Option<Pattern> {
-        let mut r = Reader { chars: text.chars().collect(), at: 0, parts: Vec::new(), lines: false };
+        let mut r =
+            Reader { chars: text.chars().collect(), at: 0, parts: Vec::new(), lines: false, fancy: false };
         let ways = r.ways()?;
-        // Rust's patterns always give back what others need. It is the same where nothing could.
-        (r.at == r.chars.len() && back(&ways, Letters::NONE)).then_some(Pattern { ways, parts: r.parts })
+        // Most of Rust's patterns always give back what others need. It is the same where nothing could.
+        let keeps = !back(&ways, Letters::NONE);
+        let fancy = r.fancy || keeps;
+        (r.at == r.chars.len()).then_some(Pattern { ways, parts: r.parts, keeps, fancy })
     }
 
     /// The numbers of the parts that are there in each match where those in `missing` are not.
@@ -229,6 +237,8 @@ struct Reader {
     parts: Vec<Option<String>>,
     /// `$` is also at the end of a line.
     lines: bool,
+    /// It looks around, or goes back to what a part matched.
+    fancy: bool,
 }
 
 impl Reader {
@@ -262,7 +272,17 @@ impl Reader {
                 '\\' => match self.next()? {
                     'z' => What::End(Letters::NONE),
                     'b' | 'B' | 'A' => What::Between,
-                    'G' | 'Z' | 'k' | '1'..='9' => return None,
+                    'G' | 'Z' => return None,
+                    c @ ('k' | '1'..='9') => {
+                        if c == 'k' {
+                            while self.next()? != '>' {}
+                        }
+                        self.fancy = true;
+                        // What the part matched can be nothing.
+                        let some = What::One(Letters::ALL);
+                        let some = Piece { least: false, varies: true, keeps: false, what: some };
+                        What::Group(None, vec![vec![some]])
+                    }
                     'Q' => {
                         // Each character for itself.
                         let mut some = false;
@@ -297,6 +317,12 @@ impl Reader {
             self.at += 1;
             match self.peek()? {
                 ':' => self.at += 1,
+                // What stands around the place is no part of what is found.
+                '=' | '!' => return self.around(),
+                '<' if matches!(self.chars.get(self.at + 1), Some('=' | '!')) => {
+                    self.at += 1;
+                    return self.around();
+                }
                 '>' => {
                     self.at += 1;
                     kept = true;
@@ -313,7 +339,6 @@ impl Reader {
                     self.parts.push(Some(name));
                     number = Some(self.parts.len());
                 }
-                '=' | '!' => return None,
                 _ => loop {
                     match self.next()? {
                         ')' => return Some(None),
@@ -333,6 +358,14 @@ impl Reader {
         let within = self.ways()?;
         let what = if kept { What::Kept(within) } else { What::Group(number, within) };
         (self.next() == Some(')')).then_some(Some(what))
+    }
+
+    /// The rest of a look at what comes next, or before.
+    fn around(&mut self) -> Option<Option<What>> {
+        self.at += 1;
+        self.fancy = true;
+        self.ways()?;
+        (self.next() == Some(')')).then_some(Some(What::Between))
     }
 
     /// The rest of a class of characters.
@@ -444,9 +477,15 @@ mod tests {
 
     #[test]
     fn leaves_what_rust_does_not_have() {
-        for t in ["(?=a)", "(?<!a)b", r"(a)\1", "(?x)a b", "(a"] {
+        for t in [r"\Ga", "(?x)a b", "(a"] {
             assert!(Pattern::read(t).is_none(), "{t}");
         }
+        for t in ["(?=a)", "(?<!a)b", r"(a)\1", "a++a", r"(?<q>['\x22]).*?\k<q>"] {
+            assert!(Pattern::read(t).unwrap().fancy, "{t}");
+        }
+        assert!(!Pattern::read(r"(?<year>\d+)-(a|b)+?").unwrap().fancy);
+        assert!(Pattern::read("(?=a)").unwrap().empty());
+        assert_eq!(sure(r"(?=(a))(b)\2", &[]), [2]);
         assert_eq!(Pattern::read("(?<year>x)(y)").unwrap().parts, [Some("year".to_string()), None]);
     }
 
@@ -465,7 +504,7 @@ mod tests {
             "(?>a)a",
             "^(?:[^%]|%[0-9A-F]{2})*+$",
         ] {
-            assert!(Pattern::read(t).is_some(), "{t}");
+            assert!(!Pattern::read(t).unwrap().fancy, "{t}");
         }
         for t in [
             "a++a",
@@ -481,7 +520,7 @@ mod tests {
             "(?i)[a-c]++C",
             r"(?m)\s++$",
         ] {
-            assert!(Pattern::read(t).is_none(), "{t}");
+            assert!(Pattern::read(t).unwrap().keeps, "{t}");
         }
     }
 }

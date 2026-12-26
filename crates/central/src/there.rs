@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 mod gives;
+mod start;
 mod turns;
 
 #[derive(Default)]
@@ -79,6 +80,7 @@ pub fn find(p: &Closed) -> There {
         out = more;
         fills = filled;
     }
+    start::from_the_start(p, &effects, &fills, &mut out.values);
     out.demanded = demanded(p, &effects);
     if !caught.contains("Null") {
         out.empty = only_read_through(p, &effects, &out.demanded);
@@ -270,7 +272,7 @@ struct Sees {
 impl Sees {
     fn new(p: &Closed, classes: BTreeSet<String>, caught: &BTreeSet<&'static str>) -> Sees {
         let class = |kind: &str| p.failures.get(kind).map_or("", String::as_str);
-        let seen = |kind: &&&'static str| crate::failures::minds(p, class(kind), &classes);
+        let seen = |kind: &&&'static str| crate::failures::observes(p, class(kind), &classes);
         let machine: BTreeSet<&'static str> = caught.iter().filter(seen).copied().collect();
         Sees { missing: machine.contains("Null"), machine, classes }
     }
@@ -825,7 +827,12 @@ impl Walker<'_> {
             }
             ExprKind::Is { e, .. } if truth => self.learn(place(e)),
             ExprKind::Logic { and, l, r } if *and == truth => {
+                let known = std::mem::take(&mut self.known);
                 self.learn_from(l, truth);
+                // What the second part changes is not what the first has looked at.
+                walk_expr(r, &mut |e| self.forget_after(e), &mut |_| {});
+                let learnt = std::mem::replace(&mut self.known, known);
+                self.known.extend(learnt);
                 self.learn_from(r, truth);
             }
             ExprKind::Unary { op: UnOp::Not, e } => self.learn_from(e, !truth),
@@ -955,6 +962,14 @@ impl Walker<'_> {
                 let before = self.known.clone();
                 self.learn_from(l, *and);
                 self.expr(r);
+                self.meet(&before);
+            }
+            // The test goes first: a resource that is missing is not closed.
+            ExprKind::Op(op, args) if op == "close" && args.len() == 2 => {
+                self.expr(&args[1]);
+                let before = self.known.clone();
+                self.learn_from(&args[1], true);
+                self.expr(&args[0]);
                 self.meet(&before);
             }
             ExprKind::Cond { c, t, e: other } => {

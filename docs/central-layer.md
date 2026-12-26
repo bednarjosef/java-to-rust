@@ -47,9 +47,9 @@ interface; its types are the reference. Python's:
 | `manner.texts` | how missing values and containers look as text | `"Literal"`: `["a", 1]`; Java's is `"Bare"`: `[a, 1]` |
 | `entry` | the class and the method to start with | the module's own statements, as `main/0` |
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
-| `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
+| `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
-| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then | none; Java's `Iterable` |
+| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then; a function that takes one names the function for a container | none; Java's `Iterable` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
@@ -101,8 +101,13 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
-always does ([`flags.rs`](../crates/central/src/flags.rs)).
+used with. A method that takes something to go over, whatever kind it is, is made for each kind that it gets,
+and where a list of one class goes to a place for one of its superclass, both hold the superclass
+([`narrower.rs`](../crates/central/src/narrower.rs)). What stands behind a condition that only constants
+decide, such as `if DEBUG`, never does or always does ([`flags.rs`](../crates/central/src/flags.rs)), and
+code that needs something which is never there ends where it asks for it
+([`always.rs`](../crates/central/src/always.rs)). A handler for what nothing in the program raises, such
+as an `ArrayStoreException`, goes ([`failures.rs`](../crates/central/src/failures.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
@@ -121,7 +126,9 @@ together with all that gets its value from them ([`truths.rs`](../crates/central
 was C once says `(blocked(x, y) & 1) != 0`. A variable that gets another value for good is another variable
 ([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. What a call does on the way
 to one of the positions of a copy between arrays comes before the copy
-([`placed.rs`](../crates/central/src/ahead/placed.rs)). A name that a test gives in the
+([`placed.rs`](../crates/central/src/ahead/placed.rs)). An object whose part
+gets a new value is found before that value is worked out, and only once, if the order can be told
+([`found.rs`](../crates/central/src/found.rs)): `let entry = stack.pop(); entry.total += next();`. A name that a test gives in the
 middle of a condition is given before it, or in a condition of its own after what is asked first
 ([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
@@ -149,6 +156,8 @@ and then only hands on what it has, is the object from the start
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
+Where a pattern of the program looks at what stands around a place, or goes back to what a part of it
+matched, all of them are of the crate `fancy-regex`.
 
 A sorted map or set with an order of its own holds its keys in a record that has this order
 ([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
@@ -175,6 +184,9 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Java counts the letters of a text and Rust its bytes. In a text with letters beyond ASCII, what a search finds
+is a place in bytes nonetheless, if the method only cuts the text there or compares such places
+([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
@@ -195,9 +207,8 @@ of an object that is asked for again and again gets a name
 it, and `?` in between. One that nothing catches ends the program where it happens, with the program's own
 words: `assert!(charge > 0, "{name} is empty")`. A method that calls three or more others that can fail
 where nothing catches it, such as one that reads the fields of a row, gives the failure to its callers
-instead, if there are fewer of them than of those places. A value that is missing against all
-expectation is a mistake and ends the program, too, also where a `finally` is around: that is there for
-what the program raises itself.
+instead, if there are fewer of them than of those places. What a `finally` prints is
+printed whatever goes wrong, a value that is missing included.
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
@@ -230,6 +241,15 @@ A record that is made anew with most of what the old one had is changed instead
 ([`renewed.rs`](../crates/central/src/renewed.rs)), if the field that gets it is the only holder of the old
 one: `unit = new Unit(unit.name(), unit.route(), speed)` is `self.unit.speed = speed`, and the route has
 one owner.
+A part that is made for one object and stays with it is known by that object
+([`paired.rs`](../crates/central/src/paired.rs)), if others keep it too or are handed both: where a grid
+lists the views of its units and an aim is at a view, they have the units, `units[at].view.x`, and each
+unit owns its view.
+A queue whose order looks at something beside its elements, as the nodes of a graph go by `dist[node]`, has
+that in each of them ([`carried.rs`](../crates/central/src/carried.rs)):
+`open.push(Reverse((dist[node], node)))`. A text that an object
+keeps to go through it letter by letter is a list of its letters
+([`lettered.rs`](../crates/central/src/lettered.rs)), if it can have others than those of ASCII.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
@@ -473,3 +493,7 @@ and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
 programs of `corpus/benchmarks` as Java and as Rust.
+
+[`tools/ports/port.py`](../tools/ports/port.py) ports real projects, from small libraries to a simulator
+of 70,000 lines, and compares them with Java. How they do, and what is open, is in
+[porter-plans.md](porter-plans.md).

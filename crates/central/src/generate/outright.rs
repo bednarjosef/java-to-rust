@@ -197,7 +197,7 @@ fn kind(of: &str, name: &str, block: &Block) -> Option<Kind> {
 enum Way {
     /// `x.unwrap()`: a copy, or the thing itself.
     Out,
-    /// `x.as_ref().unwrap()`
+    /// `x.as_ref().unwrap()`, and `x.clone().unwrap()`, which is a copy of that.
     Lent,
     /// `x.as_deref().unwrap()`
     Deref,
@@ -1161,6 +1161,9 @@ mod tests {
         let code = "if self.engine.is_none() {\nself.way = 0;\n} else {\nself.way = self.engine.as_ref().unwrap().power;\n}\n";
         let expected =
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
+        assert_eq!(new(code), expected);
+        let code = "if self.engine.is_some() {\nsell(self.engine.clone().unwrap());\n}\n";
+        let expected = "if let Some(engine) = &self.engine {\nsell(engine.clone());\n}\n";
         assert_eq!(new(code), expected);
     }
 

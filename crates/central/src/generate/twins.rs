@@ -107,6 +107,9 @@ fn alike(text: &str) -> Option<String> {
             _ => {}
         }
     }
+    let mut types: HashSet<String> = HashSet::new();
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    types.extend(words.filter(|w| w.starts_with(|c: char| c.is_uppercase())).map(str::to_lowercase));
     let mut edits = Edits::new(text);
     let mut names: HashMap<String, String> = HashMap::new();
     let mut gone: Vec<At> = Vec::new();
@@ -115,9 +118,14 @@ fn alike(text: &str) -> Option<String> {
         let (kept, _) = functions.remove(0);
         for (name, whole) in functions {
             let long = text[whole.clone()].lines().count() >= LONG + 2;
-            let longer = name.strip_prefix(kept.as_str()).is_some_and(|more| more.starts_with("_with_"));
+            let more = name.strip_prefix(kept.as_str()).and_then(|more| more.strip_prefix('_'));
+            let longer = more.is_some_and(|more| more.starts_with("with_"));
+            // `add_bug`, where `add` was there for objects of several classes that are one type now.
+            let of_type =
+                more.is_some_and(|more| *more != *"string" && types.contains(&more.replace('_', "")));
             // A short name may be one of the library's, too.
-            if (long || longer) && named[&name] == 1 && name.matches('_').count() > 1 {
+            let own = of_type || (long || longer) && name.matches('_').count() > 1;
+            if own && named[&name] == 1 {
                 edits.without(whole.clone());
                 gone.push(whole);
                 names.insert(name, kept.clone());

@@ -148,7 +148,7 @@ fn changed(p: &Closed) -> Option<Closed> {
 }
 
 /// Whether parts of the program run at the same time, so that one can see an object that is half done.
-fn at_once(p: &Closed) -> bool {
+pub fn at_once(p: &Closed) -> bool {
     let mut found = false;
     let mut see = |e: &Expr| {
         let ExprKind::Op(name, _) = &e.kind else { return };

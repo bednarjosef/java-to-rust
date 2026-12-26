@@ -1,7 +1,7 @@
 # Testing and benchmarks
 
 
-Every test program runs on Java and, translated, as Rust; printed output and exit code must match
+The programs need JDK 25 or newer: some use what older ones lack. Every test program runs on Java and, translated, as Rust; printed output and exit code must match
 exactly. The Java run is the expected result, so no expectations are written by hand.
 
 - `scripts/check.sh` is the check every branch passes: formatting, clippy with warnings as

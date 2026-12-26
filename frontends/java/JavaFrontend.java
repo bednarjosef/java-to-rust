@@ -106,6 +106,13 @@ public class JavaFrontend {
     /** What the program leaves out without a marker of its own, each with its place. */
     static final Set<List<String>> open = new LinkedHashSet<>();
 
+    /** The failure of a collection that is changed while it is walked. */
+    static final String CHANGED = "java.util.ConcurrentModificationException";
+
+    /** The handlers that wait for it, and whether the program raises it itself. */
+    static final Set<String> waiting = new LinkedHashSet<>();
+    static boolean raised;
+
     static void leftOut(String place, String what) {
         if (strict) {
             problem(place, what);
@@ -250,6 +257,8 @@ public class JavaFrontend {
             throws Exception {
         problems.clear();
         open.clear();
+        waiting.clear();
+        raised = false;
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         StandardJavaFileManager manager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
@@ -1125,12 +1134,17 @@ final class Lowering {
                 "fields", "[]", "methods", "[]", "constants", "[]", "absent", "true")));
         List<String> kinds = new ArrayList<>();
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
+        if (!JavaFrontend.raised) {
+            JavaFrontend.waiting.forEach(at -> JavaFrontend.leftOut(at,
+                    "a handler for a collection that is changed while it is walked: none says so here"));
+        }
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
                 "failures", Json.object(failures.toArray(String[]::new)),
-                "messages", Json.object("Arithmetic", Json.string("/ by zero")), "names", Json.object(kinds.toArray(String[]::new)),
+                "messages", Json.object("Arithmetic", Json.string("/ by zero"), "uuid.parse", Json.string("Invalid UUID string: {text}")), "names", Json.object(kinds.toArray(String[]::new)),
                 "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
-                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
+                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\"", "java.util.ListWalk.of/1:Iterable",
+                                "\"java.util.ListWalk.of/1:Collection\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
                                 "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
     }

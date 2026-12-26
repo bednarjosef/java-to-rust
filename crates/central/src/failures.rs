@@ -75,7 +75,7 @@ fn is_fine(op: &str, args: &[Expr]) -> bool {
 pub fn raised_by(op: &str) -> Option<&'static str> {
     Some(match op {
         "int.parse" | "int.parse_radix" | "int.parse_unsigned" | "float.parse" | "big.parse" => "Number",
-        "enum.value_of" => "Argument",
+        "enum.value_of" | "uuid.parse" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
         | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
@@ -589,6 +589,39 @@ pub fn without_tests(p: &Closed, f: &Facts) -> Option<Closed> {
     changed.then_some(out)
 }
 
+/// Takes away the handlers for what nothing in the program raises: an `ArrayStoreException` where every
+/// array holds what its type says.
+pub fn without_idle(p: &mut Closed) {
+    let raised: Vec<String> = p.created.iter().chain(p.failures.values()).cloned().collect();
+    let mut idle: HashSet<String> = HashSet::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, .. } = &s.kind {
+                idle.extend(catches.iter().flat_map(|c| &c.classes).cloned());
+            }
+        });
+    }
+    // The machine raises errors by itself: when there is no room left for calls, or in memory.
+    idle.retain(|c| !c.ends_with("Error") && c != ANY && !raised.iter().any(|r| r == c || p.extends(r, c)));
+    if idle.is_empty() {
+        return;
+    }
+    let mut drop = |body: &mut Vec<Stmt>| {
+        for s in body {
+            let StmtKind::Try { resources, body, catches, last } = &mut s.kind else { continue };
+            catches.iter_mut().for_each(|c| c.classes.retain(|c| !idle.contains(c)));
+            catches.retain(|c| !c.classes.is_empty());
+            if resources.is_empty() && catches.is_empty() && last.is_empty() {
+                s.kind = StmtKind::Block(std::mem::take(body));
+            }
+        }
+    };
+    for body in p.methods.values_mut().filter_map(|m| m.body.as_mut()) {
+        bodies(body, &mut drop);
+        drop(body);
+    }
+}
+
 /// Every list of statements in these.
 fn bodies(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     for s in body {
@@ -625,7 +658,7 @@ fn tested(
         let mut stuck = false;
         let mut count = 0;
         for (class, function) in &h.sites {
-            if *known.entry(class).or_insert_with(|| minds(p, class, &h.catches)) {
+            if *known.entry(class).or_insert_with(|| observes(p, class, &h.catches)) {
                 count += 1;
                 stuck |= *function;
             }
@@ -644,7 +677,7 @@ fn tested(
         while let Some(m) = work.pop() {
             let mine: usize = own[m]
                 .iter()
-                .filter(|(class, _)| *known.entry(class).or_insert_with(|| minds(p, class, &h.catches)))
+                .filter(|(class, _)| *known.entry(class).or_insert_with(|| observes(p, class, &h.catches)))
                 .map(|(_, n)| n)
                 .sum();
             if mine > 0 {
@@ -673,7 +706,7 @@ fn tested(
 impl Failures {
     /// Whether something around the method takes a failure of the machine that stays a panic.
     pub fn sees(&self, p: &Closed, method: &MethodKey, class: &str, around: &Set) -> bool {
-        if self.near.contains(method) { minds(p, class, around) } else { meant(p, class, around) }
+        if self.near.contains(method) { observes(p, class, around) } else { meant(p, class, around) }
     }
 
     /// Whether the method gives a failure of the class to its callers, although nothing catches it.
@@ -683,7 +716,7 @@ impl Failures {
 
     /// Whether something around the method takes a failure of the machine or of a cast.
     pub fn takes(&self, p: &Closed, method: &MethodKey, class: &str, around: &Set) -> bool {
-        self.tested.contains(method) && minds(p, class, around) || self.sees(p, method, class, around)
+        self.tested.contains(method) && observes(p, class, around) || self.sees(p, method, class, around)
     }
 }
 
@@ -703,7 +736,6 @@ pub fn leaving(
     for s in v.sites.iter().filter(|s| s.method == *method && !caught(it.p, &s.class, &s.around)) {
         let sees = match s.by != By::Program && !tested {
             true => known.sees(it.p, &(it.group)(method), &s.class, around),
-            false if s.by != By::Program => minds(it.p, &s.class, around),
             false => observes(it.p, &s.class, around),
         };
         if !sees {
@@ -735,13 +767,6 @@ pub fn caught(p: &Closed, class: &str, around: &Set) -> bool {
 /// Whether one of the catches can take a failure of the class.
 pub fn observes(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k == ANY || p.extends(class, k) || p.extends(k, class))
-}
-
-/// The same for a failure of the machine. A value that is missing against all expectation is a mistake:
-/// what has to run whatever is raised is not there for it, and it ends the program.
-pub fn minds(p: &Closed, class: &str, around: &Set) -> bool {
-    let missing = p.failures.get("Null").is_some_and(|n| n == class);
-    around.iter().any(|k| if k == ANY { !missing } else { p.extends(class, k) || p.extends(k, class) })
 }
 
 /// Whether one of the catches is there for failures of the class. One for all kinds of failures is
@@ -780,7 +805,7 @@ fn seen(p: &Closed) -> BTreeSet<&'static str> {
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);
             out.extend(MACHINE.into_iter().filter(|k| meant(p, class(k), &around)));
             let left: Vec<&'static str> =
-                MACHINE.into_iter().filter(|k| !out.contains(*k) && minds(p, class(k), &around)).collect();
+                MACHINE.into_iter().filter(|k| !out.contains(*k) && observes(p, class(k), &around)).collect();
             if left.is_empty() {
                 return;
             }
@@ -1274,7 +1299,8 @@ impl<'a> Visit<'a> {
 /// Whether the operation keeps a function that it is given, to be run later.
 fn keeps(op: &str) -> bool {
     matches!(op, "call" | "entry.new" | "opt.some" | "opt.of_nullable" | "same_value" | "non_null")
-        || ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
-            .iter()
-            .any(|w| op.contains(w))
+        || !op.starts_with("map.compute")
+            && ["push", "put", "offer", ".of", ".new", "set.add", "list.set", "insert", "cmp."]
+                .iter()
+                .any(|w| op.contains(w))
 }

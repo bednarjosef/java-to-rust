@@ -1,6 +1,4 @@
-//! Not finished, and not part of the build yet: `there.rs` has no `mod start;`, and rustc has never seen
-//! this. It is to run in `there.rs` right before what is demanded is worked out:
-//! `start::from_the_start(p, &effects, &fills, &mut out.values);`.
+//! Fields that an object has from the start: each constructor fills them, and nothing changes them later.
 
 use super::*;
 

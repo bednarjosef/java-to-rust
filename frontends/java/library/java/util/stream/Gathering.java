@@ -22,6 +22,11 @@ public final class Gathering {
         });
     }
 
+    /** One that is a class of the program. */
+    public static <T, A, R> Collector<T, A, R> gathered(OwnCollector<T, A, R> own) {
+        return gathered(own.supplier(), own.accumulator(), own.finisher());
+    }
+
     @SuppressWarnings("unchecked")
     public static <T, A> Collector<T, A, A> gathered(Supplier<A> made, BiConsumer<A, T> add) {
         return (Collector<T, A, A>) (Collector<T, ?, A>) Collectors.collectingAndThen(Collectors.toList(), (List<T> of) -> {

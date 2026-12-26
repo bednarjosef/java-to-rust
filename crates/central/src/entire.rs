@@ -2,10 +2,11 @@
 //! that asks `grid.width` itself, for `cost(grid.width, grid.height, grid.wet, grid.open, column, row)`,
 //! if all of its callers take them from one.
 
+use crate::dissolve::Made;
 use crate::generate::{same_value, snake, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
-use crate::passed::{Writes, groups};
+use crate::passed::{Change, Writes, groups, stays};
 use crate::specialize::{Closed, MethodKey, assigns};
 use crate::usually::only_bodies;
 use hashbrown::{HashMap, HashSet};
@@ -20,9 +21,6 @@ const PARAMS: usize = 8;
 
 /// A field, by the class that has it and its name.
 type Field = (String, String);
-
-/// The fields that can get another value while a method runs.
-type Written<'a> = dyn Fn(&MethodKey) -> HashSet<Field> + 'a;
 
 /// What a method is called on, and what it is given.
 type Call<'a> = (Option<&'a Expr>, &'a [Expr]);
@@ -60,18 +58,15 @@ pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     }
     let of: HashMap<MethodKey, MethodKey> = groups(p).into_iter().collect();
     let writes = Writes::of(p, &|k| of.get(&k));
-    let written = |k: &MethodKey| {
-        let owner = || p.implementation(&k.0, &k.1).map(|owner| (owner, k.1.clone()));
-        let group = of.get(k).cloned().or_else(|| of.get(&owner()?).cloned());
-        writes.while_running(&group.unwrap_or_else(|| k.clone()))
-    };
+    let group = |k: Made| of.get(&k).or_else(|| of.get(&Made(&p.implementation(k.0, k.1)?, k.1)));
+    let change = |k: Made, fields: &HashSet<Field>| writes.change(group(k), fields);
     let mut instead: BTreeMap<MethodKey, Instead> = BTreeMap::new();
     for (k, calls) in &calls {
         // What is called from elsewhere as well keeps its parameters.
         if elsewhere(p, k) {
             continue;
         }
-        if let Some(object) = object(p, f, k, calls, &written) {
+        if let Some(object) = object(p, f, k, calls, &change) {
             instead.insert(k.clone(), object);
         }
     }
@@ -132,10 +127,10 @@ impl Instead {
 }
 
 /// The object that has what all of the callers give the method, if that is worth it.
-fn object(p: &Closed, f: &Facts, k: &MethodKey, calls: &[Call], written: &Written) -> Option<Instead> {
+fn object(p: &Closed, f: &Facts, k: &MethodKey, calls: &[Call], change: &Change) -> Option<Instead> {
     let m = &p.methods[k];
     let least = if m.params.len() >= PARAMS { FEWER } else { FIELDS };
-    let mut all = calls.iter().map(|(_, args)| given(p, f, args, written));
+    let mut all = calls.iter().map(|(_, args)| given(p, f, args, change));
     // By the class of the object, as there can be two of them that a call takes something from.
     let mut shared = all.next()?;
     for next in all {
@@ -170,11 +165,13 @@ fn object(p: &Closed, f: &Facts, k: &MethodKey, calls: &[Call], written: &Writte
     let name = [base.clone(), format!("{base}#0")]
         .into_iter()
         .find(|n| !taken.contains(n) && !gone.contains(n.as_str()))?;
-    Some(Instead { fields, class, name, written: written(k) })
+    let changes = |field: &&Field| change(Made(&k.0, &k.1), &HashSet::from([(*field).clone()]));
+    let written = fields.values().filter(changes).cloned().collect();
+    Some(Instead { fields, class, name, written })
 }
 
 /// The objects that a call takes several of its arguments from, by their class, with the fields.
-fn given(p: &Closed, f: &Facts, args: &[Expr], written: &Written) -> Vec<(Type, BTreeMap<usize, Field>)> {
+fn given(p: &Closed, f: &Facts, args: &[Expr], change: &Change) -> Vec<(Type, BTreeMap<usize, Field>)> {
     let mut found: Vec<(&Expr, BTreeMap<usize, Field>)> = Vec::new();
     for (at, a) in args.iter().enumerate() {
         let ExprKind::Field { obj, class, name } = &unwrapped(a).kind else { continue };
@@ -182,7 +179,7 @@ fn given(p: &Closed, f: &Facts, args: &[Expr], written: &Written) -> Vec<(Type, 
         let whole = matches!(&obj.ty, Type::Class(c, _)
             if p.declaring(c, name) == Some(class) && !crate::opened::is_kind(p, c));
         // What a later argument changes would be different when the method asks for it.
-        if !there || !whole || !pure(obj) || !stays(unwrapped(a), &args[at + 1..], written) {
+        if !there || !whole || !pure(obj) || !stays(unwrapped(a), &args[at + 1..], change) {
             continue;
         }
         let field = (class.clone(), name.clone());
@@ -201,40 +198,6 @@ fn given(p: &Closed, f: &Facts, args: &[Expr], written: &Written) -> Vec<(Type, 
         }
     }
     by_class
-}
-
-/// Whether the field keeps its value while the others are worked out.
-fn stays(field: &Expr, others: &[Expr], written: &Written) -> bool {
-    let mut path = HashSet::new();
-    let mut now = field;
-    let known = loop {
-        match &now.kind {
-            ExprKind::Field { obj, class, name } => {
-                path.insert((class.clone(), name.clone()));
-                now = obj;
-            }
-            ExprKind::This | ExprKind::Local(_) => break true,
-            _ => break false,
-        }
-    };
-    let mut stays = true;
-    for other in others {
-        walk_expr(
-            other,
-            &mut |e| {
-                stays &= match &e.kind {
-                    ExprKind::Call { class, method, .. } => {
-                        known && written(&(class.clone(), method.clone())).is_disjoint(&path)
-                    }
-                    ExprKind::Assign { .. } | ExprKind::Update { .. } | ExprKind::New { .. } => false,
-                    ExprKind::Op(op, _) => crate::touches::reads(op),
-                    _ => true,
-                };
-            },
-            &mut |_| {},
-        );
-    }
-    stays
 }
 
 /// Whether something else than the code of a method calls it.

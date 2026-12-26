@@ -91,7 +91,7 @@ impl Gen<'_> {
 
     fn when_there(&mut self, place: &Expr, then: &[&Expr], and: bool) -> Option<String> {
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
-        let pre = self.pre.clone();
+        let (pre, offered) = (self.pre.clone(), self.offered.clone());
         let (last, before) = then.split_last()?;
         let named = self.name_there(place, before, &Then::Expr(last));
         let code = named.as_deref().and_then(|code| {
@@ -118,6 +118,9 @@ impl Gen<'_> {
         });
         self.leave(known);
         self.pre = pre;
+        if code.is_none() {
+            self.offered = offered;
+        }
         code
     }
 
@@ -297,7 +300,10 @@ impl Gen<'_> {
                 let (code, prec) = self.negated(t);
                 tight(&code, prec, 46)
             })
+            // It can be of one kind only.
+            .filter(|test| test != "true")
             .collect();
+        let alone = tests.is_empty();
         let mut tests = tests.join(" && ");
         if !copy {
             // What looks for a key takes a loan of any type, and this one is of a loan.
@@ -307,8 +313,8 @@ impl Gen<'_> {
             }
         }
         self.leave(known);
-        if leaves(&tests) || self.pre != pre || !copy && !reaches(&tests, &l.rust) && !gives(&tests, &l.rust)
-        {
+        let asks = alone || copy || reaches(&tests, &l.rust) || gives(&tests, &l.rust);
+        if leaves(&tests) || self.pre != pre || !asks {
             self.pre = pre;
             self.offered = offered;
             return None;
@@ -318,10 +324,8 @@ impl Gen<'_> {
         self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
         let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
         let mark = if copy && !reaches(&tests, &l.rust) { "&" } else { "" };
-        Some(format!(
-            "let Some({word}{0}) = {marks}{bare}.filter(|{mark}{0}| {tests}) else {{\n{other}}};",
-            l.rust
-        ))
+        let filter = if alone { String::new() } else { format!(".filter(|{mark}{}| {tests})", l.rust) };
+        Some(format!("let Some({word}{}) = {marks}{bare}{filter} else {{\n{other}}};", l.rust))
     }
 
     /// `if (x == null || y == null) { return; }` is `let (Some(x), Some(y)) = (x, y) else { return };`
