@@ -512,6 +512,7 @@ whole-program/FilledInAfterwards
 whole-program/FilledInTurn
 whole-program/FilledThenGiven
 whole-program/FilledWhereTheyAreMade
+whole-program/FilterMadeInPlace
 whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition

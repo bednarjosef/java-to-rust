@@ -1711,6 +1711,22 @@ impl Gen<'_> {
             return self.lend_counted(e, v);
         }
         let v = self.solid(v, false);
+        // One that is only made to be lent needs nobody to count who has it.
+        if let ExprKind::Op(..) = &e.kind
+            && let Some(closure) = v.code.strip_prefix("Rc::new(").and_then(|c| c.strip_suffix(')'))
+            && closure.trim_start_matches("move ").starts_with('|')
+            && !closure.contains('\n')
+        {
+            let ty = self.f.of(e);
+            let closure = closure.trim_start_matches("move ");
+            let word = if self.changing(ty) {
+                "mut ".to_string()
+            } else {
+                self.mark(Repair::Changing(self.f.root(ty.node)))
+            };
+            let code = format!("&{word}{closure}");
+            return if null { format!("Some({code})") } else { code };
+        }
         let code = match v.mode {
             Mode::Ref if self.is_bare_loan(e) => v.code,
             Mode::Ref => format!("&**{}", tight(&v.code, v.prec, UNARY)),

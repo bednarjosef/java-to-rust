@@ -221,6 +221,44 @@ final class StaticCode {
         return null;
     }
 
+    /** Whether it makes no difference when the object is made: its constructor only keeps what it is given. */
+    boolean keeps(JCNewClass n) {
+        if (n.def != null || !all.classes.containsKey(n.type.tsym) || late((ClassSymbol) n.type.tsym)) {
+            return false;
+        }
+        boolean[] other = new boolean[1];
+        com.sun.tools.javac.tree.TreeScanner looks = new com.sun.tools.javac.tree.TreeScanner() {
+            private void look(Symbol s) {
+                other[0] |= s instanceof VarSymbol v && v.owner instanceof ClassSymbol c && (v.flags() & Flags.FINAL) == 0
+                        && !n.type.tsym.isSubClass(c, JavaFrontend.types);
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                look(id.sym);
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                super.visitSelect(s);
+                look(s.sym);
+            }
+        };
+        looks.scan(n.args);
+        looks.scan(n.encl);
+        String seen = search(n, i -> i.seen != null || i.fails || !i.writes.isEmpty() || !i.sets.isEmpty() || !i.reads.isEmpty() ? "seen" : null);
+        if (seen != null || n.args.stream().anyMatch(a -> !ClassLowering.quiet(a))) {
+            return false;
+        }
+        for (MethodSymbol m : info(n).calls) {
+            if (!m.isConstructor()) {
+                return false;
+            }
+            looks.scan(all.reached.declaration(m).body);
+        }
+        return !other[0];
+    }
+
     /** Whether the value is a function, nothing of which runs before somebody calls it. */
     static boolean function(JCExpression value) {
         JCExpression bare = value == null ? null : TreeInfo.skipParens(value);

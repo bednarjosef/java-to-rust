@@ -635,7 +635,7 @@ final class ClassLowering {
             }
             return needed(expr(type(type), e, Json.tuple("Local", Json.string(name))), bare);
         }
-        if (!first(here, bare)) {
+        if (!first(here, bare) && !(bare instanceof JCNewClass made && all.statics.keeps(made))) {
             return unsupported(e, "a function of an object that is worked out in the middle of a statement");
         }
         String name = fresh("object");
@@ -1091,7 +1091,7 @@ final class ClassLowering {
     }
 
     /** Whether nobody can see when the value is worked out. */
-    private static boolean quiet(JCExpression value) {
+    static boolean quiet(JCExpression value) {
         boolean[] seen = new boolean[1];
         new com.sun.tools.javac.tree.TreeScanner() {
             @Override
