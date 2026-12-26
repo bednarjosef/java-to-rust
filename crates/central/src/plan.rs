@@ -1020,7 +1020,7 @@ impl Plan {
 }
 
 /// What a method does, with all that it calls.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Does {
     /// The fields that it assigns.
     pub assigns: Places,

@@ -226,17 +226,29 @@ pub struct Targets(HashMap<(String, String, bool), Vec<MethodKey>>);
 
 impl Targets {
     pub fn new(p: &Closed) -> Targets {
+        // The classes that do each thing in their own way.
+        let mut owners: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for ((class, method), _) in p.methods.iter().filter(|(_, m)| m.body.is_some()) {
+            owners.entry(method).or_default().insert(class);
+        }
+        fn version<'a>(p: &'a Closed, own: &HashSet<&str>, class: &'a str) -> Option<&'a str> {
+            if own.contains(class) {
+                return Some(class);
+            }
+            p.supers(class).find_map(|s| version(p, own, s))
+        }
         let mut out = HashMap::new();
         each_expr(p, &mut |e| {
             if let ExprKind::Call { class, method, direct, .. } = &e.kind {
                 let key = (class.clone(), method.clone(), *direct);
                 out.entry(key).or_insert_with(|| {
-                    let owners: BTreeSet<String> = if *direct {
-                        p.implementation(class, method).into_iter().collect()
+                    let Some(own) = owners.get(method.as_str()) else { return Vec::new() };
+                    let found: BTreeSet<&str> = if *direct {
+                        version(p, own, class).into_iter().collect()
                     } else {
-                        p.targets(class, method).into_iter().map(|(_, o)| o).collect()
+                        p.made(class).filter_map(|c| version(p, own, c)).collect()
                     };
-                    owners.into_iter().map(|o| (o, method.clone())).collect::<Vec<_>>()
+                    found.into_iter().map(|o| (o.to_string(), method.clone())).collect::<Vec<_>>()
                 });
             }
         });

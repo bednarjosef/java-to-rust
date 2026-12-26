@@ -36,14 +36,14 @@ pub fn join(p: &mut Closed) -> bool {
     changed
 }
 
-/// `this.field = new Class(..)` in a constructor: the field, and what the class is made with.
-fn makes<'a>(s: &'a Stmt, class: &str) -> Option<(&'a str, &'a str, &'a [Expr])> {
+/// `this.field = new Class(..)` in a constructor: the class, the field, and what the class is made with.
+fn makes(s: &Stmt) -> Option<(&str, &str, &str, &[Expr])> {
     let StmtKind::Expr(e) = &s.kind else { return None };
     let ExprKind::Assign { target, value } = &e.kind else { return None };
     let ExprKind::Field { obj, name, .. } = &target.kind else { return None };
     let ExprKind::New { ctor, args } = &value.kind else { return None };
-    let own = matches!(obj.kind, ExprKind::This) && matches!(&value.ty, Type::Class(c, _) if c == class);
-    own.then_some((name, ctor, args))
+    let Type::Class(class, _) = &value.ty else { return None };
+    matches!(obj.kind, ExprKind::This).then_some((class, name, ctor, args))
 }
 
 /// The statements that a body goes through in any case, as long as nothing fails.
@@ -134,7 +134,25 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
     let ctors = |class: &str| -> Vec<(&MethodKey, &Method)> {
         p.methods.iter().filter(|(k, m)| k.0 == class && m.kind == MethodKind::Ctor).collect()
     };
+    // The objects that constructors give their own fields: the owner, the field, the constructor and
+    // where that gets the owner.
+    let mut homes: HashMap<&str, Vec<(&str, &str, &str, Option<usize>)>> = HashMap::new();
+    for (k, m) in p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor) {
+        for s in straight(m.body.as_deref().unwrap_or_default()) {
+            if let Some((class, field, ctor, args)) = makes(s) {
+                let outer = args.iter().position(|a| matches!(a.kind, ExprKind::This));
+                homes.entry(class).or_default().push((&k.0, field, ctor, outer));
+            }
+        }
+    }
     p.created.iter().find_map(|class| {
+        // The constructors of its owner make it, and nothing else does.
+        let all = homes.get(class.as_str())?;
+        let (owner, field, ctor, outer) = all[0];
+        let (outer, times) = (outer?, all.len());
+        if made.get(class.as_str()) != Some(&times) || all.iter().any(|h| *h != all[0]) {
+            return None;
+        }
         let c = &p.classes[class];
         let below = |of: &str| p.created.iter().filter(|c| p.extends(c, of)).count();
         let names: BTreeSet<String> = p
@@ -165,25 +183,8 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
         if foreign || shared {
             return None;
         }
-        // The constructors of its owner make it, and nothing else does.
-        let mut place: Option<(&str, &str, &str, usize)> = None;
-        let mut times = 0;
-        for (k, m) in p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor) {
-            let body = m.body.as_deref().unwrap_or_default();
-            for (field, ctor, args) in straight(body).into_iter().filter_map(|s| makes(s, class)) {
-                let outer = args.iter().position(|a| matches!(a.kind, ExprKind::This))?;
-                let here = (k.0.as_str(), field, ctor, outer);
-                if place.is_some_and(|p| p != here) {
-                    return None;
-                }
-                place = Some(here);
-                times += 1;
-            }
-        }
-        let (owner, field, ctor, outer) = place?;
         let o = &p.classes[owner];
-        if made.get(class.as_str()) != Some(&times)
-            || names.contains(owner)
+        if names.contains(owner)
             || !matches!(o.kind, ClassKind::Class)
             || !o.fields.iter().any(|f| f.name == field && !f.is_static)
         {
@@ -192,7 +193,7 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
         let once = |(_, m): &(&MethodKey, &Method)| {
             let body = m.body.as_deref().unwrap_or_default();
             let own = |s: &&Stmt| matches!(&s.kind, StmtKind::Construct { on: Type::Class(c, _), .. } if c == owner);
-            straight(body).into_iter().filter(|s| makes(s, class).is_some()).count()
+            straight(body).into_iter().filter(|s| makes(s).is_some_and(|m| m.0 == class)).count()
                 + body.iter().filter(own).count()
                 == 1
         };
@@ -286,7 +287,7 @@ impl Part {
         for (_, m) in p.methods.iter_mut().filter(|(k, m)| k.0 == self.owner && m.kind == MethodKind::Ctor) {
             let Some(body) = &mut m.body else { continue };
             instead(body, &mut |s| {
-                let (_, _, args) = makes(s, &self.class)?;
+                let (_, _, _, args) = makes(s).filter(|m| m.0 == self.class)?;
                 let mut out = Vec::new();
                 let mut body = ctor.1.body.clone().unwrap_or_default();
                 let mut names: HashMap<String, ExprKind> = HashMap::new();
