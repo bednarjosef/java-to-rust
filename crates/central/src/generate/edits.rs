@@ -33,6 +33,11 @@ impl<'a> Edits<'a> {
         self.put(part, text);
     }
 
+    /// Makes the changes of the other as well.
+    pub fn append(&mut self, other: Edits<'a>) {
+        self.list.extend(other.list);
+    }
+
     /// Leaves out a statement, and its line.
     pub fn without(&mut self, part: At) {
         let line = usize::from(self.text[part.end..].starts_with('\n'));

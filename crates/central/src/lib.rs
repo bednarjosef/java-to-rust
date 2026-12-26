@@ -57,6 +57,7 @@ mod gathered;
 mod generate;
 mod given;
 mod grown;
+mod guards;
 mod handed;
 mod heads;
 mod held;
@@ -118,6 +119,7 @@ mod sunk;
 mod support;
 mod tested;
 mod there;
+mod threads;
 mod thrown;
 mod tidy;
 mod titles;
@@ -709,7 +711,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 13] = [
+    let passes: [Pass; 14] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
@@ -723,6 +725,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("asked", asked::improve),
         ("parts", parts::improve),
         ("letters", letters::improve),
+        ("guards", guards::improve),
     ];
     for (name, improve) in passes {
         if facts.errors.is_empty()
@@ -740,6 +743,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
     let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");
+    guards::unmark(&mut out);
     simplify::there_first(&mut out);
     Ok(out)
 }

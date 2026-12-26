@@ -13,7 +13,7 @@ use std::process::Command;
 
 const WHOLE: [&str; 7] =
     ["targets", "programs", "projects", "whole-projects", "porter", "benchmarks", "python"];
-const SOME: [&str; 2] = ["features", "whole-program"];
+const SOME: [&str; 3] = ["features", "whole-program", "threads"];
 const NOT_YET: &str = include_str!("programs/not-yet.txt");
 const PASSING: &str = include_str!("programs/passing.txt");
 

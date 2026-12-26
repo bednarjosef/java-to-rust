@@ -57,6 +57,7 @@ impl Gen<'_> {
     fn lasts(&self, t: Ty, seen: &mut Vec<String>) -> bool {
         match self.f.shape(t) {
             Shape::Prim(_) | Shape::Str => true,
+            Shape::Lib(name) => crate::kinds::is_atomic(name),
             Shape::Fn => self.f.is_pointer(t),
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
                 !self.pooled_node(t)
@@ -91,6 +92,11 @@ impl Gen<'_> {
 
     /// Whether the value can be written out: an object that is no more than what is written there.
     fn is_written_out(&self, e: &Expr) -> bool {
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == "atomic.of"
+        {
+            return args.iter().all(|a| self.is_literal(a));
+        }
         let ExprKind::New { ctor, args } = &e.kind else { return self.is_literal(e) };
         let Type::Class(class, _) = &e.ty else { return false };
         // A text of its own is made, not written out.

@@ -198,6 +198,11 @@ pub enum Type {
     Stream(Box<Type>),
     Collector(Box<Type>, Box<Type>),
     Fn(Vec<Type>, Box<Type>),
+    /// What runs beside the rest, and gives a value in the end.
+    Task(Box<Type>),
+    /// A value that threads take turns with. No language says it: this crate finds it.
+    #[serde(skip)]
+    Guarded(Box<Type>),
 }
 
 impl Type {
@@ -258,6 +263,8 @@ impl Type {
             Type::Deque(t) => Type::Deque(b(t)),
             Type::Set(t) => Type::Set(b(t)),
             Type::Opt(t) => Type::Opt(b(t)),
+            Type::Task(t) => Type::Task(b(t)),
+            Type::Guarded(t) => Type::Guarded(b(t)),
             Type::Iter(t) => Type::Iter(b(t)),
             Type::Stream(t) => Type::Stream(b(t)),
             Type::Map(k, v) => Type::Map(b(k), b(v)),
@@ -618,7 +625,7 @@ pub struct Catch {
 }
 
 /// A part of a tree: an expression or a statement.
-enum Part<'a> {
+pub enum Part<'a> {
     Expr(&'a Expr),
     Stmt(&'a Stmt),
 }
@@ -677,7 +684,7 @@ pub fn stmt_children<'a>(s: &'a Stmt, f: &mut dyn FnMut(&'a Expr), g: &mut dyn F
     });
 }
 
-fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
+pub fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
     let all = |body: &'a [Stmt], f: &mut dyn FnMut(Part<'a>)| body.iter().for_each(|s| f(Part::Stmt(s)));
     match &s.kind {
         StmtKind::Let { init: e, .. } | StmtKind::Return(e) => e.iter().for_each(|e| f(Part::Expr(e))),

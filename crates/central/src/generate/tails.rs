@@ -82,6 +82,9 @@ impl End<'_> {
             Expr::If(i) => {
                 if !self.is_all(&i.then_branch) {
                     self.block(&i.then_branch, cuts);
+                } else if i.else_branch.is_none() && looks(&i.cond) {
+                    cuts.push((at(e), ""));
+                    return;
                 }
                 match &i.else_branch {
                     Some((_, e)) if matches!(&**e, Expr::Block(b) if self.is_all(&b.block)) => {
@@ -168,7 +171,14 @@ fn looks(e: &Expr) -> bool {
 impl Look<'_> {
     fn cut(&mut self, cuts: Vec<(At, &'static str)>) {
         self.found |= !cuts.is_empty();
-        cuts.into_iter().for_each(|(part, with)| self.edits.put(part, with));
+        for (part, with) in cuts {
+            // With its line, where nothing else is on it.
+            let alone = part.start > 0
+                && self.edits.text(&(part.start - 1..part.start)) == "\n"
+                && self.edits.text(&(part.end..part.end + 1)) == "\n";
+            let line = usize::from(with.is_empty() && alone);
+            self.edits.put(part.start..part.end + line, with);
+        }
     }
 
     /// The block without its name and its braces, where nothing leaves it; `value`: it gives the
@@ -188,8 +198,12 @@ impl Look<'_> {
             _ => "",
         };
         self.opened.push(at(label).start);
-        self.edits.put(at(label).start..braces.open().byte_range().end, "");
-        self.edits.put(braces.close().byte_range(), last);
+        let begins = braces.open().byte_range().end;
+        let line = usize::from(self.edits.text(&(begins..begins + 1)) == "\n");
+        self.edits.put(at(label).start..begins + line, "");
+        let ends = braces.close().byte_range();
+        let line = usize::from(self.edits.text(&(ends.start - 1..ends.start)) == "\n");
+        self.edits.put(ends.start - line..ends.end, last);
         self.found = true;
     }
 
@@ -462,7 +476,7 @@ mod tests {
     #[test]
     fn a_block_ends_with_its_value() {
         let text = "fn f() -> i32 {\nlet n = 'value: {\nlet a = 1;\ng();\nbreak 'value a;\n};\nif n > 7 {\n'value: {\ng();\nbreak 'value 7;\n}\n} else {\n'value: {\nif n > 1 {\nbreak 'value 3;\n}\nif n > 0 {\nbreak 'value 2;\n} else {\nn\n}\n}\n}\n}\n";
-        let new = "fn f() -> i32 {\nlet n = {\nlet a = 1;\ng();\na\n};\nif n > 7 {\n\ng();\n7\n\n} else {\n'value: {\nif n > 1 {\nbreak 'value 3;\n}\nif n > 0 {\n2\n} else {\nn\n}\n}\n}\n}\n";
+        let new = "fn f() -> i32 {\nlet n = {\nlet a = 1;\ng();\na\n};\nif n > 7 {\ng();\n7\n} else {\n'value: {\nif n > 1 {\nbreak 'value 3;\n}\nif n > 0 {\n2\n} else {\nn\n}\n}\n}\n}\n";
         assert_eq!(tails(text).as_deref(), Some(new));
     }
 

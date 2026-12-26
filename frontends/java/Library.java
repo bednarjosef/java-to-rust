@@ -45,6 +45,15 @@ final class Library {
     private final Path walk;
     private final List<Path> elements;
     private final Pattern names;
+    /** Whether the program starts threads. */
+    static boolean threads;
+    /** Whether it asks a lock who has it. */
+    static boolean asksLocks;
+    private static final Pattern ASKS = Pattern.compile("\\b(isLocked|isHeldBy\\w+|getHoldCount|hasQueued\\w+|getQueueLength)\\b");
+    /** What starts them: numbers that these share are the machine's own. */
+    private static final Pattern THREADS = Pattern.compile(
+            "\\b(new\\s+Thread|extends\\s+Thread|Executors|ExecutorService|ForkJoinPool|CompletableFuture)\\b");
+    private static final Set<String> NUMBERS = Set.of("AtomicInteger", "AtomicLong", "AtomicBoolean");
     /** The summaries of numbers. */
     private static final List<String> SUMMARIES = List.of("IntSummaryStatistics", "LongSummaryStatistics", "DoubleSummaryStatistics");
     /** What most programs name, but few extend. */
@@ -115,6 +124,13 @@ final class Library {
 
     /** The files that the program needs: those whose class its text names, and those that these name. */
     List<File> needed(List<File> program) throws IOException {
+        threads = false;
+        asksLocks = false;
+        for (File f : program) {
+            String text = Files.readString(f.toPath());
+            threads |= THREADS.matcher(text).find();
+            asksLocks |= ASKS.matcher(text).find();
+        }
         if (files.isEmpty()) {
             return List.of();
         }
@@ -135,6 +151,9 @@ final class Library {
                     found.add(name);
                 }
             });
+        }
+        if (threads) {
+            found.removeAll(NUMBERS);
         }
         flowing.clear();
         // Settings are read from what is read sign by sign.
@@ -173,7 +192,8 @@ final class Library {
                 }
                 // The classes of the same package need no import.
                 files.forEach((name, other) -> {
-                    if (other.getParent().equals(file.getParent()) && !needed.contains(other)) {
+                    boolean shared = NUMBERS.contains(simple(name)) && !found.contains(simple(name));
+                    if (other.getParent().equals(file.getParent()) && !needed.contains(other) && !shared) {
                         work.add(other);
                     }
                 });

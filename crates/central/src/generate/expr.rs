@@ -231,7 +231,11 @@ impl Gen<'_> {
     /// `String`, `&Path` of a `PathBuf`.
     pub fn is_lent_as(&self, t: Ty) -> bool {
         match self.f.shape(t) {
-            Shape::Lib(name) => crate::kinds::kind(name).is_some_and(|k| k.owned != k.lent),
+            Shape::Lib(name) => {
+                crate::kinds::kind(name).is_some_and(|k| k.owned != k.lent)
+                    || self.d.has(&Repair::Several(self.f.root(t.node)))
+            }
+            Shape::Guarded => self.d.has(&Repair::Several(self.f.root(t.node))),
             _ => self.is_text(t),
         }
     }
@@ -1759,6 +1763,11 @@ impl Gen<'_> {
     /// The program copies a value of the type: what it leads to must not be copied with it.
     fn note_copy(&mut self, t: Ty) {
         let t = self.inner(t);
+        if self.f.takes_turns(t) {
+            // Both have the same number from now on.
+            self.d.repair(Repair::Several(self.f.root(t.node)));
+            return;
+        }
         let Shape::Class(c) = self.f.shape(t) else { return };
         if self.is_exception(c) || self.family(c).shared {
             return;
@@ -1909,6 +1918,8 @@ impl Gen<'_> {
             }
             Shape::Random | Shape::Input | Shape::Lines => Some(Repair::PoolNode(self.f.root(t.node))),
             Shape::Opt | Shape::Entry => self.f.node(t).args.iter().find_map(|a| self.sharing(*a)),
+            Shape::Guarded => Some(Repair::Several(self.f.root(t.node))),
+            Shape::Lib(name) if crate::kinds::is_atomic(name) => Some(Repair::Several(self.f.root(t.node))),
             _ => None,
         }
     }
@@ -4236,7 +4247,7 @@ impl Gen<'_> {
             let code = if l.null { self.size_or_none(value).0 } else { self.index(value) };
             return format!("{} = {code}", l.rust);
         }
-        if l.mode == Mode::Own {
+        if l.mode == Mode::Own || l.mode == Mode::Place && l.rust.starts_with('*') {
             self.emptied.push(Expr {
                 id: 0,
                 ty: value.ty.clone(),
@@ -4671,6 +4682,9 @@ pub fn same_place(a: &Expr, b: &Expr) -> bool {
             m == n && c == d && same_place(x, y)
         }
         (ExprKind::Static { class: c, name: m }, ExprKind::Static { class: d, name: n }) => c == d && m == n,
+        (ExprKind::Op(x, a), ExprKind::Op(y, b)) if x == crate::guards::LOCK && x == y => {
+            same_place(&a[0], &b[0])
+        }
         // What is under a key as long as the program names it by that.
         (ExprKind::Op(x, a), ExprKind::Op(y, b)) if x == "map.known" && x == y => {
             same_place(&a[0], &b[0])

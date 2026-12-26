@@ -312,6 +312,7 @@ fn close_with(
     s.order_statics();
     s.out.exprs = s.next;
     let p = &mut s.out;
+    pass("threads", p, crate::threads::improve);
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
     pass("locks", p, crate::locks::without);
