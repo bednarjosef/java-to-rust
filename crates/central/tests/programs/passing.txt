@@ -736,6 +736,7 @@ whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnChains
+whole-program/OwnHashes
 whole-program/OwnLists
 whole-program/OwnTable
 whole-program/ParameterNullMessages

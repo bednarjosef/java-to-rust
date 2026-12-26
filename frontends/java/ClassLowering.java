@@ -407,7 +407,8 @@ final class ClassLowering {
 
     static final String COLLECTION = Library.PREFIX + "java.util.AbstractCollection";
 
-    static final String MAP = Library.PREFIX + "java.util.LinkedHashMap";
+    /** The superclasses of the program's own maps. */
+    static final List<String> MAPS = List.of(Library.PREFIX + "java.util.LinkedHashMap", Library.PREFIX + "java.util.HashMap");
 
     /** Whether a collection says of itself that it cannot be changed: a copy is as good, then. */
     private boolean frozen(Type t) {
@@ -1654,7 +1655,9 @@ final class ClassLowering {
 
     String invoke(JCTree at, MethodSymbol wanted, Type instance, String receiver, Type siteType, JCExpression site,
             List<String> args, List<JCExpression> given, Type result, boolean direct) {
-        MethodSymbol sym = receiver != null && siteType != null ? all.own(wanted, siteType) : wanted;
+        // `super.clone()` is not that of the class itself.
+        MethodSymbol sym = receiver == null || siteType == null ? wanted
+                : all.own(wanted, direct ? JavaFrontend.types.supertype(siteType) : siteType);
         String name = sym.name.toString();
         if (receiver != null && siteType != null && !all.ours(sym.owner) && sym.owner != JavaFrontend.symbols.objectType.tsym && all.collected(siteType) != null) {
             if (ASKS.contains(name)) {

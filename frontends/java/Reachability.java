@@ -616,9 +616,9 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
             call(ClassLowering.member(list, "iterator"), false);
             list = c;
         }
-        if (JavaFrontend.elements.getTypeElement(ClassLowering.MAP) instanceof ClassSymbol map && c.isSubClass(map, JavaFrontend.types)) {
-            call(ClassLowering.member(map, "all"), false);
-        }
+        ClassLowering.MAPS.stream().map(JavaFrontend.elements::getTypeElement)
+                .filter(m -> m instanceof ClassSymbol map && c.isSubClass(map, JavaFrontend.types))
+                .forEach(map -> call(ClassLowering.member((ClassSymbol) map, "all"), false));
         for (Type t : JavaFrontend.types.closure(c.type)) {
             if (!(t.tsym instanceof ClassSymbol s)) {
                 continue;

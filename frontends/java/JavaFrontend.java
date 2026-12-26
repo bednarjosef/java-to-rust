@@ -611,8 +611,9 @@ final class Lowering {
 
     /** The map that a map of the program is, as a type, or null if it is none. */
     Type mapped(Type t) {
-        ClassSymbol base = JavaFrontend.elements.getTypeElement(ClassLowering.MAP) instanceof ClassSymbol c ? c : null;
-        return base == null || t.tsym == null || !ours(t.tsym) ? null : JavaFrontend.types.asSuper(t, base);
+        return t.tsym == null || !ours(t.tsym) ? null : ClassLowering.MAPS.stream().map(JavaFrontend.elements::getTypeElement)
+                .filter(ClassSymbol.class::isInstance).map(c -> JavaFrontend.types.asSuper(t, (ClassSymbol) c)).filter(Objects::nonNull)
+                .findFirst().orElse(null);
     }
 
     /** Whether a map of the program is wanted as one of the library's. */
@@ -623,7 +624,7 @@ final class Lowering {
 
     /** Whether a map of the program, whose type is given, does with its entries what the library's does. */
     boolean plainMap(Type t) {
-        for (ClassSymbol c = (ClassSymbol) t.tsym; !c.getQualifiedName().contentEquals(ClassLowering.MAP); c = (ClassSymbol) c.getSuperclass().tsym) {
+        for (ClassSymbol c = (ClassSymbol) t.tsym; !ClassLowering.MAPS.contains(c.getQualifiedName().toString()); c = (ClassSymbol) c.getSuperclass().tsym) {
             for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor())) {
                 if (root((MethodSymbol) s) != s) {
                     return false;
