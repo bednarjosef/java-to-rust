@@ -1,5 +1,6 @@
 # The programs of corpus/features and corpus/whole-program that do as Java does.
 features/AmbiguousLiteralMethod
+features/AnonymousClassPlaces
 features/AnonymousClasses
 features/AnonymousSubclasses
 features/AnonymousSuperParameterNames
@@ -9,6 +10,7 @@ features/ArrayBoundsGuards
 features/ArrayClone
 features/ArrayCloneNull
 features/ArrayCopyAfterNullCheck
+features/ArrayCopyNullableRows
 features/ArrayCreationFailuresCaught
 features/ArrayExceptions
 features/ArrayFailuresCaught
@@ -31,6 +33,7 @@ features/ArrayStoreFromMethodCall
 features/ArrayStoreValueFirst
 features/ArrayTypes
 features/ArrayViewsInLoops
+features/ArrayWriteIndexFromCall
 features/Arrays
 features/ArraysAndObjects
 features/ArraysCopyOfReferences
@@ -171,6 +174,7 @@ features/ForEachSplitNameClash
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
+features/GenericClosures
 features/GenericFailures
 features/GenericInnerClassOfGenericClass
 features/GenericIntersectionBounds
@@ -207,8 +211,11 @@ features/InnerClassTrees
 features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
 features/InnerIterators
+features/InnerSubclassesElsewhere
 features/InnerSubclassesOfGenericClasses
+features/InnerSuperclassesWithExplicitOuters
 features/InstanceOf
+features/InstanceOfClassValues
 features/InstanceOfComparable
 features/IntArithmetic
 features/IntegerBits
@@ -222,6 +229,7 @@ features/IteratorRemove
 features/LabeledForEachWritingItsArray
 features/Labels
 features/LambdaCaptures
+features/LambdaObjects
 features/LambdasCapturingNullableStrings
 features/LargeArraysSharingBlocks
 features/LentAndMovedInOneCall
@@ -260,6 +268,7 @@ features/NegatedCharCast
 features/NegatedLongLiteral
 features/NegatedPatternChains
 features/NegatedPatternConditionals
+features/NegatedPatternsInDisjunctions
 features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
@@ -316,6 +325,7 @@ features/PatternsOnResultsOfCalls
 features/PrimitiveStatics
 features/ProvenClassTests
 features/PublicCloneOfDates
+features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
 features/QuietInitializerCalls
@@ -444,6 +454,7 @@ whole-program/ArrayVariants
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
 whole-program/AskedByInterface
+whole-program/AskedLater
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
@@ -518,6 +529,7 @@ whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
 whole-program/FunctionsThatFail
+whole-program/GenericRecordPatterns
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
@@ -542,6 +554,7 @@ whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LentFunctions
+whole-program/LentIfThere
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
@@ -609,6 +622,8 @@ whole-program/OriginOfAnyKind
 whole-program/OutOfField
 whole-program/OverloadsByArrays
 whole-program/OwnLists
+whole-program/ParameterNullMessages
+whole-program/PartsAndOwners
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
@@ -657,6 +672,7 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
+whole-program/SharedNotes
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SmallResultsAcrossCrates

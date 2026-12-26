@@ -1695,6 +1695,20 @@ impl Gen<'_> {
             }
             return;
         }
+        // One that holds lists beside others of its kind is worth an `Rc` wherever it is.
+        let family = self.family(c);
+        let holds = |c: &String| {
+            let mut fields = self.p.classes[c].fields.iter();
+            fields.any(|f| {
+                let t = self.inner(self.f.fields[&(c.clone(), f.name.clone())]);
+                self.is_container(t) && self.f.length(t).is_none() && !self.pooled_node(t)
+            })
+        };
+        if self.d.share && family.storage == Storage::Value && family.classes.iter().any(holds) {
+            let name = family.name.clone();
+            self.d.repair(Repair::Pool(name));
+            return;
+        }
         let mut work = vec![c.clone()];
         while let Some(c) = work.pop() {
             let family = self.family(&c).clone();
