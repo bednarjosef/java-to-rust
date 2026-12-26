@@ -244,6 +244,8 @@ pub fn settle(
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
+    let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
+    let main = oracle.but_refused((main, support.clone()), repeated)?.0;
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
@@ -277,7 +279,6 @@ pub fn settle(
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
-    let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
     let spared: Step = &|main, support| Some((spared::spared(main)?, support));

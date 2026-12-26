@@ -2052,6 +2052,9 @@ impl Gen<'_> {
         body: &[Stmt],
         update: &[Stmt],
     ) -> (String, String) {
+        if std::mem::take(&mut self.asking) {
+            return Default::default();
+        }
         let rust = match label {
             Some(l) => self.label_name(l),
             None => self.fresh_label("outer"),
