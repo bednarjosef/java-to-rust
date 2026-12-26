@@ -161,12 +161,42 @@ fn changes(p: &Program, name: &str) -> bool {
     found
 }
 
-/// The bodies of all methods that making the constants can run, by the names of what is called.
+/// Every class with all that it extends and implements.
+fn above(p: &Program) -> HashMap<&str, HashSet<&str>> {
+    let supers: HashMap<&str, Vec<&str>> = p
+        .classes
+        .iter()
+        .map(|c| {
+            let named = c.supers.iter().filter_map(|t| match t {
+                Type::Class(n, _) => Some(n.as_str()),
+                _ => None,
+            });
+            (c.name.as_str(), named.collect())
+        })
+        .collect();
+    let all = |c: &'_ str| {
+        let mut out = HashSet::new();
+        let mut work = supers[c].clone();
+        while let Some(s) = work.pop() {
+            if out.insert(s) {
+                work.extend(supers.get(s).into_iter().flatten());
+            }
+        }
+        out
+    };
+    supers.keys().map(|c| (*c, all(c))).collect()
+}
+
+/// The bodies of all methods that making the constants can run.
 fn run<'a>(p: &'a Program, c: &'a Class) -> Vec<&'a [Stmt]> {
-    let mut named: HashMap<&str, Vec<&Method>> = HashMap::new();
-    for m in p.classes.iter().flat_map(|c| &c.methods).filter(|m| m.kind != MethodKind::Ctor) {
-        named.entry(&m.name).or_default().push(m);
+    let mut named: HashMap<&str, Vec<(&str, &Method)>> = HashMap::new();
+    for (c, m) in p.classes.iter().flat_map(|c| c.methods.iter().map(move |m| (c, m))) {
+        if m.kind != MethodKind::Ctor {
+            named.entry(&m.name).or_default().push((&c.name, m));
+        }
     }
+    let above = above(p);
+    let akin = |a: &str, b: &str| a == b || above.get(a).is_some_and(|s| s.contains(b));
     let of = |class: &str, ctor: &str| {
         let of = p.classes.iter().find(|c| c.name == class);
         of.and_then(|c| c.methods.iter().find(|m| m.name == ctor))
@@ -183,8 +213,9 @@ fn run<'a>(p: &'a Program, c: &'a Class) -> Vec<&'a [Stmt]> {
         walk(
             body,
             &mut |e| match &e.kind {
-                ExprKind::Call { method, .. } => {
-                    work.extend(named.get(method.as_str()).into_iter().flatten().copied());
+                ExprKind::Call { class, method, .. } => {
+                    let all = named.get(method.as_str()).into_iter().flatten();
+                    work.extend(all.filter(|(c, _)| akin(c, class) || akin(class, c)).map(|(_, m)| *m));
                 }
                 ExprKind::New { ctor, .. } => {
                     if let Type::Class(class, _) = &e.ty {
