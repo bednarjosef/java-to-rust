@@ -86,7 +86,13 @@ public class OwnChains {
         }
 
         @Override
-        public boolean addAll(int i, Collection<? extends T> c) { throw new UnsupportedOperationException(); }
+        public boolean addAll(int i, Collection<? extends T> c) {
+            if (c.isEmpty()) {
+                return false;
+            }
+            throw new UnsupportedOperationException();
+        }
+
         @Override
         public T set(int i, T t) { throw new UnsupportedOperationException(); }
         @Override

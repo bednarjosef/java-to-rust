@@ -494,6 +494,7 @@ whole-program/EqualByWhatIsIn
 whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney
+whole-program/ExactNumbers
 whole-program/FailingStreams
 whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues

@@ -388,8 +388,15 @@ final class ClassLowering {
                 || t.tsym.isSubClass(c.getKey(), JavaFrontend.types) && !c.getKey().getQualifiedName().toString().startsWith(Library.PREFIX))
                 .flatMap(c -> c.getValue().defs.stream())
                 .allMatch(d -> !(d instanceof JCMethodDecl m) || !CHANGES.contains(m.name.toString()) || m.sym.isStatic() || m.body == null
-                        || m.body.stats.size() == 1 && m.body.stats.head instanceof JCThrow
+                        || refuses(m.body.stats)
                         || !overridesLibrary(m.sym));
+    }
+
+    /** Whether the code of a method only throws, but for where there is nothing to do. */
+    private static boolean refuses(List<JCStatement> body) {
+        return !body.isEmpty() && body.getLast() instanceof JCThrow && body.subList(0, body.size() - 1).stream().allMatch(s ->
+                s instanceof JCIf i && i.elsepart == null && (i.thenpart instanceof JCBlock b && b.stats.size() == 1 ? b.stats.head : i.thenpart)
+                        instanceof JCReturn r && (r.expr == null || r.expr instanceof JCLiteral));
     }
 
     private static final Set<String> CHANGES = Set.of("add", "addAll", "remove", "removeAll", "retainAll", "removeIf", "clear", "set", "sort",
@@ -1532,6 +1539,9 @@ final class ClassLowering {
             if (copy != null) {
                 return op(siteType, at, copy, List.of(receiver));
             }
+        }
+        if (owner.getQualifiedName().contentEquals("java.util.Collections") && name.equals("emptyIterator")) {
+            return op(result, at, "iter", List.of(op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.of", List.of())));
         }
         if (owner.getQualifiedName().contentEquals("java.util.Collections") && name.equals("shuffle") && args.size() == 1) {
             return op(result, at, "list.shuffle", List.of(args.getFirst(), op("\"Random\"", at, "rand.new", List.of())));
