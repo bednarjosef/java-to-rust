@@ -456,6 +456,53 @@ fn without(p: &Closed, class: &str) -> Option<Closed> {
     Some(out)
 }
 
+/// The classes of which the program had one object that is in what it shares now, that first after
+/// which this is called: the class that `main` works with, unless others were held in far more places.
+/// Those are what the program is about.
+pub fn whole(p: &Closed) -> Vec<&str> {
+    let had = |c: &String| p.statics.iter().filter(|s| s.class == *c).count();
+    let mut all: Vec<(&String, usize)> = p.held.iter().map(|(c, held)| (c, *held)).collect();
+    all.sort_by_key(|(c, held)| (std::cmp::Reverse((*held, had(c))), c.len()));
+    let mut whole: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
+    if let Some(main) = &p.whole {
+        let held = p.held.get(main).map_or(1, |held| (*held).max(1));
+        let more = all.iter().take_while(|(c, n)| *c != main && *n > 5 * held).count();
+        whole.retain(|c| c != main);
+        whole.insert(more, main);
+    }
+    whole
+}
+
+/// How many fields what a program shares has at most without parts.
+const FIELDS: usize = 16;
+
+/// The parts of what the program shares, if that would have too many fields otherwise: each object
+/// that there is one of and that has more than two fields. Says for each static in one which class that
+/// was, and what the field was called there.
+pub fn parts(p: &Closed) -> HashMap<(String, String), (String, String)> {
+    let mut shared = p.statics.iter().filter(|s| s.ty != Type::Void && (!s.is_final || s.init.is_none()));
+    if shared.clone().count() <= FIELDS {
+        return HashMap::new();
+    }
+    let whole = whole(p);
+    let of_object =
+        |class: &str| whole.iter().skip(1).find(|c| p.lone.contains(class) && p.extends(c, class));
+    let mut out: HashMap<(String, String), (String, String)> = HashMap::new();
+    for s in &p.statics {
+        let key = (s.class.clone(), s.name.clone());
+        let joined = p.joined.get(&key).cloned();
+        if let Some(of) = joined.or_else(|| of_object(&s.class).map(|c| (c.to_string(), s.name.clone()))) {
+            out.insert(key, of);
+        }
+    }
+    let mut fields: HashMap<String, usize> = HashMap::new();
+    for of in shared.by_ref().filter_map(|s| out.get(&(s.class.clone(), s.name.clone()))) {
+        *fields.entry(of.0.clone()).or_default() += 1;
+    }
+    out.retain(|_, of| fields.get(&of.0).is_some_and(|n| *n > 2));
+    out
+}
+
 /// Whether the value is the same whenever it is worked out: a literal, or a new container.
 fn fixed(e: &Expr) -> bool {
     match &e.kind {

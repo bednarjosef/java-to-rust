@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, lookups, maker, methods,
-    named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -237,23 +237,14 @@ pub fn settle(
     passed_step("objects taken apart");
     let main = oracle.armed(main, &support)?;
     passed_step("patterns");
+    let main = oracle.where_fine(main, &support, &parted::parted)?;
+    passed_step("methods of the parts that they are about");
     let main = oracle.narrowed(main, &support, &pools)?;
     passed_step("functions that take what they need");
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    // What holds all is called after the object that `main` works with, unless others were held in far
-    // more places: those are what the program is about.
-    let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
-    let mut all: Vec<(&String, usize)> = closed.held.iter().map(|(c, held)| (c, *held)).collect();
-    all.sort_by_key(|(c, held)| (std::cmp::Reverse((*held, had(c))), c.len()));
-    let mut whole: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
-    if let Some(main) = &closed.whole {
-        let held = closed.held.get(main).map_or(1, |held| (*held).max(1));
-        let more = all.iter().take_while(|(c, n)| *c != main && *n > 5 * held).count();
-        whole.retain(|c| c != main);
-        whole.insert(more, main);
-    }
+    let whole = crate::only::whole(closed);
     let main = named::named(&main, &pools, &statics, &whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
@@ -794,7 +785,8 @@ impl Oracle<'_> {
     fn where_fine(&self, main: String, support: &Option<String>, act: Act) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
         for _ in 0..8 {
-            let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
+            let new = left::tried("a step of the text", || act(&main, &refused)).flatten();
+            let Some((other, changed)) = new else { return Ok(main) };
             let written = Written { main: other, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");

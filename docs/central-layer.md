@@ -162,7 +162,10 @@ ask it for what never changes keeps that instead ([`keepers.rs`](../crates/centr
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
 only one of that. The world, the registry and the
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
-they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
+they did are its methods, and nobody holds or hands on any of them. If that struct would have more than
+16 fields, each object that had more than two of them stays a part of it, with the methods that have to
+do with nothing else ([`parted.rs`](../crates/central/src/generate/parted.rs)): `self.clock.minute` and
+`self.clock.text()`. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
 whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with,
 or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).

@@ -41,6 +41,8 @@ pub struct Closed {
     pub given: HashSet<(String, String)>,
     /// The classes whose only object is gone: what it had are statics.
     pub lone: BTreeSet<String>,
+    /// The fields that a class has from an object that was a part of its own: where that had them.
+    pub joined: BTreeMap<(String, String), (String, String)>,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
