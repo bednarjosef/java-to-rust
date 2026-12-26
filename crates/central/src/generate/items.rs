@@ -94,6 +94,12 @@ fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(St
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
+/// How many statements the short arms of a function have at most together.
+const MUCH: usize = 40;
+
+/// A field of what the program shares: its name, its type and its first value.
+type Shared = (String, String, String);
+
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
         let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
@@ -1111,11 +1117,21 @@ impl Gen<'_> {
         let ret = self.ret.clone();
         let mut arms: Vec<(String, String)> = Vec::new();
         let mut bound: Vec<String> = Vec::new();
-        // What a variant holds is there only where the object is matched.
-        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+        let size = |body: &[Stmt]| {
             let mut size = 0;
             walk(body, &mut |_| {}, &mut |_| size += 1);
-            call && (size > SHORT && !g.reads_kind(body) || g.called_alone(key))
+            size
+        };
+        // Where there are many kinds, the function only says which does what.
+        let short = |(owner, _): &(String, Vec<String>)| {
+            let m = &self.p.methods[&(owner.clone(), method.to_string())];
+            Some(size(m.body.as_deref().unwrap_or_default())).filter(|n| *n <= SHORT)
+        };
+        let much = owners.iter().filter_map(short).sum::<usize>() > MUCH;
+        let most = if much { SHORT_ARM } else { SHORT };
+        // What a variant holds is there only where the object is matched.
+        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+            call && (size(body) > most && !g.reads_kind(body) || g.called_alone(key))
         };
         let here: Vec<(MethodKey, &[Stmt])> = owners
             .iter()
@@ -1904,7 +1920,7 @@ impl Gen<'_> {
     }
 
     /// The statics that the program changes, or that are not plain constants: `(name, type, value)`.
-    fn statics(&mut self) -> (String, Vec<(String, String, String)>, String) {
+    fn statics(&mut self) -> (String, Vec<Shared>, String) {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
@@ -1954,6 +1970,10 @@ impl Gen<'_> {
             }
             let null = self.f.null(ty);
             let shown = self.ty(ty);
+            let name = match self.held_static(&s.class, &s.name) {
+                None => self.shared_place(&s.class, &s.name),
+                Some(_) => name,
+            };
             if let Some(held) = self.held_static(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("it has a value");
                 self.top = true;
@@ -2003,9 +2023,38 @@ impl Gen<'_> {
         (constants, fields, after)
     }
 
+    /// The structs of the parts of what the program shares, by their names, and its fields with one for
+    /// each part.
+    fn in_parts(&self, fields: Vec<Shared>) -> (BTreeMap<String, String>, Vec<Shared>) {
+        let mut parts: BTreeMap<String, String> = BTreeMap::new();
+        let mut out: Vec<Shared> = Vec::new();
+        for (name, ty, value) in fields {
+            let Some((part, own)) = name.split_once('.') else {
+                out.push((name, ty, value));
+                continue;
+            };
+            let of = &self.share_types[part];
+            let i = out.iter().position(|(n, ..)| n == part).unwrap_or_else(|| {
+                out.push((part.to_string(), of.clone(), format!("{of} {{\n")));
+                out.len() - 1
+            });
+            out[i].2.push_str(&format!("{own}: {value},\n"));
+            let fields = parts.entry(of.clone()).or_insert_with(|| format!("struct {of} {{\n"));
+            fields.push_str(&format!("{own}: {ty},\n"));
+        }
+        parts.values_mut().for_each(|part| part.push_str("}\n\n"));
+        for (_, ty, value) in out.iter_mut().filter(|(_, ty, _)| parts.contains_key(ty)) {
+            debug_assert!(value.starts_with(&**ty));
+            value.push('}');
+        }
+        (parts, out)
+    }
+
     pub fn assemble(&mut self) -> String {
         let (constants, statics, after) = self.statics();
+        let (parts, statics) = self.in_parts(statics);
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
+        order.retain(|i| self.names.get(i).is_none_or(|n| !parts.contains_key(n)));
         order.sort_by_key(|i| {
             let f = &self.plan.families[*i];
             f.members.iter().chain([&f.name]).map(|m| self.p.classes[m].order()).min()
@@ -2058,6 +2107,7 @@ impl Gen<'_> {
                 code.push_str(&format!("{name}: {ty},\n"));
             }
             code.push_str("}\n\n");
+            parts.values().for_each(|part| code.push_str(part));
         }
         for ty in
             self.pools.keys().filter(|t| !self.names.values().any(|n| n == *t)).cloned().collect::<Vec<_>>()

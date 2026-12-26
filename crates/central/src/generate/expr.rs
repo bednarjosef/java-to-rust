@@ -1050,13 +1050,21 @@ impl Gen<'_> {
             return Val { code, prec, mode: Mode::Place, ty, null, boxed };
         }
         self.world(if write { 2 } else { 1 });
-        let code = format!("world.{}", self.static_name(class, name));
+        let code = format!("world.{}", self.shared_place(class, name));
         Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed }
     }
 
     pub fn static_name(&mut self, class: &str, name: &str) -> String {
         let more = snake(&self.p.classes[class].short.clone());
         self.function_name("statics", &format!("{class}.{name}"), &snake(name), &more)
+    }
+
+    /// Where a static is in what the program shares: `width`, or `grid.width` in a part of it.
+    pub fn shared_place(&mut self, class: &str, name: &str) -> String {
+        match self.shares.get(&(class.to_string(), name.to_string())) {
+            Some((part, own)) => format!("{part}.{own}"),
+            None => self.static_name(class, name),
+        }
     }
 
     /// Whether a static is a constant of the program, and if so, whether it is an array.
@@ -1743,6 +1751,20 @@ impl Gen<'_> {
             {
                 self.d.changed |= self.d.shared.insert(family.name.clone());
             }
+            return;
+        }
+        // One that holds lists beside others of its kind is worth an `Rc` wherever it is.
+        let family = self.family(c);
+        let holds = |c: &String| {
+            let mut fields = self.p.classes[c].fields.iter();
+            fields.any(|f| {
+                let t = self.inner(self.f.fields[&(c.clone(), f.name.clone())]);
+                self.is_container(t) && self.f.length(t).is_none() && !self.pooled_node(t)
+            })
+        };
+        if self.d.share && family.storage == Storage::Value && family.classes.iter().any(holds) {
+            let name = family.name.clone();
+            self.d.repair(Repair::Pool(name));
             return;
         }
         let mut work = vec![c.clone()];

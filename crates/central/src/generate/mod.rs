@@ -42,6 +42,7 @@ mod opened;
 mod ops;
 mod orders;
 pub mod outright;
+pub mod parted;
 pub mod parts;
 mod present;
 mod queues;
@@ -262,6 +263,11 @@ pub struct Gen<'a> {
     mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
     names: HashMap<usize, String>,
+    /// The statics that are in a part of what the program shares: the field for that, and what they are
+    /// called there.
+    shares: HashMap<(String, String), (String, String)>,
+    /// The types of those parts, by the fields.
+    share_types: BTreeMap<String, String>,
     taken: HashMap<String, HashMap<String, String>>,
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
@@ -538,6 +544,8 @@ impl<'a> Gen<'a> {
             mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),
+            shares: HashMap::new(),
+            share_types: BTreeMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
@@ -627,7 +635,30 @@ impl<'a> Gen<'a> {
             parting: HashSet::new(),
         };
         g.name_families();
+        g.name_shares();
         g
+    }
+
+    /// Names the parts of what the program shares after the objects that they were.
+    fn name_shares(&mut self) {
+        let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
+        parts.sort();
+        for (key, (of, field)) in parts {
+            let short = self.p.classes[&of].short.clone();
+            let part = self.function_name("statics", &of, &snake(&short), "part");
+            let own = self.function_name(&format!("in {part}"), &format!("{key:?}"), &snake(&field), "other");
+            if !self.share_types.contains_key(&part) {
+                let family = self.plan.family_of.get(&of).and_then(|i| self.names.get(i));
+                let mut name = family.cloned().unwrap_or_else(|| camel(&short));
+                if family.is_none()
+                    && (TAKEN.contains(&name.as_str()) || self.names.values().any(|n| *n == name))
+                {
+                    name.push_str("State");
+                }
+                self.share_types.insert(part.clone(), name);
+            }
+            self.shares.insert(key, (part, own));
+        }
     }
 
     fn name_families(&mut self) {

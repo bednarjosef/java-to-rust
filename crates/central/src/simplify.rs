@@ -456,10 +456,15 @@ impl Casts<'_> {
             if local.is_none() && !self.caught {
                 return;
             }
+            // One that nothing would tell of is a mistake of the program, which ends it where it asks
+            // the object for something that it has not.
+            let tells = made.iter().filter(|c| self.p.extends(c, to)).all(|c| adds(self.p, c, to));
             let to = to.clone();
             let n = local.unwrap_or_else(|| self.name(inner, self.checks.len()));
             let there = there.filter(|t| *t != n);
-            self.checks.push(self.check(inner, there, &to, class, e.line));
+            if self.caught || !tells {
+                self.checks.push(self.check(inner, there, &to, class, e.line));
+            }
             self.known.push((n, to));
         }
         let ty = e.ty.clone();
@@ -498,6 +503,13 @@ impl Casts<'_> {
         let throw = Stmt { line, kind: StmtKind::Throw(error) };
         Stmt { line, kind: StmtKind::If { c, t: vec![throw], e: Vec::new() } }
     }
+}
+
+/// Whether an object of the class has a field that only objects of the class `to` have.
+fn adds(p: &Closed, class: &str, to: &str) -> bool {
+    p.extends(class, to)
+        && (p.classes.get(class).is_some_and(|c| c.fields.iter().any(|f| !f.is_static))
+            || p.supers(class).any(|s| adds(p, s, to)))
 }
 
 /// The parameter of a function on the elements of a stream, and the class that a filter just before

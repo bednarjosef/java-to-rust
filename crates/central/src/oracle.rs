@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, changed, direct, first, flat, guards, hashes, holders, lookups, maker,
-    methods, named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -231,27 +231,20 @@ pub fn settle(
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     passed_step("objects found by their ids");
-    let main = oracle.unfolded(main, &support)?;
+    let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
     passed_step("statements of their own");
+    let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
+    passed_step("objects taken apart");
     let main = oracle.armed(main, &support)?;
     passed_step("patterns");
+    let main = oracle.where_fine(main, &support, &parted::parted)?;
+    passed_step("methods of the parts that they are about");
     let main = oracle.narrowed(main, &support, &pools)?;
     passed_step("functions that take what they need");
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    // What holds all is called after the object that `main` works with, unless others were held in far
-    // more places: those are what the program is about.
-    let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
-    let mut all: Vec<(&String, usize)> = closed.held.iter().map(|(c, held)| (c, *held)).collect();
-    all.sort_by_key(|(c, held)| (std::cmp::Reverse((*held, had(c))), c.len()));
-    let mut whole: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
-    if let Some(main) = &closed.whole {
-        let held = closed.held.get(main).map_or(1, |held| (*held).max(1));
-        let more = all.iter().take_while(|(c, n)| *c != main && *n > 5 * held).count();
-        whole.retain(|c| c != main);
-        whole.insert(more, main);
-    }
+    let whole = crate::only::whole(closed);
     let main = named::named(&main, &pools, &statics, &whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
@@ -305,6 +298,9 @@ pub fn settle(
     let support = (format(&texts.main), texts.support.map(|s| format(&s)));
     Ok(Some(output(support.0, support.1, open)))
 }
+
+/// Gives the program with other functions, all but the refused ones, and which are new.
+type Act<'a> = &'a dyn Fn(&str, &HashSet<String>) -> Option<(String, HashSet<String>)>;
 
 /// What becomes of a program whose decisions are moved until rustc accepts it.
 enum Repaired {
@@ -786,12 +782,13 @@ impl Oracle<'_> {
         Ok(None)
     }
 
-    /// The accepted program with statements of their own for what changes a number in the middle of
-    /// others.
-    fn unfolded(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+    /// The accepted program with what `act` makes of its functions, but for those that rustc has
+    /// something against then.
+    fn where_fine(&self, main: String, support: &Option<String>, act: Act) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
         for _ in 0..8 {
-            let Some((other, changed)) = unfolded::unfolded(&main, &refused) else { return Ok(main) };
+            let new = left::tried("a step of the text", || act(&main, &refused)).flatten();
+            let Some((other, changed)) = new else { return Ok(main) };
             let written = Written { main: other, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -801,7 +798,7 @@ impl Oracle<'_> {
             let known = refused.len();
             let functions = arms::Functions::of(&draft.written.main);
             for e in &checked.errors {
-                self.say(|| format!("not laid out: {}", e.rendered));
+                self.say(|| format!("not changed: {}", e.rendered));
                 let places = e.about.iter().chain(&e.spans);
                 let at = places.filter_map(|p| functions.at(p.0));
                 refused.extend(at.filter(|f| changed.contains(f)));
@@ -1247,9 +1244,8 @@ impl Checker {
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let mut run = Command::new("rustc");
-            if wide(drafts) {
-                // That is not a part of rustc that is settled, but nothing but the check depends on it.
-                run.env("RUSTC_BOOTSTRAP", "1").arg("-Zthreads=4");
+            if let [one] = drafts {
+                with_threads(&mut run, one.written.main.len());
             }
             let run = run
                 .args(crate::kinds::externs(&draft.written.main)?)
@@ -1306,9 +1302,20 @@ impl Checker {
     }
 }
 
+/// How large a program is that rustc has threads for.
+const WIDE: usize = 500_000;
+
 /// Whether rustc has threads for its check: for one large program at a time.
 fn wide(drafts: &[&Draft]) -> bool {
-    matches!(drafts, [one] if one.written.main.len() > 500_000)
+    matches!(drafts, [one] if one.written.main.len() > WIDE)
+}
+
+/// Has rustc look at a program of the size with several threads, if it is a large one.
+pub(crate) fn with_threads(run: &mut Command, size: usize) {
+    if size > WIDE {
+        // That is not a part of rustc that is settled, but nothing but the check depends on it.
+        run.env("RUSTC_BOOTSTRAP", "1").arg("-Zthreads=4");
+    }
 }
 
 /// The name that what rustc says of a draft is kept under.

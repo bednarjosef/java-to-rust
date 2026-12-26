@@ -340,6 +340,11 @@ impl Part {
         let o = p.classes.get_mut(&self.owner).expect("it is there");
         let at = o.fields.iter().position(|f| f.name == self.field).expect("it is there");
         o.fields.remove(at);
+        for f in &own_fields {
+            let old = (self.class.clone(), f.name.clone());
+            let origin = p.joined.remove(&old).unwrap_or(old);
+            p.joined.insert((self.owner.clone(), fields[&f.name].clone()), origin);
+        }
         let own_fields = own_fields.into_iter().map(|f| Field { name: fields[&f.name].clone(), ..f });
         o.fields.splice(at..at, own_fields);
         // Everywhere else, the owner stands for it.

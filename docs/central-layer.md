@@ -130,7 +130,12 @@ and a function that gets nothing but such sets takes `&[&str]`. A map that is on
 function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
 and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
 constructor checks what it is given, if it finds nothing wrong. What a block of code puts into a table before anything
-asks for it counts as written out.
+asks for it counts as written out. A number or a text that the program works out at the start, from
+nothing but itself, is worked out by the porter
+([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`. What
+is made at the start and never changes after that is a `static`, in a `LazyLock` where code has to
+make it ([`unchanged.rs`](../crates/central/src/unchanged.rs)); only what changes belongs to what the
+program shares.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
@@ -151,13 +156,18 @@ One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
 given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
 would know twice, such as the action that an inner class is made in and that its superclass keeps
-too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)).
+too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
+ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
+`Unit { id, weapon: Weapon { unit_id: id } }`.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
 only one of that. The world, the registry and the
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
-they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
+they did are its methods, and nobody holds or hands on any of them. If that struct would have more than
+16 fields, each object that had more than two of them stays a part of it, with the methods that have to
+do with nothing else ([`parted.rs`](../crates/central/src/generate/parted.rs)): `self.clock.minute` and
+`self.clock.text()`. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
 whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with,
 or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
@@ -175,7 +185,9 @@ progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such
 is still known, so that the rest of the program is written as if it were there.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
-([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
+([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
+for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
+{ unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out

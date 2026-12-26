@@ -5,7 +5,7 @@ use crate::generate::{same_value, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of another argument that has the value: the place of that argument, or `None` for the
@@ -125,8 +125,10 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             groups.get(&(owner, k.1.clone())).cloned()
         })
     };
+    let mut of_group: HashMap<&MethodKey, Vec<&MethodKey>> = HashMap::new();
+    groups.iter().for_each(|(k, g)| of_group.entry(g).or_default().push(k));
     let bodies = |g: &MethodKey| -> BTreeSet<MethodKey> {
-        groups.iter().filter(|(k, r)| *r == g && p.methods.contains_key(k)).map(|(k, _)| k.clone()).collect()
+        of_group[g].iter().filter(|k| p.methods.contains_key(*k)).map(|k| (*k).clone()).collect()
     };
     let mut sites: BTreeMap<MethodKey, Vec<Site>> = BTreeMap::new();
     // What is not only called from the bodies of methods keeps its parameters.
@@ -191,9 +193,14 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
         if open.contains(g) || g == &p.entry || known_name(&g.1) {
             continue;
         }
+        let args = 0..sites[0].args.len();
+        // Most methods get nothing at all that a field of another argument has.
+        if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i).is_empty())) {
+            continue;
+        }
         let members = bodies(g);
         let written = writes.while_running(g, &anyone);
-        for i in 0..sites[0].args.len() {
+        for i in args {
             // A method that hands on what it was given itself says nothing about the source.
             let given: Vec<&Site> =
                 sites.iter().filter(|s| !(members.contains(s.from) && own(p, s, i))).collect();
@@ -216,7 +223,7 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
                     && members.iter().all(|k| can_ask(p, k, i, source))
             });
             if let Some(source) = source {
-                let all = groups.iter().filter(|(_, r)| *r == g).map(|(k, _)| k.clone()).collect();
+                let all = of_group[g].iter().map(|k| (*k).clone()).collect();
                 let stays = !written.contains(&(source.1.clone(), source.2.clone()));
                 out.push(Needless { group: all, at: i, source, stays });
                 break;

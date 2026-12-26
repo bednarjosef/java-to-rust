@@ -57,26 +57,38 @@ const MAYBE: &[&str] = &["ptr_arg", "question_mark"];
 const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
 
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
-    let mut maybe = Vec::new();
+    let looked = |texts: &Texts| look(directory, texts, externs).filter(|s| s.builds);
+    let Some(mut seen) = looked(&texts) else { return texts };
     for _ in 0..6 {
-        let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
-        maybe = seen.maybe;
-        let mut changes = seen.changes;
+        let mut changes = std::mem::take(&mut seen.changes);
         changes.extend(elements::lent(&texts.main));
         let changes = apart(changes);
         if changes.is_empty() {
             break;
         }
+        // Most of the time all of them are fine, and clippy has already seen what comes next.
+        let better = changed(&texts, &changes);
+        if let Some(next) = looked(&better) {
+            (texts, seen) = (better, next);
+            continue;
+        }
         let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
         texts = better;
+        let Some(next) = looked(&texts) else { return texts };
+        seen = next;
     }
+    crate::passed_step("  what clippy is sure of");
+    let mut maybe = seen.maybe;
     maybe.extend(arrays(&texts.main));
     let maybe = apart(maybe);
     if !maybe.is_empty() {
         texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
     }
+    crate::passed_step("  what clippy proposes");
     let texts = functions::written_out(directory, texts, externs);
+    crate::passed_step("  functions written out");
     let texts = inferred::fewer(directory, texts, externs);
+    crate::passed_step("  types that rustc knows");
     lifetimes::shorter(directory, texts, externs)
 }
 
@@ -430,6 +442,7 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
     std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
     let mut run = Command::new(tool);
     run.env("CLIPPY_CONF_DIR", &directory);
+    crate::oracle::with_threads(&mut run, texts.main.len());
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
     // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
     run.arg(&directory).arg(directory.join("main.rs")).args(lints);

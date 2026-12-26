@@ -3,6 +3,7 @@
 //! like it one after the other, are the arms of one `match n`.
 
 mod plain;
+pub mod unpacked;
 mod walk;
 
 use super::edits::{At, Edits, at};
@@ -29,6 +30,8 @@ struct Accessor {
     variants: Vec<String>,
     field: String,
     copies: bool,
+    /// The method that makes a loan of what is in the field: `as_ref`, or none.
+    how: &'static str,
 }
 
 pub struct Kinds {
@@ -333,8 +336,13 @@ impl Kinds {
         if subject != if by_kind.is_some() { "self.kind" } else { "self" } {
             return None;
         }
-        let [one, other] = &m.arms[..] else { return None };
-        if !matches!(other.pat, Pat::Wild(_)) || !leaves_expr(&other.body) || one.guard.is_some() {
+        let one = match &m.arms[..] {
+            [one, other] if matches!(other.pat, Pat::Wild(_)) && leaves_expr(&other.body) => one,
+            // All kinds have it.
+            [one] if !matches!(one.pat, Pat::Wild(_)) => one,
+            _ => return None,
+        };
+        if one.guard.is_some() {
             return None;
         }
         let pattern = self.pattern(&one.pat, of)?;
@@ -343,13 +351,18 @@ impl Kinds {
             return None;
         }
         let given = plain(&one.body);
+        let how = ["as_ref", "as_deref"].into_iter().find(|h| given == format!("{}.{h}()", bind.name));
+        let given = if how.is_some() { bind.name.clone() } else { given };
         let given = given.trim_start_matches(['&', '*', '(']).trim_end_matches(')');
         if given != bind.name {
             return None;
         }
         let variants: Vec<String> = pattern.alts.iter().map(|a| a.name.clone()).collect();
         let copies = variants.iter().all(|v| self.field(of, v, &bind.field).is_some_and(|f| f.2));
-        Some((of.to_string(), Accessor { variants, field: bind.field.clone(), copies }))
+        Some((
+            of.to_string(),
+            Accessor { variants, field: bind.field.clone(), copies, how: how.unwrap_or("") },
+        ))
     }
 
     fn variant(&self, of: &str, name: &str) -> Option<&Variant> {
@@ -1111,7 +1124,8 @@ impl Function<'_> {
                 let Some(accessor) = self.kinds.accessors.get(&(pattern.of.clone(), name.clone())) else {
                     return;
                 };
-                let all = pattern.alts.iter().all(|a| accessor.variants.contains(&a.name));
+                let all = accessor.how.is_empty()
+                    && pattern.alts.iter().all(|a| accessor.variants.contains(&a.name));
                 if all && c.args.is_empty() && plain(place(&c.receiver)) == subject.base {
                     out.push((name, at(e), parent.clone()));
                 }
@@ -1176,6 +1190,12 @@ impl Function<'_> {
             Parent::Shorthand if copies && borrowed => format!("{name}: *{name}"),
             Parent::Receiver(method) if boxed && method == "clone" => format!("(**{name})"),
             Parent::Looked if boxed && borrowed => format!("**{name}"),
+            // These are there for what lends, too, and want another one of that.
+            Parent::Receiver(method)
+                if copies && borrowed && matches!(method.as_str(), "max" | "min" | "clamp") =>
+            {
+                format!("(*{name})")
+            }
             Parent::Receiver(_) | Parent::Field | Parent::Shown | Parent::Shorthand => name.to_string(),
             _ if copies && borrowed => format!("*{name}"),
             _ => name.to_string(),

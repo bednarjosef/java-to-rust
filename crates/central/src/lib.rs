@@ -664,6 +664,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
             facts = infer::infer(&with);
             closed = with;
         }
+        passed_step(&format!("  {name}"));
     }
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
