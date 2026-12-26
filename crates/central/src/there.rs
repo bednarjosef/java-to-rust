@@ -15,6 +15,8 @@ mod turns;
 #[derive(Default)]
 pub struct There {
     pub values: HashSet<ExprId>,
+    /// What a variable gets that is always there, whatever its type says.
+    pub sure: HashSet<ExprId>,
     /// Where something is taken out of a container, or looked at in it, that is not empty.
     pub filled: HashSet<ExprId>,
     pub demanded: HashSet<(MethodKey, usize)>,
@@ -750,6 +752,9 @@ impl Walker<'_> {
                 children(target, &mut |x| self.expr(x), &mut |_| {});
                 self.expr(value);
                 let there = self.gives.something(value);
+                if there {
+                    self.out.sure.insert(value.id);
+                }
                 self.forget_after(e);
                 if there {
                     self.learn(place(target));
@@ -810,7 +815,12 @@ impl Walker<'_> {
     fn stmt(&mut self, s: &Stmt) -> bool {
         match &s.kind {
             StmtKind::Let { name, init, .. } => {
-                init.iter().for_each(|e| self.expr(e));
+                if let Some(e) = init {
+                    self.expr(e);
+                    if self.gives.something(e) {
+                        self.out.sure.insert(e.id);
+                    }
+                }
                 self.forget(&Places::default(), Some(name), false);
                 false
             }

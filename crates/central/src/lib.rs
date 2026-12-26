@@ -74,6 +74,7 @@ mod keyed;
 mod kinds;
 mod laid;
 mod later;
+mod latest;
 mod layout;
 pub mod left;
 mod lent;
@@ -143,6 +144,7 @@ mod whole;
 mod why;
 mod widened;
 mod wrappers;
+mod young;
 
 use crate::plan::Repair;
 use hashbrown::HashSet;
@@ -746,7 +748,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     }
     passed_step("  among");
     type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
-    let passes: [Pass; 14] = [
+    let passes: [Pass; 15] = [
         ("casts that nobody sees fail", failures::without_tests),
         ("sentinels", sentinels::improve),
         ("turned", turned::improve),
@@ -759,6 +761,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("layout", layout::improve),
         ("asked", asked::improve),
         ("parts", parts::improve),
+        ("latest", latest::improve),
         ("letters", letters::improve),
         ("guards", guards::improve),
     ];
@@ -780,5 +783,9 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     passed_step("  missing");
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("young", &mut out, |p| {
+        young::share(p);
+        true
+    });
     Ok(out)
 }

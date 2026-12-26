@@ -886,7 +886,9 @@ impl Plan {
                             if !(makes && matches!(obj.kind, ExprKind::This)) {
                                 does.assigns.insert((class.clone(), name.clone()));
                             }
-                            if !matches!(obj.kind, ExprKind::This) || !skip.contains(&e.id) {
+                            if (!matches!(obj.kind, ExprKind::This) || !skip.contains(&e.id))
+                                && !f.young.writes.contains(&e.id)
+                            {
                                 self.written_fields.insert((class.clone(), name.clone()));
                             }
                         }
