@@ -7387,7 +7387,11 @@ impl Gen<'_> {
                     }
                 }
                 let list: Vec<String> = list.into_iter().map(|(code, _)| code).collect();
-                let code = format!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "));
+                let method = if in_size { "index" } else { &name[5..] };
+                if in_size {
+                    self.helpers.insert("random_index");
+                }
+                let code = format!("{}.{method}({})", tight(&v.code, v.prec, ATOM), list.join(", "));
                 let (code, prec) = match before.as_str() {
                     "" => (code, ATOM),
                     _ => (format!("{{\n{before}{code}\n}}"), BLOCK),

@@ -267,8 +267,11 @@ impl Gen<'_> {
                 match unconverted(&code) {
                     Some(code) if of_its_own(name) => (format!("{code} as usize"), AS),
                     Some(code) => (code.to_string(), ATOM),
-                    // The place that it goes to says what kind of number a literal is.
-                    None if name == "rand.below" => (code, prec),
+                    // A literal is any kind of number.
+                    None if name == "rand.below" && let Some((random, end)) = code.rsplit_once(".below(") => {
+                        self.helpers.insert("random_index");
+                        (format!("{random}.index({end}"), prec)
+                    }
                     None => (format!("{} as usize", tight(&code, prec, AS)), AS),
                 }
             }

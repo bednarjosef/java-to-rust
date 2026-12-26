@@ -24,19 +24,19 @@ impl Random {
     }
 
     /// From 0 up to `end`.
-    pub fn below<N: TryInto<i32> + TryFrom<i32>>(&mut self, end: N) -> N {
-        let end = end.try_into().ok().filter(|&end| end > 0).expect("bound must be positive");
-        let bits = self.next(31);
-        let value = if end & (end - 1) == 0 { ((end as i64 * bits as i64) >> 31) as i32 } else { self.rest(bits, end) };
-        N::try_from(value).ok().expect("less than the bound")
-    }
-
-    /// What is left of `bits` by `end`, or of other bits where some of the rests would be rarer.
-    fn rest(&mut self, mut bits: i32, end: i32) -> i32 {
-        while bits.wrapping_sub(bits % end).wrapping_add(end - 1) < 0 {
+    pub fn below(&mut self, end: i32) -> i32 {
+        assert!(end > 0, "bound must be positive");
+        let mut bits = self.next(31);
+        if end & (end - 1) == 0 {
+            return ((end as i64 * bits as i64) >> 31) as i32;
+        }
+        loop {
+            let value = bits % end;
+            if bits.wrapping_sub(value).wrapping_add(end - 1) >= 0 {
+                return value;
+            }
             bits = self.next(31);
         }
-        bits % end
     }
 
     pub fn between(&mut self, start: i32, end: i32) -> i32 {

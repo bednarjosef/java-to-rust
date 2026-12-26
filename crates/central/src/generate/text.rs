@@ -644,6 +644,7 @@ impl Gen<'_> {
                                 | Type::I16
                                 | Type::I32
                                 | Type::I64
+                                | Type::Size
                                 | Type::Bool
                                 | Type::F32
                                 | Type::F64
