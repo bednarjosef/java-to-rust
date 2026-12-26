@@ -412,11 +412,11 @@ impl Lender<'_> {
     /// name, and what is left of the statement then.
     fn object(&mut self, s: &Stmt, texts: &HashSet<String>) -> Option<(Object, Stmt, Option<Stmt>)> {
         let of = |e: &Expr| texts.iter().find_map(|t| Some((t.clone(), makes(self.p, e, t, self.keeps)?)));
-        if let StmtKind::Let { name, ty, init: Some(e) } = &s.kind {
-            if let Some((text, field)) = of(e) {
-                let object = Object { name: name.clone(), ty: ty.clone(), text, field };
-                return Some((object, s.clone(), None));
-            }
+        if let StmtKind::Let { name, ty, init: Some(e) } = &s.kind
+            && let Some((text, field)) = of(e)
+        {
+            let object = Object { name: name.clone(), ty: ty.clone(), text, field };
+            return Some((object, s.clone(), None));
         }
         // `new Sheet(out).head("Ada");`
         let mut then = s.clone();

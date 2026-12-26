@@ -888,7 +888,8 @@ impl Idle<'_, '_, '_> {
         if let Expr::Index(i) = bare(e) {
             looks.0.insert(0, i);
         }
-        let next = then.first().map(|s| s.to_token_stream().to_string()).unwrap_or_default();
+        let next = then.iter().find(|s| self.less(s, &[]).is_none_or(|new| !new.is_empty()));
+        let next = next.map(|s| s.to_token_stream().to_string()).unwrap_or_default();
         looks.0.retain(|i| !next.contains(&i.to_token_stream().to_string()));
         match looks.0.first() {
             Some(i) => {

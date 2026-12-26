@@ -2092,7 +2092,7 @@ impl Gen<'_> {
                 let init = s.init.as_ref().expect("a constant has a value");
                 if touched && !s.is_final {
                     let of = self.p.classes.get(&s.class).map_or(s.class.as_str(), |c| c.short.as_str());
-                    self.error(&format!("`{of}.{}`, which is read before it has its value", s.name));
+                    self.error(format!("`{of}.{}`, which is read before it has its value", s.name));
                 }
                 let name = shout(&name);
                 if let ExprKind::Op(_, args) = &init.kind
