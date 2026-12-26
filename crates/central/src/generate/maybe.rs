@@ -326,6 +326,17 @@ impl<'a> Found<'a> {
         }
     }
 
+    /// What is in a choice. One that comes after `else` has no place of its own.
+    fn within(&mut self, i: &'a syn::ExprIf) {
+        self.visit_expr(&i.cond);
+        self.visit_block(&i.then_branch);
+        match i.else_branch.as_ref().map(|(_, e)| &**e) {
+            Some(Expr::If(next)) => self.within(next),
+            Some(e) => self.visit_expr(e),
+            None => {}
+        }
+    }
+
     fn function(&mut self, sig: &syn::Signature, b: &'a syn::Block) {
         let asks = matches!(&sig.output, syn::ReturnType::Type(_, ty)
             if matches!(&**ty, syn::Type::Path(p) if p.path.is_ident("bool")));
@@ -352,15 +363,7 @@ impl<'a> Visit<'a> for Found<'a> {
         match e {
             Expr::If(i) => {
                 self.all.push((e, self.before.take() == Some(at(e))));
-                self.visit_expr(&i.cond);
-                self.visit_block(&i.then_branch);
-                // One that comes after `else` has no place of its own.
-                if let Some((_, e)) = &i.else_branch {
-                    match &**e {
-                        Expr::If(_) => visit::visit_expr(self, e),
-                        e => self.visit_expr(e),
-                    }
-                }
+                self.within(i);
             }
             Expr::MethodCall(c) => {
                 self.all.push((e, false));
@@ -436,5 +439,7 @@ mod tests {
         assert_eq!(of("if let Some(n) = name { Some(read(n)?) } else { None }"), None);
         assert_eq!(of("if a { Some(read(n)?) } else { None }"), None);
         assert_eq!(of("if a { 1 } else if let Some(n) = name { n } else { 0 }"), None);
+        let third = "if a { None } else if b { Some(1) } else if c { Some(2) } else { None }";
+        assert_eq!(of(third), None);
     }
 }
