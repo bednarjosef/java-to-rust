@@ -3,6 +3,8 @@
 //! `self.states[chain.component].route = route; self.states[chain.component].speed = 0;` and so on goes
 //! to the same place each time. With `let state = &mut self.states[chain.component];` it is found once.
 //! That holds for as long as nothing else needs the list, or all that it is in: a loan ends there.
+//!
+//! What a method shows of an object gets a name in the same way: `let run = self.runs[id].hunt_mut();`.
 
 use super::*;
 use crate::generate::syntax::parsed;
@@ -10,6 +12,9 @@ use proc_macro2::{TokenStream, TokenTree};
 
 /// How often an element is needed before it gets a name.
 const OFTEN: usize = 3;
+
+/// How often what a method shows of an element is.
+const OFTEN_SHOWN: usize = 2;
 
 /// Library methods that change what they are called on, besides [`CHANGING`] and those in `_mut`.
 const MORE: [&str; 10] = [
@@ -29,17 +34,57 @@ const MORE: [&str; 10] = [
 pub fn elements(text: &str, refused: &HashSet<String>) -> Option<String> {
     let file = parsed(text)?;
     let known = Known::new(&file);
-    if known.ids.is_empty() {
-        return None;
+    if known.ids.is_empty() { None } else { lent_ones(text, &file, &known, refused) }
+}
+
+/// The program with names for what methods show of objects, but in the functions that are `refused`.
+pub fn parts(text: &str, refused: &HashSet<String>) -> Option<String> {
+    let file = parsed(text)?;
+    let known = Known { names: Names::Parts, ..Known::new(&file) };
+    if known.parts.is_empty() { None } else { lent_ones(text, &file, &known, refused) }
+}
+
+/// Whether a method does nothing but show a part of its object, or what that has the place of.
+pub fn shows(sig: &syn::Signature, block: &Block) -> bool {
+    fn place(e: &Expr) -> bool {
+        match e {
+            Expr::Path(_) => true,
+            Expr::Field(f) => place(&f.base),
+            Expr::Index(i) => place(&i.expr) && place(&i.index),
+            Expr::Paren(p) => place(&p.expr),
+            Expr::Reference(r) => place(&r.expr),
+            Expr::Block(b) => matches!(&b.block.stmts[..], [Stmt::Expr(e, None)] if place(e)),
+            Expr::MethodCall(m) => {
+                let looks = ["as_ref", "as_mut", "as_deref", "as_deref_mut", "unwrap"];
+                m.args.is_empty() && looks.iter().any(|n| m.method == n) && place(&m.receiver)
+            }
+            _ => false,
+        }
     }
+    let of_itself = sig.receiver().is_some_and(|r| r.reference.is_some()) && sig.inputs.len() < 3;
+    let lent = matches!(&sig.output, syn::ReturnType::Type(_, ty) if matches!(&**ty, Type::Reference(_)));
+    let [Stmt::Expr(e, None)] = &block.stmts[..] else { return false };
+    let shown = match e {
+        Expr::Match(m) => {
+            let way =
+                |e: &Expr| place(e) || matches!(e, Expr::Macro(m) if m.mac.path.is_ident("unreachable"));
+            place(&m.expr) && m.arms.iter().all(|a| a.guard.is_none() && way(&a.body))
+        }
+        e => place(e),
+    };
+    of_itself && lent && shown
+}
+
+/// The program with a name for each element, or part of one, that a function needs again and again.
+fn lent_ones(text: &str, file: &syn::File, known: &Known, refused: &HashSet<String>) -> Option<String> {
     let mut takes = Takes::default();
-    for (_, _, sig, _) in all_functions(&file) {
+    for (_, _, sig, _) in all_functions(file) {
         takes.add(sig);
     }
-    each_function(text, &file, refused, |of, text| {
+    each_function(text, file, refused, |of, text| {
         let mut now = text.to_string();
         for _ in 0..MOST {
-            let Some(new) = named(&known, &takes, of, &now) else { break };
+            let Some(new) = named(known, &takes, of, &now) else { break };
             now = new;
         }
         (now != text).then_some(now)
@@ -128,7 +173,45 @@ fn part_of(e: &Expr) -> Option<(String, String)> {
     Some((p.path.get_ident()?.to_string(), name.to_string()))
 }
 
+/// What a loan of the place is a loan of: `self` and `runs` for `self.runs[id].action.columns()`, and no
+/// list where it is all of that. With it comes what the way there asks for.
+fn lender(e: &Expr) -> Option<(String, String, Vec<&Expr>)> {
+    let (mut now, mut asked) = (e, Vec::new());
+    loop {
+        if let Some((root, list)) = part_of(now) {
+            return Some((root, list, asked));
+        }
+        now = match now {
+            Expr::Path(p) => return Some((p.path.get_ident()?.to_string(), String::new(), asked)),
+            Expr::Field(f) => &f.base,
+            Expr::Paren(p) => &p.expr,
+            Expr::Index(i) => {
+                asked.push(&*i.index);
+                &i.expr
+            }
+            Expr::MethodCall(m) => {
+                asked.extend(&m.args);
+                &m.receiver
+            }
+            _ => return None,
+        };
+    }
+}
+
 impl Needs<'_> {
+    /// What a method shows, if that is what gets names.
+    fn shown(&mut self, m: &syn::ExprMethodCall, place: At) -> bool {
+        let Some(path) = self.paths.get(&(place.start, place.end)).filter(|_| !self.later) else {
+            return false;
+        };
+        let Some((root, list, asked)) = lender(&m.receiver) else { return false };
+        asked.into_iter().chain(&m.args).for_each(|e| self.visit_expr(e));
+        let lent = Some(Lent { at: place.clone(), given: true });
+        let writes = m.method.to_string().ends_with("_mut");
+        self.add(place, root, What::Element { list, key: path.key.clone(), lent }, writes);
+        true
+    }
+
     /// What the block uses, where no element of a list matters.
     pub fn of(takes: &Takes, block: &Block) -> Vec<Need> {
         let mut needs = Needs { takes, paths: &HashMap::new(), later: false, found: Vec::new() };
@@ -201,6 +284,7 @@ impl<'e> Visit<'e> for Needs<'_> {
             Expr::Reference(r) => {
                 self.place(&r.expr, r.mutability.is_some(), Some(Lent { at: at(e), given: false }), true);
             }
+            Expr::MethodCall(m) if self.shown(m, at(e)) => {}
             Expr::MethodCall(m) => {
                 let name = m.method.to_string();
                 self.place(&m.receiver, self.takes.receiver(&name), None, false);
@@ -246,6 +330,8 @@ struct Loan<'a> {
     rest: &'a [Part<'a>],
     path: &'a Path,
     uses: Vec<&'a Need>,
+    /// The names that it has in some of the statements already.
+    has: Vec<String>,
 }
 
 /// The part of a statement that comes before the blocks in it, whatever happens then.
@@ -265,6 +351,28 @@ pub fn head(s: &Stmt) -> Option<At> {
     }
 }
 
+/// Whether the head of the statement gives names to parts of what it asks for.
+fn takes_apart(s: &Stmt) -> bool {
+    let e = match s {
+        Stmt::Expr(e, _) => Some(e),
+        Stmt::Local(l) => l.init.as_ref().map(|i| &*i.expr),
+        _ => None,
+    };
+    match e {
+        Some(Expr::If(i)) => has_let(&i.cond),
+        Some(Expr::Match(_)) => true,
+        _ => false,
+    }
+}
+
+fn has_let(e: &Expr) -> bool {
+    match e {
+        Expr::Let(_) => true,
+        Expr::Binary(b) => has_let(&b.left) || has_let(&b.right),
+        _ => false,
+    }
+}
+
 fn named(known: &Known, takes: &Takes, of: &str, text: &str) -> Option<String> {
     let f: ImplItemFn = syn::parse_str(text).ok()?;
     let locals = Locals::new(of, &f.sig, &f.block);
@@ -276,31 +384,36 @@ fn named(known: &Known, takes: &Takes, of: &str, text: &str) -> Option<String> {
     let reads = Reads::of(&f.block);
     needs.extend(held(known, &locals, &look, &reads));
     let room = Room::new(known, &locals, text, &f, &look);
-    let mut best: Option<Loan> = None;
-    for space in &look.spaces {
-        for i in 0..space.parts.len() {
-            let Some(loan) = longest(&room, &space.parts[i..], &needs, &paths) else { continue };
-            // Of those that do for as many, the last one, which is the furthest in.
-            if best.as_ref().is_none_or(|b| loan.uses.len() >= b.uses.len()) {
-                best = Some(loan);
-            }
-        }
-    }
-    let loan = best?;
+    let parts = look.spaces.iter().flat_map(|s| (0..s.parts.len()).map(|i| &s.parts[i..]));
+    let mut loans: Vec<Loan> = parts.filter_map(|rest| longest(&room, rest, &needs, &paths)).collect();
+    // Of those that do for as many, the last one, which is the furthest in.
+    loans.reverse();
+    loans.sort_by_key(|l| std::cmp::Reverse(l.uses.len()));
+    loans.iter().find_map(|loan| with_name(loan, &room, &reads, text))
+}
+
+/// The function with a name for the element.
+fn with_name(loan: &Loan, room: &Room, reads: &Reads, text: &str) -> Option<String> {
+    let Room { known, look, f, .. } = *room;
+    let locals = look.locals;
     let place = loan.rest[0].at.start;
     // An id that is only there to find the element can give it its name.
-    let end = loan.rest.last()?.at.end;
+    let end = loan.ends(reads);
     let taken = |name: &String| {
+        if loan.has.contains(name) {
+            return false;
+        }
+        let end = end(name);
         let reads = reads.0.get(name).into_iter().flatten();
         let mut left = reads.filter(|at| place <= **at && **at < end);
         left.any(|at| !loan.uses.iter().any(|u| u.at.contains(at)))
     };
-    let of = type_name(&known.types.of(&index_at(&f, &loan)?, &locals)?)?;
-    let Some(name) = names(known, loan.path, &of).into_iter().find(|n| !taken(n) && !is_word(n)) else {
+    let of = type_name(&known.types.of(&index_at(f, loan)?, locals)?)?;
+    let all = loan.has.iter().cloned().chain(names(known, loan.path, &of));
+    let Some(name) = { all }.find(|n| !taken(n) && !is_word(n)) else {
         // `stop(id: UnitId)` leaves `unit` to the unit.
         let name = snake(&of);
-        let index = loan.path.code.rsplit_once('[').and_then(|(_, i)| i.strip_suffix(']'));
-        if index != Some(&name) || room.bindings(&name) != (1, 0) {
+        if index_of(&loan.path.code) != Some(&name) || room.bindings(&name) != (1, 0) {
             return None;
         }
         let new = ["id".to_string(), format!("{name}_id")].into_iter().find(|n| !room.names.contains(n))?;
@@ -331,9 +444,44 @@ fn named(known: &Known, takes: &Takes, of: &str, text: &str) -> Option<String> {
             }
         }
     }
-    let how = if writes { "&mut " } else { "&" };
-    edits.put(place..place, format!("let {name} = {how}{};\n", loan.path.code));
+    let code = &loan.path.code;
+    let value = match known.names {
+        Names::Parts if writes => {
+            let (on, given) = code.rsplit_once('(').expect("a method shows it");
+            format!("{}_mut({given}", on.trim_end_matches("_mut"))
+        }
+        Names::Parts => code.clone(),
+        _ => format!("{}{code}", if writes { "&mut " } else { "&" }),
+    };
+    edits.put(place..place, format!("let {name} = {value};\n"));
     Some(edits.rendered(&(0..text.len())))
+}
+
+impl Loan<'_> {
+    /// Up to where nothing but the loan can have a name. What gets it later on is something else.
+    fn ends<'r>(&'r self, reads: &'r Reads) -> impl Fn(&str) -> usize + 'r {
+        move |name| {
+            let last = self.uses.iter().map(|u| u.at.end).max().unwrap_or(0);
+            let later = self.rest.iter().filter(|p| p.at.start >= last);
+            let gives = later.filter_map(|p| match p.node {
+                Node::Stmt(Stmt::Local(l)) if matches!(&l.pat, Pat::Ident(n) if n.ident == name) => {
+                    Some((l, p))
+                }
+                _ => None,
+            });
+            { gives }
+                .find(|(l, _)| l.init.as_ref().is_none_or(|i| !reads.within(name, &at(&*i.expr))))
+                .map(|(_, p)| p.at.start)
+                .or_else(|| self.rest.last().map(|p| p.at.end))
+                .unwrap_or(last)
+        }
+    }
+}
+
+/// What the last of the lists on the way finds it by: `id` for `self.runs[id].hunt()`.
+fn index_of(code: &str) -> Option<&str> {
+    let code = code.trim_end_matches("()");
+    code[code.rfind(['[', '('])? + 1..].split([']', ')']).next()
 }
 
 /// The expression of the first use.
@@ -361,6 +509,18 @@ fn index_at(f: &ImplItemFn, loan: &Loan) -> Option<Expr> {
 /// What the element of a type can be called: `movement_state`, `state`, or `owner_state`. A list that
 /// is in a list is called as that one is.
 fn names(known: &Known, path: &Path, of: &str) -> Vec<String> {
+    if known.names == Names::Parts {
+        let (on, id) = path.code.rsplit_once('(').unwrap_or((&path.code, ""));
+        let base = on.rsplit('.').next().unwrap_or_default().trim_end_matches("_mut").to_string();
+        if id != ")" || !known.own.contains(of) {
+            return vec![base];
+        }
+        // `run` for a `HunterNetAttackRun`
+        let whole = snake(of);
+        let short = whole.rsplit('_').next().unwrap_or(&whole).to_string();
+        let long = whole.matches('_').count() > 1;
+        return if long { vec![short, whole, base] } else { vec![whole, base] };
+    }
     let (list, index) = path.code.rsplit_once('[').unwrap_or((&path.code, ""));
     let last = |code: &str| code.rsplit('.').next().unwrap_or_default().to_string();
     if !known.own.contains(of) {
@@ -477,23 +637,30 @@ fn longest<'a>(
     for n in needs.iter().filter(|n| inside(&n.at, &first.at)) {
         let What::Element { list, key, .. } = &n.what else { continue };
         let path = *paths.get(&(n.at.start, n.at.end))?;
-        if !seen.insert(key)
-            || path.roots.iter().any(|r| *r > first.at.start)
-            || !first.always(&n.at)
-            || matches!(first.itself(), Some((_, made)) if inside(&n.at, &made) && loan_of(n, &made))
-        {
+        if !seen.insert(key) || path.roots.iter().any(|r| *r > first.at.start) || !first.always(&n.at) {
+            continue;
+        }
+        let shown = room.known.names == Names::Parts;
+        let has_name = matches!(first.itself(), Some((_, made)) if inside(&n.at, &made) && loan_of(n, &made));
+        if has_name && !shown {
             continue;
         }
         let until = room.until(first.at.start, path);
-        let mine = |n: &&Need| matches!(&n.what, What::Element { key: k, .. } if k == key);
+        // A local that gets its name again is another one.
+        let mine = |o: &&Need| {
+            let other = paths.get(&(o.at.start, o.at.end));
+            o.root == n.root
+                && matches!(&o.what, What::Element { key: k, .. } if k == key)
+                && other.is_some_and(|other| other.roots == path.roots)
+        };
         // What stands in the way of a loan, that changes the element or not.
         let stops = |part: &At, writes: bool| {
             needs.iter().filter(|o| o.root == n.root && !mine(o)).any(|o| {
                 let same = match &o.what {
-                    What::Element { list: l, .. } | What::List(l) => l == list && inside(&o.at, part),
+                    What::Element { list: l, .. } | What::List(l) => same(l, list) && inside(&o.at, part),
                     What::Held(l, made) => {
                         let own = needs.iter().any(|u| mine(&u) && loan_of(u, made));
-                        l == list && !own && o.at.start < part.end && part.start < o.at.end
+                        same(l, list) && !own && o.at.start < part.end && part.start < o.at.end
                     }
                     What::All => inside(&o.at, part),
                 };
@@ -504,16 +671,21 @@ fn longest<'a>(
             needs.iter().filter(|o| inside(&o.at, part) && mine(o)).collect()
         };
         let mut all: Vec<&Need> = Vec::new();
+        let mut has: Vec<String> = Vec::new();
         for (i, part) in rest.iter().enumerate() {
             let Node::Stmt(s) = part.node else { break };
-            // `let unit = &mut self.units[id];` is one already.
-            if i > 0
-                && matches!(part.itself(), Some((_, made)) if uses(&made).iter().any(|u| loan_of(u, &made)))
-            {
-                break;
-            }
             let more = uses(&part.at);
             let writes = |more: &[&Need]| all.iter().chain(more).any(|u| u.writes);
+            // `let unit = &mut self.units[id];` is one already.
+            let own = part.itself().filter(|(_, made)| uses(made).iter().any(|u| loan_of(u, made)));
+            if let Some((name, made)) = own {
+                let until = needs.iter().find(|n| matches!(&n.what, What::Held(_, m) if *m == made));
+                let fits = until.is_some_and(|n| !stops(&n.at, writes(&more)));
+                if !shown && i > 0 || shown && !(fits && room.bindings(&name) == (1, 0)) {
+                    break;
+                }
+                has.push(name);
+            }
             let before = first.at.start..part.at.start;
             let fits = |part: &At, more: &[&Need]| {
                 let writes = writes(more);
@@ -528,17 +700,25 @@ fn longest<'a>(
             // `if state.speed > 0 {` can still have it, whatever comes then.
             if let Some(head) = head(s) {
                 let more = uses(&head);
-                if fits(&head, &more) && !matches!(s, Stmt::Expr(Expr::ForLoop(_), _)) {
+                // What a pattern takes from it is needed for longer.
+                let kept = writes(&more) && takes_apart(s);
+                if fits(&head, &more) && !kept && !matches!(s, Stmt::Expr(Expr::ForLoop(_), _)) {
                     all.extend(more);
                 }
             }
             break;
         }
-        if all.len() >= OFTEN && best.as_ref().is_none_or(|b| all.len() > b.uses.len()) {
-            best = Some(Loan { rest, path, uses: all });
+        let often = if shown && index_of(&path.code).is_some() { OFTEN_SHOWN } else { OFTEN };
+        if all.len() >= often && best.as_ref().is_none_or(|b| all.len() > b.uses.len()) {
+            best = Some(Loan { rest, path, uses: all, has });
         }
     }
     best
+}
+
+/// Whether a loan of one is in the way of a loan of the other. Without a list it is one of everything.
+fn same(a: &str, b: &str) -> bool {
+    a == b || a.is_empty() || b.is_empty()
 }
 
 /// Whether the use is a loan that is all of the expression.
@@ -654,6 +834,91 @@ world.units[id].speed + world.units[id].route[0]
 let unit = &world.units[id];
 World::show(unit);
 unit.speed + unit.route[0]
+}\n",
+        );
+    }
+
+    const SHOWN: &str = "type RunId = usize;\n
+struct HunterNetRun {\nhits: i32,\nowner: RunId,\n}\n
+enum Kind {\nNet(HunterNetRun),\nIdle,\n}\n
+struct Run {\nkind: Kind,\ndone: bool,\n}\n
+impl Run {
+fn net(&self) -> &HunterNetRun {\nmatch &self.kind {\nKind::Net(net) => net,\n_ => unreachable!(),\n}\n}\n
+fn net_mut(&mut self) -> &mut HunterNetRun {\nmatch &mut self.kind {\nKind::Net(net) => net,\n_ => unreachable!(),\n}\n}
+}\n
+struct World {\nruns: Vec<Run>,\ntime: i32,\n}\n
+impl World {\nfn tick(&mut self) {\nself.time += 1;\n}\n}\n\n";
+
+    fn shown(old: &str, new: &str) {
+        let done = parts(&format!("{SHOWN}{old}"), &HashSet::new());
+        assert_eq!(done.as_deref().map(|t| t.strip_prefix(SHOWN).unwrap()).unwrap_or(old), new);
+    }
+
+    #[test]
+    fn what_a_method_shows_of_an_element_has_a_name() {
+        shown(
+            "fn hit(id: RunId, world: &mut World) {
+if world.runs[id].net().hits > world.time {
+world.runs[id].net_mut().hits -= 1;
+}
+world.tick();
+let net = world.runs[id].net();
+println!(\"{}\", net.hits);
+println!(\"{}\", world.runs[id].net().owner);
+world.runs[id].done = true;
+}\n",
+            "fn hit(id: RunId, world: &mut World) {
+let run = world.runs[id].net_mut();
+if run.hits > world.time {
+run.hits -= 1;
+}
+world.tick();
+let net = world.runs[id].net();
+println!(\"{}\", net.hits);
+println!(\"{}\", net.owner);
+world.runs[id].done = true;
+}\n",
+        );
+    }
+
+    #[test]
+    fn what_a_local_shows_has_a_name_if_nothing_else_needs_the_local() {
+        shown(
+            "fn hit(run: &mut Run) {
+run.net_mut().hits += 1;
+run.net_mut().hits *= 2;
+run.net_mut().owner = 0;
+run.done = run.net().hits > 9;
+}\n",
+            "fn hit(run: &mut Run) {
+let hunter_net_run = run.net_mut();
+hunter_net_run.hits += 1;
+hunter_net_run.hits *= 2;
+hunter_net_run.owner = 0;
+run.done = run.net().hits > 9;
+}\n",
+        );
+        let text = "fn hit(run: &mut Run) {
+run.net_mut().hits += 1;
+run.done = true;
+run.net_mut().hits *= 2;
+run.done = false;
+run.net_mut().owner = 0;
+}\n";
+        shown(text, text);
+    }
+
+    #[test]
+    fn one_that_changes_nothing_goes_with_other_looks() {
+        shown(
+            "fn sum(a: RunId, b: RunId, world: &World) -> i32 {
+let both = world.runs[a].net().hits + world.runs[b].net().hits;
+both + world.runs[a].net().owner as i32
+}\n",
+            "fn sum(a: RunId, b: RunId, world: &World) -> i32 {
+let run = world.runs[a].net();
+let both = run.hits + world.runs[b].net().hits;
+both + run.owner as i32
 }\n",
         );
     }

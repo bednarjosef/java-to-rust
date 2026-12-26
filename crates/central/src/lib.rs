@@ -392,6 +392,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "shared_lent" => steady::shared(text, true, &none),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
+        "parts" => steady::parts(text, &none),
         "placed" => placed::placed(text),
         "spared" => spared::spared(text),
         "sure" => sure::sure(text),

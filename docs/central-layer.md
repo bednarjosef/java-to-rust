@@ -271,7 +271,8 @@ that is needed for longer than the units can be lent; if
 many functions go such a way, it is a method, `self.body(order)`
 ([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
-until something else needs the list ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
+until something else needs the list, or `let run = self.runs[id].hunt_mut();` if they are about what is only
+there for one kind of them ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`

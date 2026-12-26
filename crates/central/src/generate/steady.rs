@@ -21,7 +21,7 @@ use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
-pub use elements::elements;
+pub use elements::{elements, parts};
 pub use lent::lent;
 
 /// Library methods that change what they are called on.
@@ -96,6 +96,8 @@ enum Names {
     /// What is in an `Rc`: a loan of that, or another one of it.
     Lent,
     Shared,
+    /// What a method shows of an object: `runs[id].hunt()`, and `runs[id].hunt_mut()`.
+    Parts,
 }
 
 /// The program with other texts for some of the functions, but not for those that are `refused`. Each
@@ -176,6 +178,8 @@ struct Known {
     ids: HashSet<String>,
     /// The methods that only look into the field that says of what kind an object is.
     kinds: HashMap<(String, String), String>,
+    /// The methods that only show a part of an object, or something that it has the place of.
+    parts: HashSet<(String, String)>,
     functions: HashMap<(String, String), usize>,
     by_name: HashMap<String, Vec<usize>>,
     /// The numbers of the fields that something changes, and of the types whose objects are replaced.
@@ -195,6 +199,7 @@ impl Known {
             own: HashSet::new(),
             ids: HashSet::new(),
             kinds: HashMap::new(),
+            parts: HashSet::new(),
             functions: HashMap::new(),
             by_name: HashMap::new(),
             fields: HashMap::new(),
@@ -229,6 +234,9 @@ impl Known {
             let name = sig.ident.to_string();
             known.functions.insert((of.clone(), name.clone()), n);
             known.by_name.entry(name.clone()).or_default().push(n);
+            if elements::shows(sig, block) {
+                known.parts.insert((of.clone(), name.clone()));
+            }
             if sig.inputs.len() == 1
                 && let [Stmt::Expr(Expr::Match(m), None)] = &block.stmts[..]
                 && let Expr::Reference(r) = &*m.expr
@@ -544,6 +552,7 @@ impl<'a> Room<'a> {
                 Names::Copied => ("", ""),
                 Names::Lent => ("&", ""),
                 Names::Shared => ("", ".clone()"),
+                Names::Parts => unreachable!("parts are lent as elements are"),
             };
             let open = if bare { "{ " } else { "" };
             edits.put(from..from, format!("{open}let {name} = {lent}{}{own};\n", first.code));
@@ -1092,6 +1101,7 @@ impl<'a> Look<'a> {
                     ..list
                 })
             }
+            Expr::MethodCall(m) if known.names == Names::Parts && m.method != "unwrap" => self.part(m),
             Expr::MethodCall(m) if m.args.is_empty() => {
                 let mut path = self.path(&m.receiver)?;
                 if m.method == "unwrap" {
@@ -1111,8 +1121,32 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// `runs[id].hunt()`, also for `runs[id].hunt_mut()`, and `world.view(unit)`.
+    fn part(&self, m: &syn::ExprMethodCall) -> Option<Path> {
+        let known = self.known;
+        let of = type_name(&known.types.of(&m.receiver, self.locals)?)?;
+        let is = |name: &str| known.parts.contains(&(of.clone(), name.to_string()));
+        let name = m.method.to_string();
+        let base = name.strip_suffix("_mut").filter(|base| is(base)).unwrap_or(&name);
+        if !is(&name) {
+            return None;
+        }
+        let on = self.path(&m.receiver)?;
+        let Some(id) = m.args.first() else { return Some(on.then(&format!(".{base}()"))) };
+        let id = self.path(id)?;
+        let mut path = Path { key: format!("{}.{base}({})", on.key, id.key), ..on };
+        path.code = format!("{}.{base}({})", path.code, id.code);
+        path.on.extend(&id.on);
+        path.roots.extend(&id.roots);
+        path.locals.extend(id.locals);
+        Some(path)
+    }
+
     fn found(&mut self, e: &Expr, field: Option<(At, String)>) {
         self.element(e);
+        if self.known.names == Names::Parts {
+            return;
+        }
         if self.known.names != Names::Copied {
             return self.found_shared(e);
         }
@@ -1148,7 +1182,14 @@ impl<'a> Look<'a> {
     }
 
     fn element(&mut self, e: &Expr) {
-        if let Expr::Index(_) = e
+        let fits = match (self.known.names, e) {
+            (Names::Parts, Expr::MethodCall(m)) => m.method != "unwrap",
+            (names, e) => names != Names::Parts && matches!(e, Expr::Index(_)),
+        };
+        // `run.hunt()` is a hunt that has a name of its own.
+        let own = |ty: Type| type_name(&ty).is_some_and(|n| self.known.own.contains(&n));
+        if fits
+            && (self.known.names != Names::Parts || self.known.types.of(e, self.locals).is_some_and(own))
             && let Some(path) = self.path(e)
         {
             self.elements.push((at(e), path));

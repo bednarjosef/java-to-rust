@@ -270,6 +270,7 @@ pub fn settle(
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
+    let shown: Step = &|main, support| Some((steady::parts(main, &HashSet::new())?, support));
     let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
     let shared_lent: Step = &|main, support| Some((steady::shared(main, true, &HashSet::new())?, support));
     let shared: Step = &|main, support| Some((steady::shared(main, false, &HashSet::new())?, support));
@@ -316,6 +317,7 @@ pub fn settle(
         made_by_steps,
         usual,
         whole,
+        shown,
         steady,
         unlocked,
         guards,
