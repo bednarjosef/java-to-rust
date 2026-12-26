@@ -1505,9 +1505,22 @@ impl<'a> Specializer<'a> {
                             *t = first;
                         }
                     }
+                    let found = |g: &Self, v: &str| {
+                        let found = m.params.iter().zip(&args).find_map(|(p, a)| g.find(&p.ty, v, &a.ty));
+                        g.widest(found.unwrap_or(Type::Any))
+                    };
                     for v in m.tparams.iter().skip(targs.len()) {
-                        let found = m.params.iter().zip(&args).find_map(|(p, a)| self.find(&p.ty, v, &a.ty));
-                        targs.push(self.widest(found.unwrap_or(Type::Any)));
+                        targs.push(found(self, v));
+                    }
+                    // Where the source has a `?`, the arguments can say more.
+                    let mut said = false;
+                    for (t, v) in targs.iter_mut().zip(&m.tparams).filter(|(t, _)| **t == Type::Null) {
+                        *t = found(self, v);
+                        said = true;
+                    }
+                    if said && hollow(&ty) && m.kind == MethodKind::Static {
+                        let subst = m.tparams.iter().cloned().zip(targs.iter().cloned()).collect();
+                        ty = self.ty(&m.ret, &subst);
                     }
                 }
                 let on = match on {

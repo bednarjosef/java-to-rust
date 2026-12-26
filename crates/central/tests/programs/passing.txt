@@ -90,6 +90,7 @@ features/ChosenThenTested
 features/ClassCastCaught
 features/ClassNumberTests
 features/CloneCloneable
+features/ClonesOfItself
 features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
@@ -212,7 +213,6 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsHandedOn
 features/FormatsWithNames
 features/FoundOrNot
 features/FoundWhereItIsMissing
@@ -381,6 +381,7 @@ features/ObjectLevelInheritance
 features/ObjectValueIdentity
 features/Objects
 features/ObjectsMadeInLambdaBodies
+features/OneAfterAnother
 features/OnlyOneBelow
 features/OrderOfChanges
 features/OverflowAnalysis
@@ -541,6 +542,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+porter/FormatsHandedOn
 porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
@@ -670,6 +672,7 @@ whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
+whole-program/EitherText
 whole-program/EitherWay
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
@@ -739,6 +742,7 @@ whole-program/GivenBackAndKept
 whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
 whole-program/GridAskedWhole
+whole-program/GroupsOfShared
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
 whole-program/HandedOnByAMethod
@@ -759,6 +763,8 @@ whole-program/IntStreams
 whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/JoinedBesideOwn
+whole-program/JoinedKinds
 whole-program/JoinedParts
 whole-program/KeepsWhatItTakes
 whole-program/KeptButNotRead
@@ -897,6 +903,7 @@ whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OneStepCanFail
 whole-program/OneWriter
+whole-program/OnesBefore
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept
@@ -916,6 +923,7 @@ whole-program/OwnLists
 whole-program/OwnSetsOfKinds
 whole-program/OwnSetsWalked
 whole-program/OwnTable
+whole-program/PairsOfShared
 whole-program/ParameterNullMessages
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
@@ -992,6 +1000,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SealedPages
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
+whole-program/SetsOfSetsShared
 whole-program/SetsOfTexts
 whole-program/SettingsCopied
 whole-program/SettingsInLines
@@ -1009,6 +1018,7 @@ whole-program/SmallCollectionMethods
 whole-program/SmallObjectsFilledFirst
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
+whole-program/SoftBuilders
 whole-program/SortedCopies
 whole-program/SortedSubMaps
 whole-program/SoughtBySame

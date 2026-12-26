@@ -91,7 +91,7 @@ impl Gen<'_> {
 
     fn when_there(&mut self, place: &Expr, then: &[&Expr], and: bool) -> Option<String> {
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
-        let pre = self.pre.clone();
+        let (pre, offered) = (self.pre.clone(), self.offered.clone());
         let (last, before) = then.split_last()?;
         let named = self.name_there(place, before, &Then::Expr(last));
         let code = named.as_deref().and_then(|code| {
@@ -118,6 +118,9 @@ impl Gen<'_> {
         });
         self.leave(known);
         self.pre = pre;
+        if code.is_none() {
+            self.offered = offered;
+        }
         code
     }
 

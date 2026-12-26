@@ -35,6 +35,11 @@ impl<T> EqualSet<T> {
         self.items.shift_remove(place).is_some()
     }
 
+    /// Leaves only the elements that the test holds for.
+    pub fn retain(&mut self, mut test: impl FnMut(&T) -> bool) {
+        self.items.retain(|item, _| test(item));
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
     }

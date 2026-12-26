@@ -792,6 +792,7 @@ impl<'a> Gen<'a> {
             ("Path", &["Path", "PathBuf"][..]),
             ("Big", &["BigInt"][..]),
             ("Uuid", &["Uuid"][..]),
+            ("Pattern", &["Captures", "Match", "Regex"][..]),
         ]
         .into_iter()
         .filter(|(kind, _)| self.f.uses_library(kind))

@@ -3438,7 +3438,8 @@ impl Gen<'_> {
         // `ages` holds each `age`.
         let of = base.rsplit('.').next().unwrap_or(&base);
         let one = crate::unions::singular(of);
-        let named = one != of && one.len() > 2 && one.chars().all(|c| c.is_lowercase() || c == '_');
+        let word = one.len() > 2 && one.chars().all(|c| c.is_lowercase() || c == '_');
+        let named = one != of && word && !super::named::is_keyword(&one);
         let mut v = part(self, 1, vt, if named { &one } else { "value" });
         let shown = |used: bool, l: &Local, copied: bool| {
             if !used {
@@ -4050,7 +4051,8 @@ impl Gen<'_> {
         } else if null {
             Local { null, boxed, ..Local::new(&format!("(*{rust})"), Mode::Place, t) }
         } else {
-            Local { boxed, ..Local::new(rust, Mode::Ref, t) }
+            let string = (self.is_text(t) && self.f.dynamic(t) && !boxed).then_some(true);
+            Local { boxed, string, ..Local::new(rust, Mode::Ref, t) }
         };
         Local { declared: true, ..l }
     }

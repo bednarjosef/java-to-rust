@@ -1,6 +1,7 @@
 //! Failures that are only handed on. A function that throws what it is given, so that the compiler
 //! need not be told what that can be, is a `throw` where it is called; and to catch a failure only
-//! to throw it again is not to catch it. Nor is there one to catch where nothing is done.
+//! to throw it again is not to catch it. Nor is there one to catch where nothing is done, or where the
+//! failure is of a class that nothing fails with.
 
 use crate::dissolve::Targets;
 use crate::infer::pure;
@@ -14,12 +15,13 @@ pub fn thrown(p: &mut Closed) -> bool {
     let on: BTreeMap<MethodKey, (usize, bool)> =
         p.methods.iter().filter_map(|(k, m)| Some((k.clone(), hands_on(m, &p.needed)?))).collect();
     let targets = Targets::new(p);
+    let caught = can_be_caught(p);
     // It fails too where there is nothing to throw.
     let mut needed = std::mem::take(&mut p.needed);
     let mut changed = false;
     for m in p.methods.values_mut() {
         if let Some(body) = &mut m.body {
-            in_list(body, &targets, &on, &mut needed, &mut changed);
+            in_list(body, &targets, &on, &caught, &mut needed, &mut changed);
         }
     }
     p.needed = needed;
@@ -30,13 +32,14 @@ fn in_list(
     list: &mut Vec<Stmt>,
     targets: &Targets,
     on: &BTreeMap<MethodKey, (usize, bool)>,
+    caught: &HashSet<String>,
     needed: &mut HashSet<ExprId>,
     changed: &mut bool,
 ) {
     let mut i = 0;
     while i < list.len() {
-        own_bodies(&mut list[i], &mut |b| in_list(b, targets, on, needed, changed));
-        inner_bodies(&mut list[i], &mut |b| in_list(b, targets, on, needed, changed));
+        own_bodies(&mut list[i], &mut |b| in_list(b, targets, on, caught, needed, changed));
+        inner_bodies(&mut list[i], &mut |b| in_list(b, targets, on, caught, needed, changed));
         let s = &mut list[i];
         i += 1;
         match &mut s.kind {
@@ -58,6 +61,7 @@ fn in_list(
                     continue;
                 }
                 let before = catches.len();
+                catches.retain(|c| c.classes.iter().any(|k| of_library(k) || caught.contains(k)));
                 while catches.last().is_some_and(throws_on) {
                     catches.pop();
                 }
@@ -72,6 +76,27 @@ fn in_list(
         }
         *changed = true;
     }
+}
+
+/// The classes that a failure which the program makes can be caught as.
+fn can_be_caught(p: &Closed) -> HashSet<String> {
+    let mut out: HashSet<String> = HashSet::new();
+    let mut look = |e: &Expr| {
+        if let (ExprKind::New { .. }, Type::Class(c, _)) = (&e.kind, &e.ty)
+            && p.classes.get(c).is_some_and(|c| c.kind == ClassKind::Exception)
+        {
+            out.extend(p.all_supers(c).into_iter().map(str::to_string));
+        }
+    };
+    crate::dissolve::each_expr(p, &mut look);
+    let first = p.classes.values().flat_map(|c| &c.fields).filter_map(|f| f.init.as_ref());
+    first.for_each(|e| walk_expr(e, &mut look, &mut |_| {}));
+    out
+}
+
+/// Whether something of the library can fail with it. A copy of an object is never refused.
+fn of_library(class: &str) -> bool {
+    class.starts_with("java") && class != "java.lang.CloneNotSupportedException"
 }
 
 /// Which of its parameters the method throws, if it does nothing else, and whether it needs it.

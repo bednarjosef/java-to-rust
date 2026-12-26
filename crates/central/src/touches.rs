@@ -113,6 +113,16 @@ impl Deeds {
         new || flags(self) != before
     }
 
+    /// Whether it can ask for the field or static, or give it another value.
+    pub fn asks(&self, place: &Place) -> bool {
+        self.places.contains(place)
+    }
+
+    /// Whether it prints, or asks for something outside of the program.
+    pub fn shows(&self) -> bool {
+        self.prints || self.outside
+    }
+
     /// Whether it does something that others can tell.
     pub fn acts(&self) -> bool {
         self.acts
