@@ -14,12 +14,12 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, goes_last, guards, hashes, holders, iterated, itself, locks, lone,
-    looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, owned, parted,
-    passes_on, peeks, pieces, placed, plainly, repeated, root, shorter, spared, spelled, stacks, steady,
-    stripped, sure, syntax, tails, through, twins, unbraced, uncopied, unfolded, unlocked, unused, usual,
-    walked, which, whole,
+    added, adders, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained,
+    changed, direct, fields, first, flat, function_names, gathered, goes_last, guarded, guards, hashes,
+    holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name,
+    otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated, root, selected,
+    shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins, unbraced,
+    uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -761,11 +761,12 @@ impl Oracle<'_> {
         let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
+        let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
         let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
         let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
         let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
         let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
-        let again = [certain, assured, sure, repeated, plain, maybe, one_name];
+        let again = [certain, assured, sure, guarded, repeated, plain, maybe, one_name];
         let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
         let main = self.used(main, &support)?;
         let uncalled: Step = &|main, support| Some((unused::uncalled(main)?, support));
@@ -839,6 +840,10 @@ impl Oracle<'_> {
         let chained: Step = &|main, support| Some((chained::chained(main)?, support));
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
+        let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
+        let branches: Step = &|main, support| Some((branches::branches(main)?, support));
+        let adders: Step = &|main, support| Some((adders::adders(main)?, support));
+        let selected: Step = &|main, support| Some((selected::selected(main)?, support));
         let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
         let made: Step = &|main, support| Some((maker::made(main, true)?, support));
         let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
@@ -931,14 +936,16 @@ impl Oracle<'_> {
             looked,
             stripped,
             sure,
+            guarded,
             repeated,
+            branches,
             plain,
         ];
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, owned, plain, released,
-            one_name, asides, lone, spelled, unbraced,
+            adders, pieces, names, placed, adders, fields, maybe, cloned, kept, fields, defaults, mostly,
+            owned, plain, released, one_name, asides, lone, selected, spelled, unbraced,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;

@@ -149,6 +149,9 @@ A chain of calls that each give the object back is a step at a time
 builder, or any other object, hands on when nobody uses it any more, a list or an object of the
 program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.rs)):
 `fn build(self) -> Machine { Machine { engine: self.engine, stops: self.stops } }`.
+An object that another one keeps only to ask it for one field that never changes is not kept, but what
+the field holds is ([`instead.rs`](../crates/central/src/instead.rs)): the run of a task, an object of
+an inner class in Java, has the task's `plan`, not the task.
 Whoever gets one with a call that gives it back, `builder.any_of("*_").build()`, has the same object.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
@@ -182,7 +185,8 @@ constructor checks what it is given, if it finds nothing wrong. What a block of 
 asks for it counts as written out. A number or a text that the program works out at the start, from
 nothing but itself, is worked out by the porter
 ([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`, and so is
-what the constructor of an `enum` finds for each of its constants. What
+what the constructor of an `enum` finds for each of its constants. Constants of several classes that have
+one name and one value are one ([`once.rs`](../crates/central/src/constants/once.rs)). What
 is made at the start and never changes after that is a `static`, in a `LazyLock` where code has to
 make it ([`unchanged.rs`](../crates/central/src/unchanged.rs)); only what changes belongs to what the
 program shares.
@@ -236,7 +240,8 @@ over the same constants, there is a shorter method for them
 would know twice, such as the action that an inner class is made in and that its superclass keeps
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
-`Unit { id, weapon: Weapon { unit_id: id } }`.
+`Unit { id, weapon: Weapon { unit_id: id } }`. The object that one of an inner class is made in is called
+what it is ([`around.rs`](../crates/central/src/around.rs)): the `oven` of a timer.
 What belongs to an object that is at hand wherever it is used does not keep it
 ([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
 walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
@@ -320,7 +325,8 @@ one name, where `let unit = target;` gave it a second one
 ([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
 push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
 `target2` is `target` where nothing needs
-the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
+the other any more, as `unit_shot_speed` is `speed` where nothing else has that name
+([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
 called after what it is ([`this.rs`](../crates/central/src/generate/this.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
@@ -330,6 +336,8 @@ as given ([`certain.rs`](../crates/central/src/generate/certain.rs)); what is on
 once, `let target = target.unwrap();`, where it is needed first
 ([`assured.rs`](../crates/central/src/generate/assured.rs)), or named by the test that asks whether it is
 there ([`sure.rs`](../crates/central/src/generate/sure.rs)): `if let Some(target) = target && self.near(target)`.
+Where the test leaves if it is not there, what comes after it has it by that name
+([`guarded.rs`](../crates/central/src/generate/guarded.rs)): `let Some(action) = &data.on_hit else { return };`.
 In the same way, code that knows what
 kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
 shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
@@ -360,9 +368,12 @@ that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.s
 ([`stripped.rs`](../crates/central/src/generate/stripped.rs)); and what is made of a value that may be missing
 is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/generate/maybe.rs)). The
 objects that live in such a list are made like any others, and one function puts them there:
-`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
+`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)), which
+code that did so itself calls as well, and which there is where the same empty list is added in three
+places or more ([`adders.rs`](../crates/central/src/generate/adders.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
-`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); a value that is only there to go into an object
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)), and names those that it
+adds to another object, `Config { key, range, ..Config::for_unit(data) }`; a value that is only there to go into an object
 stands in it ([`placed.rs`](../crates/central/src/generate/placed.rs)); one that has most of
 what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
 in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
@@ -370,9 +381,14 @@ and functions that have become the same are one ([`twins.rs`](../crates/central/
 choice within a test is one more test, and a turn or a block that ends by itself does not say so
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
-`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, and a table of bytes that are letters is `*b"ACGT"`
-([`spelled.rs`](../crates/central/src/generate/spelled.rs)). An arm that only leaves has no braces,
-`']' => return true,` ([`unbraced.rs`](../crates/central/src/generate/unbraced.rs)). Rustc is asked about what comes of all steps
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, a table of bytes that are letters is `*b"ACGT"`
+([`spelled.rs`](../crates/central/src/generate/spelled.rs)), and nothing stands for what an `if false`
+holds. Variables that each way of a choice fills in get their values from it
+([`branches.rs`](../crates/central/src/generate/branches.rs)),
+`let (x, y) = if near { (a.x, a.y) } else { (b.x, b.y) };`, and three or more tests of one value against
+constants are a `match` ([`selected.rs`](../crates/central/src/generate/selected.rs)). An arm that only
+leaves has no braces, `']' => return true,`
+([`unbraced.rs`](../crates/central/src/generate/unbraced.rs)). Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
@@ -393,7 +409,7 @@ one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who
 and not from the classes and packages of the program: a function goes to what uses it or to the type
 that it is about, and the methods of a type that is larger than a file go to the subjects that they
 belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
-its types or functions have in common. Where there are more than 24, those that have the most to do with
+its types or functions have in common. A constant that many files use is in `main.rs`. Where there are more than 24, those that have the most to do with
 one another share a directory, which is called after the one that the others name the most: `battle.rs`,
 `battle/launch.rs`, `battle/impact.rs`. `--one-file` keeps all in `main.rs`, as does printing.
 

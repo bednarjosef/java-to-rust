@@ -33,6 +33,9 @@ const MANY: usize = 24;
 const FEWEST: usize = 4;
 const FULL: usize = 14;
 
+/// How many files name a constant that is none's.
+const SHARED: usize = 5;
+
 /// What a program is once it is in several files.
 pub struct Apart {
     pub main: String,
@@ -643,10 +646,38 @@ impl<'a> Program<'a> {
                 }
             }
         }
+        self.share_constants(&mut homes);
         homes.retain(|h| !h.is_empty());
         homes.iter_mut().for_each(|h| h.sort_unstable());
         homes.sort_by_key(|h| (!h.contains(&self.main), h[0]));
         homes
+    }
+
+    /// Puts a constant that many files name, and none much more than the others, with the main function,
+    /// so that it is `crate::TICK_MS` in all of them.
+    fn share_constants(&self, homes: &mut [Vec<usize>]) {
+        let mut home = vec![0; self.units.len()];
+        for (i, h) in homes.iter().enumerate() {
+            h.iter().for_each(|n| home[*n] = i);
+        }
+        let mut by: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
+        for (n, u) in self.units.iter().enumerate() {
+            for other in u.names.own.iter().filter_map(|name| self.declared.get(name)) {
+                *by.entry(*other).or_default().entry(home[n]).or_default() += 1;
+            }
+        }
+        let main = home[self.main];
+        for (n, by) in by {
+            let is_constant = |name: &String| !name.contains(|c: char| c.is_lowercase());
+            if home[n] != main
+                && self.units[n].name.as_ref().is_some_and(is_constant)
+                && by.len() >= SHARED
+                && by.values().max().is_some_and(|most| most * 2 < by.values().sum())
+            {
+                homes[home[n]].retain(|other| *other != n);
+                homes[main].push(n);
+            }
+        }
     }
 
     /// The names of the files, with the directories that they are in if there are many.
@@ -1226,6 +1257,23 @@ mod tests {
     #[test]
     fn a_small_program_has_one_file() {
         assert!(apart(Path::new("nowhere"), "fn main() {}\n", None, &[], &[], &|_| ()).is_none());
+    }
+
+    #[test]
+    fn a_constant_of_many_files_is_with_the_main_function() {
+        let mut text = String::from("const TICK: i32 = 50;\nconst HELD: i32 = 9;\n");
+        for i in 0..6 {
+            text.push_str(&format!("fn step_{i}() -> i32 {{\n    TICK\n}}\n"));
+        }
+        text.push_str("fn hold() -> i32 {\n    HELD\n}\nfn main() {\n    hold();\n}\n");
+        let file = parsed(&text).expect("it is Rust");
+        let program = Program::new(&text, &file).expect("it has a main function");
+        let main = program.main;
+        // Both constants are in the file of the first function.
+        let mut homes: Vec<Vec<usize>> = vec![vec![main], vec![0, 1, 2]];
+        homes.extend((3..main).map(|n| vec![n]));
+        program.share_constants(&mut homes);
+        assert_eq!((&homes[0], &homes[1]), (&vec![main, 0], &vec![1, 2]));
     }
 
     #[test]

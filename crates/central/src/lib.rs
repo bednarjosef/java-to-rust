@@ -22,6 +22,7 @@ mod always;
 mod among;
 mod any_kind;
 mod apart;
+mod around;
 mod asked;
 mod begun;
 mod belongs;
@@ -77,6 +78,7 @@ mod handed;
 mod heads;
 mod held;
 mod infer;
+mod instead;
 pub mod ir;
 mod iterators;
 mod its_own;
@@ -397,11 +399,11 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        added, alike, apart, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
-        fields, flat, function_names, gathered, goes_last, guards, heads, itself, locks, lone, looked,
-        lookups, maker, matched, maybe, one_name, otherwise, passes_on, peeks, pieces, placed, plainly,
-        repeated, shorter, spared, spelled, steady, stripped, sure, tails, through, twins, unbraced,
-        unlocked, unused, usual, walked, which, whole,
+        added, adders, alike, apart, asides, assured, attempted, branches, cases, caught, certain, chained,
+        changed, direct, fields, flat, function_names, gathered, goes_last, guarded, guards, heads, itself,
+        locks, lone, looked, lookups, maker, matched, maybe, one_name, otherwise, passes_on, peeks, pieces,
+        placed, plainly, repeated, selected, shorter, spared, spelled, steady, stripped, sure, tails,
+        through, twins, unbraced, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -430,6 +432,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "parts" => steady::parts(text, &none),
         "placed" => placed::placed(text),
         "spared" => spared::spared(text),
+        "adders" => adders::adders(text),
+        "selected" => selected::selected(text),
+        "guarded" => guarded::guarded(text),
+        "branches" => branches::branches(text),
         "spelled" => spelled::spelled(text),
         "sure" => sure::sure(text),
         "unbraced" => unbraced::unbraced(text),
@@ -921,6 +927,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("turned", turned::improve),
         ("carried", carried::improve),
         ("ordered", ordered::improve),
+        ("instead", instead::improve),
         ("twice", twice::improve),
         ("given", given::improve),
         ("spent", spent::improve),
@@ -958,6 +965,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     passed_step("  missing");
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("around", &mut out, around::improve);
     left::pass("young", &mut out, |p| {
         young::share(p);
         true
