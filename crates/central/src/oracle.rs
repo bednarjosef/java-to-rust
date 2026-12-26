@@ -15,7 +15,7 @@ use crate::generate::{
     added, alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
     holders, iterated, locks, looked, lookups, maker, maybe, methods, named, one_name, otherwise, outright,
     parted, plainly, root, shorter, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked,
-    usual, whole,
+    unused, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -236,6 +236,11 @@ pub fn settle(
     passed_step("methods of the parts that they are about");
     let main = oracle.narrowed(main, &support, &pools)?;
     passed_step("functions that take what they need");
+    let used = |main: String, support: &Option<String>| {
+        oracle.where_fine(main, support, &|main, refused| unused::unused(main, support.as_deref(), refused))
+    };
+    let main = used(main, &support)?;
+    passed_step("what nothing uses");
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
@@ -313,6 +318,7 @@ pub fn settle(
         one_name,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
+    let main = used(main, &support)?;
     let main = named::plain(&main).unwrap_or(main);
     let main = plainly::without_gaps(&main).unwrap_or(main);
     passed_step("names and constructors");

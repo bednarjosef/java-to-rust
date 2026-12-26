@@ -31,6 +31,10 @@ how the result came about, and `--help` lists the rest. Where something is an `O
 should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
 it on, back to the one where nothing is there.
 
+For work on the steps that make the Rust read well, `CENTRAL_STEP=one_name target/debug/central main.rs`
+prints what one of them makes of a Rust program, without rustc's word on it (the names are in `step` of
+[`lib.rs`](../crates/central/src/lib.rs)).
+
 ## What a front end gives
 
 One JSON object, the `Program` of [`ir.rs`](../crates/central/src/ir.rs), which is the whole
@@ -212,7 +216,11 @@ is still known, so that the rest of the program is written as if it were there.
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
-field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
+field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
+goes: the parameters that a function never reads, at every place that calls it, functions that do nothing,
+and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
+one name, where `let unit = target;` gave it a second one, and `target2` is `target` where nothing needs the
+other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function

@@ -356,6 +356,26 @@ impl Output {
     }
 }
 
+/// For work on the porter: a Rust program after one of the steps that make it read well, if it does
+/// anything to it.
+pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
+    use generate::{direct, one_name, otherwise, plainly, shorter, steady, tails, unused};
+    let none = HashSet::new();
+    match name {
+        "direct" => direct::direct(text),
+        "elements" => steady::elements(text, &none),
+        "lent" => steady::lent(text, &none),
+        "one_name" => one_name::one_name(text),
+        "otherwise" => otherwise::otherwise(text),
+        "plainly" => plainly::plainly(text),
+        "shorter" => shorter::shorter(text),
+        "steady" => steady::steady(text, &none),
+        "tails" => tails::tails(text),
+        "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
+        _ => None,
+    }
+}
+
 /// The user's directory for what can be made again.
 pub fn cache() -> PathBuf {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);

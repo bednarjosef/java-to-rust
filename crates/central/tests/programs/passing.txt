@@ -826,6 +826,7 @@ whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/QueriesOfWorld
 whole-program/QueuesOfSharedObjects
+whole-program/QuietHooks
 whole-program/RangesAndCollectors
 whole-program/ReadAtOnce
 whole-program/ReadBeforeGivenAway

@@ -84,6 +84,7 @@ mod types;
 mod unchanged;
 pub mod unfolded;
 pub mod unlocked;
+pub mod unused;
 pub mod usual;
 pub mod whole;
 

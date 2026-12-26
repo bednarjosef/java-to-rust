@@ -219,6 +219,11 @@ impl<'a> Locals<'a> {
         &self.of
     }
 
+    /// Whether the name stands for a local at the place.
+    pub fn has(&self, name: &str, place: usize) -> bool {
+        self.all.iter().any(|l| l.name == name && l.from <= place && place < l.to)
+    }
+
     pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {
         let mut locals = Locals { of: of.to_string(), all: Vec::new() };
         for input in &sig.inputs {
