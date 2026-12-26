@@ -1271,7 +1271,10 @@ impl Gen<'_> {
         }
         self.ret = ret;
         if self.world_of(&key) > 0 {
-            self.error(format!("{method} of {first}, which uses the world where Rust gives it none"));
+            let what = format!("{method} of {first}, which uses the world where Rust gives it none");
+            // Whichever of them it is that does.
+            let methods = owners.iter().map(|(c, _)| (c.clone(), method.to_string())).collect();
+            self.error_in(what, methods);
         }
         let copy = self.plan.families[i].copy;
         let names: Vec<String> = if other.is_empty() {
@@ -1471,6 +1474,9 @@ impl Gen<'_> {
                 self.method = (c.clone(), k.ctor.clone());
                 self.line = k.args.first().map_or(m.line, |a| a.line);
                 let body = m.body.unwrap_or_default();
+                if left_open(&body).is_some() {
+                    continue;
+                }
                 let plan = construct::plan(&body);
                 if !plan.rest.is_empty() || plan.parts.iter().any(|p| matches!(p, Part::Code(_))) {
                     self.error("an enum whose constructor does more than fill in its fields");
@@ -1491,6 +1497,9 @@ impl Gen<'_> {
             return self.empty_place(t, null);
         };
         let body = m.body.unwrap_or_default();
+        if let Some(marker) = left_open(&body) {
+            return self.val(marker, false).code;
+        }
         let plan = construct::plan(&body);
         if !plan.rest.is_empty() || plan.parts.iter().any(|p| matches!(p, Part::Code(_))) {
             return self.error("an enum whose constructor does more than fill in its fields");
@@ -2376,4 +2385,12 @@ fn lent(parts: &[String]) -> Vec<String> {
 /// A struct with the fields, which has the same `derives` as what it is a part of.
 fn struct_text(derives: &str, name: &str, fields: &[String]) -> String {
     format!("{derives}struct {name} {{\n{},\n}}\n\n", fields.join(",\n"))
+}
+
+/// The marker of a method that is left open, which is all of its body then.
+fn left_open(body: &[Stmt]) -> Option<&Expr> {
+    match body {
+        [Stmt { kind: StmtKind::Expr(e), .. }] => crate::left::marker(e).map(|_| e),
+        _ => None,
+    }
 }

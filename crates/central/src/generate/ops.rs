@@ -1070,6 +1070,7 @@ impl Gen<'_> {
                 return;
             }
             if self.derives.entry(index).or_default().insert(what) {
+                let before = std::mem::take(&mut self.errors);
                 let classes: std::collections::BTreeSet<String> =
                     family.members.iter().flat_map(|m| super::lineage(self.p, m)).collect();
                 for m in classes {
@@ -1077,6 +1078,14 @@ impl Gen<'_> {
                         self.need(self.f.fields[&(m.clone(), x.name)], what, depth + 1);
                     }
                 }
+                let mut errors = std::mem::replace(&mut self.errors, before);
+                if !errors.is_empty() {
+                    self.refused.insert((index, what), errors.iter().map(|e| e.what.clone()).collect());
+                    self.errors.append(&mut errors);
+                }
+            } else if let Some(refused) = self.refused.get(&(index, what)).cloned() {
+                // Here as well: each place is left open by itself.
+                refused.into_iter().for_each(|what| _ = self.error(what));
             }
             return;
         }
