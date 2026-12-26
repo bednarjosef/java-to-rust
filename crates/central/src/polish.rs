@@ -3,6 +3,7 @@
 
 mod elements;
 mod functions;
+mod impls;
 mod inferred;
 mod leftover;
 mod lifetimes;
@@ -117,6 +118,8 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     let texts = inferred::fewer(directory, texts, externs);
     crate::passed_step("  types that rustc knows");
     let texts = lifetimes::shorter(directory, texts, externs);
+    let texts = impls::needed(directory, texts, externs);
+    crate::passed_step("  helpers for the types that need them");
     // What came of all that can be said more simply, too.
     let last = looked(&texts).map(|seen| apart(seen.changes)).unwrap_or_default();
     if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
