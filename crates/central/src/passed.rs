@@ -128,7 +128,7 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
     let mut of_group: HashMap<&MethodKey, Vec<&MethodKey>> = HashMap::new();
     groups.iter().for_each(|(k, g)| of_group.entry(g).or_default().push(k));
     let bodies = |g: &MethodKey| -> BTreeSet<MethodKey> {
-        of_group[g].iter().filter(|k| p.methods.contains_key(*k)).map(|k| (*k).clone()).collect()
+        of_group[g].iter().filter(|k| p.methods.contains_key::<MethodKey>(*k)).map(|k| (*k).clone()).collect()
     };
     let mut sites: BTreeMap<MethodKey, Vec<Site>> = BTreeMap::new();
     // What is not only called from the bodies of methods keeps its parameters.

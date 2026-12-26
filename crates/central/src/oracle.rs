@@ -83,8 +83,6 @@ struct Oracle<'a> {
     /// The repairs of a draft that was refused before rustc saw it.
     refused: RefCell<HashSet<Repair>>,
     goes_on: Cell<bool>,
-    /// The functions of the program are only known from before it was written another way.
-    guessed: Cell<bool>,
     large: bool,
 }
 
@@ -122,7 +120,6 @@ pub fn settle(
     facts: &Facts,
     options: &Options,
     known: &mut HashSet<Repair>,
-    wanted: &mut Vec<Wanted>,
     instead: &mut dyn FnMut(Ask) -> Answer,
 ) -> Result<Option<Output>, Refusal> {
     let output = |main: String, support: Option<String>, open: Vec<Open>| Output {
@@ -157,11 +154,10 @@ pub fn settle(
         calls,
         refused: RefCell::default(),
         goes_on: Cell::new(large),
-        guessed: Cell::new(false),
         large,
     };
     if options.unchecked {
-        let draft = oracle.draft(HashSet::new())?;
+        let draft = oracle.draft(HashSet::new(), &mut |_| Answer::No)?.done();
         let open = open(&draft);
         return Ok(Some(output(
             format(&methods::unmarked(&without_marks(&draft.written.main))),
@@ -169,19 +165,7 @@ pub fn settle(
             open,
         )));
     }
-    // What the program had before it was written another way is mostly what it has now.
-    let there = |w: &Wanted| match w {
-        Wanted::Method(k) => closed.methods.contains_key(k),
-        Wanted::Dispatch(..) => true,
-        _ => false,
-    };
-    wanted.retain(there);
-    oracle.guessed.set(!wanted.is_empty());
-    oracle.found.lock().expect("nothing fails while it holds this").wanted = std::mem::take(wanted);
     let repaired = oracle.repaired(std::mem::take(known), &HashSet::new(), ROUNDS, instead);
-    if large {
-        wanted.clone_from(&oracle.found.lock().expect("nothing fails while it holds this").wanted);
-    }
     if repaired.is_err() {
         *known = oracle.refused.take();
     }
@@ -344,6 +328,23 @@ pub fn settle(
 /// Gives the program with other functions, all but the refused ones, and which are new.
 type Act<'a> = &'a dyn Fn(&str, &HashSet<String>) -> Option<(String, HashSet<String>)>;
 
+/// What comes of writing a program.
+enum Drafted {
+    Done(Box<Draft>),
+    /// There is another way to write the program; and the decisions that were moved so far.
+    Instead(HashSet<Repair>),
+}
+
+impl Drafted {
+    /// The text, where nobody has another way.
+    fn done(self) -> Draft {
+        match self {
+            Drafted::Done(draft) => *draft,
+            Drafted::Instead(_) => unreachable!("nobody has another way"),
+        }
+    }
+}
+
 /// What becomes of a program whose decisions are moved until rustc accepts it.
 enum Repaired {
     Fine(Draft, Checked),
@@ -365,7 +366,13 @@ impl Oracle<'_> {
         Links::find(self.closed, self.facts, &Plan::new(self.closed, self.facts, decisions))
     }
 
-    fn draft(&self, repairs: HashSet<Repair>) -> Result<Draft, Refusal> {
+    /// The text by these decisions and what else they come to. `instead` is asked early on whether what
+    /// a large program does not need changes it.
+    fn draft(
+        &self,
+        repairs: HashSet<Repair>,
+        instead: &mut dyn FnMut(Ask) -> Answer,
+    ) -> Result<Drafted, Refusal> {
         let (share, found) = (self.share.get(), self.found.clone());
         // What a repair needs of the other decisions is found again only where few have to be.
         // Where other objects are shared than before, what the methods need of them is another matter.
@@ -392,7 +399,8 @@ impl Oracle<'_> {
         }
         // Whether writing the functions of the last text has shown nothing new.
         let mut settled = !self.large || decisions.known().wanted.is_empty();
-        let mut guess = self.guessed.take().then(|| decisions.known().wanted.clone());
+        // Any text of the program is about the same things, also the first one.
+        let mut ask = self.large;
         for _ in 0..ROUNDS {
             if !settled {
                 old = decisions.clone();
@@ -421,13 +429,12 @@ impl Oracle<'_> {
             let written = Gen::new(self.closed, self.facts, &mut decisions).finish();
             decisions.spread_world(&mut calls);
             crate::passed_step(&format!("  a draft, with {} decisions", decisions.count()));
-            // One that is gone may have decided something.
-            if let Some(guess) = guess.take()
-                && guess.iter().any(|w| !decisions.known().wanted.contains(w))
-            {
-                decisions = again(decisions);
-                (settled, some) = (false, None);
-                continue;
+            if ask && written.is_ok() {
+                ask = false;
+                let (looked_at, asked) = self.asked(&decisions);
+                if instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes {
+                    return Ok(Drafted::Instead(decisions.repairs));
+                }
             }
             if !decisions.changed {
                 if written.is_err() {
@@ -458,7 +465,7 @@ impl Oracle<'_> {
                     self.last.replace(decisions.clone());
                     self.calls.replace(calls);
                 }
-                return Ok(Draft { repairs, written, support, shares, decisions });
+                return Ok(Drafted::Done(Box::new(Draft { repairs, written, support, shares, decisions })));
             }
             if self.large {
                 self.say(|| format!("the draft moved others: {}", decisions.others(&old).join(", ")));
@@ -470,8 +477,7 @@ impl Oracle<'_> {
     }
 
     /// The classes whose objects the draft looks at as a whole, and the methods that it asks for.
-    fn asked(&self, draft: &Draft) -> (HashSet<String>, HashSet<MethodKey>) {
-        let decisions = draft.decisions.as_ref().expect("those of a large program are kept");
+    fn asked(&self, decisions: &Decisions) -> (HashSet<String>, HashSet<MethodKey>) {
         let plan = Plan::new(self.closed, self.facts, decisions);
         let known = decisions.known();
         let mut families = HashSet::new();
@@ -508,7 +514,11 @@ impl Oracle<'_> {
         let mut wrong: HashMap<MethodKey, usize> = HashMap::new();
         for round in 0..rounds {
             let before = repairs.clone();
-            let draft = self.draft(repairs)?;
+            let mut early = |ask: Ask| if round == 0 { instead(ask) } else { Answer::No };
+            let draft = match self.draft(repairs, &mut early)? {
+                Drafted::Done(draft) => *draft,
+                Drafted::Instead(repairs) => return Ok(Repaired::Instead(repairs)),
+            };
             for r in &draft.repairs {
                 // What a pool lends is lent in one way.
                 if let Repair::PoolNode(node) = r
@@ -521,13 +531,6 @@ impl Oracle<'_> {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
                 if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {
                     return Ok(Repaired::Instead(HashSet::new()));
-                }
-            }
-            if self.large && round == 0 {
-                // What rustc would find in the end, and only then.
-                let (looked_at, asked) = self.asked(&draft);
-                if instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes {
-                    return Ok(Repaired::Instead(draft.repairs));
                 }
             }
             let mut checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -695,7 +698,7 @@ impl Oracle<'_> {
                 });
                 // In a large program, most of what was decided for the best one holds without them.
                 self.last.replace(best.decisions.clone());
-                let draft = self.draft(fewer);
+                let draft = self.draft(fewer, &mut |_| Answer::No).map(Drafted::done);
                 // Writing the program can ask for a repair by itself.
                 match draft {
                     Ok(draft) if draft.cost() < best.cost() => drafts.push((group, draft)),

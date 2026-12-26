@@ -411,7 +411,9 @@ impl<'a> Flows<'a> {
                 }
             }
             ExprKind::NewArray(_) => {
-                self.missing.insert(Place::Element);
+                if holds_texts(&e.ty) {
+                    self.missing.insert(Place::Element);
+                }
                 children(e, &mut |x| self.value(x, &Use::Shown), &mut |_| {});
             }
             ExprKind::Items(items) => {
@@ -462,6 +464,11 @@ impl<'a> Flows<'a> {
             }
         }
     }
+}
+
+/// Whether it is an array of texts, or of such arrays.
+fn holds_texts(ty: &Type) -> bool {
+    matches!(ty, Type::Array(t) if **t == Type::Str || holds_texts(t))
 }
 
 fn spread<'q>(from: &'q HashSet<Place>, next: impl Fn(&Place) -> Vec<&'q Place>) -> HashSet<Place> {

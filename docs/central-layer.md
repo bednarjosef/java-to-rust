@@ -27,7 +27,9 @@ target/release/central Program.java --run              # builds it and runs it
 ```
 
 `--survey` counts what stands in the way of a large program without translating it, `--explain` says
-how the result came about, and `--help` lists the rest.
+how the result came about, and `--help` lists the rest. Where something is an `Option` in the Rust and
+should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
+it on, back to the one where nothing is there.
 
 ## What a front end gives
 
@@ -95,7 +97,8 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with.
+used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
+always does ([`flags.rs`](../crates/central/src/flags.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions

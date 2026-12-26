@@ -479,13 +479,17 @@ impl Closed {
 
     /// The class that `class` gets `method` from: itself, else its superclass, else an interface.
     pub fn implementation(&self, class: &str, method: &str) -> Option<String> {
-        let key = (class.to_string(), method.to_string());
-        if self.methods.get(&key).is_some_and(|m| m.body.is_some()) {
-            return Some(class.to_string());
+        self.runs(class, method).map(str::to_string)
+    }
+
+    /// The class whose code runs when an object of `class` is asked for the method.
+    fn runs<'a>(&'a self, class: &'a str, method: &str) -> Option<&'a str> {
+        if self.methods.get(&(class, method) as &dyn Names).is_some_and(|m| m.body.is_some()) {
+            return Some(class);
         }
         let supers = &self.classes.get(class)?.supers;
         supers.iter().find_map(|s| match s {
-            Type::Class(n, _) => self.implementation(n, method),
+            Type::Class(n, _) => self.runs(n, method),
             _ => None,
         })
     }
@@ -534,6 +538,49 @@ impl Closed {
             Type::Class(n, _) => self.declaring(n, name),
             _ => None,
         })
+    }
+}
+
+/// A class and a method, to look for what is known by a [`MethodKey`] without making one.
+trait Names {
+    fn names(&self) -> (&str, &str);
+}
+
+impl Names for MethodKey {
+    fn names(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl Names for (&str, &str) {
+    fn names(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn Names + 'a> for MethodKey {
+    fn borrow(&self) -> &(dyn Names + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn Names + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.names() == other.names()
+    }
+}
+
+impl Eq for dyn Names + '_ {}
+
+impl PartialOrd for dyn Names + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn Names + '_ {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.names().cmp(&other.names())
     }
 }
 
