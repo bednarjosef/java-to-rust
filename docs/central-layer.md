@@ -219,8 +219,9 @@ for one part after the other is taken apart once, `let Order::Timer { rounds, th
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, functions that do nothing,
 and what was only worked out for them ([`unused.rs`](../crates/central/src/generate/unused.rs)); a value has
-one name, where `let unit = target;` gave it a second one, and `target2` is `target` where nothing needs the
-other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
+one name, where `let unit = target;` gave it a second one
+([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and `target2` is `target` where nothing needs
+the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
@@ -232,7 +233,9 @@ begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
 ([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
 `bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
-functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); if
+many functions go such a way, it is a method, `self.body(order)`
+([`through.rs`](../crates/central/src/generate/through.rs)); and
 statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
 until something else needs the list
 ([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
@@ -253,7 +256,8 @@ choice within a test is one more test, and a turn or a block that ends by itself
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
 `level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
-that each fails after, and they go through the others without it
+that each fails after, and they go through the others without it, or with it in those of their blocks
+where it is fine, if its places have nothing to do with each other
 ([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
 suggestion that the program does not build with is found by the function that the error is in, all such
 functions at once.

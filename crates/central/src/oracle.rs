@@ -15,7 +15,8 @@ use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
     methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
-    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, unused, usual, whole,
+    spared, stacks, steady, stripped, syntax, tails, through, twins, unfolded, unlocked, unused, usual,
+    whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -284,6 +285,9 @@ pub fn settle(
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
+    let ways = |main: &str, what| Some(through::through(main, what, &HashSet::new())?.0);
+    let ways_to: Step = &|main, support| Some((ways(main, through::What::Values)?, support));
+    let ways_lent: Step = &|main, support| Some((ways(main, through::What::Loans)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
     let spared: Step = &|main, support| Some((spared::spared(main)?, support));
@@ -320,19 +324,12 @@ pub fn settle(
         stripped,
         repeated,
         plain,
-        maybe,
-        pieces,
-        names,
-        fields,
-        maybe,
-        cloned,
-        kept,
-        defaults,
-        plain,
-        released,
-        one_name,
     ];
-    let (main, support) = oracle.stepped(main, support, &steps)?;
+    // Each place that these change is a matter of its own.
+    let singly = [ways_to, ways_lent, maybe];
+    let last = [pieces, names, fields, maybe, cloned, kept, defaults, plain, released, one_name];
+    let (main, support) =
+        oracle.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
     let main = used(main, &support)?;
     let main = named::plain(&main).unwrap_or(main);
     let main = plainly::without_gaps(&main).unwrap_or(main);
@@ -1022,7 +1019,7 @@ impl Oracle<'_> {
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
         let twins: Step = &|main, support| Some((twins::merged(main)?, support));
-        let (main, support) = self.stepped(main, support, &[alike, twins, quick])?;
+        let (main, support) = self.stepped(main, support, &[(&[alike, twins, quick], false)])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");

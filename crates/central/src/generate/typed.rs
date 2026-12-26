@@ -72,6 +72,11 @@ impl Types {
         self.fields.get(of)?.get(name)
     }
 
+    /// What a method of a type gives.
+    pub fn gives(&self, of: &str, method: &str) -> Option<Type> {
+        Some(plain(own(self.returns.get(&(of.to_string(), method.to_string()))?, of)))
+    }
+
     /// The structs that have such a field.
     pub fn with(&self, field: &str) -> Vec<String> {
         self.fields.iter().filter(|(_, f)| f.contains_key(field)).map(|(of, _)| of.clone()).collect()

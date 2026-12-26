@@ -363,8 +363,11 @@ impl Output {
 /// For work on the porter: a Rust program after one of the steps that make it read well, if it does
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
-    use generate::{direct, one_name, otherwise, plainly, shorter, steady, tails, unused};
+    use generate::{
+        direct, one_name, otherwise, plainly, repeated, shorter, steady, tails, through, unused,
+    };
     let none = HashSet::new();
+    let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
     match name {
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
@@ -372,9 +375,12 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "one_name" => one_name::one_name(text),
         "otherwise" => otherwise::otherwise(text),
         "plainly" => plainly::plainly(text),
+        "repeated" => repeated::repeated(text),
         "shorter" => shorter::shorter(text),
         "steady" => steady::steady(text, &none),
         "tails" => tails::tails(text),
+        "through" => ways(through::What::Values),
+        "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
         _ => None,
     }
