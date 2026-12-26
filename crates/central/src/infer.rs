@@ -2730,7 +2730,7 @@ impl Infer<'_> {
                 self.mark(r.dynamic);
                 if name == "match.maybe" { self.missing(r) } else { r }
             }
-            "json.get" | "json.get_at" | "path.parent" => {
+            "json.get" | "json.get_at" | "path.parent" | "path.root" => {
                 let r = out(self);
                 self.missing(r)
             }

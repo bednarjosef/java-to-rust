@@ -2185,10 +2185,12 @@ impl Gen<'_> {
         Some((self.adapt_ref(&v, false), true))
     }
 
-    /// Whether `e` is a part of a text that is made for it alone, and gone after it.
+    /// Whether `e` is a part of a text or a path that is made for it alone, and gone after it.
     fn passing(&mut self, e: &Expr) -> bool {
         let ExprKind::Op(_, args) = &e.kind else { return false };
-        let Some(of) = args.first().filter(|a| self.is_text(self.f.of(a))) else { return false };
+        let path = |g: &Self, t: Ty| matches!(g.f.shape(t), Shape::Lib(name) if name == "Path");
+        let lends = |t: Ty| self.is_text(t) || path(self, t);
+        let Some(of) = args.first().filter(|a| lends(self.f.of(a))) else { return false };
         let v = self.val(of, false);
         v.mode == Mode::Own && !self.is_copy(v.ty) || self.passing(of)
     }

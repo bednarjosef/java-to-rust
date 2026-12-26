@@ -806,6 +806,7 @@ whole-program/NamedInTests
 whole-program/NamesGivenLater
 whole-program/NamesInSets
 whole-program/NamesInText
+whole-program/NamesOfPlaces
 whole-program/NamesOfTraits
 whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
@@ -860,6 +861,7 @@ whole-program/PartsNamed
 whole-program/PartsOfArrays
 whole-program/PartsOfOthers
 whole-program/PassedAlong
+whole-program/PathsLent
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
@@ -990,6 +992,7 @@ whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalkedAsStream
 whole-program/WalkedOn
+whole-program/WalksOfTrees
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WaysToBegin

@@ -244,7 +244,7 @@ final class ClassLowering {
                 case "json.array" -> Json.tuple("List", DOCUMENT);
                 case "map.keys" -> Json.tuple("Set", "\"Str\"");
                 case "map.entries" -> Json.tuple("Set", Json.tuple("Entry", "\"Str\"", DOCUMENT));
-                case "path.name" -> Json.tuple("Lib", "\"Path\"");
+                case "path.name", "path.absolute" -> Json.tuple("Lib", "\"Path\"");
                 case "fs.read_text" -> "\"Str\"";
                 case "lines.all" -> Json.tuple("List", "\"Str\"");
                 default -> throw new IllegalStateException(names[i]);
@@ -1143,6 +1143,9 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
             }
+            if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.contentEquals("pathSeparator")) {
+                return literal(":", JavaFrontend.symbols.stringType, at);
+            }
             if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.toString().startsWith("separator")) {
                 return op(type(v.type), at, v.name.contentEquals("separator") ? "path.separator" : "path.separator_char", List.of());
             }
@@ -1597,6 +1600,15 @@ final class ClassLowering {
         if (sym.owner.getQualifiedName().contentEquals("java.nio.file.Files") && file(m, sym) instanceof String done) {
             return done;
         }
+        if (sym.owner.getQualifiedName().contentEquals("java.nio.file.FileSystem") && site != null && usual(site)) {
+            // The program can have no other files than those of the machine: what makes others is refused.
+            if (sym.name.contentEquals("getSeparator")) {
+                return op("\"Str\"", m, "path.separator", List.of());
+            }
+            if (sym.name.contentEquals("getPath")) {
+                return op(type(m.type), m, "path.of", arguments(m.args, sym, meth.type, m.varargsElement, m));
+            }
+        }
         if (sym.owner.getQualifiedName().contentEquals("java.util.stream.StreamSupport") && sym.name.contentEquals("stream") && m.args.size() == 2) {
             return streamed(m, TreeInfo.skipParens(m.args.head), m.type);
         }
@@ -1615,9 +1627,22 @@ final class ClassLowering {
                 m.args, m.type, isSuper);
     }
 
+    /** Whether this only asks for the files of the machine: {@code FileSystems.getDefault()} or {@code path.getFileSystem()}. */
+    private static boolean usual(JCExpression files) {
+        return TreeInfo.skipParens(files) instanceof JCMethodInvocation m && m.args.isEmpty() && TreeInfo.symbol(m.meth) instanceof MethodSymbol s
+                && (s.name.contentEquals("getDefault") && s.owner.getQualifiedName().contentEquals("java.nio.file.FileSystems")
+                || s.name.contentEquals("getFileSystem") && m.meth instanceof JCFieldAccess of && LibraryCalls.steady(of.selected));
+    }
+
     /** What writes a file, by how it is to be opened, and what makes a new directory; or null for anything else. */
     private String file(JCMethodInvocation m, MethodSymbol sym) {
         String name = sym.name.toString();
+        if (m.args.size() == 2 && Set.of("exists", "notExists", "isDirectory", "isRegularFile").contains(name)
+                && TreeInfo.symbol(TreeInfo.skipParens(m.args.get(1))) instanceof VarSymbol v && v.name.contentEquals("NOFOLLOW_LINKS")) {
+            String how = name.equals("isDirectory") ? "_dir" : name.equals("isRegularFile") ? "_file" : "";
+            String there = op("\"Bool\"", m, "fs.itself" + how, List.of(value(m.args.head)));
+            return name.equals("notExists") ? expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", there)) : there;
+        }
         if (name.equals("notExists") && m.args.size() == 1) {
             return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", op("\"Bool\"", m, "fs.exists", List.of(value(m.args.head)))));
         }
@@ -3009,6 +3034,9 @@ final class ClassLowering {
         }
         if (list) {
             over = items(over, t, f.expr);
+        }
+        if (t.tsym.getQualifiedName().contentEquals("java.nio.file.Path")) {
+            over = op(Json.tuple("List", type(t)), f.expr, "path.names", List.of(over));
         }
         over = snapshot(over, t, f.expr);
         Type element = element(t);

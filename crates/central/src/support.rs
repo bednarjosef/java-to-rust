@@ -79,6 +79,9 @@ const PARTS: &[Part] = &[
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("normalized", &["normalized"], &[], file!("normalized")),
+    part("way_between", &["way_between"], &[], file!("way_between")),
+    part("names_in", &["names_in"], &[], file!("names_in")),
     part("EqualMap", &["EqualMap"], &[], file!("equal_map")),
     part("EqualSet", &["EqualSet"], &["EqualMap"], file!("equal_set")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
@@ -194,6 +197,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("NonZeroU32", "std::num::NonZeroU32"),
         ("Index", "std::ops::Index"),
         ("IndexMut", "std::ops::IndexMut"),
+        ("Component", "std::path::Component"),
+        ("Path", "std::path::Path"),
+        ("PathBuf", "std::path::PathBuf"),
         ("Rc", "std::rc::Rc"),
     ] {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {
