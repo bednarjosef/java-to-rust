@@ -2441,6 +2441,38 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
 }
 
+/// `{ let i = a; loop { .. } then i += n }`: a loop that counts, and that only its body ends.
+pub struct Endless<'a> {
+    pub name: &'a str,
+    pub start: &'a Expr,
+    pub by: i64,
+    pub label: Option<&'a str>,
+    pub body: &'a [Stmt],
+}
+
+pub fn endless(body: &[Stmt]) -> Option<Endless<'_>> {
+    let [
+        Stmt { kind: StmtKind::Let { name, init: Some(start), .. }, .. },
+        Stmt { kind: StmtKind::Loop { label, cond: None, update, body, after: false }, .. },
+    ] = body
+    else {
+        return None;
+    };
+    let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
+    let ExprKind::Update { target, op: BinOp::Add, value, .. } = &step.kind else { return None };
+    let ExprKind::Int(by @ 1..) = value.kind else { return None };
+    let is_i = matches!(&target.kind, ExprKind::Local(n) if n == name);
+    let fits = is_i && start.ty.is_int() && !crate::specialize::assigns(body, name);
+    // What is behind the loop runs only where something leaves it.
+    (fits && crate::counts::breaks(body, label.as_deref(), false)).then(|| Endless {
+        name,
+        start,
+        by,
+        label: label.as_deref(),
+        body,
+    })
+}
+
 /// Whether the character is one of a text that nothing in the loop can change: `to.charAt(0)`.
 fn stays(e: &Expr, body: &[Stmt]) -> bool {
     let ExprKind::Op(name, args) = &e.kind else { return false };

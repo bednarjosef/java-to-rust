@@ -171,7 +171,7 @@ fn stepped(body: &mut Vec<Stmt>, at: usize, whole: bool, names: &mut BTreeSet<St
 }
 
 /// Whether something in the body ends the loop. `inside`: a loop of its own is around it.
-fn breaks(body: &[Stmt], label: Option<&str>, inside: bool) -> bool {
+pub fn breaks(body: &[Stmt], label: Option<&str>, inside: bool) -> bool {
     let mut found = false;
     let mut inner = Vec::new();
     for s in body {

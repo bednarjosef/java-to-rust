@@ -2301,6 +2301,9 @@ impl Gen<'_> {
             let rust = if uses(l.body, l.name) { rust } else { "_".to_string() };
             return Some(format!("{mark}for {rust} in {round} {{\n{code}}}"));
         }
+        if let Some(l) = crate::positions::endless(body) {
+            return Some(self.endless(&l));
+        }
         let c = counted(body)?;
         if !self.steady(c.bound, c.body) {
             return None;
@@ -2391,6 +2394,35 @@ impl Gen<'_> {
         let rust = if uses(body, name) { rust } else { "_".to_string() };
         let vague = if typed { String::new() } else { self.mark(kind) };
         Some(format!("{mark}for {vague}{rust} in {range} {{\n{code}}}"))
+    }
+
+    /// `for (int i = a; ; i++)` as `for i in a..`.
+    fn endless(&mut self, l: &crate::positions::Endless) -> String {
+        let ty = self.f.locals[&(self.method.clone(), l.name.to_string())];
+        let size = self.is_position(l.name);
+        let start = if size { self.index_code(l.start) } else { self.prim(l.start) };
+        let mut start = tight(&start.0, start.1, 36);
+        let kind = Repair::Typed(self.method.clone(), l.name.to_string());
+        let typed = self.d.has(&kind);
+        if start.chars().all(|c| c.is_ascii_digit()) {
+            match size {
+                true if typed => start.push_str("_usize"),
+                false if typed || *self.f.shape(ty) != Shape::Prim(Type::I32) => {
+                    start = format!("{start}_{}", prim(&l.start.ty));
+                }
+                _ => {}
+            }
+        }
+        let items = if l.by == 1 { format!("{start}..") } else { format!("({start}..).step_by({})", l.by) };
+        let locals = self.locals.clone();
+        let natural = self.natural(l.start);
+        let rust =
+            self.declare(l.name, Local { size, natural, declared: true, ..Local::new("", Mode::Own, ty) });
+        let (mark, code) = self.looped(l.label, &[l.start], l.body, &[]);
+        self.locals = locals;
+        let rust = if uses(l.body, l.name) { rust } else { "_".to_string() };
+        let vague = if typed { String::new() } else { self.mark(kind) };
+        format!("{mark}for {vague}{rust} in {items} {{\n{code}}}")
     }
 
     /// `for (int i = 0; i < v.length; i++)` that reads of `v` only `v[i]`: the elements themselves,
