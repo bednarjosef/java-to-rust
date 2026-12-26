@@ -756,14 +756,21 @@ impl Flow<'_> {
             let all: HashSet<usize> = below[class].iter().map(|c| kin.of(*c)).collect();
             all.len() > 1
         };
-        // Those above a class that have others below them which it does not go with, and what is between
-        // it and them.
+        // Those above a class that have others below them which it does not go with, and the interfaces
+        // between it and them.
         let above = |kin: &Kin, c: usize| -> Vec<&str> {
             let own = self.classes[c];
             let all: Vec<&str> =
                 linked.iter().map(|a| a.as_str()).filter(|a| *a != own && p.extends(own, a)).collect();
             let from: Vec<&str> = all.iter().copied().filter(|a| shared(kin, a)).collect();
-            all.into_iter().filter(|a| from.iter().any(|f| p.extends(a, f))).collect()
+            let stays = |a: &str| p.classes[a].kind == ClassKind::Class && !shared(kin, a);
+            all.into_iter().filter(|a| !stays(a) && from.iter().any(|f| p.extends(a, f))).collect()
+        };
+        // The class itself, and those above it that have nothing else below them.
+        let stay = |kin: &Kin, c: usize| -> Vec<&str> {
+            let all = p.all_supers(self.classes[c]);
+            let stays = |a: &str| p.classes[a].kind == ClassKind::Class && !shared(kin, a);
+            all.into_iter().filter(|a| *a == self.classes[c] || below.contains_key(a) && stays(a)).collect()
         };
         let alone = |kin: &Kin, c: usize| {
             let own = &p.classes[self.classes[c]];
@@ -771,6 +778,7 @@ impl Flow<'_> {
             let own_code = all.iter().flat_map(|a| self.inherits(self.classes[c], a));
             matches!(own.kind, ClassKind::Class | ClassKind::Record)
                 && !own.absent
+                && (all.is_empty() || stay(kin, c).iter().all(|a| !p.classes[*a].absent))
                 && (0..self.classes.len()).all(|o| o == c || kin.of(o) != kin.of(c))
                 && all.iter().all(|a| self.leaves(a))
                 // What stands in for a class of the library is code of each that extends it.
@@ -800,15 +808,19 @@ impl Flow<'_> {
             if all.is_empty() || !alone(&kin, c) {
                 continue;
             }
+            let own = stay(&kin, c);
             for a in &all {
-                copies.extend(
-                    self.inherits(self.classes[c], a).into_iter().map(|k| (k, self.classes[c].to_string())),
-                );
+                // The last of its own classes that is below the other has the code from now on.
+                let last = own.iter().rfind(|b| p.extends(b, a)).expect("the class itself is");
+                copies.extend(self.inherits(last, a).into_iter().map(|k| (k, last.to_string())));
             }
-            from.insert(
-                self.classes[c].to_string(),
-                all.into_iter().map(str::to_string).collect::<BTreeSet<_>>(),
-            );
+            for b in own {
+                let not: BTreeSet<String> =
+                    all.iter().filter(|a| p.extends(b, a)).map(|a| a.to_string()).collect();
+                if !not.is_empty() {
+                    from.insert(b.to_string(), not);
+                }
+            }
         }
         let one = |n: usize| match self.kinds[n].iter().collect::<Vec<_>>()[..] {
             [c] => from.contains_key(self.classes[*c]).then(|| self.classes[*c].to_string()),
