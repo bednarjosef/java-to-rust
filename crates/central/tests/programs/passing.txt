@@ -887,6 +887,7 @@ whole-program/SettingsInLines
 whole-program/SharedNotes
 whole-program/ShelfOfMakers
 whole-program/SignsOfComparisons
+whole-program/SinglesForLists
 whole-program/SingletonIteration
 whole-program/SinkOfChars
 whole-program/SkipListValues
